@@ -118,7 +118,7 @@
 		86F59FABD6664BE652C1BDC7 = { isa = PBXGroup; children = (F34FE34C27CE2E24CF7F9E6A); name = Products; sourceTree = "<group>"; };
 		2EDE1002B47A1B335912D3F1 = { isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = Dependencies/Delta/Cores/DeltaCore/External/ZIPFoundation/ZIPFoundation.xcodeproj; sourceTree = SOURCE_ROOT; };
 		D9071F2B9422D247EEAADE80 = { isa = PBXContainerItemProxy; containerPortal = 2EDE1002B47A1B335912D3F1; proxyType = 2; remoteGlobalIDString = "ZIPFoundation::ZIPFoundation::Product"; remoteInfo = "ZIPFoundation"; };
-		DD28B6B07DBCB685116AB642 = { isa = PBXReferenceProxy; fileType = wrapper.framework; path = ZIPFoundation.framework; remoteRef = D9071F2B9422D247EEAADE80; sourceTree = BUILT_PRODUCTS_DIR; };
+		DD28B6B07DBCB685116AB642 = { isa = PBXReferenceProxy; fileType = wrapper.framework; path = ArcadeZIPFoundation.framework; remoteRef = D9071F2B9422D247EEAADE80; sourceTree = BUILT_PRODUCTS_DIR; };
 		CFE103FE738CD8A874824449 = { isa = PBXContainerItemProxy; containerPortal = 2EDE1002B47A1B335912D3F1; proxyType = 1; remoteGlobalIDString = "ZIPFoundation::ZIPFoundation"; remoteInfo = "ZIPFoundation"; };
 		7ACDD499421476A78B66CEC7 = { isa = PBXTargetDependency; name = "ZIPFoundation"; targetProxy = CFE103FE738CD8A874824449; };
 		CAEAF2BC760A4AF56271A597 = { isa = PBXBuildFile; fileRef = DD28B6B07DBCB685116AB642; };

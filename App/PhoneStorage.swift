@@ -12,11 +12,17 @@ enum PhoneStorage {
     }
     struct Snapshot: Sendable {
         var bytes: [Kind: Int64] = [:]
+        var files = 0
+        var logicalBytes: Int64 = 0
         var capacity: Int64?
         var available: Int64?
         var partial = false
         var measured = Date()
         var total: Int64 { bytes.values.reduce(0, +) }
+    }
+    private struct FileIdentity: Hashable {
+        let volume: UInt64
+        let inode: UInt64
     }
     static func kind(for components: [String]) -> Kind {
         let parts = components.map { $0.lowercased() }
@@ -33,31 +39,42 @@ enum PhoneStorage {
     }
 
     static func scan(roots: [URL], maximumFiles: Int = 250_000) -> Snapshot {
-        var result = Snapshot(), visited = Set<NSObject>(), count = 0
+        var result = Snapshot(), visited = Set<FileIdentity>(), count = 0
+        let manager = FileManager.default
         if let root = roots.first,
            let values = try? root.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey]) {
             result.capacity = values.volumeTotalCapacity.map(Int64.init)
             result.available = values.volumeAvailableCapacity.map(Int64.init)
         }
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileResourceIdentifierKey,
-                                       .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
+        let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
         for root in roots {
-            guard FileManager.default.fileExists(atPath: root.path) else { continue }
-            guard (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else { continue }
-            guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+            guard manager.fileExists(atPath: root.path) else { continue }
+            guard let rootAttributes = try? manager.attributesOfItem(atPath: root.path) else { result.partial = true; continue }
+            guard rootAttributes[.type] as? FileAttributeType != .typeSymbolicLink else { continue }
+            // Inspect link attributes before requesting URL metadata, which may
+            // already be cached by the enumerator for a resolved resource.
+            guard let files = manager.enumerator(at: root, includingPropertiesForKeys: nil,
                 options: [], errorHandler: { _, _ in result.partial = true; return true }) else {
                 result.partial = true; continue
             }
             for case let file as URL in files {
                 guard !Task.isCancelled, count < maximumFiles else { result.partial = true; return result }
                 count += 1
-                guard let values = try? file.resourceValues(forKeys: keys) else { result.partial = true; continue }
-                if values.isSymbolicLink == true { files.skipDescendants(); continue }
-                guard values.isRegularFile == true else { continue }
-                if let id = values.fileResourceIdentifier as? NSObject, !visited.insert(id).inserted { continue }
+                guard let attributes = try? manager.attributesOfItem(atPath: file.path) else { result.partial = true; continue }
+                let type = attributes[.type] as? FileAttributeType
+                // DirectoryEnumerator never descends through links. Calling
+                // skipDescendants for a non-directory can skip an unrelated
+                // subtree on Darwin, so simply omit this entry.
+                if type == .typeSymbolicLink { continue }
+                guard type == .typeRegular, let length = attributes[.size] as? NSNumber else { continue }
+                if let volume = attributes[.systemNumber] as? NSNumber, let inode = attributes[.systemFileNumber] as? NSNumber,
+                   !visited.insert(.init(volume: volume.uint64Value, inode: inode.uint64Value)).inserted { continue }
+                let values = try? file.resourceValues(forKeys: keys)
                 let category = kind(for: Array(file.pathComponents.dropFirst(root.pathComponents.count)))
-                let bytes = Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0)
+                let bytes = Int64(values?.totalFileAllocatedSize ?? values?.fileAllocatedSize ?? length.intValue)
                 result.bytes[category, default: 0] += max(0, bytes)
+                result.files += 1
+                result.logicalBytes += max(0, length.int64Value)
             }
         }
         return result

@@ -21,6 +21,19 @@ def replace_pinned(path, original, replacement, count=1):
     path.write_text(text.replace(original, replacement), encoding="utf-8", newline="\n")
 
 def patch_compatibility(root=DEST):
+    # DrawThings also builds a module named ZIPFoundation (with an older API).
+    # Namespace Delta's dynamic copy so Xcode cannot import the other module or
+    # link two libraries exporting the same Swift symbols.
+    zip_project = root / "Cores/DeltaCore/External/ZIPFoundation/ZIPFoundation.xcodeproj/project.pbxproj"
+    replace_pinned(zip_project, 'PRODUCT_MODULE_NAME = "$(TARGET_NAME:c99extidentifier)";',
+                   'PRODUCT_MODULE_NAME = ArcadeZIPFoundation;', count=2)
+    replace_pinned(zip_project, 'PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";',
+                   'PRODUCT_NAME = ArcadeZIPFoundation;', count=2)
+    replace_pinned(zip_project, 'path = ZIPFoundation.framework;', 'path = ArcadeZIPFoundation.framework;')
+    replace_pinned(root / "Cores/DeltaCore/DeltaCore.xcodeproj/project.pbxproj",
+                   'path = ZIPFoundation.framework;', 'path = ArcadeZIPFoundation.framework;')
+    replace_pinned(root / "Cores/DeltaCore/DeltaCore/Model/ControllerSkin.swift",
+                   'import ZIPFoundation', 'import ArcadeZIPFoundation')
     # ZIPFoundation also exposes a deprecated failable initializer with two
     # arguments. Name the throwing initializer's third argument explicitly.
     replace_pinned(root / "Cores/DeltaCore/DeltaCore/Model/ControllerSkin.swift",

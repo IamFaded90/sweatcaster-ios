@@ -57,6 +57,6 @@
     "project": "Dependencies/Delta/Cores/DeltaCore/External/ZIPFoundation/ZIPFoundation.xcodeproj",
     "target": "ZIPFoundation::ZIPFoundation",
     "product": "ZIPFoundation::ZIPFoundation::Product",
-    "framework": "ZIPFoundation.framework"
+    "framework": "ArcadeZIPFoundation.framework"
   }
 ]

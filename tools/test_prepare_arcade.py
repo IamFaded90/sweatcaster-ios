@@ -12,15 +12,27 @@ class ArcadeCompatibilityTests(unittest.TestCase):
             root = Path(directory)
             skin = root / "Cores/DeltaCore/DeltaCore/Model/ControllerSkin.swift"
             project = root / "Cores/MelonDSDeltaCore/MelonDSDeltaCore.xcodeproj/project.pbxproj"
+            zip_project = root / "Cores/DeltaCore/External/ZIPFoundation/ZIPFoundation.xcodeproj/project.pbxproj"
+            delta_project = root / "Cores/DeltaCore/DeltaCore.xcodeproj/project.pbxproj"
             skin.parent.mkdir(parents=True)
             project.parent.mkdir(parents=True)
-            skin.write_text("let archive = try Archive(url: fileURL, accessMode: .read)\n")
+            zip_project.parent.mkdir(parents=True)
+            delta_project.parent.mkdir(parents=True)
+            skin.write_text("import ZIPFoundation\nlet archive = try Archive(url: fileURL, accessMode: .read)\n")
             project.write_text('\t\t\t\tPRODUCT_NAME = MelonDS;\n' * 2)
+            zip_project.write_text(('PRODUCT_MODULE_NAME = "$(TARGET_NAME:c99extidentifier)";\n'
+                                    'PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";\n') * 2 + 'path = ZIPFoundation.framework;\n')
+            delta_project.write_text('path = ZIPFoundation.framework;\n')
             patch_compatibility(root)
-            first = (skin.read_bytes(), project.read_bytes())
+            files = [skin, project, zip_project, delta_project]
+            first = [file.read_bytes() for file in files]
             patch_compatibility(root)
-            self.assertEqual(first, (skin.read_bytes(), project.read_bytes()))
+            self.assertEqual(first, [file.read_bytes() for file in files])
             self.assertIn("pathEncoding: nil", skin.read_text())
+            self.assertIn("import ArcadeZIPFoundation", skin.read_text())
+            self.assertEqual(zip_project.read_text().count('PRODUCT_MODULE_NAME = ArcadeZIPFoundation;'), 2)
+            self.assertEqual(zip_project.read_text().count('PRODUCT_NAME = ArcadeZIPFoundation;'), 2)
+            self.assertIn('path = ArcadeZIPFoundation.framework;', delta_project.read_text())
             self.assertEqual(project.read_text().count("[sdk=iphonesimulator*][arch=x86_64]"), 2)
             self.assertNotIn("[sdk=iphoneos", project.read_text())
 

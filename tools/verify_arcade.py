@@ -8,6 +8,15 @@ def verify_arcade_projects(root, rows):
     skin = root / "Dependencies/Delta/Cores/DeltaCore/DeltaCore/Model/ControllerSkin.swift"
     assert skin.exists(), "Run python tools/prepare_arcade.py before checking/building."
     assert "try Archive(url: fileURL, accessMode: .read, pathEncoding: nil)" in skin.read_text(encoding="utf-8"), "Delta ZIPFoundation compatibility patch missing."
+    assert "import ArcadeZIPFoundation" in skin.read_text(encoding="utf-8"), "Delta archive import is not isolated from DrawThings."
+    assert "import ArcadeZIPFoundation" in (root / "App/ArcadeLibrary.swift").read_text(encoding="utf-8")
+    zip_project = root / "Dependencies/Delta/Cores/DeltaCore/External/ZIPFoundation/ZIPFoundation.xcodeproj/project.pbxproj"
+    zip_source = zip_project.read_text(encoding="utf-8")
+    assert zip_source.count("PRODUCT_MODULE_NAME = ArcadeZIPFoundation;") == 2
+    assert zip_source.count("PRODUCT_NAME = ArcadeZIPFoundation;") == 2
+    assert "path = ArcadeZIPFoundation.framework;" in zip_source
+    delta = root / "Dependencies/Delta/Cores/DeltaCore/DeltaCore.xcodeproj/project.pbxproj"
+    assert "path = ArcadeZIPFoundation.framework;" in delta.read_text(encoding="utf-8")
     melon = root / "Dependencies/Delta/Cores/MelonDSDeltaCore/MelonDSDeltaCore.xcodeproj/project.pbxproj"
     assert melon.read_text(encoding="utf-8").count('"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*][arch=x86_64]" = "ARMJIT*.cpp ARMJIT*.S ARM_InstrInfo.cpp Arm64Emitter.cpp";') == 2, "Delta Intel interpreter compatibility patch missing."
     manifest = json.loads((root / "tools/arcade-projects.json").read_text(encoding="utf-8"))

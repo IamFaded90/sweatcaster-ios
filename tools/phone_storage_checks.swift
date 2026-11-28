@@ -27,14 +27,24 @@ import Foundation
         }
         let before = PhoneStorage.scan(roots: [root])
         check(!before.partial, "Complete metadata scan")
-        check(before.total >= Int64(cases.count * 8_192), "All data counted")
+        check(before.files == cases.count && before.logicalBytes == Int64(cases.count * 8_192), "All data counted")
         check(PhoneStorage.Kind.allCases.allSatisfy { before.bytes[$0, default: 0] > 0 }, "All categories present")
         let outside = base.appendingPathComponent("outside")
         try fm.createDirectory(at: outside, withIntermediateDirectories: true)
         try Data(repeating: 9, count: 65_536).write(to: outside.appendingPathComponent("private.bin"))
         try fm.createSymbolicLink(at: root.appendingPathComponent("linked-folder"), withDestinationURL: outside)
         try fm.createSymbolicLink(at: root.appendingPathComponent("linked-file"), withDestinationURL: outside.appendingPathComponent("private.bin"))
-        check(PhoneStorage.scan(roots: [root]).total == before.total, "No symlink traversal")
+        // Allocated bytes include filesystem metadata and may change between
+        // scans on APFS. Validate the actual file set/content lengths instead.
+        let after = PhoneStorage.scan(roots: [root])
+        check(after.files == before.files && after.logicalBytes == before.logicalBytes,
+              "No symlink traversal: files \(before.files) -> \(after.files), bytes \(before.logicalBytes) -> \(after.logicalBytes)")
+        check(PhoneStorage.scan(roots: [root.appendingPathComponent("linked-folder")]).files == 0, "Symlink root skipped")
+        try fm.createSymbolicLink(at: root.appendingPathComponent("loop"), withDestinationURL: root)
+        check(PhoneStorage.scan(roots: [root]).files == before.files, "Symlink loop skipped")
+        try fm.linkItem(at: root.appendingPathComponent(cases[0].0), to: root.appendingPathComponent("duplicate.json"))
+        let withHardLink = PhoneStorage.scan(roots: [root, root])
+        check(withHardLink.files == before.files && withHardLink.logicalBytes == before.logicalBytes, "Hard links and repeated roots counted once")
         check(PhoneStorage.scan(roots: [root], maximumFiles: 1).partial, "Bounded scan is marked partial")
         let missing = PhoneStorage.scan(roots: [base.appendingPathComponent("missing")])
         check(missing.total == 0 && !missing.partial, "Missing app folder is empty")

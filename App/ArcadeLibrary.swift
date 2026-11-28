@@ -1,5 +1,5 @@
 import Foundation
-import ZIPFoundation
+import ArcadeZIPFoundation
 #if canImport(SwiftUI)
 import SwiftUI
 #endif

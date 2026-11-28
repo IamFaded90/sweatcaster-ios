@@ -49,6 +49,19 @@ checks pass. Core DS interpreter objects also compile for Intel without unresolv
 JIT references. Full Apple SDK compilation and iPhone UI validation still run
 through CI/device testing.
 
+Build 105 follow-up: the device log showed two different ZIPFoundation modules:
+Delta's current API and DrawThings' vendored older API. Delta's module and dynamic
+framework are now named `ArcadeZIPFoundation`, including its import, product,
+linked references and embedded framework. Source fetching applies this patch
+again on clean CI checkouts. The 37 portable ZIP checks now compile with a
+conflicting legacy ZIPFoundation module present to reproduce the import risk.
+The storage regression checks compare file counts and logical lengths, not APFS
+allocated metadata sizes between scans. Scanning inspects file/link attributes
+before resource metadata and deduplicates by device/inode. Coverage includes
+link roots, link loops, hard links, duplicate roots and partial scans (27 checks).
+Links are skipped without calling `skipDescendants`, which is only appropriate
+for an actual directory. Apple's directory enumerator does not traverse links.
+
 ## Gaming clips
 
 - VideoEditorKit is vendored at the revision in its FADEDAI-INTEGRATION.md, with
