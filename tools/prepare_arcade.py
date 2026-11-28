@@ -11,6 +11,29 @@ DEST = ROOT / "Dependencies/Delta"
 REVISION = "8d768919b1fb6bf99ec2899b6e8e0146a8268637"
 CORES = ["DeltaCore", "GBCDeltaCore", "GBADeltaCore", "NESDeltaCore", "SNESDeltaCore", "N64DeltaCore", "MelonDSDeltaCore"]
 
+def replace_pinned(path, original, replacement, count=1):
+    """Apply a narrowly scoped, repeatable compatibility patch to pinned sources."""
+    text = path.read_text(encoding="utf-8")
+    if text.count(replacement) == count and original not in text.replace(replacement, ""):
+        return
+    if text.count(original) != count or replacement in text:
+        raise RuntimeError(f"Dependency changed; review compatibility patch: {path}")
+    path.write_text(text.replace(original, replacement), encoding="utf-8", newline="\n")
+
+def patch_compatibility(root=DEST):
+    # ZIPFoundation also exposes a deprecated failable initializer with two
+    # arguments. Name the throwing initializer's third argument explicitly.
+    replace_pinned(root / "Cores/DeltaCore/DeltaCore/Model/ControllerSkin.swift",
+                   "try Archive(url: fileURL, accessMode: .read)",
+                   "try Archive(url: fileURL, accessMode: .read, pathEncoding: nil)")
+    # Upstream has JIT disabled and uses its interpreter, but still compiles the
+    # ARM64 JIT sources unconditionally. They cannot assemble on Intel CI. Keep
+    # the real DS interpreter/framework in tests; leave iPhone/ARM64 unchanged.
+    replace_pinned(root / "Cores/MelonDSDeltaCore/MelonDSDeltaCore.xcodeproj/project.pbxproj",
+                   '\t\t\t\tPRODUCT_NAME = MelonDS;\n',
+                   '\t\t\t\t"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*][arch=x86_64]" = "ARMJIT*.cpp ARMJIT*.S ARM_InstrInfo.cpp Arm64Emitter.cpp";\n'
+                   '\t\t\t\tPRODUCT_NAME = MelonDS;\n', count=2)
+
 def git(*args, cwd=DEST):
     subprocess.run(["git", "-c", "core.longpaths=true", "-c",
                     "url.https://github.com/.insteadOf=git@github.com:", "-c",
@@ -25,6 +48,7 @@ def main():
     git("fetch", "--depth=1", "origin", REVISION)
     git("checkout", "--detach", REVISION)
     git("submodule", "update", "--init", "--depth", "1", "--recursive", *["Cores/" + name for name in CORES])
+    patch_compatibility()
     print("Delta dependencies ready at", REVISION)
 
 if __name__ == "__main__":

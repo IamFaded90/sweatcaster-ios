@@ -29,6 +29,26 @@ The dependency directory is ignored to avoid vendoring hundreds of MB of sources
 Keep the fetch step before project validation on a fresh clone. Source checkout
 and license texts remain available alongside the dependency.
 
+Build 104 compatibility fixes: preparation explicitly selects ZIPFoundation's
+throwing `Archive(..., pathEncoding: nil)` initializer in ControllerSkin. On
+x86_64 iOS simulators only, libMelonDS excludes its unused ARM64 JIT sources and
+JIT instruction analyser, following upstream's interpreter-only source split.
+The interpreter and all emulator frameworks remain part of simulator tests;
+ARM64 iPhone builds retain their original sources. The patches are idempotent,
+fail on unexpected upstream edits, and are required by project verification.
+
+The storage overview is under Settings → Lagerplads og agenthukommelse. It measures
+Application Support/Documents metadata off the UI thread, skips symlinks, and
+reports partial results instead of presenting unreadable files as a complete
+measurement. Existing per-agent memory/preferences remain on device; this is
+retrieval from saved sources, not model-weight training. Each ordinary agent's
+memory can be opened from the overview. Private chat is not added to that list.
+Local checks: 24 storage checks, 3 existing memory persistence/retrieval XCTest
+cases in an isolated Swift package, 3 dependency patch tests, and 37 ZIP/import
+checks pass. Core DS interpreter objects also compile for Intel without unresolved
+JIT references. Full Apple SDK compilation and iPhone UI validation still run
+through CI/device testing.
+
 ## Gaming clips
 
 - VideoEditorKit is vendored at the revision in its FADEDAI-INTEGRATION.md, with

@@ -5,6 +5,11 @@ import re
 
 def verify_arcade_projects(root, rows):
     root = Path(root)
+    skin = root / "Dependencies/Delta/Cores/DeltaCore/DeltaCore/Model/ControllerSkin.swift"
+    assert skin.exists(), "Run python tools/prepare_arcade.py before checking/building."
+    assert "try Archive(url: fileURL, accessMode: .read, pathEncoding: nil)" in skin.read_text(encoding="utf-8"), "Delta ZIPFoundation compatibility patch missing."
+    melon = root / "Dependencies/Delta/Cores/MelonDSDeltaCore/MelonDSDeltaCore.xcodeproj/project.pbxproj"
+    assert melon.read_text(encoding="utf-8").count('"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*][arch=x86_64]" = "ARMJIT*.cpp ARMJIT*.S ARM_InstrInfo.cpp Arm64Emitter.cpp";') == 2, "Delta Intel interpreter compatibility patch missing."
     manifest = json.loads((root / "tools/arcade-projects.json").read_text(encoding="utf-8"))
     external_ids = set()
     for item in manifest:

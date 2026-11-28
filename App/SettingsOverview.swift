@@ -7,6 +7,7 @@ struct SettingsOverview<Destination: View>: View {
     @FocusState private var searchFocused: Bool
     @State private var query = ""
     @State private var showModels = false
+    @State private var showPhoneStorage = false
     @State private var showVoices = false
     @State private var showConnections = false
     @ObservedObject private var voice = AgentVoiceDownload.shared
@@ -33,10 +34,11 @@ struct SettingsOverview<Destination: View>: View {
             .padding(.leading, 14).padding(.trailing, query.isEmpty ? 14 : 4)
             .frame(minHeight: 52)
             .fadedGlassSurface(radius: FadedRadius.small)
-            if query.isEmpty {
+            if showsPhoneControls {
                 FadedCard {
                     VStack(alignment: .leading, spacing: 12) {
                         Label("Din iPhone", systemImage: "iphone").font(.headline)
+                        Button("Lagerplads og agenthukommelse") { showPhoneStorage = true }.frame(minHeight: 44)
                         Button("Modeller og lagerplads") { showModels = true }.frame(minHeight: 44)
                         Button(voice.installed ? "Dine ti hentede stemmer" : "Hent danske stemmer") { showVoices = true }.frame(minHeight: 44)
                         Button("Netværktøjer uden PC") { showConnections = true }.frame(minHeight: 44)
@@ -44,19 +46,25 @@ struct SettingsOverview<Destination: View>: View {
                 }
             }
             ForEach(Home.SettingsCategory.allCases.filter(matches), id: \.self) { category($0) }
-            if !Home.SettingsCategory.allCases.contains(where: matches) {
+            if !showsPhoneControls && !Home.SettingsCategory.allCases.contains(where: matches) {
                 ContentUnavailableView.search(text: query)
             }
         }
         .sheet(isPresented: $showModels) { PhoneModelsView() }
+        .sheet(isPresented: $showPhoneStorage) { PhoneStorageView() }
         .sheet(isPresented: $showVoices) { NavigationStack { SettingsDownloadedVoices().toolbar { Button("Færdig") { showVoices = false } } } }
         .sheet(isPresented: $showConnections) { AgentPhoneConnections(api: api) }
     }
+    private var showsPhoneControls: Bool {
+        matchesText("Din iPhone lagerplads lagring agenthukommelse hukommelse noter gemte kilder modeller downloads stemmer netværktøjer uden PC")
+    }
     private func matches(_ item: Home.SettingsCategory) -> Bool {
+        matchesText(item.rawValue + " " + item.detail + " " + item.searchKeywords)
+    }
+    private func matchesText(_ source: String) -> Bool {
         let words = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "da"))
             .split(whereSeparator: \.isWhitespace)
-        let text = (item.rawValue + " " + item.detail + " " + item.searchKeywords)
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "da"))
+        let text = source.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "da"))
         return words.allSatisfy { text.contains($0) }
     }
 }

@@ -37,6 +37,8 @@ jobs:
           xcodebuild -version
           swiftc App/GamingEditPlan.swift tools/gaming_edit_checks.swift -o "$RUNNER_TEMP/GamingEditChecks"
           "$RUNNER_TEMP/GamingEditChecks"
+          swiftc App/PhoneStorage.swift tools/phone_storage_checks.swift -o "$RUNNER_TEMP/PhoneStorageChecks"
+          "$RUNNER_TEMP/PhoneStorageChecks"
           simulator_arch="$(uname -m)"
           case "$simulator_arch" in
             arm64|x86_64) ;;
