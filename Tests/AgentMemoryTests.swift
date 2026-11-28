@@ -2,6 +2,19 @@ import XCTest
 @testable import SweatCaster
 
 final class AgentMemoryTests: XCTestCase {
+    func testWaxHitsCanRankBeyondLexicalFilterButCannotReviveDeletedOrChangedNotes() {
+        let one = AgentMemory.Item(quote: "Mit lokale minde", sourceTurnID: nil)
+        let two = AgentMemory.Item(quote: "Et andet minde", sourceTurnID: nil)
+        let snapshot = AgentMemory.Snapshot(items: [one, two])
+        XCTAssertEqual(AgentMemory.rankedContext(hits: [one.id, one.id], fallback: [], snapshot: snapshot, current: snapshot).items, [one])
+        let current = AgentMemory.Snapshot(items: [two])
+        XCTAssertEqual(AgentMemory.rankedContext(hits: [one.id, two.id], fallback: [one], snapshot: snapshot, current: current).items, [two])
+        let changed = AgentMemory.Item(id: one.id, quote: "Et rettet udsagn", sourceTurnID: nil)
+        XCTAssertTrue(AgentMemory.rankedContext(hits: [one.id], fallback: [one], snapshot: snapshot,
+            current: .init(items: [changed])).items.isEmpty)
+        XCTAssertTrue(AgentMemory.rankedContext(hits: [two.id], fallback: [two], snapshot: snapshot,
+            current: .init(enabled: false, items: [two])).items.isEmpty)
+    }
     func testMemoryIsModelIndependentScopedAndDeduplicated() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

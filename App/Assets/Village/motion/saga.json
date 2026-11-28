@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "character": "saga",
+  "frameWidth": 512,
+  "frameHeight": 512,
+  "directions": [
+    0
+  ],
+  "clips": {
+    "idle": {
+      "file": "saga-idle.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "saga-idle.png",
+        "saga-idle-1.png",
+        "saga-idle-2.png",
+        "saga-idle-3.png"
+      ]
+    },
+    "listening": {
+      "file": "saga-listening.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "saga-listening.png",
+        "saga-listening-1.png",
+        "saga-listening-2.png",
+        "saga-listening-3.png"
+      ]
+    },
+    "thinking": {
+      "file": "saga-thinking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "saga-thinking.png",
+        "saga-thinking-1.png",
+        "saga-thinking-2.png",
+        "saga-thinking-3.png"
+      ]
+    },
+    "speaking": {
+      "file": "saga-speaking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "saga-speaking.png",
+        "saga-speaking-1.png",
+        "saga-speaking-2.png",
+        "saga-speaking-3.png"
+      ]
+    },
+    "greeting": {
+      "file": "saga-greeting.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": false,
+      "framesPerPage": 8,
+      "pages": [
+        "saga-greeting.png",
+        "saga-greeting-1.png",
+        "saga-greeting-2.png",
+        "saga-greeting-3.png"
+      ]
+    }
+  },
+  "sourceSHA256": "60586b9906756d3da532bf4392b2f35e877ba93bee17d2e355970915fb111789"
+}

@@ -267,7 +267,7 @@ import UIKit
     var studioContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             if mode == 0 {
-                AgentSpeakingStage(bot: .lumi(), listening: dictation.active, api: api)
+                AgentSpeakingStage(bot: .lumi(), listening: dictation.active, thinking: busy, api: api)
                 sceneControls
                 voiceControls
                 LazyVStack(alignment: .leading, spacing: 12) {

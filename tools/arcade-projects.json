@@ -1,0 +1,62 @@
+[
+  {
+    "project": "Dependencies/Delta/Cores/DeltaCore/DeltaCore.xcodeproj",
+    "target": "BF46895C1AACF36800A2586D",
+    "product": "BF46895D1AACF36800A2586D",
+    "framework": "DeltaCore.framework"
+  },
+  {
+    "project": "Dependencies/Delta/Cores/GBCDeltaCore/GBCDeltaCore.xcodeproj",
+    "target": "BF8F2AAD1E9C879300F89F15",
+    "product": "BF8F2AAE1E9C879300F89F15",
+    "framework": "GBCDeltaCore.framework"
+  },
+  {
+    "project": "Dependencies/Delta/Cores/GBADeltaCore/GBADeltaCore.xcodeproj",
+    "target": "BFE8E9C91D010AF7009D623D",
+    "product": "BFE8E9CA1D010AF7009D623D",
+    "framework": "GBADeltaCore.framework"
+  },
+  {
+    "project": "Dependencies/Delta/Cores/NESDeltaCore/NESDeltaCore.xcodeproj",
+    "target": "BF3C12F220438F3F0079A4B5",
+    "product": "BF3C12F320438F3F0079A4B5",
+    "framework": "NESDeltaCore.framework"
+  },
+  {
+    "project": "Dependencies/Delta/Cores/SNESDeltaCore/SNESDeltaCore.xcodeproj",
+    "target": "BF9F4FDB1AAD8070004C9500",
+    "product": "BF9F4FDC1AAD8070004C9500",
+    "framework": "SNESDeltaCore.framework"
+  },
+  {
+    "project": "Dependencies/Delta/Cores/N64DeltaCore/N64DeltaCore.xcodeproj",
+    "target": "BF2EF80C224C1BF60032AD78",
+    "product": "BF2EF80D224C1BF60032AD78",
+    "framework": "N64DeltaCore_Video.framework"
+  },
+  {
+    "project": "Dependencies/Delta/Cores/N64DeltaCore/N64DeltaCore.xcodeproj",
+    "target": "BF799013224BF59E009B094F",
+    "product": "BF799014224BF59E009B094F",
+    "framework": "N64DeltaCore.framework"
+  },
+  {
+    "project": "Dependencies/Delta/Cores/N64DeltaCore/N64DeltaCore.xcodeproj",
+    "target": "BF799673224C09A1009B094F",
+    "product": "BF799674224C09A1009B094F",
+    "framework": "N64DeltaCore_RSP.framework"
+  },
+  {
+    "project": "Dependencies/Delta/Cores/MelonDSDeltaCore/MelonDSDeltaCore.xcodeproj",
+    "target": "BF7317842356624000774F10",
+    "product": "BF7317852356624000774F10",
+    "framework": "MelonDSDeltaCore.framework"
+  },
+  {
+    "project": "Dependencies/Delta/Cores/DeltaCore/External/ZIPFoundation/ZIPFoundation.xcodeproj",
+    "target": "ZIPFoundation::ZIPFoundation",
+    "product": "ZIPFoundation::ZIPFoundation::Product",
+    "framework": "ZIPFoundation.framework"
+  }
+]

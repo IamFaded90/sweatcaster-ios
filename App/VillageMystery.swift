@@ -12,6 +12,9 @@ struct VillageMystery: Codable, Equatable, Identifiable {
     var clues: Set<Int> = []
     var questioned: Set<Int> = []
     var accusation: Int?
+    /// Optional for compatibility with existing saved cases.
+    var sceneLocation: Int?
+    var sceneRole: Int?
     var updated = Date.now
     var culprit: Int { Int(seed % 3) }
     var title: String { ["Nattepremieren", "Den sidste forestilling", "Skyggen i biografen"][Int((seed / 3) % 3)] }
@@ -21,6 +24,22 @@ struct VillageMystery: Codable, Equatable, Identifiable {
         "Biografens ejer er fundet død efter nattens premiere. Uret standsede klokken 22.14. Tre beboere var i nærheden, og ingen fortæller hele historien. Du skal undersøge rummene og sammenholde deres alibier. Figurerne spiller roller i en fiktiv historie."
     }
     var locations: [String] { ["Biografen", "Teknikrummet", "Caféen"] }
+    var currentLocation: Int { sceneLocation.flatMap { (0..<3).contains($0) ? $0 : nil } ?? 0 }
+    var currentRole: Int { sceneRole.flatMap { roles.indices.contains($0) ? $0 : nil } ?? 0 }
+    var resumeLine: String {
+        verdict ?? (clues.isEmpty && questioned.isEmpty ? introduction :
+            "Du har fundet \(clues.count) af tre spor og hørt \(questioned.count) af tre alibier. Du var sidst i \(locations[currentLocation]).")
+    }
+
+    mutating func move(to location: Int) {
+        guard (0..<3).contains(location) else { return }
+        sceneLocation = location; updated = .now
+    }
+
+    mutating func select(role: Int) {
+        guard roles.indices.contains(role) else { return }
+        sceneRole = role; updated = .now
+    }
     static func command(_ text: String) -> Bool {
         text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines).range(of: #"^(?:start|spil|åbn) (?:et |vores |mit )?(?:mordmysterium|mysterium)\b"#, options: .regularExpression) != nil
     }
@@ -67,7 +86,10 @@ struct VillageMystery: Codable, Equatable, Identifiable {
             let data = try Data(contentsOf: file)
             guard data.count < 100_000 else { throw CocoaError(.fileReadCorruptFile) }
             let value = try JSONDecoder().decode(VillageMystery.self, from: data)
-            guard value.roles.count == 3, value.clues.isSubset(of: Set(0..<3)), value.questioned.isSubset(of: Set(0..<3)),
+            guard value.roles.count == 3, Set(value.roles.map(\.id)).count == 3,
+                  value.sceneLocation.map({ (0..<3).contains($0) }) ?? true,
+                  value.sceneRole.map({ (0..<3).contains($0) }) ?? true,
+                  value.clues.isSubset(of: Set(0..<3)), value.questioned.isSubset(of: Set(0..<3)),
                   value.accusation.map({ (0..<3).contains($0) }) ?? true else { throw CocoaError(.fileReadCorruptFile) }
             return value
         }

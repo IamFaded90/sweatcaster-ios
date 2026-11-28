@@ -6,6 +6,8 @@ import SwiftUI
     let open: (EveningPlan.Kind) -> Void
     @ObservedObject private var player = MusicPlayer.shared
     @ObservedObject private var library = MusicLibrary.shared
+    @ObservedObject private var arcade = ArcadeLibrary.shared
+    @ObservedObject private var clips = GamingClipLibrary.shared
     @State private var bots: [VillageBot] = []
     @State private var turns: [PrivateChatTurn] = []
     @State private var jobs: [UUID: [AgentWorkspace.Job]] = [:]
@@ -31,6 +33,8 @@ import SwiftUI
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     Text("Tilbage til det, du var i gang med.").font(.title2.bold())
+                    SongActivityLink(api: api, includeFinished: true)
+                    GamingContinuations()
                     if let mystery, !mystery.finished {
                         row(mystery.title, detail: "Landsbyens mysterium · \(mystery.clues.count)/3 spor", icon: "moon.stars") { showMystery = true }
                     }
@@ -89,7 +93,7 @@ import SwiftUI
                             row(track.title, detail: track.artist, icon: "music.note") { player.play(track); open(.music) }
                         }
                     }
-                    if bots.isEmpty && turns.isEmpty && projects.isEmpty && pages.isEmpty && player.current == nil && library.recent.isEmpty {
+                    if bots.isEmpty && turns.isEmpty && projects.isEmpty && pages.isEmpty && player.current == nil && library.recent.isEmpty && arcade.games.allSatisfy({ $0.lastPlayed == nil }) && clips.clips.isEmpty {
                         ContentUnavailableView("Her venter dit næste kapitel", systemImage: "play.circle",
                             description: Text("Når du starter en samtale, et projekt eller noget underholdning, finder du det igen her."))
                     }

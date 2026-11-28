@@ -23,14 +23,20 @@ jobs:
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      # Demucs publishes arm64 device/Apple Silicon simulator slices, not x86_64.
+      FADEDAI_INTEL_SIMULATOR_TESTS: '1'
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned Arkade engines
+        run: python3 tools/prepare_arcade.py
       - name: Verify project wiring before compiling
         run: python3 verify_project.py
       - name: Run Release XCTest on an iPhone simulator
         run: |
           set -o pipefail
           xcodebuild -version
+          swiftc App/GamingEditPlan.swift tools/gaming_edit_checks.swift -o "$RUNNER_TEMP/GamingEditChecks"
+          "$RUNNER_TEMP/GamingEditChecks"
           simulator_arch="$(uname -m)"
           case "$simulator_arch" in
             arm64|x86_64) ;;
@@ -64,6 +70,8 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned Arkade engines
+        run: python3 tools/prepare_arcade.py
       - name: Verify project wiring before compiling
         run: python3 verify_project.py
       - name: Verify unchanged source for the packaging-only retry

@@ -3,32 +3,36 @@ import UniformTypeIdentifiers
 
 @MainActor struct SongStudioView: View {
     let api: LiveAPI?
+    let initial: SongDraft?
+    @ObservedObject private var session = SongStudioSession.shared
     init(api: LiveAPI?, initial: SongDraft? = nil) {
         self.api = api
-        _draft = State(initialValue: initial ?? SongDraft())
+        self.initial = initial
     }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.fadedPalette) private var palette
     @ObservedObject private var library = MusicLibrary.shared
     @ObservedObject private var phone = PhoneSongStudio.shared
-    @State private var onPhone = true
-    @State private var draft = SongDraft()
-    @State private var previous: SongDraft?
-    @State private var catalog: SongStudioCatalog?
-    @State private var favoriteID = ""
-    @State private var sourceName = ""
-    @State private var voiceName = ""
-    @State private var phoneMusicURL: URL?
-    @State private var phoneVoiceURL: URL?
-    @State private var phoneMusicName = ""
-    @State private var phoneVoiceName = ""
+    private var onPhone: Bool { get { session.onPhone } nonmutating set { session.onPhone = newValue } }
+    private var draft: SongDraft { get { session.draft } nonmutating set { session.draft = newValue } }
+    private var previous: SongDraft? { get { session.previous } nonmutating set { session.previous = newValue } }
+    private var catalog: SongStudioCatalog? { get { session.catalog } nonmutating set { session.catalog = newValue } }
+    private var favoriteID: String { get { session.favoriteID } nonmutating set { session.favoriteID = newValue } }
+    private var sourceName: String { get { session.sourceName } nonmutating set { session.sourceName = newValue } }
+    private var voiceName: String { get { session.voiceName } nonmutating set { session.voiceName = newValue } }
+    private var phoneMusicURL: URL? { get { session.phoneMusicURL } nonmutating set { session.phoneMusicURL = newValue } }
+    private var phoneVoiceURL: URL? { get { session.phoneVoiceURL } nonmutating set { session.phoneVoiceURL = newValue } }
+    private var phoneMusicName: String { get { session.phoneMusicName } nonmutating set { session.phoneMusicName = newValue } }
+    private var phoneVoiceName: String { get { session.phoneVoiceName } nonmutating set { session.phoneVoiceName = newValue } }
     @State private var picking = false
     @State private var pickingVoice = false
-    @State private var busy = false
-    @State private var notice: String?
-    @State private var task: Task<Void, Never>?
-    @State private var referenceSources: [AgentWebSources.Source] = []
+    @State private var showWorkbench = false
+    @ObservedObject private var workbench = MusicWorkbench.shared
+    private var busy: Bool { get { session.busy } nonmutating set { session.busy = newValue } }
+    private var notice: String? { get { session.notice } nonmutating set { session.notice = newValue } }
+    private var task: Task<Void, Never>? { get { session.task } nonmutating set { session.task = newValue } }
+    private var referenceSources: [AgentWebSources.Source] { get { session.referenceSources } nonmutating set { session.referenceSources = newValue } }
     private var currentProblem: String? {
         var value = draft
         if onPhone {
@@ -37,23 +41,29 @@ import UniformTypeIdentifiers
         }
         return value.problem
     }
-    @State private var catalogRevision = 0
-    @State private var lastPCUpdate: Date?
-    @State private var pcStatusUnavailable = false
+    private var catalogRevision: Int { get { session.catalogRevision } nonmutating set { session.catalogRevision = newValue } }
+    private var lastPCUpdate: Date? { get { session.lastPCUpdate } nonmutating set { session.lastPCUpdate = newValue } }
+    private var pcStatusUnavailable: Bool { get { session.pcStatusUnavailable } nonmutating set { session.pcStatusUnavailable = newValue } }
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     Text("Musik, du selv er med til at skabe").font(.title2.bold())
                     Text("Lav en ny sang, brug en favorit som inspiration, eller giv en lydfil en ny stil. Originalen bliver bevaret.").foregroundStyle(.secondary)
-                    Picker("Skab sangen på", selection: $onPhone) {
+                    Button {
+                        showWorkbench = true
+                    } label: {
+                        Label(workbench.busy ? workbench.status : "YouTube, vokal og lydmix", systemImage: "waveform.path")
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                    }.buttonStyle(.plain).background(.thinMaterial, in: .rect(cornerRadius: 18))
+                    Picker("Skab sangen på", selection: $session.onPhone) {
                         Label("iPhone", systemImage: "iphone").tag(true)
                         Label("PC", systemImage: "desktopcomputer").tag(false)
                     }.pickerStyle(.segmented).disabled(busy || phone.busy || phone.referenceBusy)
                     if !onPhone { activePCSongs }
                     if onPhone {
                         Label("ACE-Step 1.5 · musik med vokal · uden PC efter hentning", systemImage: "iphone")
-                        Text("Første prøve kræver en rigtig iPhone. Bliv i appen, mens sangen skabes; den første klargøring kan tage ekstra tid. Start med 30 sekunder.").font(.caption).foregroundStyle(.secondary)
+                        Text("Du kan skifte side i FadedAI, mens sangen skabes. Hold appen åben; iPhone kan stoppe arbejdet i baggrunden. Første klargøring kan tage ekstra tid. Start med 30 sekunder.").font(.caption).foregroundStyle(.secondary)
                         if !phone.installed {
                             FadedSecondaryButton("Hent ACE-Step · ca. 10 GB", icon: "arrow.down.circle") { phone.download() }.disabled(busy || phone.busy || phone.referenceBusy)
                             Text("ACE-Step 1.5 2B · MIT · iPhone-port af Yu Yao-Hsing. Modellen hentes én gang og fylder cirka 10 GB udpakket.").font(.caption).foregroundStyle(.secondary)
@@ -98,23 +108,23 @@ import UniformTypeIdentifiers
                     }
                     FadedCard {
                         VStack(alignment: .leading, spacing: 14) {
-                            Picker("Hvad vil du lave?", selection: $draft.mode) {
+                            Picker("Hvad vil du lave?", selection: $session.draft.mode) {
                                 ForEach(SongMode.allCases) { Text($0.title).tag($0) }
                             }.pickerStyle(.segmented)
-                            TextField("Sangens titel", text: $draft.title)
+                            TextField("Sangens titel", text: $session.draft.title)
                                 .textFieldStyle(.plain).foregroundStyle(palette.text).padding(12).frame(minHeight: 48)
                                 .background(palette.raised, in: .rect(cornerRadius: FadedRadius.small))
-                            TextField("Fx mørk house, varm vokal og et stort omkvæd", text: $draft.prompt, axis: .vertical)
+                            TextField("Fx mørk house, varm vokal og et stort omkvæd", text: $session.draft.prompt, axis: .vertical)
                                 .textFieldStyle(.plain).foregroundStyle(palette.text).lineLimit(3...7).padding(12)
                                 .background(palette.raised, in: .rect(cornerRadius: FadedRadius.small))
-                            Toggle("Giv min beskrivelse flere musikdetaljer", isOn: $draft.enhancePrompt)
+                            Toggle("Giv min beskrivelse flere musikdetaljer", isOn: $session.draft.enhancePrompt)
                             if draft.enhancePrompt && !draft.prompt.isEmpty {
                                 DisclosureGroup("Se beskrivelsen, motoren får") {
                                     Text(SongPrompt.expanded(draft.prompt, instrumental: draft.instrumental)).font(.caption).textSelection(.enabled)
                                 }
                             }
                             if !library.saved.favorites.isEmpty {
-                                Picker("Vælg fra favoritter", selection: $favoriteID) {
+                                Picker("Vælg fra favoritter", selection: $session.favoriteID) {
                                     Text("Ingen favorit valgt").tag("")
                                     ForEach(library.saved.favorites) { Text($0.title + " · " + $0.artist).tag($0.id) }
                                 }.onChange(of: favoriteID) { _, _ in chooseFavorite() }
@@ -147,12 +157,12 @@ import UniformTypeIdentifiers
                                     }
                                 }
                             }
-                            Toggle("Instrumental · uden sang", isOn: $draft.instrumental)
+                            Toggle("Instrumental · uden sang", isOn: $session.draft.instrumental)
                             if !draft.instrumental {
-                                Picker("Sangsprog", selection: $draft.language) {
+                                Picker("Sangsprog", selection: $session.draft.language) {
                                     Text("Dansk").tag("da"); Text("Engelsk").tag("en")
                                 }
-                                TextField("Sangtekst · tomt felt giver en ny tekst", text: $draft.lyrics, axis: .vertical).lineLimit(4...12)
+                                TextField("Sangtekst · tomt felt giver en ny tekst", text: $session.draft.lyrics, axis: .vertical).lineLimit(4...12)
                                 Button("Skriv et nyt tekstforslag", systemImage: "pencil.and.sparkles") { suggest(style: false) }.frame(minHeight: 44)
                                 DisclosureGroup("Prøv med din egen sangstemme") {
                                     VStack(alignment: .leading, spacing: 10) {
@@ -173,10 +183,14 @@ import UniformTypeIdentifiers
                             }
                             HStack {
                                 Text("Længde")
-                                Slider(value: $draft.seconds, in: 10...180, step: 10).disabled(onPhone ? phoneVoiceURL != nil : draft.voice != nil)
+                                Slider(value: $session.draft.seconds, in: 10...180, step: 10).disabled(onPhone ? phoneVoiceURL != nil : draft.voice != nil)
                                 Text("\(Int(draft.seconds)) sek.").font(.caption.monospacedDigit())
                             }
-                            if busy { ProgressView("Arbejder…") }
+                            if busy {
+                                ProgressView("Arbejder…")
+                                Text("Arbejdet fortsætter, når du skifter side i appen.").font(.caption)
+                                Button("Stop arbejdet", systemImage: "stop.circle") { task?.cancel() }.frame(minHeight: 44)
+                            }
                             if let notice { Text(notice).foregroundStyle(.secondary) }
                             if let problem = currentProblem { Text(problem).font(.caption).foregroundStyle(.secondary) }
                             if onPhone && (phoneMusicURL != nil || phoneVoiceURL != nil) && !phone.referenceReady {
@@ -196,11 +210,19 @@ import UniformTypeIdentifiers
                                     Text(job.title).font(.headline)
                                     Text(job.notice).font(.subheadline).foregroundStyle(.secondary)
                                     if job.state == "completed" {
+                                        Button("Ret i chat", systemImage: "pencil") { session.chooseRevision(job) }
+                                            .frame(minHeight: 44)
+                                        if let version = SongVersion.Store().read(job.id) {
+                                            Text("Ny version · " + version.instruction).font(.caption).foregroundStyle(.secondary)
+                                        }
                                         HStack {
                                             if !phone.songs.contains(where: { $0.id == job.id }) {
                                                 Button("Hent til Musik", systemImage: "arrow.down.circle") { download(job) }
                                             }
                                             if let file = SongLibrary().localURL(SongLibrary.trackID(job.id)) {
+                                                Button("Mix", systemImage: "slider.horizontal.3") {
+                                                    workbench.importFile(file, title: job.title); showWorkbench = true
+                                                }.disabled(workbench.busy)
                                                 ShareLink(item: file) { Image(systemName: "square.and.arrow.up") }
                                                 Button("Afspil", systemImage: "play.fill") {
                                                     MusicPlayer.shared.play(.init(id: SongLibrary.trackID(job.id), title: job.title, artist: "Skabt i FadedAI", duration: job.seconds))
@@ -227,6 +249,8 @@ import UniformTypeIdentifiers
                         } else { importAudio(url, voice: pickingVoice) }
                     case .failure: notice = "Lydfilen kunne ikke vælges." }
                 }
+                .sheet(isPresented: $session.showRevision) { SongRevisionChat(api: api) }
+                .sheet(isPresented: $showWorkbench) { MusicWorkbenchView(onPhone: onPhone) }
                 .onChange(of: draft.instrumental) { _, value in
                     if value { draft.voice = nil; voiceName = ""; phoneVoiceURL = nil; phoneVoiceName = "" }
                 }
@@ -237,10 +261,19 @@ import UniformTypeIdentifiers
                     if (value && phoneVoiceURL != nil) || (!value && draft.voice != nil) { draft.seconds = 30 }
                     if !value { refresh() }
                 }
-                .onChange(of: phase) { _, value in PhoneSongStudio.changePhase(value) }
-                .task { refresh(); await phone.refreshReferenceModel() }
+                .task {
+                    if let initial, session.appliedInitialID != initial.id, !busy, !phone.busy {
+                        draft = initial; previous = nil; session.appliedInitialID = initial.id
+                    }
+                    reconnectCatalog()
+                    refresh(); await phone.refreshReferenceModel()
+                }
+                .onChange(of: api?.queueTargetID) { reconnectCatalog(); refresh() }
+                .onChange(of: busy) { _, value in
+                    if !value, session.connectionID != api?.queueTargetID { reconnectCatalog(); refresh() }
+                }
                 .task(id: onPhone) { await refreshActivePCSongs() }
-                .onDisappear { task?.cancel(); phone.cancel() }
+                // Work is owned by the session and PhoneSongStudio, not this view.
         }
     }
     private var activePCSongs: some View {
@@ -340,8 +373,16 @@ import UniformTypeIdentifiers
             } catch { if !Task.isCancelled { notice = "Lydfilen kunne ikke læses. Prøv WAV, M4A eller MP3." } }
         }
     }
+    private func reconnectCatalog() {
+        guard !busy else { return }
+        guard let target = api?.queueTargetID else { pcStatusUnavailable = true; return }
+        guard session.connectionID != target else { return }
+        session.connectionID = target
+        catalog = nil; previous = nil; lastPCUpdate = nil
+        catalogRevision &+= 1
+    }
     private func refresh() {
-        guard !onPhone, let api else { return }
+        guard !busy, !onPhone, let api else { return }
         catalogRevision &+= 1
         busy = true
         task = Task {
@@ -361,16 +402,7 @@ import UniformTypeIdentifiers
             guard !Task.isCancelled else { return }
             guard phase == .active else { continue }
             guard !busy, catalog?.hasActiveJobs == true else { continue }
-            do {
-                let revision = catalogRevision
-                let updated = try await api.songStudio()
-                guard !Task.isCancelled else { return }
-                if !busy && catalogRevision == revision {
-                    catalog = updated; lastPCUpdate = .now; pcStatusUnavailable = false
-                }
-            } catch {
-                if !Task.isCancelled { pcStatusUnavailable = true }
-            }
+            await session.pollPC(api)
         }
     }
     private func create() {
@@ -428,6 +460,9 @@ import UniformTypeIdentifiers
                     } else {
                         notice = "Tjek sanglisten med Opdatér, før du prøver igen. " + AppErrorPresentation(error).title
                     }
+                } else {
+                    notice = onPhone ? "Arbejdet blev stoppet. Kladden er bevaret." :
+                        "Ventetiden er stoppet. PC’en kan allerede have modtaget sangen; tryk Opdatér før et nyt forsøg."
                 }
             }
         }

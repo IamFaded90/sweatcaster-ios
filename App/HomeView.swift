@@ -83,6 +83,7 @@ struct Home: View {
         case resume = "Continue"
         case privateChat = "PrivateChat"
         case village = "Village"
+        case arcade = "Arcade", clips = "GamingClips"
         var id: Self { self }
     }
     private enum TabDestination: Equatable {
@@ -359,6 +360,14 @@ struct Home: View {
             Color.clear
                 .toolbarVisibility(.hidden, for: .tabBar)
                 .tabItem { Label("Film", systemImage: "play.tv") }.tag(Space.entertainment.rawValue)
+            DeferredHomeTab(isSelected: selectedHomeTab == Space.arcade.rawValue) {
+                AnyView(ArcadeView(onBack: goBack))
+            }.toolbarVisibility(.hidden, for: .tabBar)
+                .tabItem { Label("Arkade", systemImage: "gamecontroller.fill") }.tag(Space.arcade.rawValue)
+            DeferredHomeTab(isSelected: selectedHomeTab == Space.clips.rawValue) {
+                AnyView(GamingClipsView(onBack: goBack))
+            }.toolbarVisibility(.hidden, for: .tabBar)
+                .tabItem { Label("Klip", systemImage: "timeline.selection") }.tag(Space.clips.rawValue)
             if visibleModuleTarget != nil, let api = model.api as? LiveAPI {
                 ForEach(moduleTabs) { tab in
                     DeferredHomeTab(isSelected: selectedHomeTab == "module:" + tab.id) {

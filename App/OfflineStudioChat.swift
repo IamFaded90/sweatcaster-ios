@@ -134,9 +134,13 @@ extension OfflineStudio {
             if task != nil {
                 FadedSecondaryButton("Stop", icon: "stop.fill") { task?.cancel() }
             } else {
+                if let imageRevision {
+                    ChatImageSelectionBar(selection: imageRevision, onPC: sessionPreferences.imageRoute == .pc) { self.imageRevision = nil }
+                }
                 ChatPhotoPicker(photo: $attachedChatPhoto, loading: $loadingChatPhoto, onError: { status = $0 })
                     .onChange(of: attachedChatPhoto == nil) { _, empty in
                         if empty { secondChatPhoto = nil; loadingSecondChatPhoto = false }
+                        else { imageRevision = nil }
                     }
                 if let attachedChatPhoto { privateChatPhotoActions(attachedChatPhoto) }
             }
@@ -280,6 +284,7 @@ extension OfflineStudio {
     private var canSendPrivateMessage: Bool {
         guard !dictation.active, !loadingChatPhoto, !loadingSecondChatPhoto else { return false }
         let message = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if imageRevision != nil { return task == nil && !message.isEmpty && message.count <= 1_000 }
         if secondChatPhoto != nil { return task == nil && !message.isEmpty && message.count <= 1_000 }
         if attachedChatPhoto != nil { return task == nil && message.count <= 1_200 }
         let image = usesLumiReplyLanguage && LumiChatImageRequest.parse(message) != nil
@@ -290,6 +295,10 @@ extension OfflineStudio {
         let message = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canShowStudio, canSendPrivateMessage else { return }
         dictation.stop()
+        if let imageRevision {
+            generateImageFromChat(.init(prompt: message, isSelfPortrait: false), first: imageRevision.bytes)
+            return
+        }
         if let attachedChatPhoto {
             if let edit = LumiChatImageRequest.requestedWithPhoto(message)
                 ?? secondChatPhoto.map({ _ in LumiChatImageRequest(prompt: message, isSelfPortrait: false) }) {
@@ -386,11 +395,24 @@ extension OfflineStudio {
 
     private func replyInStudio(model: String, prompt: String, instructions: String,
                                history: [PhoneModels.ChatExchange] = [], update: @escaping (String) -> Void) async throws {
-        if privateSession {
-            try await DolphinPhoneRuntime.stream(prompt: prompt, instructions: instructions, history: history, update: update)
-        } else {
-            try await PhoneModels.reply(modelID: model, prompt: prompt, instructions: instructions, history: history, update: update)
+        let prior = currentBotTurns.filter { !$0.reply.isEmpty && $0.imageName == nil }.suffix(3).map(\.reply)
+        let indices = AgentReplyQuality.distinctHistoryIndices(history.map(\.reply), limit: history.count)
+        let context = indices.map { history[$0] }
+        var output = ""
+        for attempt in 0..<2 {
+            output = ""
+            let rules = attempt == 0 ? instructions : AgentReplyQuality.repairInstructions(original: instructions)
+            let receive: (String) -> Void = { value in output = value; update(value) }
+            if privateSession {
+                try await DolphinPhoneRuntime.stream(prompt: prompt, instructions: rules, history: context, update: receive)
+            } else {
+                try await PhoneModels.reply(modelID: model, prompt: prompt, instructions: rules, history: context, update: receive)
+            }
+            try Task.checkCancellation()
+            if AgentReplyQuality.requestsRepeat(prompt) || !AgentReplyQuality.repeats(output, previous: prior) { return }
+            if attempt == 0 { update("Jeg retter et gentaget svar…") }
         }
+        update("Jeg sidder fast i et gentaget svar. Prøv at skifte model eller begynde en ny samtale; jeg har ikke udført nogen handling.")
     }
 
     private func runPrivateReply(historyPrompt: String, source: String, progress: String, countsAsVillageChat: Bool = false,

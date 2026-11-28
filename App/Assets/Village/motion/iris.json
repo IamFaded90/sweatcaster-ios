@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "character": "iris",
+  "frameWidth": 512,
+  "frameHeight": 512,
+  "directions": [
+    0
+  ],
+  "clips": {
+    "idle": {
+      "file": "iris-idle.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "iris-idle.png",
+        "iris-idle-1.png",
+        "iris-idle-2.png",
+        "iris-idle-3.png"
+      ]
+    },
+    "listening": {
+      "file": "iris-listening.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "iris-listening.png",
+        "iris-listening-1.png",
+        "iris-listening-2.png",
+        "iris-listening-3.png"
+      ]
+    },
+    "thinking": {
+      "file": "iris-thinking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "iris-thinking.png",
+        "iris-thinking-1.png",
+        "iris-thinking-2.png",
+        "iris-thinking-3.png"
+      ]
+    },
+    "speaking": {
+      "file": "iris-speaking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "iris-speaking.png",
+        "iris-speaking-1.png",
+        "iris-speaking-2.png",
+        "iris-speaking-3.png"
+      ]
+    },
+    "greeting": {
+      "file": "iris-greeting.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": false,
+      "framesPerPage": 8,
+      "pages": [
+        "iris-greeting.png",
+        "iris-greeting-1.png",
+        "iris-greeting-2.png",
+        "iris-greeting-3.png"
+      ]
+    }
+  },
+  "sourceSHA256": "f549fff116c0b27f6295553a175b529450fa6fba69a34aa5a4e7207656f6ea6f"
+}

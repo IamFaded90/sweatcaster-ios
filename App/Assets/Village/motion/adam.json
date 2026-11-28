@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "character": "adam",
+  "frameWidth": 512,
+  "frameHeight": 512,
+  "directions": [
+    0
+  ],
+  "clips": {
+    "idle": {
+      "file": "adam-idle.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "adam-idle.png",
+        "adam-idle-1.png",
+        "adam-idle-2.png",
+        "adam-idle-3.png"
+      ]
+    },
+    "listening": {
+      "file": "adam-listening.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "adam-listening.png",
+        "adam-listening-1.png",
+        "adam-listening-2.png",
+        "adam-listening-3.png"
+      ]
+    },
+    "thinking": {
+      "file": "adam-thinking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "adam-thinking.png",
+        "adam-thinking-1.png",
+        "adam-thinking-2.png",
+        "adam-thinking-3.png"
+      ]
+    },
+    "speaking": {
+      "file": "adam-speaking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "adam-speaking.png",
+        "adam-speaking-1.png",
+        "adam-speaking-2.png",
+        "adam-speaking-3.png"
+      ]
+    },
+    "greeting": {
+      "file": "adam-greeting.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": false,
+      "framesPerPage": 8,
+      "pages": [
+        "adam-greeting.png",
+        "adam-greeting-1.png",
+        "adam-greeting-2.png",
+        "adam-greeting-3.png"
+      ]
+    }
+  },
+  "sourceSHA256": "ac322a0156591b526a2c4d2766065bf20a400624eae4d4dbc275b8eb73aede57"
+}

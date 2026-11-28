@@ -3,6 +3,7 @@ import GoogleCast
 
 extension CastAppModel {
     func startCast(_ video: VideoCandidate, initialPosition: Double) {
+        currentAttemptIsPlaying = false
         guard let mediaURL = URL(string: video.url), ["http", "https"].contains(mediaURL.scheme?.lowercased() ?? "") else { return }
         let id = UUID()
         attemptID = id

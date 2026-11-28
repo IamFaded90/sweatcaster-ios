@@ -156,18 +156,19 @@ def register_christel(app, settings, authorize):
     @app.put("/api/modules/v1/agent-local-voices", include_in_schema=False)
     def local_agent_speech(request: Request, response: Response, body: dict = Body(...)):
         from sweatcaster.kokoro_voice import AGENT_VOICE_PRESETS
+        from sweatcaster.speech_lipsync import annotate
 
         authorize(request, settings)
         response.headers["Cache-Control"] = "no-store"
         voice = body.get("voice")
         if voice == "piper-da":
-            return synthesize_danish(body.get("text"), settings)
+            return annotate(synthesize_danish(body.get("text"), settings), body.get("lip_sync"))
         if isinstance(voice, str) and (voice in ROEST_VOICES or voice in ROEST_SYNTHETIC):
-            return synthesize_roest(body.get("text"), voice)
+            return annotate(synthesize_roest(body.get("text"), voice), body.get("lip_sync"))
         kokoro_voice = AGENT_VOICE_PRESETS.get(voice) if isinstance(voice, str) else None
         if kokoro_voice is None:
             raise ApiError(422, "INVALID_INPUT", "Vælg en dansk eller engelsk PC-stemme.")
-        return synthesize_local(body.get("text"), kokoro_voice)
+        return annotate(synthesize_local(body.get("text"), kokoro_voice), body.get("lip_sync"))
 
 
 def roest_installation():

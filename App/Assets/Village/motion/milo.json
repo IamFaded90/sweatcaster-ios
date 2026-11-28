@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "character": "milo",
+  "frameWidth": 512,
+  "frameHeight": 512,
+  "directions": [
+    0
+  ],
+  "clips": {
+    "idle": {
+      "file": "milo-idle.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "milo-idle.png",
+        "milo-idle-1.png",
+        "milo-idle-2.png",
+        "milo-idle-3.png"
+      ]
+    },
+    "listening": {
+      "file": "milo-listening.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "milo-listening.png",
+        "milo-listening-1.png",
+        "milo-listening-2.png",
+        "milo-listening-3.png"
+      ]
+    },
+    "thinking": {
+      "file": "milo-thinking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "milo-thinking.png",
+        "milo-thinking-1.png",
+        "milo-thinking-2.png",
+        "milo-thinking-3.png"
+      ]
+    },
+    "speaking": {
+      "file": "milo-speaking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "milo-speaking.png",
+        "milo-speaking-1.png",
+        "milo-speaking-2.png",
+        "milo-speaking-3.png"
+      ]
+    },
+    "greeting": {
+      "file": "milo-greeting.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": false,
+      "framesPerPage": 8,
+      "pages": [
+        "milo-greeting.png",
+        "milo-greeting-1.png",
+        "milo-greeting-2.png",
+        "milo-greeting-3.png"
+      ]
+    }
+  },
+  "sourceSHA256": "bd698eee6fa8d26943fa0b67e42fbf79830404c3fb3618e7b242f20bfada07b6"
+}

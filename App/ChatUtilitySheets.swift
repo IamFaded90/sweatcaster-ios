@@ -113,6 +113,46 @@ extension ChatView {
         self.stagedPhoto = nil
     }
 
+    func sendStagedPhoto(via route: ResolvedRoute) {
+        guard !demo, task == nil, !dictation.active, let photo = stagedPhoto,
+              transportMessage(for: route.source).count <= 2_000 else { return }
+        let pc = route.source == .pc ? api as? LiveAPI : nil
+        guard route.source != .pc || pc != nil else {
+            chatNotice = "Forbind PC’en, eller vælg iPhone for at sende fotoet."; return
+        }
+        let original = draft
+        let outgoing = transportMessage(for: route.source)
+        let question = outgoing.isEmpty ? "Beskriv billedet." : outgoing
+        let id = UUID(), session = sessionID
+        turns.append(ChatTurn(id: id, prompt: question, createdAt: .now))
+        sentPhotos[id] = photo.data
+        stagedPhoto = nil; draft = ""; savedDraft = ""; composerFocused = false
+        status = "Undersøger foto og spørgsmål…"; chatNotice = nil
+        save(pending: true)
+        task = Task {
+            defer { status = nil; task = nil; save() }
+            do {
+                let result = try await AgentChatPhotoReply.answer(photo.data, question: question,
+                    agent: "FadedAI", language: aiLanguage.lowercased().hasPrefix("en") ? "en-US" : "da-DK",
+                    pc: pc, preferredModel: route.source == .phone ? (route.modelID ?? phoneModel) : phoneModel)
+                try Task.checkCancellation()
+                guard sessionID == session, let index = turns.firstIndex(where: { $0.id == id }) else { return }
+                turns[index].reply = result.text
+                turns[index].source = result.source == "PC" ? "PC" : "Telefon"
+                turns[index].replyModelID = result.model
+                attachedNote = nil; attachedQuote = nil
+                completedReplies += 1
+            } catch {
+                guard sessionID == session else { return }
+                turns.removeAll { $0.id == id }; sentPhotos[id] = nil
+                stagedPhoto = photo
+                if draft.isEmpty { draft = original; savedDraft = original }
+                chatNotice = Task.isCancelled ? "Stoppet. Foto og spørgsmål er bevaret." :
+                    "Fotoet kunne ikke analyseres. Foto og spørgsmål er bevaret. " + AppErrorPresentation(error).title
+            }
+        }
+    }
+
     func attachPhotoExcerpt(_ excerpt: String) {
         guard task == nil else { return }
         attachedNote = excerpt

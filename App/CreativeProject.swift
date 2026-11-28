@@ -6,6 +6,11 @@ struct CreativeProject: Codable, Equatable, Identifiable {
         var id: Self { self }
     }
     struct Draft: Codable, Equatable { let title, text, imagePrompt: String }
+    struct Revision: Codable, Identifiable {
+        var id = UUID()
+        let savedAt: Date
+        let project: CreativeProject
+    }
     var id = UUID()
     let botID: UUID
     var kind = Kind.invitation
@@ -53,7 +58,30 @@ struct CreativeProject: Codable, Equatable, Identifiable {
         func save(_ value: CreativeProject) throws {
             guard value.title.count <= 160, value.text.count <= 12_000, value.brief.count <= 2_000, value.imagePrompt.count <= 1_000 else { throw Failure.invalid }
             try FileManager.default.createDirectory(at: folder(value.id), withIntermediateDirectories: true)
-            try JSONEncoder().encode(value).write(to: folder(value.id).appendingPathComponent("project.json"), options: .atomic)
+            let file = folder(value.id).appendingPathComponent("project.json")
+            if let data = try? Data(contentsOf: file), data.count < 100_000,
+               let old = try? JSONDecoder().decode(CreativeProject.self, from: data),
+               old.id == value.id, old.botID == value.botID,
+               old.title != value.title || old.text != value.text || old.brief != value.brief ||
+                old.imagePrompt != value.imagePrompt || old.imageName != value.imageName || old.kind != value.kind {
+                let directory = folder(value.id).appendingPathComponent("versions", isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let revision = Revision(savedAt: .now, project: old)
+                try JSONEncoder().encode(revision).write(to: directory.appendingPathComponent(revision.id.uuidString + ".json"), options: .atomic)
+            }
+            try JSONEncoder().encode(value).write(to: file, options: .atomic)
+        }
+        func revisions(_ id: UUID) throws -> [Revision] {
+            let directory = folder(id).appendingPathComponent("versions", isDirectory: true)
+            guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+            return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
+                .compactMap { url -> Revision? in
+                    guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 120_000,
+                          let data = try? Data(contentsOf: url), let revision = try? JSONDecoder().decode(Revision.self, from: data),
+                          revision.project.id == id, revision.id.uuidString == url.deletingPathExtension().lastPathComponent else { return nil }
+                    return revision
+                }.sorted { $0.savedAt > $1.savedAt }
         }
         func list(botID: UUID? = nil) throws -> [CreativeProject] {
             guard FileManager.default.fileExists(atPath: root.path) else { return [] }

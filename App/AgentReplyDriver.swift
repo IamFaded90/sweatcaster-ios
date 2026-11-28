@@ -15,21 +15,23 @@ import Foundation
     var onModel: (@MainActor (String) -> Void)? = nil
 
     func respond(to prompt: String, original: String, instructions: String, history: [PhoneModels.ChatExchange],
+                 previousReplies: [String]? = nil,
                  usesTools: Bool, showsPartialText: Bool, readCalendar: (@MainActor (Date) -> String)? = nil,
                  update: @escaping @MainActor (String) -> Void) async throws -> String {
         do {
             if case .computer(let api) = provider, fallbackModel != nil { _ = try await api.health() }
             let answer = try await respondOnProvider(to: prompt, original: original, instructions: instructions, history: history,
                 usesTools: usesTools, showsPartialText: showsPartialText, readCalendar: readCalendar, update: update)
+            let qualityHistory = previousReplies ?? history.map(\.reply)
             let explicitlyRepeated = AgentReplyQuality.words(original) == history.last.map { AgentReplyQuality.words($0.prompt) }
-                || original.lowercased().range(of: #"\b(?:gentag|repeat|igen ordret)\b"#, options: .regularExpression) != nil
+                || AgentReplyQuality.requestsRepeat(original)
             guard !explicitlyRepeated, !answer.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{"),
-                  AgentReplyQuality.repeats(answer, previous: history.map(\.reply)) else { return answer }
+                  AgentReplyQuality.repeats(answer, previous: qualityHistory) else { return answer }
             update("Jeg retter et gentaget svar…")
             let repaired = try await respondOnProvider(to: prompt, original: original,
                 instructions: AgentReplyQuality.repairInstructions(original: instructions), history: history,
                 usesTools: usesTools, showsPartialText: showsPartialText, readCalendar: readCalendar, update: update)
-            if AgentReplyQuality.repeats(repaired, previous: history.map(\.reply)) {
+            if AgentReplyQuality.repeats(repaired, previous: qualityHistory) {
                 return "Jeg sidder fast i et gentaget svar. Jeg har ikke udført en ny handling. Prøv en anden model, eller bed mig begynde forfra med netop denne opgave."
             }
             return repaired
@@ -40,6 +42,7 @@ import Foundation
             onFallback?(fallbackModel)
             let phone = AgentReplyDriver(provider: .phone, model: fallbackModel)
             return try await phone.respond(to: prompt, original: original, instructions: instructions, history: history,
+                previousReplies: previousReplies,
                 usesTools: usesTools, showsPartialText: showsPartialText, readCalendar: readCalendar, update: update)
         }
     }

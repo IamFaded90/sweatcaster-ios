@@ -324,7 +324,7 @@ extension OfflineStudio {
             if index == 0 {
                 if !imageOnly {
                     let turn = PrivateChatTurn(prompt: request.chatDraft ?? request.prompt, reply: "Billede klar.",
-                                               imageName: destination.lastPathComponent, source: source, botID: request.botID)
+                                               imageName: destination.lastPathComponent, source: source, botID: request.botID, imageParentName: request.imageParentName)
                     batchTurnID = turn.id
                     turns.append(turn)
                 }
@@ -342,6 +342,7 @@ extension OfflineStudio {
             }
         }
         if let original = request.chatDraft, !created.isEmpty, prompt == original { prompt = "" }
+        if !created.isEmpty, let parent = request.imageParentName, imageRevision?.name == parent { imageRevision = nil }
         if request.chatDraft != nil, !created.isEmpty, request.sourceImage != nil,
            attachedChatPhoto == request.sourceImage, secondChatPhoto == request.secondReference {
             attachedChatPhoto = nil

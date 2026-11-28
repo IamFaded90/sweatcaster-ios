@@ -1,0 +1,130 @@
+<?xml version='1.0' encoding='utf-8'?>
+<canvas version="1.0" width="512" height="512" view-box="0 512 512 0" antialias="1" fps="16" begin-time="0f" end-time="31f" bgcolor="0 0 0 0">
+  <layer type="PasteCanvas" active="true" version="0.1" desc="torso">
+    <param name="amount">
+      <real value="1" />
+    </param>
+    <param name="blend_method">
+      <integer value="0" />
+    </param>
+    <param name="canvas">
+      <canvas>
+        <layer type="import" active="true" version="0.1">
+          <param name="amount">
+            <real value="1" />
+          </param>
+          <param name="blend_method">
+            <integer value="0" />
+          </param>
+          <param name="tl">
+            <vector>
+              <x>111.69647696476966</x>
+              <y>478.7642276422764</y>
+            </vector>
+          </param>
+          <param name="br">
+            <vector>
+              <x>400.30352303523034</x>
+              <y>45.853658536585385</y>
+            </vector>
+          </param>
+          <param name="c">
+            <integer value="1" />
+          </param>
+          <param name="gamma_adjust">
+            <real value="1" />
+          </param>
+          <param name="filename">
+            <string>../../artwork/eva-master-v2.png</string>
+          </param>
+          <param name="time_offset">
+            <time value="0s" />
+          </param>
+        </layer>
+        <layer type="polygon" active="true" version="0.1" desc="torso mask">
+          <param name="amount">
+            <real value="1" />
+          </param>
+          <param name="blend_method">
+            <integer value="23" />
+          </param>
+          <param name="color">
+            <color>
+              <r>1</r>
+              <g>1</g>
+              <b>1</b>
+              <a>1</a>
+            </color>
+          </param>
+          <param name="antialias">
+            <bool value="true" />
+          </param>
+          <param name="vector_list">
+            <dynamic_list type="vector">
+              <entry>
+                <vector>
+                  <x>176.52032520325204</x>
+                  <y>413.94037940379405</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>334.35230352303523</x>
+                  <y>413.94037940379405</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>334.35230352303523</x>
+                  <y>337.8428184281843</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>290.1029810298103</x>
+                  <y>330.5149051490515</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>298.84010840108397</x>
+                  <y>283.4471544715447</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>301.0948509485095</x>
+                  <y>263.1544715447154</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>210.90514905149053</x>
+                  <y>263.1544715447154</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>213.15989159891598</x>
+                  <y>283.4471544715447</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>221.89701897018972</x>
+                  <y>330.5149051490515</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>176.52032520325204</x>
+                  <y>337.8428184281843</y>
+                </vector>
+              </entry>
+            </dynamic_list>
+          </param>
+        </layer>
+      </canvas>
+    </param>
+  </layer>
+</canvas>

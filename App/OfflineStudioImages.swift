@@ -480,6 +480,7 @@ extension OfflineStudio {
         var request = studioImageRequest(prompt: text, reference: reference, second: second,
                                          pairModel: pcPair, useReferenceMask: false)
         request.chatDraft = prompt
+        request.imageParentName = imageRevision?.name
         guard request.prompt.count <= 2_000 else {
             status = "Forkort billedbeskrivelsen til højst 2.000 tegn."
             return
@@ -492,7 +493,7 @@ extension OfflineStudio {
         let route = privateSession ? sessionPreferences.imageRoute : studioImageRoute
         let pcModel = pairModel ?? sessionPreferences.pcImageModel
         let usesPhoneOptions = route != .pc
-        let model = usesPhoneOptions && !imageReady
+        let model = imageRevision != nil ? StudioImageModel.fluxKlein.id : usesPhoneOptions && !imageReady
             ? StudioImageModel.allCases.first(where: { isImageModelReady($0.id) })?.id ?? imageModel
             : imageModel
         let usesNegative = (usesPhoneOptions || privateSession) && !(privateSession && route == .pc && pcModel.isFlux)
@@ -503,7 +504,7 @@ extension OfflineStudio {
             negative: negative, lora: lora, count: 1,
             seed: usesPhoneOptions || privateSession ? studioSeed : nil, sourceImage: usesPhoneOptions || privateSession ? reference : nil,
             secondReference: second,
-            referenceMode: privateSession && reference != nil ? sessionPreferences.referenceMode : nil,
+            referenceMode: imageRevision != nil ? .edit : privateSession && reference != nil ? sessionPreferences.referenceMode : nil,
             referenceMask: privateSession && reference != nil && useReferenceMask ? referenceMask : nil,
             isPrivate: privateSession, autoSave: autoSaveStudioPhotos && !privateSession,
             botID: selectedPrivateBot?.id, allowPCFallback: !privateSession && allowPCFallback

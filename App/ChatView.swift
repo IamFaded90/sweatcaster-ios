@@ -133,7 +133,9 @@ struct ChatView: View {
     @State var agentTaskDraft: AgentTaskDraft?
     @State var showPhoneModelSetup = false
     @State var showPCModelSetup = false
+    @State var imageRevision: ChatImageSelection?
     @State var stagedPhoto: DroppedPhoto?
+    @State var sentPhotos: [UUID: Data] = [:]
     @State var droppedPhoto: DroppedPhoto?
     @State var choosingNote = false
     @State var newNote = ""
@@ -278,7 +280,8 @@ struct ChatView: View {
         .sheet(item: $droppedPhoto) { photo in
             LocalImageAnalysisView(data: photo.data, onChooseNote: attachPhotoExcerpt, api: api as? LiveAPI)
         }
-        .onChange(of: sessionID) { stagedPhoto = nil; messageJumpID = nil; recentPickedPhotos = [] }
+        .onChange(of: sessionID) { imageRevision = nil; stagedPhoto = nil; sentPhotos = [:]; messageJumpID = nil; recentPickedPhotos = [] }
+        .onChange(of: stagedPhoto != nil) { _, attached in if attached { imageRevision = nil } }
         .onChange(of: agentMode) {
             composerFocused = false
             if agentMode && effectiveReplySource != .phone && effectiveReplySource != .pc { chooseSource(.phone) }

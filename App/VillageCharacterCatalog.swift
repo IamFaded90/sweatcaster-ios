@@ -125,8 +125,8 @@ struct VillageFigurePicker: View {
         let selectionInk = palette.isDark ? palette.lime : Color(red: 0.04, green: 0.39, blue: 0.31)
         return Button { selection = character.id } label: {
             VStack(spacing: 8) {
-                if let image = VillageProductionArt.frame(character: character.id, direction: 0, step: 0) {
-                    Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+                if let image = VillageProductionArt.still(character: character.id) {
+                    Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
                         .frame(height: 112)
                 }
                 HStack(spacing: 6) {

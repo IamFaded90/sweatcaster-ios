@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "character": "atlas",
+  "frameWidth": 512,
+  "frameHeight": 512,
+  "directions": [
+    0
+  ],
+  "clips": {
+    "idle": {
+      "file": "atlas-idle.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "atlas-idle.png",
+        "atlas-idle-1.png",
+        "atlas-idle-2.png",
+        "atlas-idle-3.png"
+      ]
+    },
+    "listening": {
+      "file": "atlas-listening.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "atlas-listening.png",
+        "atlas-listening-1.png",
+        "atlas-listening-2.png",
+        "atlas-listening-3.png"
+      ]
+    },
+    "thinking": {
+      "file": "atlas-thinking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "atlas-thinking.png",
+        "atlas-thinking-1.png",
+        "atlas-thinking-2.png",
+        "atlas-thinking-3.png"
+      ]
+    },
+    "speaking": {
+      "file": "atlas-speaking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "atlas-speaking.png",
+        "atlas-speaking-1.png",
+        "atlas-speaking-2.png",
+        "atlas-speaking-3.png"
+      ]
+    },
+    "greeting": {
+      "file": "atlas-greeting.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": false,
+      "framesPerPage": 8,
+      "pages": [
+        "atlas-greeting.png",
+        "atlas-greeting-1.png",
+        "atlas-greeting-2.png",
+        "atlas-greeting-3.png"
+      ]
+    }
+  },
+  "sourceSHA256": "7601923d86ef2aa2b66df99a905c04089e809af35932925ad6d29d3ea21a448d"
+}

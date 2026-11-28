@@ -3,6 +3,12 @@ import XCTest
 @testable import SweatCaster
 
 final class AgentReplyQualityTests: XCTestCase {
+    func testRepeatedHistoryKeepsNewestCopyAndDoesNotHideShortAnswers() {
+        XCTAssertEqual(AgentReplyQuality.distinctHistoryIndices([reply, "Et nyt emne", reply, "Ja", "Ja"], limit: 5), [1, 2, 3, 4])
+        XCTAssertTrue(AgentReplyQuality.requestsRepeat("Gentag det sidste svar"))
+        XCTAssertFalse(AgentReplyQuality.requestsRepeat("Gentag ikke det samme igen"))
+        XCTAssertFalse(AgentReplyQuality.requestsRepeat("Hvorfor gentager du dig?"))
+    }
     private let reply = "Vi har tidligere talt om den røde bil og en aftale på fredag. Jeg vil foreslå at du begynder med at se på kalenderen og derefter finder en ledig tid."
     func testLongExactAndCosmeticRepetitionIsDetected() {
         XCTAssertTrue(AgentReplyQuality.repeats(reply, previous: [reply]))

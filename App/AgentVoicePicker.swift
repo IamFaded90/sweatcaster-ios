@@ -50,11 +50,16 @@ extension LiveAPI {
     }
 
     func agentPCVoiceAudio(_ text: String, voice: AgentPCVoice) async throws -> Data {
-        struct Speech: Decodable { let audio: Data }
-        let body = try JSONEncoder().encode(["text": text, "voice": voice.rawValue])
+        try await agentPCVoiceClip(text, voice: voice).audio
+    }
+
+    func agentPCVoiceClip(_ text: String, voice: AgentPCVoice) async throws -> AgentSpeechClip {
+        struct Speech: Decodable { let audio: Data; let mouthCues: [SpeechLipCue]? }
+        struct Request: Encodable { let text: String; let voice: String; let lip_sync = true }
+        let body = try JSONEncoder().encode(Request(text: text, voice: voice.rawValue))
         let result: Speech = try await moduleJSON("agent-local-voices", upload: body, timeout: 190, maximumBytes: 6_000_000)
         guard !result.audio.isEmpty else { throw APIError.malformed }
-        return result.audio
+        return AgentSpeechClip(audio: result.audio, cues: SpeechLipCue.validated(result.mouthCues ?? []))
     }
 }
 

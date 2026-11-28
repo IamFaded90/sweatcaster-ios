@@ -9,7 +9,7 @@ let package = Package(
     targets: [
         .target(name: "CastBrowserFeature", dependencies: [
             .product(name: "GoogleCastDynamic", package: "google-cast-ios-sdk")
-        ], resources: [.process("Assets.xcassets"), .copy("AdBlockingRules.json")]),
+        ], resources: [.process("Assets.xcassets"), .process("Shaders"), .copy("Licenses"), .copy("AdBlockingRules.json"), .copy("FilmSiteSearch.js"), .copy("FilmSearchResults.js")]),
         .testTarget(name: "CastBrowserFeatureTests", dependencies: ["CastBrowserFeature"])
     ]
 )

@@ -18,6 +18,8 @@ final class BrowserController: NSObject, ObservableObject, WKNavigationDelegate,
     @Published var isLoading = false
     @Published var canGoBack = false
     @Published var canGoForward = false
+    @Published var siteSearchNotice: String?
+    var siteSearchTask: Task<Void, Never>?
     @Published private(set) var adBlockingEnabled = false
     @Published private(set) var settingAdBlocking = false
     @Published private(set) var adBlockingNotice: String?
@@ -26,6 +28,36 @@ final class BrowserController: NSObject, ObservableObject, WKNavigationDelegate,
     var onPageLoaded: ((URL?, String?) -> Void)?
     let webView: WKWebView
     private var playingVideoFrame: WKFrameInfo?
+    private var mediaFrames: [String: WKFrameInfo] = [:]
+
+    @MainActor func playFilmOnPhone(source: String?) async -> Bool {
+        let script = """
+        const videos = [...document.querySelectorAll('video')].filter(v => !v.mediaKeys &&
+          (source ? [v.currentSrc, v.src, ...[...v.querySelectorAll('source')].map(s => s.src)].includes(source)
+                  : Number.isFinite(v.duration) && v.duration >= 300));
+        if (videos.length !== 1) return false;
+        const video = videos[0];
+        const start = video.currentTime;
+        return await new Promise(resolve => {
+          let done = false;
+          const finish = value => { if (!done) { done = true; clearTimeout(timer); clearInterval(check); resolve(value); } };
+          const check = setInterval(() => { if (!video.paused && !video.ended && video.currentTime > start) finish(true); }, 100);
+          const timer = setTimeout(() => finish(false), 2000);
+          try { video.play()?.catch(() => finish(false)); } catch { finish(false); }
+        });
+        """
+        var frames: [WKFrameInfo?] = []
+        if let source, let frame = mediaFrames[source] { frames.append(frame) }
+        else if let frame = playingVideoFrame { frames.append(frame) }
+        frames.append(nil)
+        for frame in frames {
+            guard !Task.isCancelled else { return false }
+            let result = try? await webView.callAsyncJavaScript(script,
+                arguments: ["source": source as Any? ?? NSNull()], in: frame, contentWorld: .defaultClient)
+            if result as? Bool == true { return true }
+        }
+        return false
+    }
     private static let adBlockingKey = "castbrowser.adBlocking"
     private var adRules: WKContentRuleList?
     private var pendingNavigation: URLRequest?
@@ -320,6 +352,7 @@ final class BrowserController: NSObject, ObservableObject, WKNavigationDelegate,
 
     func load(_ raw: String) {
         guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        siteSearchTask?.cancel(); siteSearchTask = nil; siteSearchNotice = nil
         address = url.absoluteString
         let request = URLRequest(url: url)
         if settingAdBlocking { pendingNavigation = request }
@@ -332,6 +365,7 @@ final class BrowserController: NSObject, ObservableObject, WKNavigationDelegate,
         isLoading = true
         if adRules != nil { adBlockingNotice = nil }
         playingVideoFrame = nil
+        mediaFrames.removeAll()
         syncNavigation(webView)
         onPageStarted?()
     }
@@ -374,6 +408,8 @@ final class BrowserController: NSObject, ObservableObject, WKNavigationDelegate,
                                        isDirect: isDirect, subtitles: subtitles,
                                        isHLSMaster: data["isHLSMaster"] as? Bool,
                                        hasAudioTrack: data["hasAudioTrack"] as? Bool)
+        if mediaFrames.count >= 32 { mediaFrames.removeAll() }
+        mediaFrames[url] = message.frameInfo
         DispatchQueue.main.async { self.onVideo?(candidate) }
     }
     private static func mime(for raw: String) -> String {

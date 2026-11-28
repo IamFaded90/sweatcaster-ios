@@ -2,13 +2,15 @@ import SwiftUI
 
 /// Coordinates belong to the clean portrait artwork. Rendering and touch targets use the same transform.
 enum VillageMapLayout {
-    static let aspect: CGFloat = 1150.0 / 1367.0
-    static let plaza = CGPoint(x: 0.50, y: 0.455)
-    static let cemetery = CGPoint(x: 0.79, y: 0.77)
-    static let creator = CGPoint(x: 0.50, y: 0.425)
+    private static let plan = VillageStageMap.bundled
+    static let aspect: CGFloat = plan?.aspect ?? (1150.0 / 1367.0)
+    static let plaza = plan?.anchors["plaza"] ?? CGPoint(x: 0.50, y: 0.455)
+    static let cemetery = plan?.anchors["cemetery"] ?? CGPoint(x: 0.79, y: 0.77)
+    static let creator = plan?.anchors["creator"] ?? CGPoint(x: 0.50, y: 0.425)
 
     static func building(_ zone: VillageZoneID) -> CGPoint {
-        switch zone {
+        if let point = plan?.anchors["building." + zone.rawValue] { return point }
+        return switch zone {
         case .research: CGPoint(x: 0.50, y: 0.265)
         case .video: CGPoint(x: 0.835, y: 0.415)
         case .cafe: CGPoint(x: 0.18, y: 0.415)
@@ -17,7 +19,8 @@ enum VillageMapLayout {
     }
 
     static func entrance(_ zone: VillageZoneID) -> CGPoint {
-        switch zone {
+        if let point = plan?.anchors[zone.rawValue] { return point }
+        return switch zone {
         case .research: CGPoint(x: 0.50, y: 0.385)
         case .video: CGPoint(x: 0.68, y: 0.475)
         case .cafe: CGPoint(x: 0.32, y: 0.475)
@@ -37,14 +40,17 @@ enum VillageMapLayout {
     }
 
     static func foot(for bot: VillageLifeBot, in size: CGSize) -> CGPoint {
+        point(routeSample(for: bot).point, in: size)
+    }
+
+    static func routeSample(for bot: VillageLifeBot) -> VillageStageGeometry.Sample {
         let from = entrance(bot.zoneID)
-        guard let destination = bot.destinationZoneID else { return point(from, in: size) }
-        let t = bot.pathProgress.isFinite ? min(1, max(0, bot.pathProgress)) : 0
-        let start = t < 0.5 ? from : plaza
-        let end = t < 0.5 ? plaza : entrance(destination)
-        let progress = t < 0.5 ? t * 2 : (t - 0.5) * 2
-        return point(CGPoint(x: start.x + (end.x - start.x) * progress,
-                             y: start.y + (end.y - start.y) * progress), in: size)
+        guard let destination = bot.destinationZoneID, destination != bot.zoneID else {
+            return .init(point: from, direction: 0)
+        }
+        let route = plan?.route(from: bot.zoneID.rawValue, to: destination.rawValue) ?? [from, plaza, entrance(destination)]
+        return VillageStageGeometry.sample(route: route,
+                                           progress: bot.pathProgress, aspect: Double(aspect))
     }
 }
 

@@ -198,6 +198,12 @@ import SwiftUI
         songs.removeAll { $0.id == job.id }
         do { try persist() } catch { notice = "Sanglisten kunne ikke gemmes." }
     }
+    func registerLocalEdit(_ job: SongJob) throws {
+        guard job.state == "completed", !songs.contains(where: { $0.id == job.id }) else { return }
+        songs.insert(job, at: 0)
+        do { try persist() }
+        catch { songs.removeAll { $0.id == job.id }; throw error }
+    }
     private func persist() throws {
         try FileManager.default.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(songs).write(to: journal, options: [.atomic, .completeFileProtection])

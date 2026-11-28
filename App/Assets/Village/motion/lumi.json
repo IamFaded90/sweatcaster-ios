@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "character": "lumi",
+  "frameWidth": 512,
+  "frameHeight": 512,
+  "directions": [
+    0
+  ],
+  "clips": {
+    "idle": {
+      "file": "lumi-idle.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "lumi-idle.png",
+        "lumi-idle-1.png",
+        "lumi-idle-2.png",
+        "lumi-idle-3.png"
+      ]
+    },
+    "listening": {
+      "file": "lumi-listening.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "lumi-listening.png",
+        "lumi-listening-1.png",
+        "lumi-listening-2.png",
+        "lumi-listening-3.png"
+      ]
+    },
+    "thinking": {
+      "file": "lumi-thinking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "lumi-thinking.png",
+        "lumi-thinking-1.png",
+        "lumi-thinking-2.png",
+        "lumi-thinking-3.png"
+      ]
+    },
+    "speaking": {
+      "file": "lumi-speaking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "lumi-speaking.png",
+        "lumi-speaking-1.png",
+        "lumi-speaking-2.png",
+        "lumi-speaking-3.png"
+      ]
+    },
+    "greeting": {
+      "file": "lumi-greeting.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": false,
+      "framesPerPage": 8,
+      "pages": [
+        "lumi-greeting.png",
+        "lumi-greeting-1.png",
+        "lumi-greeting-2.png",
+        "lumi-greeting-3.png"
+      ]
+    }
+  },
+  "sourceSHA256": "74c907cf766bedc44772576c95eb7b6a2daab055858517a3c1d0fa56cb08c961"
+}

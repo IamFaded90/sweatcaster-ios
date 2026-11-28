@@ -140,18 +140,14 @@ private struct AgentRoomFigure: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.25, paused: !selected || reduceMotion || phase != .active)) { clock in
-            let steps = [0, 0, 1, 0, 0, 7]
-            let index = Int(max(0, clock.date.timeIntervalSinceReferenceDate) * 2) % steps.count
-            let step = selected && !reduceMotion && phase == .active ? steps[index] : 0
-            portrait(step: step)
-        }
+        portrait
     }
 
-    private func portrait(step: Int) -> some View {
+    private var portrait: some View {
         Group {
-            if let image = VillageProductionArt.frame(character: figure.character, direction: 0, step: step) {
-                Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+            if let image = VillageProductionArt.still(character: figure.character) {
+                VillagePresenceFigure(image: image, animate: selected && !reduceMotion && phase == .active,
+                                      character: figure.character)
             } else {
                 Image(systemName: "person.fill").resizable().scaledToFit().foregroundStyle(FadedBrand.mint)
             }

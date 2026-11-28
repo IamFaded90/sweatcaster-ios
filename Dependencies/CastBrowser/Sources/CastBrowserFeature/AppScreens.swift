@@ -8,6 +8,7 @@ struct HomeScreen: View {
     @State private var showAddFavorite = false
     @State private var showVidora = false
     @State private var filmQuery = ""
+    @AppStorage("castbrowser.filmSearchSite") private var searchSite = "https://cinejoy.pk/"
     private let columns = [GridItem(.flexible(), spacing: Style.space), GridItem(.flexible(), spacing: Style.space)]
 
     var body: some View {
@@ -45,7 +46,15 @@ struct HomeScreen: View {
                             .labelStyle(.iconOnly).frame(width: 44, height: 44)
                             .disabled(filmQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }.padding(.leading, 16).background(Style.card, in: RoundedRectangle(cornerRadius: 20))
-                    Text("Søgningen åbner TMDB. På en film vælger du Afspil i FadedAI.")
+                    Menu {
+                        ForEach(model.bookmarks) { link in
+                            Button(link.title) { searchSite = link.url }
+                        }
+                    } label: {
+                        Label("Søg hos " + selectedSearchSite.title, systemImage: "globe")
+                            .font(Style.meta).frame(minHeight: 44)
+                    }
+                    Text("Søg på din valgte favoritside. Siden og resultaterne bliver i Film.")
                         .font(Style.meta).foregroundStyle(Style.muted)
                     Button { showVidora = true } label: {
                         HStack(spacing: 14) {
@@ -125,10 +134,16 @@ struct HomeScreen: View {
         if let reference = VidoraReference(input: text) {
             model.open(BrowserLink(title: "Afspiller", url: reference.playerURL.absoluteString))
         } else {
-            var url = URLComponents(string: "https://www.themoviedb.org/search")!
-            url.queryItems = [.init(name: "query", value: String(text.prefix(200)))]
-            if let url = url.url { model.open(BrowserLink(title: "Find film", url: url.absoluteString)) }
+            guard let url = URL(string: selectedSearchSite.url) else { return }
+            model.selectedTab = .browser
+            model.browser.searchFilm(text, on: url)
         }
+    }
+
+    private var selectedSearchSite: BrowserLink {
+        model.bookmarks.first(where: { $0.url == searchSite })
+            ?? model.bookmarks.first(where: { URL(string: $0.url)?.host == "cinejoy.pk" })
+            ?? model.bookmarks.first ?? BrowserLink(title: "Cinejoy", url: "https://cinejoy.pk/")
     }
 }
 

@@ -7,14 +7,16 @@ import xml.etree.ElementTree as ET
 
 from verify_ipa import VILLAGE_REQUIRED
 from tools.verify_dynamic_packages import verify_dynamic_packages
+from tools.verify_arcade import verify_arcade_projects
 
 root = Path(__file__).resolve().parent
 project = root / "SweatCaster.xcodeproj"
 pbx = (project / "project.pbxproj").read_text(encoding="utf-8")
 rows = dict(re.findall(r"^\s*([0-9A-F]{24}) = \{ (isa = .*?) \};$", pbx, re.M))
 assert len(rows) >= 35
+external_ids = verify_arcade_projects(root, rows)
 for ref in re.findall(r"\b[0-9A-F]{24}\b", pbx):
-    assert ref in rows, ref
+    assert ref in rows or ref in external_ids, ref
 for folder in ("App", "Tests"):
     for source in (root / folder).glob("*.swift"):
         ref, = [key for key, row in rows.items()

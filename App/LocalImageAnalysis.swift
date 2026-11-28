@@ -290,7 +290,7 @@ struct ChatPhotoPreview: View {
 
     var body: some View {
         if let image = UIImage(data: data) {
-            Image(uiImage: image).resizable().scaledToFit()
+            ChatZoomPhoto(image: image, title: "Vedhæftet foto")
                 .frame(maxWidth: 230, maxHeight: 190)
                 .clipShape(.rect(cornerRadius: 12))
                 .accessibilityLabel("Vedhæftet foto")

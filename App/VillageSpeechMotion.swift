@@ -8,6 +8,7 @@ import SwiftUI
     @Published private(set) var speaking = false
     @Published private(set) var pulse: SpeechMouthPulse?
     @Published private(set) var audioLevel: SpeechAudioLevel?
+    private var lipSample: (value: Double, date: Date)?
     private var owner: UUID?
     private var interrupt: (() -> Void)?
 
@@ -26,6 +27,7 @@ import SwiftUI
         speaking = false
         pulse = nil
         audioLevel = nil
+        lipSample = nil
         previous?()
         return token
     }
@@ -33,7 +35,7 @@ import SwiftUI
     func setSpeaking(_ value: Bool, owner: UUID) {
         guard self.owner == owner else { return }
         speaking = value
-        if !value { pulse = nil; audioLevel = nil }
+        if !value { pulse = nil; audioLevel = nil; lipSample = nil }
     }
 
     func word(length: Int, rate: Double, owner: UUID, at date: Date = .now) {
@@ -45,6 +47,7 @@ import SwiftUI
     func end(owner: UUID) {
         guard self.owner == owner else { return }
         self.owner = nil
+        lipSample = nil
         interrupt = nil
         speaking = false
         pulse = nil
@@ -65,8 +68,17 @@ import SwiftUI
 
     func mouth(for id: String, at date: Date) -> Double {
         guard isSpeaking(id) else { return 0 }
+        if let lipSample, date >= lipSample.date, date.timeIntervalSince(lipSample.date) < 0.2 {
+            return lipSample.value
+        }
         if let audioLevel { return audioLevel.openness(at: date) }
         return pulse?.openness(at: date) ?? 0
+    }
+
+    func viseme(_ openness: Double, owner: UUID, at date: Date = .now) {
+        guard self.owner == owner, agentID != nil else { return }
+        speaking = true
+        lipSample = (openness.isFinite ? min(1, max(0, openness)) : 0, date)
     }
 }
 

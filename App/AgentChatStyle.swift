@@ -1,4 +1,5 @@
 import BorderBeam
+import FadedChatUI
 import Foundation
 import SwiftUI
 
@@ -169,66 +170,12 @@ enum ChatReplyBlock: Equatable {
 struct ChatTranscriptView: View {
     let reply: String
     var privatePresentation = false
-
-    var body: some View {
-        if privatePresentation { transcript.textSelection(.disabled) }
-        else { transcript.textSelection(.enabled) }
-    }
-
-    private var transcript: some View {
-        let blocks = ChatReplyBlock.parse(reply)
-        return VStack(alignment: .leading, spacing: 8) {
-            ForEach(blocks.indices, id: \.self) { index in
-                switch blocks[index] {
-                case let .text(text):
-                    Text(Self.inlineText(text, allowsLinks: !privatePresentation))
-                case let .heading(level, text):
-                    Text(Self.inlineText(text, allowsLinks: !privatePresentation))
-                        .font(level == 1 ? .title3.weight(.semibold) : .headline)
-                        .accessibilityAddTraits(.isHeader)
-                case let .item(marker, indent, text):
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(verbatim: marker).monospacedDigit()
-                        Text(Self.inlineText(text, allowsLinks: !privatePresentation))
-                    }
-                    .padding(.leading, CGFloat(indent) * 4)
-                case let .code(code):
-                    ScrollView(.horizontal) {
-                        Text(highlight(code)).font(.system(.body, design: .monospaced)).padding(8)
-                    }.background(.secondary.opacity(0.10))
-                }
-            }
-        }
-    }
+    var body: some View { FadedRichText(reply, privatePresentation: privatePresentation) }
 
     static func inlineText(_ text: String, allowsLinks: Bool = true) -> AttributedString {
         var formatted = (try? AttributedString(markdown: text,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
         if !allowsLinks { formatted.link = nil }
         return formatted
-    }
-
-    private func highlight(_ code: String) -> AttributedString {
-        let source = AttributedString(code)
-        let characters = source.characters
-        let keywords: Set<String> = ["let", "var", "func", "return", "if", "else", "for", "import", "class", "def", "async", "await"]
-        var output = AttributedString()
-        var start = characters.startIndex
-        while start < characters.endIndex {
-            let character = characters[start]
-            var end = characters.index(after: start)
-            if character.isLetter || character.isNumber || character == "_" {
-                while end < characters.endIndex {
-                    let next = characters[end]
-                    guard next.isLetter || next.isNumber || next == "_" else { break }
-                    characters.formIndex(after: &end)
-                }
-            }
-            var segment = AttributedString(source[start..<end])
-            if keywords.contains(String(segment.characters)) { segment.foregroundColor = .purple }
-            output.append(segment)
-            start = end
-        }
-        return output
     }
 }

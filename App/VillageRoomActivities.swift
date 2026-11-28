@@ -20,8 +20,8 @@ import SwiftUI
             VillageInteriorArtwork(name: artwork, label: zone.title, residents: residents, animateResidents: animated,
                                    speakingID: activeID, onHear: hear, onMoveSpeaker: { id, pan in
                 if activeID == id { player.updatePan(pan) }
-            }, ambienceScene: VillageAmbience.zone(zone.rawValue))
-            .frame(height: 230).frame(maxWidth: .infinity)
+            }, ambienceScene: VillageAmbience.zone(zone.rawValue), showNames: true)
+            .frame(height: 300).frame(maxWidth: .infinity)
             .background(palette.card, in: RoundedRectangle(cornerRadius: 18))
             .clipShape(RoundedRectangle(cornerRadius: 18))
             if let message = notice ?? player.notice {

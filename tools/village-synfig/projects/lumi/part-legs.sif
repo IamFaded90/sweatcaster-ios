@@ -1,0 +1,166 @@
+<?xml version='1.0' encoding='utf-8'?>
+<canvas version="1.0" width="512" height="512" view-box="0 512 512 0" antialias="1" fps="16" begin-time="0f" end-time="31f" bgcolor="0 0 0 0">
+  <layer type="PasteCanvas" active="true" version="0.1" desc="legs">
+    <param name="amount">
+      <real value="1" />
+    </param>
+    <param name="blend_method">
+      <integer value="0" />
+    </param>
+    <param name="canvas">
+      <canvas>
+        <layer type="import" active="true" version="0.1">
+          <param name="amount">
+            <real value="1" />
+          </param>
+          <param name="blend_method">
+            <integer value="0" />
+          </param>
+          <param name="tl">
+            <vector>
+              <x>113.24396782841822</x>
+              <y>478.69168900804294</y>
+            </vector>
+          </param>
+          <param name="br">
+            <vector>
+              <x>398.75603217158175</x>
+              <y>50.423592493297576</y>
+            </vector>
+          </param>
+          <param name="c">
+            <integer value="1" />
+          </param>
+          <param name="gamma_adjust">
+            <real value="1" />
+          </param>
+          <param name="filename">
+            <string>../../artwork/lumi-master-v2.png</string>
+          </param>
+          <param name="time_offset">
+            <time value="0s" />
+          </param>
+        </layer>
+        <layer type="polygon" active="true" version="0.1" desc="legs mask">
+          <param name="amount">
+            <real value="1" />
+          </param>
+          <param name="blend_method">
+            <integer value="23" />
+          </param>
+          <param name="color">
+            <color>
+              <r>1</r>
+              <g>1</g>
+              <b>1</b>
+              <a>1</a>
+            </color>
+          </param>
+          <param name="antialias">
+            <bool value="true" />
+          </param>
+          <param name="vector_list">
+            <dynamic_list type="vector">
+              <entry>
+                <vector>
+                  <x>217.24396782841825</x>
+                  <y>301.64075067024135</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>290.8525469168901</x>
+                  <y>301.64075067024135</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>301.7265415549598</x>
+                  <y>258.42359249329763</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>308.4182305630027</x>
+                  <y>230.54155495978554</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>311.2064343163539</x>
+                  <y>225.8016085790885</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>316.2252010723861</x>
+                  <y>213.8123324396783</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>324.5898123324397</x>
+                  <y>161.39410187667562</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>295.313672922252</x>
+                  <y>152.47184986595175</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>295.313672922252</x>
+                  <y>50.423592493297576</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>210.83109919571046</x>
+                  <y>50.423592493297576</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>210.83109919571046</x>
+                  <y>152.47184986595175</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>185.17962466487936</x>
+                  <y>161.39410187667562</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>194.1018766756032</x>
+                  <y>213.8123324396783</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>198.84182305630026</x>
+                  <y>225.8016085790885</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>200.7935656836461</x>
+                  <y>230.54155495978554</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>206.3699731903485</x>
+                  <y>258.42359249329763</y>
+                </vector>
+              </entry>
+            </dynamic_list>
+          </param>
+        </layer>
+      </canvas>
+    </param>
+  </layer>
+</canvas>

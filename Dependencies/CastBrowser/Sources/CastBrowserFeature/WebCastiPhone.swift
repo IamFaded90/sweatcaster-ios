@@ -35,6 +35,10 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     @Published var resumePromptVideo: VideoCandidate?
     @Published var resumePromptPosition: Double = 0
     let browser = BrowserController()
+    lazy var filmLaunch: FilmLaunchController = {
+        let value = FilmLaunchController(); value.model = self; return value
+    }()
+    var currentAttemptIsPlaying = false
     private var lastScanned = Set<String>()
     @Published private var verifiedAudioURLs = Set<String>()
     private var audioProbes = Set<String>()
@@ -307,6 +311,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     }
 
     func cast(_ video: VideoCandidate) {
+        currentAttemptIsPlaying = false
         guard video.isDirect, let mediaURL = URL(string: video.url), ["http", "https"].contains(mediaURL.scheme?.lowercased() ?? "") else {
             status = "Denne afspiller har ikke et direkte videolink, der kan sendes til Chromecast."
             return
@@ -342,6 +347,8 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     }
 
     func refreshRemote() {
+        currentAttemptIsPlaying = false
+        defer { filmLaunch.refresh() }
         let session = GCKCastContext.sharedInstance().sessionManager.currentCastSession
         hasSession = session != nil
         deviceName = session?.device.friendlyName
@@ -361,6 +368,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
                 let receivedAttempt = (media.mediaInformation?.customData as? [String: String])?["fadedaiAttempt"]
                 let matchesAttempt = retryTarget == nil || receivedAttempt == attemptID.uuidString
                 isPlaying = media.playerState == .playing
+                currentAttemptIsPlaying = retryTarget != nil && receivedAttempt == attemptID.uuidString && isPlaying
                 if matchesAttempt, isPlaying, let target = retryTarget,
                    media.mediaInformation?.metadata?.string(forKey: kGCKMetadataKeyTitle) == target.video.title {
                     rememberSuccessfulCast()

@@ -38,6 +38,7 @@ import UIKit
     @State var source = Source.phone
     @State var turns: [PrivateChatTurn] = []
     @State var draft = ""
+    @State var imageRevision: ChatImageSelection?
     @State var attachedPhoto: Data?
     @State var loadingPhoto = false
     @State var sentPhotos: [UUID: Data] = [:]
@@ -134,7 +135,7 @@ import UIKit
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    AgentSpeakingStage(bot: bot, listening: appleDictation.active || whisper.active, api: api)
+                    AgentSpeakingStage(bot: bot, listening: appleDictation.active || whisper.active, thinking: running != nil, api: api)
                     DisclosureGroup {
                         modelCard
                     } label: {

@@ -1,0 +1,7 @@
+{
+  "project": "https://github.com/y-lohse/inkjs",
+  "version": "2.3.2",
+  "tarball_sha1": "a59a430635e4847a6ff9b3ed5c7a7c3f8140d926",
+  "license": "MIT",
+  "purpose": "Bundled offline story runtime and authoring compiler. No install scripts executed."
+}

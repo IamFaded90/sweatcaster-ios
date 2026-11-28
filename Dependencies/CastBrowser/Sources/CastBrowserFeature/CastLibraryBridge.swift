@@ -12,6 +12,14 @@ import Foundation
     public static let openRequested = Notification.Name("FadedAICastOpenPage")
     public static let controlsRequested = Notification.Name("FadedAICastControls")
     public static let playbackChanged = Notification.Name("FadedAICastPlayback")
+    public static let playRequested = Notification.Name("FadedAICastPlayFilm")
+    private static var pendingPlay: FilmPlaybackRequest?
+    public static func play(_ request: FilmPlaybackRequest) {
+        guard !request.title.isEmpty else { return }
+        pendingPlay = request
+        NotificationCenter.default.post(name: playRequested, object: nil)
+    }
+    static func takePlay() -> FilmPlaybackRequest? { defer { pendingPlay = nil }; return pendingPlay }
     public struct Playback {
         public let id: String
         public let title: String

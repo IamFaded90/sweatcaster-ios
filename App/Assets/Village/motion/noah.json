@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "character": "noah",
+  "frameWidth": 512,
+  "frameHeight": 512,
+  "directions": [
+    0
+  ],
+  "clips": {
+    "idle": {
+      "file": "noah-idle.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "noah-idle.png",
+        "noah-idle-1.png",
+        "noah-idle-2.png",
+        "noah-idle-3.png"
+      ]
+    },
+    "listening": {
+      "file": "noah-listening.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "noah-listening.png",
+        "noah-listening-1.png",
+        "noah-listening-2.png",
+        "noah-listening-3.png"
+      ]
+    },
+    "thinking": {
+      "file": "noah-thinking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "noah-thinking.png",
+        "noah-thinking-1.png",
+        "noah-thinking-2.png",
+        "noah-thinking-3.png"
+      ]
+    },
+    "speaking": {
+      "file": "noah-speaking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "noah-speaking.png",
+        "noah-speaking-1.png",
+        "noah-speaking-2.png",
+        "noah-speaking-3.png"
+      ]
+    },
+    "greeting": {
+      "file": "noah-greeting.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": false,
+      "framesPerPage": 8,
+      "pages": [
+        "noah-greeting.png",
+        "noah-greeting-1.png",
+        "noah-greeting-2.png",
+        "noah-greeting-3.png"
+      ]
+    }
+  },
+  "sourceSHA256": "ad24e43f076741e0a1c6a2019ec7d8c6b688f5bafc58b0393350e9ba3d893f69"
+}

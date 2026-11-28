@@ -1,0 +1,31 @@
+"""Fetch the exact Delta sources used by Arkade; this does not compile or sign anything.
+
+Run before opening the Xcode project on a fresh checkout. Engine code stays in an
+ignored dependency directory; the pinned upstream commit pins every submodule too.
+"""
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+DEST = ROOT / "Dependencies/Delta"
+REVISION = "8d768919b1fb6bf99ec2899b6e8e0146a8268637"
+CORES = ["DeltaCore", "GBCDeltaCore", "GBADeltaCore", "NESDeltaCore", "SNESDeltaCore", "N64DeltaCore", "MelonDSDeltaCore"]
+
+def git(*args, cwd=DEST):
+    subprocess.run(["git", "-c", "core.longpaths=true", "-c",
+                    "url.https://github.com/.insteadOf=git@github.com:", "-c",
+                    "url.https://git.code.sf.net/.insteadOf=git://git.code.sf.net/", *args], cwd=cwd, check=True)
+
+def main():
+    if not (DEST / ".git").exists():
+        if DEST.exists():
+            raise SystemExit("Dependencies/Delta already exists without git metadata; refusing to overwrite it.")
+        git("clone", "--no-checkout", "--filter=blob:none", "https://github.com/rileytestut/Delta.git", str(DEST), cwd=ROOT)
+    # A detached checkout makes the dependency independent of the moving upstream branch.
+    git("fetch", "--depth=1", "origin", REVISION)
+    git("checkout", "--detach", REVISION)
+    git("submodule", "update", "--init", "--depth", "1", "--recursive", *["Cores/" + name for name in CORES])
+    print("Delta dependencies ready at", REVISION)
+
+if __name__ == "__main__":
+    main()

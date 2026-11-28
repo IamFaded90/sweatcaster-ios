@@ -17,6 +17,7 @@ struct ChatTurn: Identifiable, Codable, Sendable {
     var feedback: Int?
     var replyModelID: String?
     var imageName: String?
+    var imageParentName: String?
     var imageRequest: Bool?
 
     static func upsertOutbox(_ turn: Self, in turns: inout [Self]) {

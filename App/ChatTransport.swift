@@ -2,6 +2,7 @@
 
 import Foundation
 import SwiftUI
+import CastBrowserFeature
 
 extension ChatView {
     private func responsePreferences() -> [String] {
@@ -32,8 +33,9 @@ extension ChatView {
     }
 
     private func phoneHistory(for message: String) -> [PhoneModels.ChatExchange] {
-        let exchanges: [PhoneModels.ChatExchange] = turns.reversed().lazy.filter { $0.imageRequest != true && $0.notice == nil && !$0.reply.isEmpty }
-            .prefix(6).reversed()
+        let eligible = turns.filter { $0.imageRequest != true && $0.notice == nil && !$0.reply.isEmpty }
+        let exchanges: [PhoneModels.ChatExchange] = AgentReplyQuality.distinctHistoryIndices(eligible.map(\.reply), limit: 6)
+            .map { eligible[$0] }
             .map { PhoneModels.ChatExchange(prompt: $0.prompt, reply: $0.reply) }
         return PhoneModels.ChatExchange.recent(exchanges, for: message)
     }
@@ -50,15 +52,19 @@ extension ChatView {
     func send() { send(via: nil) }
 
     func send(via requested: ResolvedRoute?) {
-        guard stagedPhoto == nil else {
-            chatNotice = "Analysér eller fjern billedet, før du sender."
-            return
-        }
+        if imageRevision != nil { generateChatImage(onPC: (requested?.source ?? effectiveReplySource) == .pc); return }
+        if stagedPhoto != nil { sendStagedPhoto(via: requested ?? resolvedRoute); return }
         dictation.stop()
         let originalDraft = draft
         let message = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let route = requested ?? resolvedRoute
         let outgoing = transportMessage(for: route.source)
+        if !demo, task == nil, attachedNote == nil, attachedQuote == nil,
+           let request = FilmPlaybackRequest.parse(message) {
+            draft = ""; savedDraft = ""; composerFocused = false
+            CastLibraryBridge.play(request)
+            return
+        }
         if route.source != .pc, route.automatic != nil, PhoneModels.shouldUseLiteModel,
            ModelRouter.intent(for: message) == .cardCollection {
             chatNotice = "Kortsamlingen ligger på PC’en. Vælg PC manuelt for at spørge den."
@@ -168,17 +174,20 @@ extension ChatView {
     @MainActor func generateChatImage(onPC: Bool) {
         let original = draft
         let prompt = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let revision = imageRevision
         guard !demo, task == nil, !dictation.active, !prompt.isEmpty else { return }
         if stagedPhoto != nil || attachedNote != nil || attachedQuote != nil {
             chatNotice = "Fjern vedhæftninger, før du bruger teksten til et billede."
             return
         }
-        guard prompt.count <= (onPC ? 1_000 : 2_000) else {
+        guard prompt.count <= (onPC || revision != nil ? 1_000 : 2_000) else {
             chatNotice = "Forkort din billedbeskrivelse."
             return
         }
         let model: StudioImageModel? = if onPC {
             nil
+        } else if revision != nil {
+            StudioImageModel.fluxKlein.isInstalled ? .fluxKlein : nil
         } else {
             StudioImageModel(rawValue: chatImageModel).flatMap { $0.isInstalled ? $0 : nil }
                 ?? StudioImageModel.allCases.first(where: \.isInstalled)
@@ -200,7 +209,7 @@ extension ChatView {
         let destination = StudioImageFiles.destination(in: directory)
         turns.append(ChatTurn(id: id, prompt: prompt, source: source, createdAt: .now,
                               replyModelID: onPC ? nil : model?.id, imageName: destination.lastPathComponent,
-                              imageRequest: true))
+                              imageParentName: revision?.name, imageRequest: true))
         draft = ""
         savedDraft = ""
         composerFocused = false
@@ -217,7 +226,10 @@ extension ChatView {
                 let file = try LocalFileStore.safeWriteURL(destination, within: directory)
                 var saved = false
                 defer { if !saved { try? FileManager.default.removeItem(at: file) } }
-                if onPC, let pc {
+                if let revision {
+                    let data = try await ChatImageRevision.render(revision, instruction: prompt, api: onPC ? pc : nil)
+                    try LocalFileStore.writeBytes(data, to: file, within: directory)
+                } else if onPC, let pc {
                     let data = try await pc.v2GenerateImage(prompt: prompt)
                     try Task.checkCancellation()
                     try LocalFileStore.writeBytes(data, to: file, within: directory)
@@ -233,7 +245,8 @@ extension ChatView {
                 }
                 try Task.checkCancellation()
                 guard let index = turnIndex(id) else { return }
-                turns[index].reply = "Billede klar."
+                turns[index].reply = revision == nil ? "Billede klar." : "Ny version klar. Originalen er bevaret."
+                if imageRevision == revision { imageRevision = nil }
                 saved = true
                 completedReplies += 1
             } catch {
@@ -380,12 +393,20 @@ extension ChatView {
         status = "Telefon · Forbereder svar…"
         let instructions = PhonePromptCache.instructions + " " + preferences.joined(separator: ", ") + "."
         let scope = PhonePromptCache.Scope(sessionID: sessionID, cache: phonePromptCache)
-        try await PhoneModels.reply(modelID: modelID, prompt: message, instructions: instructions, history: history,
-                                    prefixCache: scope) { answer in
-            guard !Task.isCancelled, let index = turnIndex(turnID) else { return }
-            turns[index].reply = safeText(answer)
-            turns[index].replyModelID = modelID
-            streamedText = answer
+        let prior = turns.filter { $0.id != turnID && $0.imageRequest != true && $0.notice == nil }.suffix(3).map(\.reply)
+        for attempt in 0..<2 {
+            let rules = attempt == 0 ? instructions : AgentReplyQuality.repairInstructions(original: instructions)
+            try await PhoneModels.reply(modelID: modelID, prompt: message, instructions: rules, history: history,
+                                        prefixCache: attempt == 0 ? scope : nil) { answer in
+                guard !Task.isCancelled, let index = turnIndex(turnID) else { return }
+                turns[index].reply = safeText(answer)
+                turns[index].replyModelID = modelID
+                streamedText = answer
+            }
+            try Task.checkCancellation()
+            if AgentReplyQuality.requestsRepeat(message) || !AgentReplyQuality.repeats(streamedText, previous: prior) { break }
+            if attempt == 0 { status = "Retter et gentaget svar…" }
+            else { streamedText = "Jeg sidder fast i et gentaget svar. Prøv en anden model, eller begynd en ny samtale." }
         }
         try Task.checkCancellation()
         if let index = turnIndex(turnID) {

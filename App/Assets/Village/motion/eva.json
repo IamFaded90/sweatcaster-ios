@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "character": "eva",
+  "frameWidth": 512,
+  "frameHeight": 512,
+  "directions": [
+    0
+  ],
+  "clips": {
+    "idle": {
+      "file": "eva-idle.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "eva-idle.png",
+        "eva-idle-1.png",
+        "eva-idle-2.png",
+        "eva-idle-3.png"
+      ]
+    },
+    "listening": {
+      "file": "eva-listening.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "eva-listening.png",
+        "eva-listening-1.png",
+        "eva-listening-2.png",
+        "eva-listening-3.png"
+      ]
+    },
+    "thinking": {
+      "file": "eva-thinking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "eva-thinking.png",
+        "eva-thinking-1.png",
+        "eva-thinking-2.png",
+        "eva-thinking-3.png"
+      ]
+    },
+    "speaking": {
+      "file": "eva-speaking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "eva-speaking.png",
+        "eva-speaking-1.png",
+        "eva-speaking-2.png",
+        "eva-speaking-3.png"
+      ]
+    },
+    "greeting": {
+      "file": "eva-greeting.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": false,
+      "framesPerPage": 8,
+      "pages": [
+        "eva-greeting.png",
+        "eva-greeting-1.png",
+        "eva-greeting-2.png",
+        "eva-greeting-3.png"
+      ]
+    }
+  },
+  "sourceSHA256": "d3bc1ffa3c31fd6c293997a07e9641c73a7a3c2ce7eb6876fae01612a5622933"
+}

@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "character": "nova",
+  "frameWidth": 512,
+  "frameHeight": 512,
+  "directions": [
+    0
+  ],
+  "clips": {
+    "idle": {
+      "file": "nova-idle.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "nova-idle.png",
+        "nova-idle-1.png",
+        "nova-idle-2.png",
+        "nova-idle-3.png"
+      ]
+    },
+    "listening": {
+      "file": "nova-listening.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "nova-listening.png",
+        "nova-listening-1.png",
+        "nova-listening-2.png",
+        "nova-listening-3.png"
+      ]
+    },
+    "thinking": {
+      "file": "nova-thinking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "nova-thinking.png",
+        "nova-thinking-1.png",
+        "nova-thinking-2.png",
+        "nova-thinking-3.png"
+      ]
+    },
+    "speaking": {
+      "file": "nova-speaking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "nova-speaking.png",
+        "nova-speaking-1.png",
+        "nova-speaking-2.png",
+        "nova-speaking-3.png"
+      ]
+    },
+    "greeting": {
+      "file": "nova-greeting.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": false,
+      "framesPerPage": 8,
+      "pages": [
+        "nova-greeting.png",
+        "nova-greeting-1.png",
+        "nova-greeting-2.png",
+        "nova-greeting-3.png"
+      ]
+    }
+  },
+  "sourceSHA256": "3a0fb48f1d4ac230abd5ddfc661a1096a0e09250bc27f841a6e763c1fc7cbc82"
+}

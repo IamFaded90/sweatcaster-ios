@@ -37,6 +37,16 @@ struct BrowserScreen: View {
                 .padding(.leading, Style.space)
                 .background(Style.card, in: RoundedRectangle(cornerRadius: 16))
 
+                if let notice = browser.siteSearchNotice {
+                    HStack(alignment: .top) {
+                        Text(notice).font(Style.meta).foregroundStyle(Style.muted)
+                        Spacer(minLength: 8)
+                        Button("Luk søgestatus", systemImage: "xmark") {
+                            browser.siteSearchTask?.cancel(); browser.siteSearchNotice = nil
+                        }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    }.padding(.horizontal, Style.small)
+                }
+
                 if let page = browser.webView.url, page.host?.hasSuffix("themoviedb.org") == true,
                    VidoraReference(input: page.absoluteString) != nil {
                     Button("Afspil i FadedAI", systemImage: "play.circle.fill") { showVidora = true }

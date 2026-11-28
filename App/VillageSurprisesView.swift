@@ -248,7 +248,7 @@ struct VillageSurprise: Decodable, Identifiable {
                 ForEach(job.figures, id: \.self) { character in
                     if let image = (["lumi", "harper"].contains(character)
                         ? VillageProductionArt.portrait(character)
-                        : VillageProductionArt.frame(character: character, direction: 0, step: 0)) {
+                        : VillageProductionArt.still(character: character)) {
                         Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 100, maxHeight: 130)
                     }
                 }

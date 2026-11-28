@@ -1,0 +1,130 @@
+<?xml version='1.0' encoding='utf-8'?>
+<canvas version="1.0" width="512" height="512" view-box="0 512 512 0" antialias="1" fps="16" begin-time="0f" end-time="31f" bgcolor="0 0 0 0">
+  <layer type="PasteCanvas" active="true" version="0.1" desc="right_upper">
+    <param name="amount">
+      <real value="1" />
+    </param>
+    <param name="blend_method">
+      <integer value="0" />
+    </param>
+    <param name="canvas">
+      <canvas>
+        <layer type="import" active="true" version="0.1">
+          <param name="amount">
+            <real value="1" />
+          </param>
+          <param name="blend_method">
+            <integer value="0" />
+          </param>
+          <param name="tl">
+            <vector>
+              <x>112.57104377104378</x>
+              <y>478.44309764309764</y>
+            </vector>
+          </param>
+          <param name="br">
+            <vector>
+              <x>399.4289562289562</x>
+              <y>48.15622895622897</y>
+            </vector>
+          </param>
+          <param name="c">
+            <integer value="1" />
+          </param>
+          <param name="gamma_adjust">
+            <real value="1" />
+          </param>
+          <param name="filename">
+            <string>../../artwork/adam-master-v2.png</string>
+          </param>
+          <param name="time_offset">
+            <time value="0s" />
+          </param>
+        </layer>
+        <layer type="polygon" active="true" version="0.1" desc="right_upper mask">
+          <param name="amount">
+            <real value="1" />
+          </param>
+          <param name="blend_method">
+            <integer value="23" />
+          </param>
+          <param name="color">
+            <color>
+              <r>1</r>
+              <g>1</g>
+              <b>1</b>
+              <a>1</a>
+            </color>
+          </param>
+          <param name="antialias">
+            <bool value="true" />
+          </param>
+          <param name="vector_list">
+            <dynamic_list type="vector">
+              <entry>
+                <vector>
+                  <x>305.86397306397305</x>
+                  <y>380.956228956229</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>297.17979797979797</x>
+                  <y>380.3959595959596</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>291.85723905723904</x>
+                  <y>369.75084175084174</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>294.09831649831654</x>
+                  <y>347.05993265993266</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>296.339393939394</x>
+                  <y>327.45050505050506</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>300.5414141414142</x>
+                  <y>305.31986531986536</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>326.5939393939394</x>
+                  <y>304.75959595959597</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>324.63299663299665</x>
+                  <y>321.84781144781147</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>321.27138047138044</x>
+                  <y>342.5777777777778</y>
+                </vector>
+              </entry>
+              <entry>
+                <vector>
+                  <x>317.06936026936023</x>
+                  <y>364.14814814814815</y>
+                </vector>
+              </entry>
+            </dynamic_list>
+          </param>
+        </layer>
+      </canvas>
+    </param>
+  </layer>
+</canvas>

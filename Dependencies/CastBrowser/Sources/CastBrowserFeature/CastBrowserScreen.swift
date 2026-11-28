@@ -58,6 +58,7 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
                 }
                 .frame(minHeight: 44)
                 .padding(.horizontal, Style.space).padding(.vertical, Style.small)
+                FilmLaunchPanel(launch: model.filmLaunch)
                 selectedPage
             }
             .background { FilmBackground() }
@@ -210,6 +211,7 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
                 model = controller
                 if let page = CastLibraryBridge.takePending() { controller.open(.init(title: page.host ?? "Film", url: page.absoluteString)) }
                 if CastLibraryBridge.takeControls() { controller.selectedTab = .remote }
+                if let request = CastLibraryBridge.takePlay() { controller.filmLaunch.begin(request) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.openRequested)) { _ in
@@ -220,6 +222,10 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
         }
         .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.controlsRequested)) { _ in
             if let model, CastLibraryBridge.takeControls() { model.selectedTab = .remote; onOpen() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playRequested)) { _ in
+            if let model, let request = CastLibraryBridge.takePlay() { model.filmLaunch.begin(request) }
+            onOpen()
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("FadedAIMusicPlaying"))) { _ in
             if playingOnPhone { model?.browser.webView.pauseAllMediaPlayback(completionHandler: nil); playingOnPhone = false }

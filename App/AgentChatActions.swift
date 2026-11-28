@@ -524,6 +524,7 @@ extension AgentPhoneChat {
 
     func send() {
         guard !loadingPhoto else { return }
+        if imageRevision != nil { reviseSelectedImage(); return }
         if let attachedPhoto {
             sendPhoto(attachedPhoto)
             return

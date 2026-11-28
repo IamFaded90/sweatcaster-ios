@@ -30,6 +30,16 @@ enum AgentMemory {
             return scoreA == scoreB ? a.saved > b.saved : scoreA > scoreB
         }
     }
+    /// Search hits must still refer to the same user-approved source after an async lookup.
+    static func rankedContext(hits: [UUID], fallback: [Item], snapshot: Snapshot, current: Snapshot) -> Context {
+        guard snapshot.enabled, current.enabled else { return .init(items: []) }
+        let valid = snapshot.items.filter { current.items.contains($0) }
+        let byID = Dictionary(uniqueKeysWithValues: valid.map { ($0.id, $0) })
+        var seen = Set<UUID>()
+        let ordered = (hits.compactMap { byID[$0] } + fallback.filter { byID[$0.id] == $0 })
+            .filter { seen.insert($0.id).inserted }
+        return .init(items: Array(ordered.prefix(2)))
+    }
     struct Store {
         let botID: UUID
         var root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FadedAI/AgentMemory", isDirectory: true)

@@ -94,8 +94,8 @@ import UIKit
                         if active { stop() } else { play(id) }
                     }.frame(minHeight: 44)
                     if previewID == id && pcSpeech.loading { ProgressView("Henter lyd…") }
-                } else if kind == .figure, let frame = VillageProductionArt.frame(character: id, direction: 0, step: 0) {
-                    Image(uiImage: frame).resizable().interpolation(.none).scaledToFit()
+                } else if kind == .figure, let frame = VillageProductionArt.still(character: id) {
+                    Image(uiImage: frame).resizable().interpolation(.high).scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: 130).accessibilityLabel(names[id] ?? "Landsbyfigur")
                 } else if let style = AgentImageTasteStyle(rawValue: id) {
                     Image(style.sampleAsset).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 160)
@@ -140,7 +140,7 @@ import UIKit
             } else if let profiles = try? MigratedAppData.shared.loadBots().get() {
                 let occupied = Set(profiles.filter { $0.id != bot.id }.map(\.villageFigure))
                 choices = VillageCharacterCatalog.all.filter {
-                    !occupied.contains($0.id) && VillageProductionArt.frame(character: $0.id, direction: 0, step: 0) != nil
+                    !occupied.contains($0.id) && VillageProductionArt.still(character: $0.id) != nil
                 }.map { ($0.id, $0.name) }
                 current = profiles.first { $0.id == bot.id }?.villageFigure
                 if choices.count < 2 { notice = "Der er færre end to ledige landsbyfigurer." }

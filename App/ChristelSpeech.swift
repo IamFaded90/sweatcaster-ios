@@ -187,8 +187,8 @@ enum PCSpeechPassages {
 
     func playAgentVoice(text: String, voice: AgentPCVoice, agentID: UUID, pc: LiveAPI, pan: Float = 0) {
         stop()
-        start(parts: PCSpeechPassages.split(text), agentID: agentID, pan: pan, failure: "\(voice.name) kunne ikke læse op på den parrede PC.") { part in
-            try await pc.agentPCVoiceAudio(part, voice: voice)
+        startClips(parts: PCSpeechPassages.split(text), agentID: agentID, pan: pan, failure: "\(voice.name) kunne ikke læse op på den parrede PC.") { part in
+            try await pc.agentPCVoiceClip(part, voice: voice)
         }
     }
 
@@ -224,6 +224,13 @@ enum PCSpeechPassages {
 
     func start<Part>(parts: [Part], agentID: UUID?, pan: Float = 0, failure: String,
                              audio: @escaping @MainActor (Part) async throws -> Data) {
+        startClips(parts: parts, agentID: agentID, pan: pan, failure: failure) { part in
+            AgentSpeechClip(audio: try await audio(part))
+        }
+    }
+
+    private func startClips<Part>(parts: [Part], agentID: UUID?, pan: Float = 0, failure: String,
+                                 audio: @escaping @MainActor (Part) async throws -> AgentSpeechClip) {
         guard !parts.isEmpty else { notice = "Der er ingen tekst at læse op."; return }
         let current = run
         updatePan(pan)
@@ -232,8 +239,8 @@ enum PCSpeechPassages {
             do {
                 for part in parts {
                     try Task.checkCancellation()
-                    let bytes: Data
-                    do { bytes = try await audio(part) }
+                    let clip: AgentSpeechClip
+                    do { clip = try await audio(part) }
                     catch {
                         if !Task.isCancelled, current == run { await waitForPassage() }
                         throw error
@@ -244,7 +251,7 @@ enum PCSpeechPassages {
                     await waitForPassage()
                     try Task.checkCancellation()
                     guard current == run else { return }
-                    try playPassage(bytes, agentID: agentID)
+                    try playPassage(clip, agentID: agentID)
                 }
                 await waitForPassage()
                 if current == run { stop() }
@@ -265,8 +272,8 @@ enum PCSpeechPassages {
         await withCheckedContinuation { endOfPassage = $0 }
     }
 
-    private func playPassage(_ bytes: Data, agentID: UUID?) throws {
-        let audioPlayer = try AVAudioPlayer(data: bytes)
+    private func playPassage(_ clip: AgentSpeechClip, agentID: UUID?) throws {
+        let audioPlayer = try AVAudioPlayer(data: clip.audio)
         if !sessionActive {
             MusicPlayer.shared.pause()
             motionOwner = VillageSpeechMotion.shared.begin(agentID: agentID) { [weak self] in self?.stop() }
@@ -288,6 +295,9 @@ enum PCSpeechPassages {
                 guard let self, self.player === audioPlayer, let owner = self.motionOwner else { return }
                 audioPlayer.updateMeters()
                 VillageSpeechMotion.shared.audio(decibels: Double(audioPlayer.averagePower(forChannel: 0)), owner: owner)
+                if !clip.cues.isEmpty {
+                    VillageSpeechMotion.shared.viseme(SpeechLipCue.openness(in: clip.cues, at: audioPlayer.currentTime), owner: owner)
+                }
                 do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
             }
         }

@@ -23,6 +23,7 @@ struct PrivateChatTurn: Codable, Identifiable {
     var documentSources: [AgentDocumentSource]? = nil
     var agentAction: AgentChatAction? = nil
     var memorySources: [UUID]? = nil
+    var imageParentName: String? = nil
 }
 
 struct StudioPhotoInput: Transferable {
@@ -302,6 +303,7 @@ struct StudioImageRequest {
     let sourceImage: Data?
     var secondReference: Data? = nil
     var chatDraft: String? = nil
+    var imageParentName: String? = nil
     let referenceMode: StudioReferenceMode?
     let referenceMask: StudioReferenceMask?
     let isPrivate: Bool

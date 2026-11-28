@@ -189,13 +189,20 @@ extension OfflineStudio {
                 if let name = turn.imageName {
                     let file = studioImageURL(name)
                     if let image = studioThumbnail(file, maxPixelSize: 1024) {
-                        Image(uiImage: image).resizable().scaledToFit()
+                        ChatZoomPhoto(image: image, title: "Genereret billede")
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                             .accessibilityLabel("Genereret billede")
                         HStack {
                             if !privateSession {
                                 ShareLink(item: file) { Label("Del", systemImage: "square.and.arrow.up") }
                             }
+                            Button("Ret i chat", systemImage: "pencil") {
+                                if let scaled = studioThumbnail(file, maxPixelSize: 768)?.jpegData(compressionQuality: 0.9) {
+                                    imageRevision = .init(name: name, bytes: scaled)
+                                    attachedChatPhoto = nil; secondChatPhoto = nil; promptFocused = true
+                                    status = "Beskriv ændringen, og tryk Send. Originalen bevares."
+                                } else { status = "Billedet kunne ikke åbnes." }
+                            }.disabled(task != nil)
                             imageTurnActions(file)
                             Button("Slet", systemImage: "trash", role: .destructive) { pendingImageDeletion = file }
                         }.frame(minHeight: 44)

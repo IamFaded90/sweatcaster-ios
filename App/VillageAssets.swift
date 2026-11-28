@@ -9,15 +9,15 @@ enum VillageAssets {
         VillageCharacterCatalog.resolved(name: name, id: id)
     }
 
-    static func newBotFrame(_ bot: VillageLifeBot, at time: Date? = nil) -> UIImage? {
+    static func newBotFrame(_ bot: VillageLifeBot, at time: Date? = nil, facing: Int? = nil) -> UIImage? {
         let stable = newArtName(name: bot.displayName, id: bot.id)
-        if let image = VillageProductionArt.frame(character: stable, direction: directionRow(for: bot),
+        let direction = facing ?? directionRow(for: bot)
+        if let image = VillageProductionArt.frame(character: stable, direction: direction,
                                                   step: bot.pose == .walk ? VillageProductionArt.step(at: time) : 0) {
             return image
         }
         let pose = bot.pose.rawValue
         let frame = time.map { Int($0.timeIntervalSinceReferenceDate * (pose == "walk" || pose == "work" || pose == "talk" ? 8 : 4)) % 8 } ?? 0
-        let direction = directionRow(for: bot)
         let key = "\(stable)-\(pose)-\(direction)-\(frame)" as NSString
         if let cached = newFrames.object(forKey: key) { return cached }
         guard let sheet = image(named: "bot-\(stable)-\(pose)", subdirectory: "new")?.cgImage,
@@ -30,16 +30,8 @@ enum VillageAssets {
     }
 
     static func directionRow(for bot: VillageLifeBot) -> Int {
-        guard bot.pose == .walk, let destination = bot.destinationZoneID else { return 0 }
-        let plaza = VillageMapLayout.plaza
-        let from = bot.pathProgress < 0.5 ? VillageMapLayout.entrance(bot.zoneID) : plaza
-        let to = bot.pathProgress < 0.5 ? plaza : VillageMapLayout.entrance(destination)
-        let dx = to.x - from.x
-        let dy = to.y - from.y
-        guard dx != 0 || dy != 0 else { return 0 }
-        let clockwiseFromSouth = atan2(-Double(dx), Double(dy))
-        let turns = clockwiseFromSouth / (2 * Double.pi)
-        return (Int((turns * 16).rounded()) + 16) % 16
+        guard bot.pose == .walk else { return 0 }
+        return VillageMapLayout.routeSample(for: bot).direction
     }
 
     static func image(named name: String, subdirectory: String) -> UIImage? {
@@ -157,6 +149,8 @@ struct VillagePixelImage: View {
     let bot: VillageLifeBot
     var size: CGFloat = 48
     var animateWalk = false
+    var facing: Int? = nil
+    var character: String? = nil
     @ObservedObject private var speechMotion = VillageSpeechMotion.shared
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -171,18 +165,18 @@ struct VillagePixelImage: View {
             let frame = date.map {
                 Int($0.timeIntervalSinceReferenceDate * ([VillageActivity.walk, .work, .talk].contains(displayed.pose) ? 8 : 4)) % 8
             } ?? 0
-            let art = VillageAssets.newArtName(name: displayed.displayName, id: displayed.id)
+            let art = character ?? VillageAssets.newArtName(name: displayed.displayName, id: displayed.id)
             if VillageProductionArt.hasCharacter(art) {
                 VillageCharacterMotion(character: art, pose: displayed.pose,
-                                       direction: VillageAssets.directionRow(for: displayed), date: date,
+                                       direction: facing ?? VillageAssets.directionRow(for: displayed), date: date,
                                        mouth: moving ? speechMotion.mouth(for: bot.id, at: context.date) : 0)
             } else {
-                let image = VillageAssets.newBotFrame(displayed, at: date)
+                let image = VillageAssets.newBotFrame(displayed, at: date, facing: facing)
                 poseImage(image)
                     .overlay {
                         if image != nil {
                             VillageSpriteFace(artName: art, pose: displayed.pose, frame: frame,
-                                              direction: VillageAssets.directionRow(for: displayed),
+                                              direction: facing ?? VillageAssets.directionRow(for: displayed),
                                               blink: moving && VillageBlink.closed(id: bot.id, at: context.date),
                                               mouth: moving ? speechMotion.mouth(for: bot.id, at: context.date) : 0)
                         }

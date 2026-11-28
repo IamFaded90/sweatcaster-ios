@@ -47,6 +47,11 @@ enum VillageProductionArt {
 
     static func hasCharacter(_ name: String) -> Bool { atlas[walkAtlasName(name)] != nil }
 
+    @MainActor static func still(character: String) -> UIImage? {
+        VillageSynfigFrames.poster(character: character)
+            ?? frame(character: character, direction: 0, step: 0)
+    }
+
     static func step(at date: Date?) -> Int {
         guard let date else { return 0 }
         return Int(max(0, date.timeIntervalSinceReferenceDate) * 8) % 8
@@ -144,12 +149,19 @@ struct VillageCharacterMotion: View {
             ZStack {
                 if pose == .sleep { bed(size: geometry.size) }
                 if let image = VillageProductionArt.frame(character: character, direction: direction, step: step) {
-                    Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+                    if pose != .walk && pose != .sleep {
+                        VillagePresenceFigure(image: image,
+                            state: pose == .talk ? .speaking : pose == .work ? .thinking : pose == .rest ? .resting : .idle,
+                            animate: moving, mouth: mouth,
+                            character: (direction % 16 + 16) % 16 == 0 ? character : nil)
+                    } else {
+                        Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
                         .scaleEffect(x: pose == .sleep ? 0.72 : 1,
                                      y: bodyHeight(breathing: breathing, sipping: sipping),
                                      anchor: pose == .sleep ? .center : UnitPoint(x: 0.5, y: 114.0 / 128))
                         .rotationEffect(.degrees(pose == .sleep ? -90 : tapping * 1.3 + nod * 3))
                         .offset(y: pose == .sleep ? geometry.size.height * 0.12 : 0)
+                    }
                 }
                 activityDetail(size: geometry.size, tapping: tapping, sipping: sipping, breathing: breathing)
             }
@@ -208,6 +220,8 @@ struct VillageCharacterMotion: View {
     var onHear: ((VillageLifeBot, Float) -> Void)?
     var onMoveSpeaker: ((String, Float) -> Void)?
     var ambienceScene: String? = nil
+    var showNames = false
+    var figureOverrides: [String: String] = [:]
     @ObservedObject private var ambience = VillageAmbienceHub.shared
 
     var body: some View {
@@ -219,6 +233,7 @@ struct VillageCharacterMotion: View {
                     .brightness(ambienceScene.map { ambience.settings($0).brightness } ?? 0)
                     .saturation(ambienceScene.map { ambience.settings($0).saturation } ?? 1)
                     .overlay { if let ambienceScene { VillageAmbienceLight(settings: ambience.settings(ambienceScene)) } }
+                    .overlay { VillageSceneAtmosphere(enabled: animateResidents) }
                     .overlay { roomFigures }
             } else {
                 Image(systemName: "house")
@@ -238,11 +253,13 @@ struct VillageCharacterMotion: View {
     @ViewBuilder private var roomFigures: some View {
         if !residents.isEmpty {
             GeometryReader { canvas in
-                let visible = residents.prefix(10)
+                let visible = Array(residents.prefix(10))
                 ZStack {
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, bot in
                         let place = VillageRoomPlacement(index: index, count: visible.count, in: canvas.size)
-                        VillageBotSprite(bot: bot, size: place.size, animateWalk: animateResidents)
+                        VillageBotSprite(bot: bot, size: place.size, animateWalk: animateResidents,
+                                         facing: roomFacing(bot, index: index, among: visible, size: canvas.size),
+                                         character: figureOverrides[bot.id])
                             .shadow(color: .black.opacity(0.8), radius: 3, x: 1, y: 3)
                             .accessibilityHidden(true)
                             .overlay(alignment: .bottomTrailing) {
@@ -258,6 +275,15 @@ struct VillageCharacterMotion: View {
                                     .accessibilityLabel(active ? "Stop oplæsning" : "Hør " + bot.displayName)
                                 }
                             }
+                            .overlay(alignment: .bottom) {
+                                if showNames {
+                                    Text(bot.displayName).font(.caption.weight(.semibold)).lineLimit(1)
+                                        .foregroundStyle(.white).padding(.horizontal, 8).padding(.vertical, 4)
+                                        .background(.black.opacity(0.65), in: Capsule())
+                                        .offset(y: 10)
+                                        .allowsHitTesting(false)
+                                }
+                            }
                             .position(place.center)
                             .zIndex(place.inBack ? 0 : 1)
                             .onChange(of: place.pan) { _, pan in onMoveSpeaker?(bot.id, pan) }
@@ -267,6 +293,12 @@ struct VillageCharacterMotion: View {
             .allowsHitTesting(onHear != nil)
             .accessibilityHidden(onHear == nil)
         }
+    }
+
+    private func roomFacing(_ bot: VillageLifeBot, index: Int, among people: [VillageLifeBot], size: CGSize) -> Int? {
+        guard bot.pose == .talk, let partner = people.firstIndex(where: { $0.id == bot.cafePartnerID }) else { return nil }
+        return VillageStageGeometry.direction(from: VillageRoomPlacement(index: index, count: people.count, in: size).center,
+                                               to: VillageRoomPlacement(index: partner, count: people.count, in: size).center)
     }
 
 }

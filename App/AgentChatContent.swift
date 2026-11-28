@@ -86,7 +86,7 @@ extension AgentPhoneChat {
                             Text(ChatTranscriptView.inlineText(item, allowsLinks: keepHistory))
                         }
                     } else {
-                        ChatTranscriptView(reply: turn.reply)
+                        ChatTranscriptView(reply: turn.reply, privatePresentation: !keepHistory)
                     }
                     if let sources = turn.webSources, !sources.isEmpty {
                         DisclosureGroup("Kilder · \(sources.count)") {
@@ -165,7 +165,11 @@ extension AgentPhoneChat {
             }
             if running == nil {
                 personalFollowUp
+                if let imageRevision {
+                    ChatImageSelectionBar(selection: imageRevision, onPC: source == .pc) { self.imageRevision = nil }
+                }
                 ChatPhotoPicker(photo: $attachedPhoto, loading: $loadingPhoto, onError: { notice = $0 })
+                    .onChange(of: attachedPhoto != nil) { _, attached in if attached { imageRevision = nil } }
                 if attachedPhoto != nil {
                     if source == .pc { FadedDetailText("Fotoet sendes til den parrede PC.") }
                     else if let id = PhoneModels.preferredVisionModel(preferred: selectedModel) {
@@ -225,7 +229,7 @@ extension AgentPhoneChat {
                         .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                         .buttonStyle(FadedButtonStyle(kind: .primary))
                         .disabled((attachedPhoto == nil && (cleanDraft.isEmpty || cleanDraft.count > (web ? 500 : 1_200) ||
-                                  (currentModel.isEmpty && !hasStandaloneAgentCommand && !shouldCheckGmail(cleanDraft) && chatIntent(cleanDraft) == nil &&
+                                  (imageRevision == nil && currentModel.isEmpty && !hasStandaloneAgentCommand && !shouldCheckGmail(cleanDraft) && chatIntent(cleanDraft) == nil &&
                                    !canAskAboutSharedCalendar(cleanDraft) && !canAskAboutDocumentDeadline(cleanDraft)))) ||
                                   (attachedPhoto != nil && cleanDraft.count > 1_200) ||
                                   loadingPhoto || whisper.active || whisper.processing)

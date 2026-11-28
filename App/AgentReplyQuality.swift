@@ -18,6 +18,22 @@ enum AgentReplyQuality {
         }
         return false
     }
+    static func requestsRepeat(_ prompt: String) -> Bool {
+        prompt.trimmingCharacters(in: .whitespacesAndNewlines).range(
+            of: #"^(?:(?:kan|vil) du (?:lige )?)?(?:gentag(?! ikke)|repeat(?! not)|sig det igen|skriv det igen)\b"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
+    }
+    static func distinctHistoryIndices(_ replies: [String], limit: Int) -> [Int] {
+        guard limit > 0 else { return [] }
+        var selected: [Int] = []
+        for index in replies.indices.reversed() {
+            if !repeats(replies[index], previous: selected.map { replies[$0] }) {
+                selected.append(index)
+                if selected.count == limit { break }
+            }
+        }
+        return selected.reversed()
+    }
     private static func ngrams(_ words: [String]) -> [String] {
         guard words.count >= 5 else { return [] }
         return (0...(words.count - 5)).map { words[$0..<($0 + 5)].joined(separator: " ") }

@@ -19,6 +19,8 @@ import AVFAudio
     @State private var showVoices = false
     @State private var showRooms = false
     @State private var showLibrary = false
+    @State private var showVersions = false
+    @State private var versions: [CreativeProject.Revision] = []
     @State private var confirmDelete = false
     @StateObject private var speech = ChristelPlayer()
     @State private var audio: AVAudioPlayer?
@@ -53,6 +55,11 @@ import AVFAudio
                             TextEditor(text: $project.text).frame(minHeight: 160).disabled(busy)
                             TextField("Billedbeskrivelse", text: $project.imagePrompt, axis: .vertical).lineLimit(2...6).disabled(busy)
                             Button("Gem tekst og idé", systemImage: "square.and.arrow.down") { save(); saveText() }.frame(minHeight: 44)
+                            Button("Tidligere versioner", systemImage: "clock.arrow.circlepath") {
+                                save()
+                                do { versions = try storage.revisions(project.id); showVersions = true }
+                                catch { notice = "Versionerne kunne ikke åbnes." }
+                            }.frame(minHeight: 44).disabled(busy)
                             FadedSecondaryButton(project.imageName == nil ? "Lav billedet" : "Arbejd videre med billedet", icon: "photo.badge.plus") { save(); showImages = true }
                                 .disabled(busy || project.imagePrompt.isEmpty || project.imagePrompt.count > 1_000)
                         }
@@ -99,6 +106,32 @@ import AVFAudio
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                 }.padding()
             }.background { FadedBackground() }.navigationTitle("Dit kreative hold")
+                .sheet(isPresented: $showVersions) {
+                    NavigationStack {
+                        List {
+                            Text("Tekst, idé og billedvalg bevares, når du gemmer en ændring. En gendannelse bliver en ny version.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            if versions.isEmpty { Text("Der er endnu ingen tidligere versioner.") }
+                            ForEach(versions) { version in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(version.project.title.isEmpty ? "Uden titel" : version.project.title).font(.headline)
+                                    Text(version.savedAt.formatted()).font(.caption)
+                                    Text(version.project.text).lineLimit(5)
+                                    Button("Brug denne version", systemImage: "arrow.uturn.backward") {
+                                        var restored = version.project
+                                        restored.updated = .now; restored.hasVoice = false; restored.hasPDF = false
+                                        do {
+                                            try storage.save(restored); project = restored
+                                            showVersions = false
+                                            notice = "Versionen er hentet frem. Lav lyd og PDF igen, hvis de skal passe til teksten."
+                                        } catch { notice = "Versionen kunne ikke gendannes." }
+                                    }
+                                }.padding(.vertical, 4)
+                            }
+                        }.navigationTitle("Tidligere versioner")
+                            .toolbar { Button("Luk") { showVersions = false } }
+                    }
+                }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Luk") { save(); dismiss() } }
                     ToolbarItem(placement: .primaryAction) {

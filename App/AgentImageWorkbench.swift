@@ -163,11 +163,12 @@ import UIKit
 extension AgentPhoneChat {
     @ViewBuilder func generatedImage(_ turn: PrivateChatTurn) -> some View {
         if let name = turn.imageName, let file = StudioImageFiles.savedImage(name), let image = UIImage(contentsOfFile: file.path) {
-            Image(uiImage: image).resizable().scaledToFit().clipShape(.rect(cornerRadius: 16)).accessibilityLabel(turn.prompt)
+            ChatZoomPhoto(image: image, title: "Billede fra " + bot.name)
+            if turn.imageParentName != nil { Text("Ny version · originalen ligger tidligere i chatten").font(.caption).foregroundStyle(.secondary) }
             HStack {
-                Button("Arbejd videre", systemImage: "pencil") {
-                    interactiveTool = .images("", try? Data(contentsOf: file))
-                }
+                Button("Ret i chat", systemImage: "pencil") {
+                    selectImageForRevision(name)
+                }.disabled(!keepHistory)
                 ShareLink(item: file) { Label("Del", systemImage: "square.and.arrow.up") }
                 Button("Slet", systemImage: "trash", role: .destructive) {
                     do {

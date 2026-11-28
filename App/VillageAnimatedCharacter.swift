@@ -48,6 +48,7 @@ struct VillageSpriteFace: View {
 @MainActor struct AgentSpeakingStage: View {
     let bot: VillageBot
     var listening = false
+    var thinking = false
     var api: LiveAPI?
     @ObservedObject private var motion = VillageSpeechMotion.shared
     @State private var destination: Destination?
@@ -78,13 +79,19 @@ struct VillageSpriteFace: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Se portræt af \(bot.name)")
+            } else if let image = VillageProductionArt.frame(
+                character: VillageAssets.newArtName(name: bot.name, id: bot.id.uuidString), direction: 0, step: 0) {
+                VillagePresenceFigure(image: image, state: listening ? .listening : thinking ? .thinking :
+                    motion.isSpeaking(figure.id) ? .speaking : .idle,
+                    character: VillageAssets.newArtName(name: bot.name, id: bot.id.uuidString), greetOnAppear: true)
+                    .frame(width: 56, height: 58)
             } else {
                 VillageBotSprite(bot: figure, size: 58, animateWalk: true)
                     .frame(width: 56, height: 58)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(bot.name).font(.subheadline.bold())
-                Text(listening ? "Jeg lytter…" : motion.isSpeaking(figure.id) ? "Taler til dig" : "Klar til en snak")
+                Text(listening ? "Jeg lytter…" : thinking ? "Jeg tænker…" : motion.isSpeaking(figure.id) ? "Taler til dig" : "Klar til en snak")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)

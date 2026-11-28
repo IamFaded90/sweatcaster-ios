@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "character": "luna",
+  "frameWidth": 512,
+  "frameHeight": 512,
+  "directions": [
+    0
+  ],
+  "clips": {
+    "idle": {
+      "file": "luna-idle.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "luna-idle.png",
+        "luna-idle-1.png",
+        "luna-idle-2.png",
+        "luna-idle-3.png"
+      ]
+    },
+    "listening": {
+      "file": "luna-listening.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "luna-listening.png",
+        "luna-listening-1.png",
+        "luna-listening-2.png",
+        "luna-listening-3.png"
+      ]
+    },
+    "thinking": {
+      "file": "luna-thinking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "luna-thinking.png",
+        "luna-thinking-1.png",
+        "luna-thinking-2.png",
+        "luna-thinking-3.png"
+      ]
+    },
+    "speaking": {
+      "file": "luna-speaking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "luna-speaking.png",
+        "luna-speaking-1.png",
+        "luna-speaking-2.png",
+        "luna-speaking-3.png"
+      ]
+    },
+    "greeting": {
+      "file": "luna-greeting.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": false,
+      "framesPerPage": 8,
+      "pages": [
+        "luna-greeting.png",
+        "luna-greeting-1.png",
+        "luna-greeting-2.png",
+        "luna-greeting-3.png"
+      ]
+    }
+  },
+  "sourceSHA256": "98f255da3ac984925ad5167b9b2a0c5474080c50dc1ff97febe30780e1f4b383"
+}

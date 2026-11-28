@@ -241,7 +241,7 @@ struct FadedBackground: View {
     }
 }
 
-/// The same static smoked-glass artwork used by Film.
+/// The same smoked-glass artwork and motion settings used by Film.
 struct FadedBlueWallpaper: View {
     var body: some View {
         BlueGlassSmoke()

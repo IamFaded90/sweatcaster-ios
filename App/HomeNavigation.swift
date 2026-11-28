@@ -23,6 +23,7 @@ extension Home {
 
     var spacesBar: some View {
         VStack(spacing: 6) {
+            if !privateStudioPresented { SongActivityLink(api: studioAPI) }
             if space != .music && !privateStudioPresented { MusicMiniPlayer { selectSpace(.music) } }
             tabButtons
             .padding(4)
@@ -46,7 +47,7 @@ extension Home {
     }
 
     private var dockSpaces: [Space] {
-        [.notes, .privateChat, .gallery, .brain, .resume, .tasks, .village, .entertainment, .music, .library]
+        [.notes, .privateChat, .gallery, .brain, .resume, .tasks, .village, .entertainment, .music, .arcade, .clips, .library]
     }
 
     private var tabButtons: some View {
@@ -122,6 +123,8 @@ extension Home {
         case .library: "Code Bot"
         case .music: "Musik"
         case .entertainment: "Film"
+        case .arcade: "Arkade"
+        case .clips: "Klip"
         }
     }
 
@@ -137,6 +140,8 @@ extension Home {
         case .library: "chevron.left.forwardslash.chevron.right"
         case .music: "music.note"
         case .entertainment: "play.tv"
+        case .arcade: "gamecontroller.fill"
+        case .clips: "timeline.selection"
         }
     }
 }

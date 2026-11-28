@@ -1,0 +1,159 @@
+import MusicWorkbenchRuntime
+import SwiftUI
+
+@MainActor struct MusicWorkbenchView: View {
+    let onPhone: Bool
+    @ObservedObject private var bench = MusicWorkbench.shared
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Fra YouTube til dit eget mix").font(.title2.bold())
+                    Text("Hent lyden, vælg det stykke du vil arbejde med, og brug det i sangstudiet. Hentning kræver internet; lydmix og Demucs kører på iPhone.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    FadedCard {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Label("YouTube-link", systemImage: "link").font(.headline)
+                            TextField("https://youtu.be/…", text: $bench.link)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                                .textFieldStyle(.plain).padding(14).background(palette.raised, in: .rect(cornerRadius: 14))
+                            Button("Hent lyden", systemImage: "arrow.down.circle") { bench.downloadLink() }
+                                .buttonStyle(.borderedProminent).frame(minHeight: 44)
+                                .disabled((try? YouTubeSongLink(bench.link)) == nil)
+                            Text("Én video · højst 15 minutter. Du arbejder med op til tre minutter ad gangen.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }.disabled(bench.busy)
+                    }
+                    if bench.busy {
+                        FadedCard {
+                            VStack(alignment: .leading, spacing: 12) {
+                                if let value = bench.fraction { ProgressView(value: value) }
+                                else { ProgressView() }
+                                Text(bench.status).font(.subheadline)
+                                Text("Du kan skifte side i FadedAI. Hold appen åben, mens lyden behandles.").font(.caption).foregroundStyle(.secondary)
+                                Button("Stop", systemImage: "stop.circle") { bench.cancel() }.frame(minHeight: 44)
+                            }
+                        }
+                    }
+                    if let notice = bench.notice { Text(notice).font(.subheadline).accessibilityIdentifier("musicWorkbenchNotice") }
+                    if let source = bench.source, let file = bench.sourceURL {
+                        sourceCard(source, file: file).disabled(bench.busy)
+                        separationCard.disabled(bench.busy)
+                        effectsCard.disabled(bench.busy)
+                    }
+                    if let result = bench.result {
+                        FadedCard {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Label("Dit nye mix", systemImage: "waveform").font(.headline)
+                                Button(bench.playing == result ? "Stop mix" : "Hør mix", systemImage: bench.playing == result ? "stop.fill" : "play.fill") { bench.preview(result) }
+                                Button("Gem i Mit bibliotek", systemImage: "music.note.list") { bench.saveMix() }
+                                Button("Brug mixet som inspiration", systemImage: "lightbulb") {
+                                    bench.reference(.inspiration, onPhone: onPhone, useMix: true) { dismiss() }
+                                }.disabled(bench.clipSeconds < 10)
+                                Button("Brug mixet til remix", systemImage: "waveform") {
+                                    bench.reference(.remix, onPhone: onPhone, useMix: true) { dismiss() }
+                                }.disabled(bench.clipSeconds < 10)
+                                ShareLink(item: result) { Label("Del lydfil", systemImage: "square.and.arrow.up") }
+                            }.buttonStyle(.bordered).disabled(bench.busy)
+                        }
+                    }
+                    Text("Lydmotor: AudioKit · spor: Demucs. Kvaliteten af de adskilte spor afhænger af indspilningen.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if bench.modelReady {
+                        Button("Slet Demucs-modellen", systemImage: "trash", role: .destructive) { bench.removeModel() }.disabled(bench.busy)
+                    }
+                }.padding()
+            }.background { MusicBackdrop() }.navigationTitle("Lydværksted").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+                .onChange(of: bench.start) { bench.invalidateMix() }
+                .onChange(of: bench.length) { bench.invalidateMix() }
+                .onChange(of: bench.mix) { bench.invalidateMix() }
+                .onDisappear { bench.stopPlayback() }
+        }
+    }
+    private func sourceCard(_ source: MusicWorkbench.Source, file: URL) -> some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(source.title).font(.headline)
+                if !bench.waveform.isEmpty {
+                    GeometryReader { proxy in
+                        Path { path in
+                            let width = proxy.size.width / CGFloat(bench.waveform.count)
+                            for (index, peak) in bench.waveform.enumerated() {
+                                let height = max(2, CGFloat(peak) * 48)
+                                path.addRoundedRect(in: CGRect(x: CGFloat(index) * width, y: (52-height)/2, width: max(1, width-1), height: height), cornerSize: CGSize(width: 1, height: 1))
+                            }
+                        }.fill(palette.cyan)
+                    }.frame(height: 52).accessibilityLabel("Bølgeform for den hentede lyd")
+                }
+                Text("Uddrag · \(Int(bench.start))–\(Int(bench.start + bench.clipSeconds)) sek.").font(.subheadline.monospacedDigit())
+                if source.seconds > 11 {
+                    Slider(value: $bench.start, in: 0...max(1, source.seconds - 10), step: 1) { Text("Start på uddrag") }
+                    Slider(value: $bench.length, in: 10...max(11, min(180, source.seconds)), step: 1) { Text("Uddragets længde") }
+                }
+                Button(bench.playing == file ? "Stop original" : "Hør valgt uddrag", systemImage: bench.playing == file ? "stop.fill" : "play.fill") { bench.preview(file, excerpt: true) }
+                    .frame(minHeight: 44)
+                HStack {
+                    Button("Brug som inspiration") { bench.reference(.inspiration, onPhone: onPhone) { dismiss() } }
+                    Button("Brug til remix") { bench.reference(.remix, onPhone: onPhone) { dismiss() } }
+                }.buttonStyle(.bordered).disabled(bench.clipSeconds < 10)
+            }
+        }
+    }
+    private var separationCard: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 14) {
+                Label("Vokal og instrumenter", systemImage: "slider.horizontal.3").font(.headline)
+                if !StemSeparator.supported {
+                    Text("Demucs kræver en rigtig iPhone eller en understøttet simulator.").font(.subheadline)
+                } else if !bench.modelReady {
+                    Button("Hent Demucs · ca. 84 MB", systemImage: "arrow.down.circle") { bench.downloadModel() }
+                        .frame(minHeight: 44)
+                } else if !bench.stemsMatch {
+                    Button("Del uddraget i fire spor", systemImage: "waveform.path") { bench.separate() }
+                        .frame(minHeight: 44)
+                    Text("Vokal, trommer, bas og øvrige instrumenter. Start gerne med 30 sekunder.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    stem("Vokal", key: "vocals", value: $bench.mix.vocals)
+                    stem("Trommer", key: "drums", value: $bench.mix.drums)
+                    stem("Bas", key: "bass", value: $bench.mix.bass)
+                    stem("Øvrige instrumenter", key: "other", value: $bench.mix.other)
+                    Button("Lav karaoke · slå vokalen fra", systemImage: "mic.slash") { bench.mix.vocals = 0 }
+                        .frame(minHeight: 44)
+                }
+            }
+        }
+    }
+    private func stem(_ name: String, key: String, value: Binding<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(name); Spacer()
+                if let file = bench.stems[key] {
+                    Button { bench.preview(file) } label: { Image(systemName: bench.playing == file ? "stop.fill" : "play.fill").frame(width: 44, height: 44) }
+                        .accessibilityLabel("Hør " + name)
+                    ShareLink(item: file) { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) }.accessibilityLabel("Del " + name)
+                }
+            }
+            Slider(value: value, in: 0...1.5) { Text(name + " lydstyrke") }
+        }
+    }
+    private var effectsCard: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Giv lyden din stil").font(.headline)
+                Text("Bas · \(Int(bench.mix.bassDB)) dB").font(.subheadline)
+                Slider(value: $bench.mix.bassDB, in: -6...6, step: 1) { Text("Bas") }
+                Text("Varme · \(Int(bench.mix.warmthDB)) dB").font(.subheadline)
+                Slider(value: $bench.mix.warmthDB, in: -4...4, step: 1) { Text("Varme") }
+                Text("Rumklang · \(Int(bench.mix.reverb * 100)) %").font(.subheadline)
+                Slider(value: $bench.mix.reverb, in: 0...0.35) { Text("Rumklang") }
+                Toggle("Jævnere lydstyrke", isOn: $bench.mix.compression)
+                Button("Nulstil justeringer") { bench.mix = SongMixSettings() }.frame(minHeight: 44)
+                FadedPrimaryButton("Lav mit mix", icon: "waveform") { bench.render() }
+                Text("Tryk Lav mit mix for at høre justeringerne. Din original ændres aldrig.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}

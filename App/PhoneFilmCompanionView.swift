@@ -13,6 +13,7 @@ import SwiftUI
     @State private var actor = ""
     @State private var actorMode = false
     @State private var filmTitle = ""
+    @State private var observedPlaybackID: String?
     @State private var castNames: [String] = []
     @State private var castSources: [AgentWebSources.Source] = []
     @State private var sources: [AgentWebSources.Source] = []
@@ -80,7 +81,8 @@ import SwiftUI
                             }
                             TextField("Dit spørgsmål", text: $question, axis: .vertical).lineLimit(1...4)
                             FadedSecondaryButton("Spørg filmvennen", icon: "bubble.left") { explain() }
-                                .disabled(busy || whisper.active || (actorMode ? actor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                                .disabled(busy || whisper.active || (FilmPlaybackRequest.parse(question) == nil &&
+                                    (actorMode ? actor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
                             Button("Vælg eller hent telefonmodel") { showModels = true }.frame(minHeight: 44)
                             if !transcript.isEmpty {
                                 Button("Ryd filmforløbet", systemImage: "trash", role: .destructive) {
@@ -108,9 +110,21 @@ import SwiftUI
                 .toolbar { Button("Luk") { dismiss() } }
                 .sheet(isPresented: $showModels) { PhoneModelsView() }
                 .sheet(isPresented: $showVoices) { NavigationStack { SettingsDownloadedVoices() } }
-                .onAppear { filmTitle = CastLibraryBridge.nowPlaying?.title ?? "" }
+                .onAppear {
+                    filmTitle = CastLibraryBridge.nowPlaying?.title ?? ""
+                    observedPlaybackID = CastLibraryBridge.nowPlaying?.id
+                }
                 .onChange(of: filmTitle) { _, _ in castNames = []; castSources = []; actor = "" }
                 .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playbackChanged)) { _ in
+                    let current = CastLibraryBridge.nowPlaying
+                    if current?.id != observedPlaybackID {
+                        stop(); transcript = ""; answer = ""; context = nil
+                        sources = []; castNames = []; castSources = []; actor = ""
+                        filmTitle = current?.title ?? ""
+                        observedPlaybackID = current?.id
+                        notice = current == nil ? "Der er ingen aktiv film lige nu." : "Filmvennen følger nu den nye film."
+                        return
+                    }
                     if let context, !context.stillApplies(to: currentContext()) {
                         stop(); transcript = ""; answer = ""; self.context = nil
                         sources = []; notice = "Filmen eller tidspunktet er ændret. Hent det aktuelle filmforløb."
@@ -209,6 +223,11 @@ import SwiftUI
         }
     }
     private func explain() {
+        if !busy, let request = FilmPlaybackRequest.parse(question) {
+            stop(); dismiss()
+            CastLibraryBridge.play(request)
+            return
+        }
         guard !busy, PhoneModels.isReady(model) else { notice = "Vælg først en klar telefonmodel."; return }
         let captured = context; let input = transcript; let prompt = question; let person = actor; let lookup = actorMode; let movie = filmTitle
         busy = true; answer = ""; notice = nil; sources = []; speech.stop()

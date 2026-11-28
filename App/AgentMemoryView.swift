@@ -7,21 +7,17 @@ import SwiftUI
         let store = AgentMemory.Store(botID: botID)
         guard let snapshot = try? store.load(), snapshot.enabled else { return .init(items: []) }
         let candidates = AgentMemory.candidates(question, items: snapshot.items)
-        guard !candidates.isEmpty else { return .init(items: []) }
+        guard !snapshot.items.isEmpty, !AgentMemory.words(question).isEmpty else { return .init(items: []) }
         do {
             let rows = snapshot.items.map { OrdinaryWaxLookup.Row(id: $0.id, text: $0.quote) }
             let query = AgentMemory.words(question).sorted().joined(separator: " ")
             let hits = try await index.search(query, botID: botID, rows: rows)
             try Task.checkCancellation()
             guard let current = try? store.load(), current.enabled else { return .init(items: []) }
-            let allowed = candidates.filter { current.items.contains($0) }
-            let byID = Dictionary(uniqueKeysWithValues: allowed.map { ($0.id, $0) })
-            var ordered = hits.compactMap { byID[$0] }
-            ordered += allowed.filter { !hits.contains($0.id) }
-            return .init(items: Array(ordered.prefix(2)))
+            return AgentMemory.rankedContext(hits: hits, fallback: candidates, snapshot: snapshot, current: current)
         } catch {
             guard !Task.isCancelled, let current = try? store.load(), current.enabled else { return .init(items: []) }
-            return .init(items: Array(candidates.filter { current.items.contains($0) }.prefix(2)))
+            return AgentMemory.rankedContext(hits: [], fallback: candidates, snapshot: snapshot, current: current)
         }
     }
 }

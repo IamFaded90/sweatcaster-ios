@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "character": "theo",
+  "frameWidth": 512,
+  "frameHeight": 512,
+  "directions": [
+    0
+  ],
+  "clips": {
+    "idle": {
+      "file": "theo-idle.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "theo-idle.png",
+        "theo-idle-1.png",
+        "theo-idle-2.png",
+        "theo-idle-3.png"
+      ]
+    },
+    "listening": {
+      "file": "theo-listening.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "theo-listening.png",
+        "theo-listening-1.png",
+        "theo-listening-2.png",
+        "theo-listening-3.png"
+      ]
+    },
+    "thinking": {
+      "file": "theo-thinking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "theo-thinking.png",
+        "theo-thinking-1.png",
+        "theo-thinking-2.png",
+        "theo-thinking-3.png"
+      ]
+    },
+    "speaking": {
+      "file": "theo-speaking.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": true,
+      "framesPerPage": 8,
+      "pages": [
+        "theo-speaking.png",
+        "theo-speaking-1.png",
+        "theo-speaking-2.png",
+        "theo-speaking-3.png"
+      ]
+    },
+    "greeting": {
+      "file": "theo-greeting.png",
+      "frames": 32,
+      "fps": 16,
+      "columns": 8,
+      "loop": false,
+      "framesPerPage": 8,
+      "pages": [
+        "theo-greeting.png",
+        "theo-greeting-1.png",
+        "theo-greeting-2.png",
+        "theo-greeting-3.png"
+      ]
+    }
+  },
+  "sourceSHA256": "094527c5c9ecab686f0ee9e55a266f26dd2fda5a7f57f98a53b51943e730086b"
+}

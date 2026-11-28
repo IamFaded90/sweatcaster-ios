@@ -383,8 +383,8 @@ struct VillageSpritePhoto: Transferable {
         Group {
             if let name = VillagePortraitIdentity.name(for: bot), let image = VillageProductionArt.portrait(name) {
                 Image(uiImage: image).resizable().scaledToFill()
-            } else if let image = VillageProductionArt.frame(character: bot.villageFigure, direction: 0, step: 0) {
-                Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+            } else if let image = VillageProductionArt.still(character: bot.villageFigure) {
+                Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
             } else {
                 Image(systemName: "face.smiling.inverse")
                     .font(.system(size: size * 0.43, weight: .medium)).foregroundStyle(tint)

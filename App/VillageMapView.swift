@@ -22,16 +22,19 @@ import UIKit
     @GestureState private var translation: CGSize = .zero
     @ObservedObject private var ambience = VillageAmbienceHub.shared
     @State private var ambienceOpen = false
+    @State private var followingID: String?
 
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
             let scale = CGFloat(VillageCamera.clampZoom(zoom * Double(magnification)))
-            let pan = focus.offset(zoom: scale, frame: size, adding: translation)
+            let followed = botPlacements(size: size).first { $0.id == followingID }
+            let pan = cameraOffset(followed: followed, scale: scale, size: size)
             ZStack {
                 mapContent(size: size)
                     .scaleEffect(scale)
                     .offset(pan)
+                    .animation(reduceMotion || paused ? nil : .linear(duration: 0.25), value: pan)
                 mapStatus
             }
             .frame(width: size.width, height: size.height)
@@ -55,13 +58,18 @@ import UIKit
                     }
                     .onEnded { value in
                         guard !navigationLocked, scale > 1.001 else { return }
-                        let moved = focus.offset(zoom: scale, frame: size, adding: value.translation)
+                        let moved = cameraOffset(followed: followed, scale: scale, size: size,
+                                                 drag: value.translation)
+                        followingID = nil
                         focus = VillageCamera.Focus(offset: moved, zoom: scale, frame: size)
                     },
                 including: !navigationLocked && scale > 1.001 ? .all : .subviews
             )
             .onChange(of: zoom, initial: true) { _, value in
                 if VillageCamera.clampZoom(value) <= 1.001, focus != .center { focus = .center }
+            }
+            .onChange(of: bots.map(\.id)) { _, ids in
+                if let followingID, !ids.contains(followingID) { self.followingID = nil }
             }
             .clipShape(RoundedRectangle(cornerRadius: 20))
             .overlay {
@@ -81,6 +89,18 @@ import UIKit
                     .accessibilityLabel(navigationLocked ? "Kortet er låst" : "Flyt kortet")
                     .accessibilityHint("Zoomskyderen virker også, når kortet er låst")
                     placesMenu
+                    if let followed {
+                        Button {
+                            focus = VillageCamera.Focus(offset: pan, zoom: scale, frame: size)
+                            followingID = nil
+                        } label: {
+                            Label(followed.bot.displayName, systemImage: "xmark.circle.fill")
+                                .font(.caption).lineLimit(1).padding(.horizontal, 10)
+                                .frame(minHeight: 44).fadedGlassSurface()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Stop med at følge " + followed.bot.displayName)
+                    }
                 }
                 .padding(10)
             }
@@ -89,6 +109,7 @@ import UIKit
                     Button {
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
                             zoom = 1
+                            followingID = nil
                         }
                     } label: {
                         Label(VillageCopy.cameraReset, systemImage: "arrow.up.left.and.down.right.magnifyingglass")
@@ -135,7 +156,10 @@ import UIKit
             if !bots.isEmpty {
                 Section("Beboere") {
                     ForEach(bots.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }) { bot in
-                        Button(bot.displayName + " · " + bot.zoneID.title) { onSelect(bot) }
+                        Menu(bot.displayName + " · " + bot.zoneID.title) {
+                            Button("Følg i landsbyen", systemImage: "scope") { follow(bot) }
+                            Button("Åbn profil", systemImage: "person.crop.circle") { onSelect(bot) }
+                        }
                     }
                 }
             }
@@ -180,7 +204,7 @@ import UIKit
             .position(VillageMapLayout.point(VillageMapLayout.creator, in: size))
             .accessibilityLabel("Åbn Skaberens kontor")
             ForEach(placements) { placement in
-                botNode(placement.bot, at: placement.foot)
+                botNode(placement.bot, at: placement.foot, facing: facing(placement, among: placements))
             }
             if ambience.image("village") == nil {
                 VillageMapForeground(night: night)
@@ -188,6 +212,8 @@ import UIKit
                     .overlay { VillageAmbienceLight(settings: ambience.settings("village")) }
             }
             VillageWindowLights(night: night)
+            VillageSceneAtmosphere(outdoors: true, night: night, rain: ambience.settings("village").sound == .rain,
+                                   enabled: !paused && !reduceMotion)
         }
         .frame(width: size.width, height: size.height)
     }
@@ -346,11 +372,34 @@ import UIKit
         }
     }
 
-    private func botNode(_ bot: VillageLifeBot, at foot: CGPoint) -> some View {
+    private func follow(_ bot: VillageLifeBot) {
+        followingID = bot.id
+        navigationLocked = true
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { zoom = max(zoom, 1.8) }
+    }
+
+    private func cameraOffset(followed: BotPlacement?, scale: CGFloat, size: CGSize, drag: CGSize? = nil) -> CGSize {
+        let movement = drag ?? translation
+        guard let followed else { return focus.offset(zoom: scale, frame: size, adding: movement) }
+        let offset = CGSize(width: (size.width / 2 - followed.foot.x) * scale + movement.width,
+                            height: (size.height / 2 - followed.foot.y + 20) * scale + movement.height)
+        return VillageCamera.clampOffset(offset, zoom: scale, frame: size,
+                                         content: VillageMapLayout.imageRect(in: size).size)
+    }
+
+    private func facing(_ placement: BotPlacement, among placements: [BotPlacement]) -> Int? {
+        guard placement.bot.pose == .talk, let partner = placements.first(where: {
+            $0.id == placement.bot.cafePartnerID && $0.bot.zoneID == placement.bot.zoneID && $0.bot.destinationZoneID == nil
+        }) else { return nil }
+        return VillageStageGeometry.direction(from: placement.foot, to: partner.foot)
+    }
+
+    private func botNode(_ bot: VillageLifeBot, at foot: CGPoint, facing: Int?) -> some View {
+        let figureSize: CGFloat = cinematic ? 58 : 52
         return Button {
             onSelect(bot)
         } label: {
-            VillageBotSprite(bot: bot, size: 48, animateWalk: !paused && !reduceMotion)
+            VillageBotSprite(bot: bot, size: figureSize, animateWalk: !paused && !reduceMotion, facing: facing)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
@@ -401,7 +450,11 @@ import UIKit
         .buttonStyle(.plain)
         .foregroundStyle(.white)
         // Normalized artwork feet sit at y=114 of 128; keep their contact point on the path.
-        .position(x: foot.x, y: foot.y - 19)
+        .position(VillageStageGeometry.center(foot: foot, size: figureSize))
+        .contextMenu {
+            Button("Følg " + bot.displayName, systemImage: "scope") { follow(bot) }
+            Button("Åbn profil", systemImage: "person.crop.circle") { onSelect(bot) }
+        }
         .accessibilityLabel(accessibilityText(for: bot))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: bot.zoneID)
         .animation(reduceMotion ? nil : .linear(duration: 0.25), value: bot.pathProgress)

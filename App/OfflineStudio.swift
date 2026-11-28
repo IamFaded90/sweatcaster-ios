@@ -36,6 +36,7 @@ struct OfflineStudio: View {
     @State var privateDeadline: ContinuousClock.Instant?
     @State var sessionPreferences = StudioSessionPreferences()
     @AppStorage(AppStorageKeys.lumiReplyLanguage) var lumiReplyLanguage = "da-DK"
+    @State var imageRevision: ChatImageSelection?
     @State var attachedChatPhoto: Data?
     @State var secondChatPhoto: Data?
     @State var loadingSecondChatPhoto = false
@@ -438,7 +439,7 @@ struct OfflineStudio: View {
                 resetIdleTimer()
             }
             .onChange(of: studioPhase) { _, phase in handleStudioPhase(phase) }
-            .onChange(of: privateBotID) { conversationSearch.close(); stopStudioSpeech() }
+            .onChange(of: privateBotID) { imageRevision = nil; conversationSearch.close(); stopStudioSpeech() }
             .onChange(of: studioPCSpeech.notice) { _, message in
                 if let message, canShowStudio { status = message }
             }

@@ -2,6 +2,7 @@
 // Owns the fixed chat input, attachments, model menu and local speech controls.
 
 import AVFAudio
+import CastBrowserFeature
 import Foundation
 import SwiftUI
 
@@ -29,6 +30,9 @@ extension ChatView {
                 if !compact && !demo {
                     chatModelSelectionButton(showCurrentModel: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let imageRevision {
+                    ChatImageSelectionBar(selection: imageRevision, onPC: effectiveReplySource == .pc) { self.imageRevision = nil }
                 }
                 if !compact { composerAttachments }
                 inputLayout {
@@ -91,8 +95,11 @@ extension ChatView {
                 Image(uiImage: photo.preview).resizable().scaledToFill()
                     .frame(width: 36, height: 36).clipped().clipShape(.rect(cornerRadius: FadedRadius.small))
                     .accessibilityHidden(true)
-                Button("Analysér billede", action: analyzeStagedPhoto)
-                    .frame(minHeight: 44).disabled(task != nil)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Foto vedhæftet").font(.subheadline)
+                    Text(effectiveReplySource == .pc ? "Send foto og spørgsmål til PC" : "Foto og spørgsmål analyseres på iPhone")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                }
                 Spacer(minLength: 0)
                 Button("Fjern billede", systemImage: "xmark") { stagedPhoto = nil }
                     .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
@@ -235,8 +242,10 @@ extension ChatView {
 
     private var sendControl: some View {
         let sending = task != nil
-        let allowed = sending || (!dictation.active && stagedPhoto == nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && transportMessage.unicodeScalars.count <= 2000 && canSendToSource)
+        let allowed = sending || (!dictation.active && transportMessage.unicodeScalars.count <= 2000 &&
+            (stagedPhoto != nil ? !demo && (effectiveReplySource != .pc || api is LiveAPI) :
+                !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                (canSendToSource || (!demo && (imageRevision != nil || FilmPlaybackRequest.parse(draft) != nil)))))
         return Button {
             if sending { stop() }
             else {

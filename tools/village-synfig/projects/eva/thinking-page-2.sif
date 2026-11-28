@@ -1,0 +1,471 @@
+<?xml version='1.0' encoding='utf-8'?>
+<canvas version="1.0" width="512" height="512" view-box="0 512 512 0" antialias="1" fps="16" begin-time="16f" end-time="23f" bgcolor="0 0 0 0">
+  <name>eva · thinking · FadedAI</name>
+  <desc>Original FadedAI artwork. Independent shoulder, elbow and neck pivots.</desc>
+  <keyframe time="0f" active="true" />
+  <keyframe time="8f" active="true" />
+  <keyframe time="16f" active="true" />
+  <keyframe time="24f" active="true" />
+  <keyframe time="32f" active="true" />
+  <layer type="PasteCanvas" active="true" version="0.1" desc="legs">
+    <param name="amount">
+      <real value="1" />
+    </param>
+    <param name="blend_method">
+      <integer value="0" />
+    </param>
+    <param name="canvas">
+      <canvas>
+        <layer type="import" active="true" version="0.1">
+          <param name="amount">
+            <real value="1" />
+          </param>
+          <param name="blend_method">
+            <integer value="0" />
+          </param>
+          <param name="tl">
+            <vector>
+              <x>0</x>
+              <y>512</y>
+            </vector>
+          </param>
+          <param name="br">
+            <vector>
+              <x>512</x>
+              <y>0</y>
+            </vector>
+          </param>
+          <param name="c">
+            <integer value="1" />
+          </param>
+          <param name="gamma_adjust">
+            <real value="1" />
+          </param>
+          <param name="filename">
+            <string>part-legs.png</string>
+          </param>
+          <param name="time_offset">
+            <time value="0s" />
+          </param>
+        </layer>
+      </canvas>
+    </param>
+  </layer>
+  <layer type="PasteCanvas" active="true" version="0.1" desc="upper body">
+    <param name="amount">
+      <real value="1" />
+    </param>
+    <param name="blend_method">
+      <integer value="0" />
+    </param>
+    <param name="canvas">
+      <canvas>
+        <layer type="PasteCanvas" active="true" version="0.1" desc="left shoulder">
+          <param name="amount">
+            <real value="1" />
+          </param>
+          <param name="blend_method">
+            <integer value="0" />
+          </param>
+          <param name="canvas">
+            <canvas>
+              <layer type="PasteCanvas" active="true" version="0.1" desc="left_forearm">
+                <param name="amount">
+                  <real value="1" />
+                </param>
+                <param name="blend_method">
+                  <integer value="0" />
+                </param>
+                <param name="canvas">
+                  <canvas>
+                    <layer type="import" active="true" version="0.1">
+                      <param name="amount">
+                        <real value="1" />
+                      </param>
+                      <param name="blend_method">
+                        <integer value="0" />
+                      </param>
+                      <param name="tl">
+                        <vector>
+                          <x>0</x>
+                          <y>512</y>
+                        </vector>
+                      </param>
+                      <param name="br">
+                        <vector>
+                          <x>512</x>
+                          <y>0</y>
+                        </vector>
+                      </param>
+                      <param name="c">
+                        <integer value="1" />
+                      </param>
+                      <param name="gamma_adjust">
+                        <real value="1" />
+                      </param>
+                      <param name="filename">
+                        <string>part-left_forearm.png</string>
+                      </param>
+                      <param name="time_offset">
+                        <time value="0s" />
+                      </param>
+                    </layer>
+                    <layer type="rotate" active="true" version="0.1" desc="left elbow">
+                      <param name="origin">
+                        <vector>
+                          <x>201.8861788617886</x>
+                          <y>321.77777777777777</y>
+                        </vector>
+                      </param>
+                      <param name="amount">
+                        <animated type="angle">
+                          <waypoint time="0f" before="clamped" after="clamped">
+                            <angle value="0" />
+                          </waypoint>
+                          <waypoint time="32f" before="clamped" after="clamped">
+                            <angle value="0" />
+                          </waypoint>
+                        </animated>
+                      </param>
+                    </layer>
+                  </canvas>
+                </param>
+              </layer>
+              <layer type="PasteCanvas" active="true" version="0.1" desc="left_upper">
+                <param name="amount">
+                  <real value="1" />
+                </param>
+                <param name="blend_method">
+                  <integer value="0" />
+                </param>
+                <param name="canvas">
+                  <canvas>
+                    <layer type="import" active="true" version="0.1">
+                      <param name="amount">
+                        <real value="1" />
+                      </param>
+                      <param name="blend_method">
+                        <integer value="0" />
+                      </param>
+                      <param name="tl">
+                        <vector>
+                          <x>0</x>
+                          <y>512</y>
+                        </vector>
+                      </param>
+                      <param name="br">
+                        <vector>
+                          <x>512</x>
+                          <y>0</y>
+                        </vector>
+                      </param>
+                      <param name="c">
+                        <integer value="1" />
+                      </param>
+                      <param name="gamma_adjust">
+                        <real value="1" />
+                      </param>
+                      <param name="filename">
+                        <string>part-left_upper.png</string>
+                      </param>
+                      <param name="time_offset">
+                        <time value="0s" />
+                      </param>
+                    </layer>
+                  </canvas>
+                </param>
+              </layer>
+              <layer type="rotate" active="true" version="0.1" desc="left shoulder">
+                <param name="origin">
+                  <vector>
+                    <x>210.62330623306235</x>
+                    <y>375.89159891598916</y>
+                  </vector>
+                </param>
+                <param name="amount">
+                  <animated type="angle">
+                    <waypoint time="0f" before="clamped" after="clamped">
+                      <angle value="0" />
+                    </waypoint>
+                    <waypoint time="32f" before="clamped" after="clamped">
+                      <angle value="0" />
+                    </waypoint>
+                  </animated>
+                </param>
+              </layer>
+            </canvas>
+          </param>
+        </layer>
+        <layer type="PasteCanvas" active="true" version="0.1" desc="right shoulder">
+          <param name="amount">
+            <real value="1" />
+          </param>
+          <param name="blend_method">
+            <integer value="0" />
+          </param>
+          <param name="canvas">
+            <canvas>
+              <layer type="PasteCanvas" active="true" version="0.1" desc="right_forearm">
+                <param name="amount">
+                  <real value="1" />
+                </param>
+                <param name="blend_method">
+                  <integer value="0" />
+                </param>
+                <param name="canvas">
+                  <canvas>
+                    <layer type="import" active="true" version="0.1">
+                      <param name="amount">
+                        <real value="1" />
+                      </param>
+                      <param name="blend_method">
+                        <integer value="0" />
+                      </param>
+                      <param name="tl">
+                        <vector>
+                          <x>0</x>
+                          <y>512</y>
+                        </vector>
+                      </param>
+                      <param name="br">
+                        <vector>
+                          <x>512</x>
+                          <y>0</y>
+                        </vector>
+                      </param>
+                      <param name="c">
+                        <integer value="1" />
+                      </param>
+                      <param name="gamma_adjust">
+                        <real value="1" />
+                      </param>
+                      <param name="filename">
+                        <string>part-right_forearm.png</string>
+                      </param>
+                      <param name="time_offset">
+                        <time value="0s" />
+                      </param>
+                    </layer>
+                    <layer type="rotate" active="true" version="0.1" desc="right elbow">
+                      <param name="origin">
+                        <vector>
+                          <x>310.1138211382114</x>
+                          <y>321.77777777777777</y>
+                        </vector>
+                      </param>
+                      <param name="amount">
+                        <animated type="angle">
+                          <waypoint time="0f" before="clamped" after="clamped">
+                            <angle value="9.6" />
+                          </waypoint>
+                          <waypoint time="16f" before="clamped" after="clamped">
+                            <angle value="14.4" />
+                          </waypoint>
+                          <waypoint time="32f" before="clamped" after="clamped">
+                            <angle value="9.6" />
+                          </waypoint>
+                        </animated>
+                      </param>
+                    </layer>
+                  </canvas>
+                </param>
+              </layer>
+              <layer type="PasteCanvas" active="true" version="0.1" desc="right_upper">
+                <param name="amount">
+                  <real value="1" />
+                </param>
+                <param name="blend_method">
+                  <integer value="0" />
+                </param>
+                <param name="canvas">
+                  <canvas>
+                    <layer type="import" active="true" version="0.1">
+                      <param name="amount">
+                        <real value="1" />
+                      </param>
+                      <param name="blend_method">
+                        <integer value="0" />
+                      </param>
+                      <param name="tl">
+                        <vector>
+                          <x>0</x>
+                          <y>512</y>
+                        </vector>
+                      </param>
+                      <param name="br">
+                        <vector>
+                          <x>512</x>
+                          <y>0</y>
+                        </vector>
+                      </param>
+                      <param name="c">
+                        <integer value="1" />
+                      </param>
+                      <param name="gamma_adjust">
+                        <real value="1" />
+                      </param>
+                      <param name="filename">
+                        <string>part-right_upper.png</string>
+                      </param>
+                      <param name="time_offset">
+                        <time value="0s" />
+                      </param>
+                    </layer>
+                  </canvas>
+                </param>
+              </layer>
+              <layer type="rotate" active="true" version="0.1" desc="right shoulder">
+                <param name="origin">
+                  <vector>
+                    <x>301.3766937669377</x>
+                    <y>375.89159891598916</y>
+                  </vector>
+                </param>
+                <param name="amount">
+                  <animated type="angle">
+                    <waypoint time="0f" before="clamped" after="clamped">
+                      <angle value="0" />
+                    </waypoint>
+                    <waypoint time="16f" before="clamped" after="clamped">
+                      <angle value="0" />
+                    </waypoint>
+                    <waypoint time="32f" before="clamped" after="clamped">
+                      <angle value="0" />
+                    </waypoint>
+                  </animated>
+                </param>
+              </layer>
+            </canvas>
+          </param>
+        </layer>
+        <layer type="PasteCanvas" active="true" version="0.1" desc="torso">
+          <param name="amount">
+            <real value="1" />
+          </param>
+          <param name="blend_method">
+            <integer value="0" />
+          </param>
+          <param name="canvas">
+            <canvas>
+              <layer type="import" active="true" version="0.1">
+                <param name="amount">
+                  <real value="1" />
+                </param>
+                <param name="blend_method">
+                  <integer value="0" />
+                </param>
+                <param name="tl">
+                  <vector>
+                    <x>0</x>
+                    <y>512</y>
+                  </vector>
+                </param>
+                <param name="br">
+                  <vector>
+                    <x>512</x>
+                    <y>0</y>
+                  </vector>
+                </param>
+                <param name="c">
+                  <integer value="1" />
+                </param>
+                <param name="gamma_adjust">
+                  <real value="1" />
+                </param>
+                <param name="filename">
+                  <string>part-torso.png</string>
+                </param>
+                <param name="time_offset">
+                  <time value="0s" />
+                </param>
+              </layer>
+            </canvas>
+          </param>
+        </layer>
+        <layer type="PasteCanvas" active="true" version="0.1" desc="head">
+          <param name="amount">
+            <real value="1" />
+          </param>
+          <param name="blend_method">
+            <integer value="0" />
+          </param>
+          <param name="canvas">
+            <canvas>
+              <layer type="import" active="true" version="0.1">
+                <param name="amount">
+                  <real value="1" />
+                </param>
+                <param name="blend_method">
+                  <integer value="0" />
+                </param>
+                <param name="tl">
+                  <vector>
+                    <x>0</x>
+                    <y>512</y>
+                  </vector>
+                </param>
+                <param name="br">
+                  <vector>
+                    <x>512</x>
+                    <y>0</y>
+                  </vector>
+                </param>
+                <param name="c">
+                  <integer value="1" />
+                </param>
+                <param name="gamma_adjust">
+                  <real value="1" />
+                </param>
+                <param name="filename">
+                  <string>part-head.png</string>
+                </param>
+                <param name="time_offset">
+                  <time value="0s" />
+                </param>
+              </layer>
+              <layer type="rotate" active="true" version="0.1" desc="neck">
+                <param name="origin">
+                  <vector>
+                    <x>256.0</x>
+                    <y>399.84823848238483</y>
+                  </vector>
+                </param>
+                <param name="amount">
+                  <animated type="angle">
+                    <waypoint time="0f" before="clamped" after="clamped">
+                      <angle value="0" />
+                    </waypoint>
+                    <waypoint time="16f" before="clamped" after="clamped">
+                      <angle value="0" />
+                    </waypoint>
+                    <waypoint time="32f" before="clamped" after="clamped">
+                      <angle value="0" />
+                    </waypoint>
+                  </animated>
+                </param>
+              </layer>
+            </canvas>
+          </param>
+        </layer>
+        <layer type="rotate" active="true" version="0.1" desc="waist">
+          <param name="origin">
+            <vector>
+              <x>256.0</x>
+              <y>284.85636856368563</y>
+            </vector>
+          </param>
+          <param name="amount">
+            <animated type="angle">
+              <waypoint time="0f" before="clamped" after="clamped">
+                <angle value="0" />
+              </waypoint>
+              <waypoint time="32f" before="clamped" after="clamped">
+                <angle value="0" />
+              </waypoint>
+            </animated>
+          </param>
+        </layer>
+      </canvas>
+    </param>
+  </layer>
+</canvas>

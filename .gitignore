@@ -12,3 +12,6 @@ AI-Sweat-Caster-iOS.zip
 
 # Local device diagnostics; keep out of repository history.
 /docs/IOS-MEMORY-SIGNING.md
+
+# Pinned native emulator sources; tools/prepare_arcade.py restores this checkout.
+/Dependencies/Delta/

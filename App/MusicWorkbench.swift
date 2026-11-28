@@ -1,0 +1,221 @@
+import AVFoundation
+import MusicWorkbenchRuntime
+import SwiftUI
+
+@MainActor final class MusicWorkbench: ObservableObject {
+    static let shared = MusicWorkbench()
+    struct Source: Codable { let folder: UUID; let filename: String; let title: String; let seconds: Double }
+    @Published var link = ""
+    @Published private(set) var source: Source?
+    @Published private(set) var busy = false
+    @Published private(set) var status = ""
+    @Published private(set) var fraction: Double?
+    @Published private(set) var notice: String?
+    @Published private(set) var waveform: [Float] = []
+    @Published var start = 0.0
+    @Published var length = 30.0
+    @Published var mix = SongMixSettings()
+    @Published private(set) var stems: [String: URL] = [:]
+    @Published private(set) var modelReady = false
+    @Published private(set) var result: URL?
+    @Published private(set) var playing: URL?
+    private var stemRange: ClosedRange<Double>?
+    private var task: Task<Void, Never>?
+    private var playback: AVAudioPlayer?
+    private var playbackEnd: Task<Void, Never>?
+    private var operation = UUID()
+    private let root: URL
+    var sourceURL: URL? { source.map { root.appendingPathComponent($0.folder.uuidString).appendingPathComponent($0.filename) } }
+    var clipSeconds: Double { min(max(1, length), max(1, (source?.seconds ?? 30) - start), 180) }
+    var stemsMatch: Bool { stemRange == start...(start + clipSeconds) && stems.count == 4 }
+    private init() {
+        root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FadedAI/MusicWorkbench")
+        StemSeparator.configure(root.appendingPathComponent("Models"))
+        modelReady = StemSeparator.installed
+        if let data = try? Data(contentsOf: root.appendingPathComponent("source.json")),
+           let saved = try? JSONDecoder().decode(Source.self, from: data),
+           ["source.m4a", "source.wav"].contains(saved.filename), (1...901).contains(saved.seconds),
+           FileManager.default.fileExists(atPath: root.appendingPathComponent(saved.folder.uuidString).appendingPathComponent(saved.filename).path) {
+            source = saved; length = min(30, saved.seconds)
+        }
+    }
+    func cancel() { task?.cancel(); status = "Stopper…" }
+    func invalidateMix() { result = nil; stopPlayback() }
+    func removeModel() {
+        guard !busy else { return }
+        StemSeparator.removeModel(); modelReady = StemSeparator.installed
+        notice = modelReady ? "Modellen kunne ikke slettes. Prøv igen." : "Demucs er slettet. Dine lydfiler er bevaret."
+    }
+    func background() { if busy { cancel() }; stopPlayback() }
+    func stopPlayback() { playbackEnd?.cancel(); playback?.stop(); playback = nil; playing = nil }
+    func preview(_ file: URL, excerpt: Bool = false) {
+        if playing == file { stopPlayback(); return }
+        stopPlayback(); MusicPlayer.shared.pause()
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            try AVAudioSession.sharedInstance().setActive(true)
+            let player = try AVAudioPlayer(contentsOf: file)
+            player.currentTime = excerpt ? start : 0
+            guard player.play() else { throw WorkbenchError.invalidAudio }
+            playback = player; playing = file
+            let seconds = excerpt ? clipSeconds : player.duration
+            playbackEnd = Task { do { try await Task.sleep(for: .seconds(seconds)); stopPlayback() } catch {} }
+        } catch { notice = "Lyden kunne ikke afspilles. " + error.localizedDescription }
+    }
+    private func begin(_ title: String, work: @escaping @MainActor (UUID) async throws -> Void) {
+        guard !busy else { return }
+        stopPlayback(); busy = true; notice = nil; fraction = nil; status = title
+        let id = UUID(); operation = id
+        task = Task {
+            defer { busy = false; fraction = nil; task = nil; modelReady = StemSeparator.installed }
+            do { try await work(id); try Task.checkCancellation() }
+            catch { notice = Task.isCancelled ? "Stoppet. Din valgte lyd er bevaret; du kan prøve igen." : error.localizedDescription }
+        }
+    }
+    private func progress(_ value: Double, title: String, id: UUID) {
+        guard busy, operation == id, task?.isCancelled != true else { return }
+        fraction = value.isFinite && value >= 0 ? min(1, value) : nil; status = title
+    }
+    private func folder() throws -> URL {
+        let directory = root.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+    private func accept(_ file: URL, title: String) async throws {
+        let seconds = try await WorkbenchAudio.duration(file)
+        let peaks = try await WorkbenchAudio.waveform(file)
+        try Task.checkCancellation()
+        guard let folder = UUID(uuidString: file.deletingLastPathComponent().lastPathComponent) else { throw WorkbenchError.invalidAudio }
+        let value = Source(folder: folder, filename: file.lastPathComponent, title: title, seconds: seconds)
+        try JSONEncoder().encode(value).write(to: root.appendingPathComponent("source.json"), options: [.atomic, .completeFileProtection])
+        source = value; waveform = peaks; start = 0; length = min(30, seconds)
+        stems = [:]; stemRange = nil; result = nil; mix = SongMixSettings()
+        status = "Lyden er klar"; notice = "Vælg et uddrag nedenfor. Originalen er bevaret."
+    }
+    func downloadLink() {
+        guard let parsed = try? YouTubeSongLink(link) else { notice = YouTubeSongLink.Failure.invalid.localizedDescription; return }
+        begin("Finder lyden på YouTube…") { [self] id in
+            let directory = try folder(); var accepted = false
+            defer { if !accepted { try? FileManager.default.removeItem(at: directory) } }
+            let imported = try await YouTubeSongDownload.download(parsed, into: directory) { bytes, total in
+                Task { @MainActor in
+                    self.progress(total > 0 ? Double(bytes) / Double(total) : -1,
+                        title: "Henter lyd · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))", id: id)
+                }
+            }
+            status = "Kontrollerer lydfilen…"; fraction = nil
+            try await accept(imported.file, title: imported.title); accepted = true
+        }
+    }
+    func importFile(_ url: URL, title: String) {
+        begin("Åbner lyden…") { [self] _ in
+            let directory = try folder(); var accepted = false
+            defer { if !accepted { try? FileManager.default.removeItem(at: directory) } }
+            // This entry point accepts only an existing local song; copy off the main thread.
+            let target = directory.appendingPathComponent("source.wav")
+            let copy = Task.detached {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                guard info.isRegularFile == true, (45...100_000_000).contains(info.fileSize ?? 0) else { throw YouTubeSongLink.Failure.tooLarge }
+                try FileManager.default.copyItem(at: url, to: target)
+            }
+            try await withTaskCancellationHandler { try await copy.value } onCancel: { copy.cancel() }
+            try await accept(target, title: title); accepted = true
+        }
+    }
+    func downloadModel() {
+        begin("Henter Demucs · ca. 84 MB…") { [self] id in
+            try await StemSeparator.download { value in
+                let percent = value.isFinite ? Int(min(1, max(0, value)) * 100) : 0
+                Task { @MainActor in self.progress(value, title: "Henter Demucs · \(percent) %", id: id) }
+            }
+            notice = "Demucs er klar. Sporene kan nu laves på denne iPhone."
+        }
+    }
+    func separate() {
+        guard let file = sourceURL, modelReady else { return }
+        let from = start, seconds = clipSeconds
+        begin("Klargør dit uddrag…") { [self] id in
+            let directory = try folder(); var accepted = false
+            defer { if !accepted { try? FileManager.default.removeItem(at: directory) } }
+            let excerpt = directory.appendingPathComponent("excerpt.wav")
+            _ = try await WorkbenchAudio.excerpt(file, start: from, seconds: seconds, to: excerpt)
+            await AgentVoiceDownload.releaseSynthesisResources()
+            status = "Venter på plads til Demucs…"
+            let separated = try await LocalCompute.run(minimumMiB: 1_400) {
+                self.status = "Skiller vokal og instrumenter ad…"
+                return try await StemSeparator.separate(excerpt, into: directory) { value in
+                    let percent = value.isFinite ? Int(min(1, max(0, value)) * 100) : 0
+                    Task { @MainActor in self.progress(value, title: "Skiller spor ad · \(percent) %", id: id) }
+                }
+            }
+            try Task.checkCancellation()
+            stems = separated; stemRange = from...(from + seconds); result = nil; mix = SongMixSettings(); accepted = true
+            notice = "Fire spor er klar. Hør dem enkeltvis, eller lav dit eget mix."
+        }
+    }
+    func render() {
+        guard let file = sourceURL, mix.valid else { return }
+        let settings = mix, from = start, seconds = clipSeconds, tracks = stemsMatch ? stems : [:]
+        begin("Laver dit mix…") { [self] id in
+            let directory = try folder(); var accepted = false
+            defer { if !accepted { try? FileManager.default.removeItem(at: directory) } }
+            var inputs = tracks
+            if inputs.isEmpty {
+                let excerpt = directory.appendingPathComponent("excerpt.wav")
+                _ = try await WorkbenchAudio.excerpt(file, start: from, seconds: seconds, to: excerpt)
+                inputs = ["original": excerpt]
+            }
+            let output = directory.appendingPathComponent("mix.wav")
+            try await WorkbenchAudio.mix(files: inputs, gains: settings.gains, bass: Float(settings.bassDB),
+                warmth: Float(settings.warmthDB), reverb: Float(settings.reverb), compress: settings.compression,
+                seconds: seconds, to: output) { value in
+                    Task { @MainActor in self.progress(value, title: "Laver mix · \(Int(value * 100)) %", id: id) }
+                }
+            try Task.checkCancellation(); result = output; accepted = true; notice = "Dit mix er klar. Originalen er uændret."
+        }
+    }
+    func reference(_ mode: SongMode, onPhone: Bool, useMix: Bool = false, completion: @escaping () -> Void) {
+        guard let file = useMix ? result : sourceURL else { return }
+        guard !SongStudioSession.shared.busy, !PhoneSongStudio.shared.busy, !PhoneSongStudio.shared.referenceBusy else {
+            notice = "Lad den igangværende sang blive færdig, før du skifter reference."
+            return
+        }
+        // The mix already contains the excerpt; do not seek to the original offset again.
+        let from = useMix ? 0 : start, seconds = clipSeconds
+        let title = (source?.title ?? "YouTube") + (useMix ? " · mit mix" : "")
+        begin("Klargør reference til sangstudiet…") { [self] _ in
+            let directory = try folder(); var accepted = false
+            defer { if !accepted { try? FileManager.default.removeItem(at: directory) } }
+            let excerpt = directory.appendingPathComponent("reference.wav")
+            _ = try await WorkbenchAudio.excerpt(file, start: from, seconds: seconds, to: excerpt)
+            let data = onPhone ? nil : try await SongReferenceAudio.prepare(excerpt, seconds: seconds)
+            try Task.checkCancellation()
+            guard !SongStudioSession.shared.busy, !PhoneSongStudio.shared.busy, !PhoneSongStudio.shared.referenceBusy else {
+                notice = "Der er startet en sang. Din lyd er klar; vælg den som reference, når sangen er færdig."
+                return
+            }
+            let session = SongStudioSession.shared
+            session.onPhone = onPhone; session.draft.mode = mode; session.draft.favorite = title
+            session.draft.seconds = min(session.draft.seconds, max(10, seconds.rounded(.down)))
+            session.phoneMusicURL = excerpt; session.phoneMusicName = title
+            session.draft.source = data; session.sourceName = onPhone ? "" : title
+            session.notice = "Dit valgte lyduddrag bruges som reference."
+            accepted = true; completion()
+        }
+    }
+    func saveMix() {
+        guard let result, !busy else { return }
+        let title = String((source?.title ?? "Mit mix").prefix(85)) + " · mit mix"
+        do {
+            let job = SongJob(id: UUID(), title: title, prompt: "AudioKit-mix", lyrics: "", favorite: source?.title ?? "", mode: .remix,
+                seconds: clipSeconds, instrumental: stemsMatch && mix.vocals == 0, state: "completed",
+                notice: "Lavet på denne iPhone · lydmix", created: Date().timeIntervalSince1970)
+            let track = try SongLibrary().saveFile(result, job: job)
+            MusicLibrary.shared.addGenerated(track)
+            try PhoneSongStudio.shared.registerLocalEdit(job)
+            notice = "Gemt i Mit bibliotek."
+        } catch { notice = "Mixet kunne ikke gemmes. " + error.localizedDescription }
+    }
+}

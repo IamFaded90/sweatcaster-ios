@@ -1,4 +1,5 @@
 import SwiftUI
+import CastBrowserFeature
 
 extension AgentPhoneChat {
     func sendPhoto(_ photo: Data) {
@@ -74,6 +75,13 @@ extension AgentPhoneChat {
     }
 
     func send(message: String, source: Source, model: String, useWeb: Bool = false, asCard: Bool = false) {
+        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
+           let request = FilmPlaybackRequest.parse(message) {
+            draft = ""; composerFocused = false; appleDictation.stop()
+            dismiss()
+            CastLibraryBridge.play(request)
+            return
+        }
         if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, DayPlan.command(message) {
             composerFocused = false; interactiveTool = .dayPlan; return
         }
@@ -184,10 +192,12 @@ extension AgentPhoneChat {
             return
         }
         let extendedHistory = source == .phone && GGUFPhoneModel.installed(id: model).map(OfflineAgentModels.matches) == true
-        let history = turns.filter {
+        let eligibleHistory = turns.filter {
             !$0.reply.isEmpty && $0.imageName == nil && $0.documentSources == nil && $0.agentAction == nil &&
                 (source != .composio || !AgentLocalTool.asksAboutOwnCalendar($0.prompt))
-        }.suffix(extendedHistory ? 8 : 4)
+        }
+        let history = AgentReplyQuality.distinctHistoryIndices(eligibleHistory.map(\.reply), limit: extendedHistory ? 8 : 4)
+            .map { eligibleHistory[$0] }
             .map { PhoneModels.ChatExchange(prompt: $0.prompt, reply: $0.reply)
                 .excerpt(promptLimit: extendedHistory ? 480 : source == .pc ? 400 : 220,
                          replyLimit: extendedHistory || source == .pc ? 1_200 : 280) }
@@ -290,6 +300,7 @@ extension AgentPhoneChat {
                 let reply = try await driver.respond(to: prompt, original: message,
                     instructions: packed.text,
                     history: document == nil ? history : [],
+                    previousReplies: document == nil ? Array(eligibleHistory.suffix(3).map(\.reply)) : [],
                     usesTools: document == nil && !asCard, showsPartialText: !asCard,
                     readCalendar: allowCalendar ? AgentTodayOverview.calendarSummary(for:) : nil) { partial in
                         guard !Task.isCancelled, let index = turns.firstIndex(where: { $0.id == turn.id }) else { return }

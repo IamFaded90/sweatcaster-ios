@@ -161,6 +161,7 @@ extension OfflineStudio {
         if privateSession {
             removeTemporaryStudioImages()
             sentChatPhotos.removeAll()
+            imageRevision = nil
             attachedChatPhoto = nil
             secondChatPhoto = nil
             loadingSecondChatPhoto = false
@@ -198,6 +199,7 @@ extension OfflineStudio {
             privateVideoSource = nil
             privateVideoChatInput = nil
             sentChatPhotos.removeAll()
+            imageRevision = nil
             attachedChatPhoto = nil
             secondChatPhoto = nil
             loadingSecondChatPhoto = false

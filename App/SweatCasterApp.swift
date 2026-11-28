@@ -152,6 +152,9 @@ struct PromptExample: Identifiable {
                 [DynamicTypeSize.large, .xLarge, .xxLarge, .xxxLarge,
                  .accessibility1, .accessibility2][min(5, max(0, Int(textScale)))])
                 .onChange(of: scenePhase, initial: true) { _, phase in
+                    PhoneSongStudio.changePhase(phase)
+                    SongStudioSession.shared.handlePhase(phase)
+                    if phase == .background { MusicWorkbench.shared.background() }
                     StudioImageDownloads.shared.setForeground(phase == .active)
                     if phase == .active {
                         PrivateConversationSearch.cleanAbandoned()

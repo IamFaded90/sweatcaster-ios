@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
     @Environment(\.fadedPalette) private var palette
     let turn: ChatTurn
+    var photo: Data? = nil
     let userBubbleWidth: CGFloat
     let accent: Color
     let attribution: String
@@ -19,6 +20,7 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
     let readAlong: SpeechBox.WordProgress?
     let isSpeaking: Bool
     let copyPrompt: () -> Void
+    let reviseImage: (String) -> Void
     let replyActions: () -> ReplyActions
     let noticeActions: () -> NoticeActions
 
@@ -28,6 +30,7 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: FadedSpacing.xs) {
                     messageHeading("Dig", icon: "person.crop.circle.fill", accent: palette.text)
+                    if let photo { ChatPhotoPreview(data: photo) }
                     Text(turn.prompt)
                         .foregroundStyle(FadedColors.deep)
                         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -45,7 +48,10 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                 VStack(alignment: .leading, spacing: FadedSpacing.s) {
                     messageHeading(attribution, icon: icon, accent: palette.isDark ? accent : palette.text)
                     if let name = turn.imageName {
-                        ChatGeneratedImage(name: name)
+                        ChatGeneratedImage(name: name, revise: { reviseImage(name) })
+                        if turn.imageParentName != nil {
+                            Text("Ny version · originalen ligger tidligere i chatten").font(.caption).foregroundStyle(.secondary)
+                        }
                     } else {
                         ChatTranscriptView(reply: turn.reply)
                         if let readAlong { ChatReadAlong(progress: readAlong) }
@@ -135,6 +141,7 @@ struct ChatGlassSurface: View {
 
 private struct ChatGeneratedImage: View {
     let name: String
+    let revise: () -> Void
     @State private var photo: UIImage?
     @State private var file: URL?
     @State private var loaded = false
@@ -144,10 +151,10 @@ private struct ChatGeneratedImage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let photo, let file {
-                Image(uiImage: photo)
-                    .resizable().scaledToFit()
+                ChatZoomPhoto(image: photo, title: "AI-genereret billede")
                     .clipShape(.rect(cornerRadius: 12))
                     .accessibilityLabel("AI-genereret billede")
+                Button("Ret i chat", systemImage: "pencil", action: revise).frame(minHeight: 44)
                 HStack {
                     ShareLink(item: file) { Label("Del billede", systemImage: "square.and.arrow.up") }
                         .frame(minHeight: 44)
@@ -254,12 +261,20 @@ extension ChatView {
         ForEach(filteredTurns) { turn in
             let reading = activeChatPlayback == .reply(turn.id)
             ChatMessageRow(
-                turn: turn, userBubbleWidth: userBubbleWidth, accent: replyColor(turn.source),
+                turn: turn, photo: sentPhotos[turn.id], userBubbleWidth: userBubbleWidth, accent: replyColor(turn.source),
                 attribution: replyAttribution(for: turn), icon: sourceIcon(turn.source),
                 showsTime: aiTimestamps, showsWordCount: aiWordCount,
                 readAlong: speechBox.playback == .reply(turn.id) ? speechBox.wordProgress : nil,
                 isSpeaking: reading && (speechBox.isSpeaking || chatPCSpeech.playing),
                 copyPrompt: { copyText(turn.prompt) },
+                reviseImage: { name in
+                    guard task == nil, !demo else { return }
+                    do {
+                        imageRevision = try .saved(name)
+                        stagedPhoto = nil; attachedNote = nil; attachedQuote = nil; composerFocused = true
+                        chatNotice = "Beskriv ændringen, og tryk Send."
+                    } catch { chatNotice = "Billedet kunne ikke åbnes." }
+                },
                 replyActions: { replyActions(turn) }, noticeActions: { noticeActions(turn) }
             )
             .contextMenu {
@@ -300,17 +315,24 @@ extension ChatView {
 
     @ViewBuilder private func retryImageControls(_ turn: ChatTurn) -> some View {
         let currentDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let canRetry = task == nil && (currentDraft.isEmpty || currentDraft == turn.prompt)
+        let canRetry = task == nil && stagedPhoto == nil && attachedNote == nil && attachedQuote == nil &&
+            (currentDraft.isEmpty || currentDraft == turn.prompt) && (imageRevision == nil || imageRevision?.name == turn.imageParentName)
         if turn.source == "PC" && api is LiveAPI {
             FadedSecondaryButton("Prøv billedet igen på PC", icon: "arrow.clockwise") {
-                draft = turn.prompt
-                generateChatImage(onPC: true)
+                retryChatImage(turn, onPC: true)
             }.disabled(!canRetry)
         }
         FadedSecondaryButton("Prøv billedet på iPhone", icon: "iphone") {
-            draft = turn.prompt
-            generateChatImage(onPC: false)
+            retryChatImage(turn, onPC: false)
         }.disabled(!canRetry)
+    }
+
+    private func retryChatImage(_ turn: ChatTurn, onPC: Bool) {
+        do {
+            imageRevision = try turn.imageParentName.map { try ChatImageSelection.saved($0) }
+            draft = turn.prompt
+            generateChatImage(onPC: onPC)
+        } catch { chatNotice = "Originalbilledet kan ikke åbnes. Vælg et andet billede at arbejde videre med." }
     }
 
     private func isQueued(_ turn: ChatTurn) -> Bool {
@@ -420,6 +442,9 @@ extension ChatView {
         attachedNote = nil
         attachedQuote = nil
         draft = turn.prompt
+        if let data = sentPhotos[turn.id], let preview = UIImage(data: data) {
+            stagedPhoto = DroppedPhoto(data: data, preview: preview)
+        }
         composerFocused = true
     }
 
