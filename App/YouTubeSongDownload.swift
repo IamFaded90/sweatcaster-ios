@@ -34,7 +34,7 @@ private final class AudioLinkTransfer: NSObject, URLSessionDownloadDelegate, @un
     private let limit: Int64 = 100_000_000
     func download(_ url: URL, to output: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
                 guard !cancelled else { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
                 self.continuation = continuation; self.output = output; report = progress
