@@ -171,8 +171,8 @@ extension ChatView {
 
     var additionalComposerControls: some View {
         VStack(alignment: .leading, spacing: 12) {
-            voicePicker
-            ChatDepthButton(length: $aiLength).disabled(task != nil)
+            voiceControls
+            ChatResponseDepthButton(length: $aiLength).disabled(task != nil)
             ChatPhoneContextButton(onOpen: { composerFocused = false }, onChooseNote: contextAttachment)
                 .disabled(demo || task != nil)
             if !demo { imageControl }
