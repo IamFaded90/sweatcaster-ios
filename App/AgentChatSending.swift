@@ -20,6 +20,7 @@ extension AgentPhoneChat {
         }.first : nil
         let english = preference.map { $0 == "en" } ?? (bot.language == "en-US" || bot.language == "en-GB")
         let language = english ? "en-US" : "da-DK"
+        let compose = photoComposer(question: request, language: language)
         let turn = PrivateChatTurn(prompt: request, reply: "", botID: bot.id)
         turns.append(turn)
         sentPhotos[turn.id] = photo
@@ -39,7 +40,7 @@ extension AgentPhoneChat {
             }
             do {
                 let result = try await AgentChatPhotoReply.answer(photo, question: request, agent: bot.name,
-                                                                  language: language, pc: pc, preferredModel: selectedModel)
+                                                                  language: language, pc: pc, preferredModel: selectedModel, compose: compose)
                 let evidence = keepHistory ? (try? await AgentChatPhotoReply.documentEvidence(photo)) ?? [] : []
                 try Task.checkCancellation()
                 guard let index = turns.firstIndex(where: { $0.id == turn.id }) else { return }
@@ -75,6 +76,8 @@ extension AgentPhoneChat {
     }
 
     func send(message: String, source: Source, model: String, useWeb: Bool = false, asCard: Bool = false) {
+        if !useWeb, !asCard, handleSongJob(message) { return }
+        if !useWeb, !asCard, attachedPhoto == nil, handleWorkingRevision(message, source: source, model: model) { return }
         if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
            let request = FilmPlaybackRequest.parse(message) {
             draft = ""; composerFocused = false; appleDictation.stop()
@@ -187,6 +190,7 @@ extension AgentPhoneChat {
         composerFocused = false
         appleDictation.stop()
         let document = keepHistory && source != .composio && !internet ? nextDocument : nil
+        let workingContext = keepHistory && document == nil && !internet && !asCard ? AssistantContextStore.shared.current : nil
         if document != nil, message.unicodeScalars.count > 1_200 {
             notice = "Forkort spørgsmålet til højst 1.200 tegn. Dokumentet er stadig vedhæftet."
             return
@@ -214,9 +218,22 @@ extension AgentPhoneChat {
         let language = savedLanguage ?? (bot.language?.hasPrefix("en") == true ? "en" : "da")
         let allowCalendar = keepHistory && document == nil && !internet && !asCard && source != .composio &&
             AgentLocalTool.asksAboutOwnCalendar(message)
+        let toolbox = keepHistory && document == nil && !asCard ? AssistantToolRuntime(
+            original: message, context: workingContext, botID: bot.id, api: api,
+            actions: [.song, .images, .browser, .workspace], mediaOnPC: source == .pc, open: { action, input in
+                switch action {
+                case .song:
+                    var song = SongDraft(); song.prompt = input; interactiveTool = .songStudio(song)
+                case .images: interactiveTool = .images(input, nil)
+                case .browser: interactiveTool = .browser(input)
+                case .workspace: interactiveTool = .workspace(nil, input)
+                default: return false
+                }
+                return true
+            }) : nil
         let behavior = asCard
             ? " Svar udelukkende med JSON {\"title\":\"kort titel\",\"items\":[\"punkt 1\",\"punkt 2\"]}."
-            : AgentLocalTool.instructions + (allowCalendar ? "\n" + AgentLocalTool.calendarInstructions : "")
+            : AgentLocalTool.instructions + (toolbox?.instructions ?? "") + (allowCalendar ? "\n" + AgentLocalTool.calendarInstructions : "")
         let turn = PrivateChatTurn(prompt: message, reply: "", source: source.rawValue,
                                    botID: bot.id, replyModelName: option.title)
         turns.append(turn)
@@ -236,7 +253,7 @@ extension AgentPhoneChat {
                 saveDraft()
             }
             do {
-                var prompt = message
+                var prompt = workingContext?.append(to: message) ?? message
                 var sources: [AgentWebSources.Source] = []
                 var documentSources: [AgentDocumentSource]?
                 if let document {
@@ -285,7 +302,7 @@ extension AgentPhoneChat {
                 else if let api { provider = .computer(api) }
                 else { throw APIError.offline }
                 let fallback = keepHistory && source == .pc && PhoneModels.isReady(selectedModel) ? selectedModel : nil
-                let driver = AgentReplyDriver(provider: provider, model: model, fallbackModel: fallback, onFallback: { actualModel in
+                let driver = AgentReplyDriver(provider: provider, model: model, toolRuntime: toolbox, fallbackModel: fallback, onFallback: { actualModel in
                     guard let index = turns.firstIndex(where: { $0.id == turn.id }) else { return }
                     turns[index].replyModelName = PhoneModels.textModelName(actualModel)
                     turns[index].source = Source.phone.rawValue

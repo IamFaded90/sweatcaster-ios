@@ -2,6 +2,27 @@ import XCTest
 @testable import SweatCaster
 
 final class MusicPlaybackSnapshotTests: XCTestCase {
+    func testClosedPlayerStaysClosedAfterRelaunchWithoutLosingQueue() throws {
+        let track = MusicTrack(id: "abcdefghijk", title: "Sang", artist: "Kunstner", duration: 200)
+        let value = MusicPlaybackSnapshot(queue: [track], index: 0, position: 42,
+                                          repeats: true, miniPlayerDismissed: true)
+        let reopened = try JSONDecoder().decode(MusicPlaybackSnapshot.self, from: JSONEncoder().encode(value))
+        XCTAssertTrue(reopened.valid)
+        XCTAssertTrue(reopened.miniPlayerDismissed)
+        XCTAssertEqual(reopened.queue, [track])
+        XCTAssertEqual(reopened.resumePosition, 42)
+    }
+
+    func testExistingSavedQueueStillLoadsBeforeDismissalFlagExisted() throws {
+        let track = MusicTrack(id: "abcdefghijk", title: "Sang", artist: "Kunstner", duration: 200)
+        let value = MusicPlaybackSnapshot(queue: [track], index: 0, position: 42, repeats: false)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+        legacy.removeValue(forKey: "miniPlayerDismissed")
+        let reopened = try JSONDecoder().decode(MusicPlaybackSnapshot.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertEqual(reopened, value)
+        XCTAssertFalse(reopened.miniPlayerDismissed)
+    }
+
     func testQueueAndPositionSurviveWithoutAutoplayFlag() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -21,8 +21,6 @@ extension Home {
     }
 
     private var homePresentation: some View {
-        let design: Font.Design = font == "Afrundet" ? .rounded :
-            (font == "Monospace" ? .monospaced : .default)
         return ZStack {
             homeBackground
             if !model.needsPairing || enteredWithoutPC {
@@ -54,7 +52,6 @@ extension Home {
                 .onAppear { onScreenAppeared?(.landing) }
             }
         }
-        .fontDesign(design)
         .onChange(of: teamPinned) { _, pinned in
             if pinned { showTeam = false }
         }

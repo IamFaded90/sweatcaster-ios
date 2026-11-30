@@ -72,12 +72,7 @@ extension OfflineStudio {
                         guard request.isPrivate || request.route != .pc else { return false }
                         return acceptStudioImageDrop(items.map(\.data))
                     }
-                if privateSession && imagePromptFocused {
-                    Button("Skjul tastatur", systemImage: "keyboard.chevron.compact.down") { imagePromptFocused = false }
-                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
-                } else {
-                    studioEditorButton(forImage: true)
-                }
+                studioEditorButton(forImage: true)
             }
             imageGenerationButton(request, blocked: blocker != nil)
             if !privateSession, let blocker { FadedDetailText(blocker).accessibilityAddTraits(.updatesFrequently) }

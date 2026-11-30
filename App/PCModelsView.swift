@@ -214,6 +214,10 @@ struct PCModelsView: View {
 
     private func modelProfile(_ id: String) -> (tag: String, downloadSize: String, detail: String, modelCardPath: String)? {
         switch id {
+        case Qwen35HauhauCS.pcID:
+            (Qwen35HauhauCS.tag, "5,63 GB",
+             "Qwen3.5-9B-Uncensored · HauhauCS-Aggressive · Q4_K_M. Lokal chat, tekster og agentopgaver. Kan vælges uden at ændre de andre modeller.",
+             Qwen35HauhauCS.repository)
         case "qwen35-4b":
             ("qwen3.5:4b", "3,3–4,0 GB",
              "Start her til hverdagschat på RTX 3070. God til spørgsmål, forklaringer og almindelige tekstopgaver.",
@@ -226,7 +230,7 @@ struct PCModelsView: View {
             ("qwen2.5-coder:7b", "4,7 GB", "Til kode, fejlfinding og forslag til ændringer. Det er den specialiserede kodemodel.",
              "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF")
         case "dolphin3-8b":
-            ("dolphin3:8b", "4,9 GB", "Til kreativ dialog og legende rollespil for voksne. Køres lokalt på PC’en. Svarene varierer med det, du skriver.",
+            ("dolphin3:8b", "4,9 GB", "Dolphin 3.0 med Llama 3.1 8B. Til lokal chat, tekst, kode og agentopgaver på PC’en.",
              "dphn/Dolphin3.0-Llama3.1-8B")
         case "qwen25-7b":
             ("qwen2.5:7b", "4,7 GB", "Til hverdagschat, dansk tekst og korte opgaver.",

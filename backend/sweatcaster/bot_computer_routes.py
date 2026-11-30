@@ -35,7 +35,7 @@ def register_bot_computers(app: FastAPI, settings, authorize, service=None):
         from sweatcaster.bot_task_models import available_models
 
         return {**run(service.status, bot), "phoneActions": service.propose is not None, "taskContext": True,
-                "agentProfile": True, "webSearch": service.derive_query is not None, "taskModels": available_models()}
+                "agentProfile": True, "webSearch": service.derive_query is not None, "taskModels": available_models(settings)}
 
     @router.post("/{bot_id}/start")
     def start(bot=Depends(computer_id)):

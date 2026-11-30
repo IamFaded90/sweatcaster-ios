@@ -205,6 +205,7 @@ struct AgentVoicePicker: View {
     @ObservedObject private var offline = AgentVoiceDownload.shared
     @State private var previewID: String?
     @State private var saveNotice: String?
+    @State private var showVoiceCreation = false
 
     private var selectedID: String {
         if botID == VillageBot.lumiID {
@@ -248,7 +249,8 @@ struct AgentVoicePicker: View {
                     englishVoiceSection
                 } else {
                     AgentVoicePackSection(selected: selectedID, previewing: pcSpeech.playing || pcSpeech.loading ? previewID : nil,
-                                          choose: choose, preview: previewLocal, stop: stopPreview)
+                                          choose: choose, preview: previewLocal, stop: stopPreview,
+                                          createVoice: { showVoiceCreation = true })
                     if !offlineOnly { pcVoiceSection }
                     Section("Apple-stemmer på din iPhone · \(voices.count)") {
                         ForEach(voices, id: \.identifier) { voice in
@@ -296,6 +298,10 @@ struct AgentVoicePicker: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: AVSpeechSynthesizer.availableVoicesDidChangeNotification)) { _ in refresh() }
             .onDisappear { stopPreview() }
+        }
+        // Present from the stable screen, not a Section recycled by List.
+        .sheet(isPresented: $showVoiceCreation, onDismiss: { ClonedVoiceManager.shared.refresh() }) {
+            VoiceCloneCreationView()
         }
     }
 

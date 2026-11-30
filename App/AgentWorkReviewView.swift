@@ -57,10 +57,11 @@ import SwiftUI
                         }
                     }
                     if let report = job.review {
-                        Section("Modelvurdering") {
+                        Section(report.automatic == true ? "Automatisk filkontrol" : "Modelvurdering") {
                             if AgentWorkReview.isCurrent(report, job: job, file: artifact) {
                                 Text(report.summary).textSelection(.enabled)
-                                Text(report.excerptOnly ? "Kontrollen så uddrag; resten af materialet blev ikke kontrolleret." : "Kontrollen så hele det gemte input og tekstresultat.").font(.caption).foregroundStyle(.secondary)
+                                Text(report.automatic == true ? "Kontrolleret med lokale filregler. Indholdet er endnu ikke vurderet af en model."
+                                    : report.excerptOnly ? "Kontrollen så uddrag; resten af materialet blev ikke kontrolleret." : "Kontrollen så hele det gemte input og tekstresultat.").font(.caption).foregroundStyle(.secondary)
                                 ForEach(report.checks.indices, id: \.self) { index in
                                     let check = report.checks[index]
                                     VStack(alignment: .leading, spacing: 5) {

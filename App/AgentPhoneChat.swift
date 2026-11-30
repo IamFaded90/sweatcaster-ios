@@ -54,6 +54,7 @@ import UIKit
     @State var showAgentShortcuts = false
     @State var selectedAgentShortcut: (() -> Void)?
     @State var interactiveTool: AgentInteractiveTool?
+    @State var artifactRevision: AssistantArtifactDestination?
     @State var showTasteChoices = false
     @State private var showPCTools = false
     @State var showDocuments = false
@@ -128,6 +129,13 @@ import UIKit
     var body: some View {
         NavigationStack {
             persistedConversation
+        }
+        .sheet(item: $artifactRevision) { AssistantArtifactEditor(destination: $0, api: api, model: selectedModel) }
+        .onChange(of: nextDocument?.id) { _, _ in
+            if keepHistory, let document = nextDocument {
+                AssistantContextStore.shared.publish(.init(id: "document:" + document.id.uuidString,
+                    kind: .document, title: document.name, fields: [.init(name: "owner", value: bot.id.uuidString)]))
+            }
         }
     }
 
@@ -244,6 +252,7 @@ import UIKit
     }
 
     @ViewBuilder private func interactiveToolSheet(_ tool: AgentInteractiveTool) -> some View {
+        Group {
         switch tool {
         case .dayPlan: DayPlanView(bot: bot)
         case .scanDocument: DocumentScanView(bot: bot, model: selectedModel)
@@ -347,7 +356,13 @@ import UIKit
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { interactiveTool = nil } } }
                 }
             }
-            else { ContentUnavailableView("Forbind PC’en", systemImage: "desktopcomputer") }
+            else {
+                NavigationStack {
+                    ContentUnavailableView("Forbind PC’en", systemImage: "desktopcomputer",
+                        description: Text("Værktøjsbyggeren kører på din PC. Dine lokale telefonværktøjer kan stadig bruges."))
+                        .toolbar { Button("Luk") { interactiveTool = nil } }
+                }
+            }
         case .window(let prompt):
             AgentWindowHelp(api: api, botName: bot.name, prompt: prompt) { receipt in
                 addAgentAction(prompt, kind: .workflow("PC-opgave"), receipt: receipt, source: "PC")
@@ -355,6 +370,11 @@ import UIKit
         case .taste(let target, let kind):
             AgentTasteTest(bot: target, api: api, kind: kind)
         }
+        }
+        .textFieldStyle(.fadedTask)
+        .scrollContentBackground(.hidden)
+        .tint(palette.cyan)
+        .background { FadedBackground() }
     }
 
     private var everydayToolsSheet: some View {

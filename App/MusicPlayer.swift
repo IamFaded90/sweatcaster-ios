@@ -11,13 +11,16 @@ import SwiftUI
     @Published private(set) var index = 0
     @Published private(set) var playing = false
     @Published private(set) var loading = false
+    @Published private(set) var loadingStatus = "Åbner sang…"
     @Published private(set) var position = 0.0
     @Published private(set) var duration = 0.0
     @Published var repeatAll = false
     @Published var notice: String?
     @Published private(set) var sleepUntil: Date?
+    @Published private(set) var miniPlayerDismissed = false
     let player = AVPlayer()
     private var operation: Task<Void, Never>?
+    private var loadingID: UUID?
     private var observer: Any?
     private var status: NSKeyValueObservation?
     private var notifications: [NSObjectProtocol] = []
@@ -28,11 +31,13 @@ import SwiftUI
     @Published private var playbackIntent = MusicPlaybackIntent.paused
     var canPause: Bool { playbackIntent == .requested }
     var current: MusicTrack? { queue.indices.contains(index) ? queue[index] : nil }
+    var showsMiniPlayer: Bool { current != nil && !miniPlayerDismissed }
 
     private init() {
         if let saved = try? MusicPlaybackSnapshot.load() {
             queue = saved.queue; index = saved.index; position = saved.resumePosition
             duration = saved.queue[saved.index].duration; repeatAll = saved.repeats; restoreAt = saved.resumePosition
+            miniPlayerDismissed = saved.miniPlayerDismissed
         }
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
@@ -138,6 +143,7 @@ import SwiftUI
         MusicHost.shared.stop()
         operation?.cancel()
         operation = nil
+        loadingID = nil
         loading = false
         player.pause()
         playing = false
@@ -147,6 +153,7 @@ import SwiftUI
     func retry() { restoreAt = position; load() }
     func resume() {
         guard current != nil, !loading else { return }
+        miniPlayerDismissed = false
         if player.currentItem == nil || player.currentItem?.status == .failed { restoreAt = position; load(); return }
         do {
             try activateAudio()
@@ -183,9 +190,25 @@ import SwiftUI
         restoreAt = nil; savePlayback()
     }
 
+    /// Close this listening session, while keeping the queue and resume point.
+    /// Cancelling pending work prevents a late stream response from restarting it.
+    func dismissMiniPlayer() {
+        let resumePosition = position, resumeDuration = duration
+        playbackIntent = .paused
+        MusicHost.shared.stop()
+        setSleep(minutes: nil)
+        clearPlaybackItem()
+        position = resumePosition
+        duration = resumeDuration
+        restoreAt = resumePosition
+        miniPlayerDismissed = true
+        savePlayback()
+    }
+
     private func clearPlaybackItem() {
         operation?.cancel()
         operation = nil
+        loadingID = nil
         status = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -210,6 +233,7 @@ import SwiftUI
 
     private func load() {
         guard let track = current else { return }
+        miniPlayerDismissed = false
         MusicHost.shared.stop()
         let resumePosition = restoreAt ?? 0
         restoreAt = nil
@@ -220,6 +244,9 @@ import SwiftUI
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         status = nil
         loading = true
+        loadingStatus = "Åbner sang…"
+        let requestID = UUID()
+        loadingID = requestID
         playing = false
         notice = nil
         position = resumePosition
@@ -232,7 +259,14 @@ import SwiftUI
                 if let problem = try await MusicHost.shared.before(track) { notice = "Værten kunne ikke læse op. " + problem }
                 let source: URL
                 if let local = MusicLibrary.shared.localURL(track) { source = local }
-                else { source = try await MusicCatalog.audio(track) }
+                else {
+                    source = try await MusicCatalog.audio(track) { [weak self] message in
+                        Task { @MainActor in
+                            guard let self, self.loading, self.loadingID == requestID else { return }
+                            self.loadingStatus = message
+                        }
+                    }
+                }
                 try Task.checkCancellation()
                 try activateAudio()
                 let item = AVPlayerItem(url: source)
@@ -282,7 +316,8 @@ import SwiftUI
             }
             let first = max(0, min(index, queue.count - 200))
             let savedQueue = Array(queue.dropFirst(first).prefix(200))
-            try MusicPlaybackSnapshot(queue: savedQueue, index: index - first, position: position, repeats: repeatAll).save()
+            try MusicPlaybackSnapshot(queue: savedQueue, index: index - first, position: position,
+                                      repeats: repeatAll, miniPlayerDismissed: miniPlayerDismissed).save()
             lastSavedPosition = position
         } catch { notice = "Afspilningen kunne ikke gemmes til næste gang." }
     }

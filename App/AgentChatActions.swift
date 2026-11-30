@@ -155,6 +155,8 @@ extension AgentPhoneChat {
                 }
             }
             .scrollContentBackground(.hidden)
+            .listRowSpacing(12)
+            .listStyle(.insetGrouped)
             .background { FadedBackground() }
             .navigationTitle("Giv mig en opgave")
             .navigationBarTitleDisplayMode(.inline)
@@ -206,6 +208,7 @@ extension AgentPhoneChat {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowBackground(palette.card.opacity(0.65))
     }
 
     func runSelectedAgentShortcut() {

@@ -251,7 +251,7 @@ import SwiftUI
                 DisclosureGroup("Se og ret det foreslåede svar") {
                     TextField("Dit svar", text: $draft, axis: .vertical)
                         .lineLimit(3...9)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.fadedTask)
                         .focused($editing)
                 }
             }
@@ -275,7 +275,7 @@ import SwiftUI
             Text("Til \(target.recipient)").foregroundStyle(.secondary)
             TextField("Dit svar", text: $draft, axis: .vertical)
                 .lineLimit(3...9)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.fadedTask)
                 .focused($editing)
                 .disabled(sending)
             HStack {

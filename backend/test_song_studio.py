@@ -48,6 +48,56 @@ def test_cold_submit_waits_for_model_load_without_extending_health_checks():
     assert session.calls[1][1]["timeout"] == (5, 360)
 
 
+def test_two_reference_remix_sends_source_and_style_to_different_ace_slots(tmp_path):
+    class Capture(SongEngine):
+        def _json(self, path, **kwargs):
+            self.captured = kwargs
+            return {"task_id": "two-reference"}
+    source, style = tmp_path / "original.wav", tmp_path / "style.wav"
+    source.write_bytes(audio(20)); style.write_bytes(audio(3))
+    engine = Capture()
+    assert engine.submit(draft(mode="remix", coverStrength=0.75), source=source, style=style) == "two-reference"
+    assert set(engine.captured["files"]) == {"src_audio", "reference_audio"}
+    assert engine.captured["files"]["src_audio"][0] == "reference.wav"
+    assert engine.captured["files"]["reference_audio"][0] == "style-reference.wav"
+    assert engine.captured["data"]["audio_cover_strength"] == "0.75"
+    assert source.read_bytes() == audio(20) and style.read_bytes() == audio(3)
+
+
+def test_style_reference_is_durable_idempotent_and_removed_with_its_job(tmp_path):
+    class StyledEngine(Engine):
+        def submit(self, value, source, voice, style=None):
+            assert style is not None and Path(style).read_bytes() == audio(3)
+            assert value["coverStrength"] == 0.8 and value["lyrics"] == "Min originale tekst"
+            return super().submit(value, source, voice)
+    engine = StyledEngine()
+    store = SongStudio(tmp_path, engine=engine)
+    key = str(uuid4())
+    body = draft(mode="remix", source=base64.b64encode(audio(20)).decode(),
+                 styleReference=base64.b64encode(audio(3)).decode(), coverStrength=0.8,
+                 instrumental=False, lyricsChoice="original", lyrics="Min originale tekst")
+    store.submit(key, body)
+    assert store.work_once()
+    assert store.submit(key, body)["state"] == "completed" and len(engine.calls) == 1
+    with pytest.raises(SongStudioError):
+        store.submit(key, {**body, "styleReference": base64.b64encode(audio(4)).decode()})
+    store.remove(key)
+    assert not (store.folder(key) / "styleReference.wav").exists()
+
+
+@pytest.mark.parametrize("changes", [
+    {"coverStrength": float("nan")}, {"coverStrength": -0.1}, {"coverStrength": True},
+    {"lyricsChoice": "original", "lyrics": "", "instrumental": False},
+    {"styleReference": "garbage"},
+    {"styleReference": "AQ==", "voice": "AQ=="},
+])
+def test_invalid_remix_choices_are_rejected_before_a_job_is_created(tmp_path, changes):
+    store = SongStudio(tmp_path, engine=Engine())
+    with pytest.raises(SongStudioError):
+        store.submit(str(uuid4()), draft(mode="remix", source=base64.b64encode(audio(20)).decode(), **changes))
+    assert store.list()["jobs"] == []
+
+
 def test_real_ace_float_wav_becomes_pcm_without_changing_duration(tmp_path):
     import struct
     data = struct.pack("<4f", -0.8, -0.2, 0.2, 0.8) * 24_000

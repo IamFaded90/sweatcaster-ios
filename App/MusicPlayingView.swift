@@ -61,7 +61,7 @@ import SwiftUI
                                 Button("Slå fra") { player.setSleep(minutes: nil) }
                             }.font(.footnote)
                         }
-                        if player.loading { ProgressView("Åbner sang…") }
+                        if player.loading { ProgressView(player.loadingStatus) }
                         if let notice = player.notice {
                             Text(notice).foregroundStyle(.secondary)
                             Button("Prøv sangen igen", systemImage: "arrow.clockwise") { player.retry() }

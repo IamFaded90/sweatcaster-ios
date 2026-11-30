@@ -37,13 +37,15 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
     @State private var saved = false
     @State private var showModels = false
     @State private var operation: Task<Void, Never>?
+    @State private var consentNeedsChoice = false
+    @State private var largerBrowser = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     init(bot: VillageBot, model: String, initialTask: String = "", onResult: @escaping (String) -> Void = { _ in }) {
         self.bot = bot; self.model = model; self.initialTask = initialTask; self.onResult = onResult
         var options = ObservationOptions(); options.maxElements = 14; options.maxTextChars = 750
         var configuration = BrowserAgentConfiguration(maxIterations: 18, visualPaceMs: 350, observation: options, historyWindow: 3)
-        configuration.accentCSSColor = "#37DDBB"; configuration.autoDismissConsent = false
+        configuration.accentCSSColor = "#5B9DFF"; configuration.autoDismissConsent = false
         configuration.useScriptedFlowForMultiURLTasks = false
         _agent = StateObject(wrappedValue: BrowserAgent(configuration: configuration))
     }
@@ -56,6 +58,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                     FadedCard {
                         VStack(alignment: .leading, spacing: 10) {
                             TextField("Fx: Brug browseren til at finde åbningstider på…", text: $taskText, axis: .vertical).lineLimit(2...5).disabled(busy)
+                                .textFieldStyle(.plain).padding(14).fadedGlassSurface(radius: 16)
                                 .onChange(of: taskText) { _, text in if text.count > 2_000 { taskText = String(text.prefix(2_000)) } }
                             Button(PhoneModels.textModelName(chosenModel), systemImage: "iphone") { showModels = true }.frame(minHeight: 44).disabled(busy)
                             FadedPrimaryButton("Start opgaven", icon: "globe") { start() }.disabled(busy || taskText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !PhoneModels.isReady(chosenModel))
@@ -64,9 +67,15 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                     }
                     if let engine = agent.executor?.engine {
                         if let url = BrowserWork.sourceURL(agent.currentURL) { Link(url.host ?? "Åbn siden", destination: url).font(.caption).lineLimit(1) }
-                        BrowserView(engine: engine, showNavBar: false).frame(height: 440).clipShape(.rect(cornerRadius: 18))
+                        HStack {
+                            Text("Den aktive side").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Button(largerBrowser ? "Mindre" : "Vis større", systemImage: "arrow.up.left.and.arrow.down.right") { largerBrowser.toggle() }.frame(minHeight: 44)
+                        }
+                        FadedBrowserPage(engine: engine)
+                            .frame(height: largerBrowser ? 640 : 440)
+                            .clipShape(.rect(cornerRadius: 18))
                     }
-                    controls
                     if !agent.steps.isEmpty {
                         DisclosureGroup("Udførte trin · \(agent.steps.count)") {
                             ForEach(agent.steps) { step in
@@ -87,11 +96,30 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                     }
                 }.padding()
             }.background { FadedBackground() }.navigationTitle("Agentbrowser").navigationBarTitleDisplayMode(.inline)
+                .scrollDismissesKeyboard(.interactively)
+                .safeAreaInset(edge: .bottom) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if consentNeedsChoice {
+                            Text("Siden venter på dit valg om cookies. Vælg på siden, og giv derefter opgaven tilbage til agenten.").font(.footnote)
+                        }
+                        controls
+                    }.padding(12).frame(maxWidth: .infinity).background(.regularMaterial)
+                }
                 .toolbar { Button("Luk") { stop(); agent.shutdown(); dismiss() } }
                 .onAppear { if taskText.isEmpty { taskText = initialTask; chosenModel = model }; agent.start() }
                 .sheet(isPresented: $showModels, onDismiss: { chosenModel = UserDefaults.standard.string(forKey: PhoneModels.selectionKey) ?? chosenModel }) { PhoneModelsView() }
                 .onChange(of: phase) { _, next in if next != .active { agent.pause() } }
                 .onDisappear { stop(); agent.shutdown() }
+                .task(id: busy) {
+                    while busy, !Task.isCancelled {
+                        if phase == .active, agent.controlState == .running, let browser = agent.executor?.engine,
+                           (try? await browser.evaluateJavaScript(BrowserWork.consentProbe)) as? Bool == true {
+                            consentNeedsChoice = true
+                            agent.takeOver()
+                        }
+                        do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+                    }
+                }
         }
     }
     @ViewBuilder private var controls: some View {
@@ -107,7 +135,9 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                     case .takeover:
                         Text("Du styrer siden nu. Log ind eller gør det nødvendige, og giv derefter opgaven tilbage.")
                         TextField("En besked til agenten (valgfri)", text: $humanNote)
-                        Button("Giv tilbage til \(bot.name)") { agent.handBack(note: String(humanNote.prefix(500))); humanNote = "" }.frame(minHeight: 44)
+                        Button("Fortsæt med \(bot.name)") {
+                            agent.handBack(note: String(humanNote.prefix(500))); humanNote = ""; consentNeedsChoice = false
+                        }.frame(minHeight: 44)
                     case .confirm(_, let summary, _):
                         Text(summary); HStack { Button("Udfør handlingen") { agent.respond(allow: true) }; Button("Afvis") { agent.respond(allow: false) } }.frame(minHeight: 44)
                     case .question(let question):
@@ -122,7 +152,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
     }
     private func stop() { agent.stop(); operation?.cancel() }
     private func start() {
-        guard !busy else { return }; busy = true; saved = false; record = .init()
+        guard !busy else { return }; busy = true; saved = false; record = .init(); consentNeedsChoice = false
         let request = taskText, selected = chosenModel
         operation = Task {
             defer { busy = false }
@@ -144,5 +174,45 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                 try Task.checkCancellation(); record.proof = try BrowserWork.Proof.decode(proof, observed: record.observed)
             } catch { if !Task.isCancelled { record.failure = error.localizedDescription } }
         }
+    }
+}
+
+/// Present the page's pending dialogs without adding a second set of agent
+/// controls over the webpage. The Danish controls stay below the page.
+@MainActor private struct FadedBrowserPage: View {
+    @ObservedObject var engine: BrowserEngine
+    @State private var answer = ""
+    @State private var answeredID: UUID?
+
+    var body: some View {
+        BrowserView(engine: engine, showNavBar: false)
+            .alert("Besked fra hjemmesiden", isPresented: dialogVisible, presenting: engine.pendingDialog) { dialog in
+                if case .prompt = dialog.kind { TextField("Dit svar", text: $answer) }
+                if case .alert = dialog.kind {
+                    Button("OK") { respond(dialog, allow: true) }
+                } else {
+                    Button("Annuller", role: .cancel) { respond(dialog, allow: false) }
+                    Button("OK") { respond(dialog, allow: true) }
+                }
+            } message: { dialog in Text(dialog.message) }
+            .onChange(of: engine.pendingDialog?.id, initial: true) { _, _ in
+                answer = engine.pendingDialog?.defaultText ?? ""
+            }
+    }
+
+    private func respond(_ dialog: BrowserDialog, allow: Bool) {
+        answeredID = dialog.id
+        engine.respond(to: dialog.id, ok: allow, text: allow && dialog.kind == .prompt ? answer : nil)
+    }
+
+    private var dialogVisible: Binding<Bool> {
+        Binding(get: { engine.pendingDialog != nil }, set: { visible in
+            guard !visible, let id = engine.pendingDialog?.id else { return }
+            // SwiftUI may dismiss before the alert button's action is delivered.
+            DispatchQueue.main.async {
+                guard answeredID != id, engine.pendingDialog?.id == id else { return }
+                engine.respond(to: id, ok: false)
+            }
+        })
     }
 }

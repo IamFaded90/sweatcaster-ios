@@ -7,7 +7,7 @@ from pathlib import Path
 def collect_modules(source: Path) -> dict[str, str]:
     modules = {}
     for name in (source.name, "document_routes.py", "document_reader.py", "lumi_companion.py", "lumi_flux.py", "code_batch.py", "crew_proposals.py", "repository_library.py", "agent_workflows.py",
-                 "aio_runtime.py", "bot_computers.py", "bot_computer_routes.py", "bot_task_models.py", "repository_routine.py",
+                 "aio_runtime.py", "bot_computers.py", "bot_computer_routes.py", "bot_task_models.py", "local_chat_models.py", "repository_routine.py",
                  "emby_library.py", "emby_settings.py", "composio_library.py", "composio_settings.py", "composio_gmail.py",
                  "composio_routes.py", "instagram_publishing.py", "instagram_photo.py", "instagram_scheduling.py",
                  "tradera_watch.py", "tradera_api.py", "tradera_mail.py", "public_price.py", "price_render.py", "agent_owner_notice.py",
@@ -16,9 +16,11 @@ def collect_modules(source: Path) -> dict[str, str]:
                  "microsoft_voice.py", "roest_worker.py", "kokoro_voice.py", "pc_metrics.py", "video_review.py", "video_quality.py",
                  "studio_video.py", "studio_video_workflows.py", "studio_meshes.py", "cast_relay.py",
                  "lumi_video_files.py", "lumi_media_inputs.py", "lumi_continuation.py", "lumi_dialogue.py", "lumi_units.py", "lumi_recall.py", "window_capture.py", "window_help.py", "window_automation.py", "window_operator.py",
+                 "remote_desktop.py", "remote_native.py", "remote_media.py",
                  "phone_screen.py", "film_companion.py", "film_media.py", "film_reasoning.py", "film_speech_install.py", "agent_recording.py", "agent_tool_builder.py", "agent_tool_runtime.py",
                  "sales_models.py", "sales_provider.py", "sales_service.py", "sales_mail.py", "sales_draft.py", "village_surprises.py",
-                 "agent_rooms.py", "agent_room_scene.py", "agent_room_art.py", "agent_conversation.py",
+                 "agent_rooms.py", "agent_room_scene.py", "agent_room_art.py", "agent_conversation.py", "assistant_watches.py", "music_analysis.py",
+                 "song_routes.py", "song_studio.py", "song_engine.py", "song_audio.py",
                  "agent_repair.py", "agent_repair_store.py", "agent_repair_runner.py", "agent_repair_evidence.py",
                  "agent_cases.py", "agent_case_gmail.py", "agent_case_models.py", "github_build_report.py", "docs_gateway.py",
                  "searxng_search.py", "web_research.py", "google_desktop.py", "youtube_connection.py", "google_drive.py"):
@@ -205,6 +207,8 @@ def install(root: Path) -> None:
         compile(updated, str(cleanup), "exec")
         staged[cleanup] = (original, updated)
     stage_vision_support(package, staged)
+    from install_local_chat_models import stage_local_model_support
+    stage_local_model_support(package, staged)
     modules = collect_modules(source)
     for path, (original, _) in staged.items():
         backup = path.with_suffix(".py.before-module-tabs")

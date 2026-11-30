@@ -14,6 +14,30 @@ from sweatcaster.song_routes import register_song_studio
 
 
 class SongRoutesTest(unittest.TestCase):
+    def test_analysis_requires_pairing_and_reads_completed_audio(self):
+        import wave
+        with tempfile.TemporaryDirectory() as root:
+            app = FastAPI()
+            def authorize(request, settings):
+                if request.headers.get("authorization") != "Bearer test":
+                    raise HTTPException(401)
+            service = register_song_studio(app, SimpleNamespace(output_root=Path(root)), authorize)
+            key = str(uuid4())
+            folder = service.folder(key)
+            folder.mkdir()
+            service.save({"id": key, "state": "completed"})
+            with wave.open(str(folder / "song.wav"), "wb") as stream:
+                stream.setnchannels(1); stream.setsampwidth(2); stream.setframerate(22050)
+                stream.writeframes(b"\0\0" * 22050 * 12)
+            client = TestClient(app)
+            path = "/api/modules/v1/song-studio/jobs/" + key + "/analysis"
+            self.assertEqual(client.get(path).status_code, 401)
+            result = client.get(path, headers={"Authorization": "Bearer test"})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json()["seconds"], 12)
+            self.assertIsNone(result.json()["tempo"])
+            self.assertEqual(result.json()["rmsDBFS"], -120)
+
     def test_pairing_request_identity_and_delete_are_enforced(self):
         with tempfile.TemporaryDirectory() as root:
             app = FastAPI()

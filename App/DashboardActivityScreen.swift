@@ -22,10 +22,12 @@ struct AttentionQueue: Decodable {
     @AppStorage("fadedai.phone-job.applied") private var applied = ""
     @State private var queue: AttentionQueue?
     @State private var notice: String?
+    @State private var queueTargetID: String?
+    @State private var loadID = UUID()
 
     var body: some View {
         List {
-            if let api, let queue {
+            if let api, let queue, queueTargetID == api.queueTargetID {
                 entries(queue, api: api)
             } else if let notice {
                 FadedDetailText(notice)
@@ -101,22 +103,29 @@ struct AttentionQueue: Decodable {
     }
 
     private func reload() async {
+        let request = UUID()
+        loadID = request
         guard let api else {
             queue = nil
+            queueTargetID = nil
             notice = "Forbind din PC for at se, hvad der afventer."
             return
         }
+        if queueTargetID != api.queueTargetID { queue = nil; queueTargetID = nil }
+        notice = nil
         do {
             let result = try await api.attentionQueue()
             try Task.checkCancellation()
+            guard loadID == request else { return }
             queue = result
+            queueTargetID = api.queueTargetID
             notice = nil
         } catch let APIError.http(status, _) where status == 404 {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, loadID == request else { return }
             queue = nil
             notice = "Opdatér FadedAI på PC’en for at se den samlede liste."
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, loadID == request else { return }
             queue = nil
             notice = "PC’en kunne ikke hente listen. Træk ned for at prøve igen."
         }

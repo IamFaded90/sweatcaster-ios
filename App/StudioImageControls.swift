@@ -159,13 +159,27 @@ extension OfflineStudio {
                 Spacer(minLength: 46)
                 VStack(alignment: .trailing, spacing: 6) {
                     if let photo = sentChatPhotos[turn.id] { ChatPhotoPreview(data: photo) }
-                    Text(turn.prompt).foregroundStyle(FadedColors.deep)
+                    Text(turn.prompt).foregroundStyle(FadedColors.deep).textSelection(.enabled)
                 }
-                    .padding(12).background(palette.purple, in: RoundedRectangle(cornerRadius: 16))
+                    .padding(14).background(FadedBrand.gradient, in: RoundedRectangle(cornerRadius: 20))
             }
             VStack(alignment: .leading, spacing: 8) {
-                Label(turn.source ?? "Privat bot", systemImage: turn.imageName == nil ? "heart.fill" : "photo")
-                    .font(.caption.bold()).foregroundStyle(palette.isDark ? palette.purple : palette.text)
+                HStack {
+                    Label(turn.source ?? "Privat bot", systemImage: turn.imageName == nil ? "iphone" : "photo")
+                        .font(.caption.bold()).foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
+                    Spacer()
+                    Menu("Beskedhandlinger", systemImage: "ellipsis") {
+                        if !turn.reply.isEmpty {
+                            Button("Kopiér svar", systemImage: "doc.on.doc") { UIPasteboard.general.string = turn.reply }
+                        }
+                        Button("Brug beskeden som kladde", systemImage: "square.and.pencil") {
+                            prompt = turn.prompt; promptFocused = true
+                        }.disabled(task != nil || hasPrompt)
+                        Button("Slet samtaleled", systemImage: "trash", role: .destructive) { deleteTurn(turn.id) }
+                            .disabled(task != nil)
+                    }.frame(minWidth: 44, minHeight: 44)
+                }
+                if turn.reply.isEmpty, chatWorkID == turn.id { ProgressView("Svarer på iPhone…").font(.footnote) }
                 if !turn.reply.isEmpty {
                     ChatTranscriptView(reply: turn.reply, privatePresentation: privateSession)
                     if turn.imageName == nil {
@@ -210,16 +224,10 @@ extension OfflineStudio {
                         Text("Billedet er slettet.").foregroundStyle(.secondary)
                     }
                 }
-                Button("Slet samtaleled", systemImage: "trash", role: .destructive) {
-                    deleteTurn(turn.id)
-                }.frame(minHeight: 44).disabled(task != nil)
             }
             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(palette.text)
-            .background(palette.card, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(alignment: .leading) {
-                Capsule().fill(palette.purple).frame(width: 4).padding(.vertical, 8).accessibilityHidden(true)
-            }
+            .background { ChatGlassSurface(radius: 22, colors: [FadedBrand.blue, FadedBrand.sky]) }
         }.id(turn.id)
     }
 

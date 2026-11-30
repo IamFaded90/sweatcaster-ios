@@ -23,13 +23,15 @@ struct YouTubeSongLink: Equatable, Sendable {
         videoID = id
     }
     enum Failure: LocalizedError {
-        case invalid, unavailable, tooLarge, invalidAudio
+        case invalid, unavailable, tooLarge, invalidAudio, extractorChanged, restricted
         var errorDescription: String? {
             switch self {
             case .invalid: "Indsæt et link til én YouTube-video."
             case .unavailable: "YouTube kunne ikke levere lyden. Prøv igen, eller vælg en anden video."
             case .tooLarge: "Vælg en video på højst 15 minutter og under 100 MB."
             case .invalidAudio: "Den hentede fil kunne ikke læses som lyd."
+            case .extractorChanged: "FadedAI kunne ikke læse YouTubes afspiller. Det skyldes ikke dit valg af sang eller link. YouTube-forbindelsen kan kræve en appopdatering."
+            case .restricted: "Denne video kræver adgang eller aldersbekræftelse på YouTube og kan ikke afspilles her. Vælg en anden udgave."
             }
         }
     }

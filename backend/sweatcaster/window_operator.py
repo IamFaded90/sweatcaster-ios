@@ -374,6 +374,24 @@ class WindowOperator:
         finally:
             job["gate"].release()
 
+    def frame(self, job_id):
+        job = self._job(job_id)
+        self._access(job)
+        if not job["gate"].acquire(blocking=False):
+            raise ApiError(409, "NOT_READY", "Vinduet bliver opdateret.")
+        try:
+            window = self._window(job)
+            if not self.helper.during_capture.acquire(blocking=False):
+                raise ApiError(409, "NOT_READY", "Et vindue bliver læst.")
+            try:
+                pixels = self.helper.native.capture(window)
+                self._window(job)
+                return {"title": window.title, "jpeg": b64encode(pixels).decode("ascii") if pixels else None}
+            finally:
+                self.helper.during_capture.release()
+        finally:
+            job["gate"].release()
+
     def run(self, job_id, goal):
         job = self._job(job_id)
         with self.lock:
@@ -442,6 +460,10 @@ def register_window_operator(router, helper):
     @router.get("/jobs/{job}")
     def status(job: str):
         return service.status(job)
+
+    @router.get("/jobs/{job}/frame")
+    def frame(job: str):
+        return service.frame(job)
 
     @router.put("/run")
     def run(job: str = Body(..., max_length=64), goal: str = Body(..., min_length=1, max_length=1000)):

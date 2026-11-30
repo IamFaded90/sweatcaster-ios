@@ -11,6 +11,10 @@ extension LiveAPI {
     func createSong(_ draft: SongDraft) async throws -> SongJob {
         guard draft.problem == nil else { throw APIError.input }
         var outgoing = draft
+        if outgoing.mode == .remix {
+            outgoing.coverStrength = draft.effectiveCoverStrength
+            outgoing.lyricsChoice = draft.lyricsChoice ?? .original
+        }
         if draft.enhancePrompt { outgoing.prompt = SongPrompt.expanded(draft.prompt, instrumental: draft.instrumental) }
         return try await moduleJSON("song-studio/jobs/" + draft.id.uuidString.lowercased(),
             upload: JSONEncoder().encode(outgoing), timeout: 45)

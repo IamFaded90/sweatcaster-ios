@@ -54,6 +54,20 @@ extension View {
         modifier(FadedGlassSurface(radius: radius, tint: tint, border: border))
     }
 }
+
+/// Shared input surface for agent task sheets, including multiline text fields.
+struct FadedTaskFieldStyle: TextFieldStyle {
+    @Environment(\.fadedPalette) private var palette
+    func _body(configuration: TextField<Self._Label>) -> some View {
+        configuration.foregroundStyle(palette.text)
+            .padding(12).frame(minHeight: 48, alignment: .leading)
+            .fadedGlassSurface(radius: 16)
+    }
+}
+
+extension TextFieldStyle where Self == FadedTaskFieldStyle {
+    static var fadedTask: FadedTaskFieldStyle { .init() }
+}
 import UIKit
 
 struct FadedSignature: View {

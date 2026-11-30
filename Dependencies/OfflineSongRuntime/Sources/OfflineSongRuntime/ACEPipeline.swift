@@ -364,6 +364,7 @@ struct ACEGenerator {
                   noise: MLXArray? = nil,
                   referenceTimbreAudio: MLXArray? = nil,
                   remixAudio: MLXArray? = nil,
+                  coverStrength: Double = 1,
                   isCancelled: () -> Bool = { false },
                   progress: (Stage) -> Void = { _ in }) throws -> MLXArray {
         func checkCancellation() throws {
@@ -383,7 +384,7 @@ struct ACEGenerator {
         let frames = max(1, Int(seconds * Double(ACEPipeline.framesPerSecond)))
         let coverPlan: ReferenceContextPlan? = if remixAudio != nil {
             try ReferenceContextPlan(mode: .cover, sourceFrames: frames, channels: 64,
-                                     steps: ACEPipeline.schedule.count, strength: 1)
+                                     steps: ACEPipeline.schedule.count, strength: coverStrength)
         } else { nil }
         // Rendered longer than asked, then cut: see `renderedSeconds`.
         // A cover uses the actual source duration; expanding it would invent
@@ -479,8 +480,8 @@ struct ACEGenerator {
             if let plan { onPlan?(plan) }
         }
         let metadata = plan?.metadata
-        let releaseStep = Int(Double(ACEPipeline.schedule.count) * planStrength)
-        let releasesPlan = plan != nil && releaseStep < ACEPipeline.schedule.count
+        let releaseStep = coverPlan?.releaseAfter ?? Int(Double(ACEPipeline.schedule.count) * planStrength)
+        let releasesPlan = (plan != nil || coverPlan?.releaseAfter != nil) && releaseStep < ACEPipeline.schedule.count
         var plainText: MLXArray?
         // 1. Text encoder: caption states and lyric table rows, then gone.
         // With a plan, the transformer reads the planner's caption and
@@ -613,7 +614,7 @@ struct ACEGenerator {
             // seed are rendered again following the plan throughout — which
             // fills the length, at some cost to how closely it follows the
             // words.
-            guard retriesEarlyEndings, plainConditioning != nil,
+            guard retriesEarlyEndings, coverPlan == nil, plainConditioning != nil,
                   ACEPipeline.trailingSilence(first, silence: silence) >= 2 else { return first }
             progress(.lengthening)
             return kept(try render(release: nil))

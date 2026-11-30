@@ -1,0 +1,11 @@
+{
+  "id": "dolphin3-8b",
+  "label": "Dolphin 3.0 · Llama 3.1 8B",
+  "repository": "bartowski/Dolphin3.0-Llama3.1-8B-GGUF",
+  "revision": "a6274707ba8c5f12d4521eabbce1b318bb2f27f5",
+  "filename": "Dolphin3.0-Llama3.1-8B-Q3_K_M.gguf",
+  "bytes": 4018932064,
+  "sha256": "edafac01151989038b3a811adebfe0797d5df1903377ef7875a125123eade472",
+  "tag": "dolphin3:8b",
+  "capabilities": ["chat", "text"]
+}

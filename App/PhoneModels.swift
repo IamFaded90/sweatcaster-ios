@@ -33,7 +33,8 @@ enum PhoneModels {
         [.init(id: "apple", name: "Apple Foundation Models")] +
             catalog.map { TextOption(id: $0.selectionID, name: $0.name) } +
             [.init(id: "imported", name: "Importeret model")] +
-            GGUFPhoneModel.installed.filter { $0.id != GGUFPhoneModel.miniCPMID }.map { TextOption(id: $0.id, name: $0.name) }
+            GGUFPhoneModel.installed.filter { model in !catalog.contains { $0.selectionID == model.id } }
+                .map { TextOption(id: $0.id, name: $0.name) }
     }
 
     static func textModelName(_ id: String) -> String {
@@ -63,7 +64,18 @@ enum PhoneModels {
         let estimatedDownloadBytes: Int64
         let minimumFreeBytes: Int64
         let unavailableReason: String?
-        var selectionID: String { id == PhoneModels.miniCPMCatalogID ? GGUFPhoneModel.miniCPMID : id }
+        var selectionID: String {
+            if id == PhoneModels.miniCPMCatalogID { return GGUFPhoneModel.miniCPMID }
+            if id == Qwen35HauhauCS.catalogID { return Qwen35HauhauCS.phoneID }
+            if id == Dolphin8B.catalogID { return Dolphin8B.phoneID }
+            return id
+        }
+        var ggufFile: GGUFHub.File? {
+            if id == PhoneModels.miniCPMCatalogID { return GGUFHub.miniCPM }
+            if id == Qwen35HauhauCS.catalogID { return GGUFHub.qwenHauhau }
+            if id == Dolphin8B.catalogID { return GGUFHub.dolphin8B }
+            return nil
+        }
 
         var modelCardURL: URL? { URL(string: "https://huggingface.co/\(modelCardRepository)") }
         static let largeDownloadBytes: Int64 = 3_000_000_000
@@ -130,6 +142,18 @@ enum PhoneModels {
                   description: "Større model til tekst og billedanalyse, når billedfilerne er installeret.", bestFor: "Komplekse spørgsmål og længere svar.",
                   model: .gemma4e2b, modelCardRepository: "mlboydaisuke/gemma-4-E2B-coreml", packageFormat: .coreML,
                   estimatedDownloadBytes: 5_400_000_000, minimumFreeBytes: 7_000_000_000,
+                  unavailableReason: nil),
+            .init(id: Qwen35HauhauCS.catalogID, name: Qwen35HauhauCS.name,
+                  description: "Qwen3.5-9B-Uncensored · HauhauCS-Aggressive · Q4_K_M. Stor lokal tekstmodel.",
+                  bestFor: "Chat, tekster og agentopgaver. Kræver meget RAM; hentning garanterer ikke, at den kan køre på din iPhone.",
+                  model: nil, modelCardRepository: Qwen35HauhauCS.repository, packageFormat: .gguf,
+                  estimatedDownloadBytes: Qwen35HauhauCS.bytes, minimumFreeBytes: Qwen35HauhauCS.bytes + 1_000_000_000,
+                  unavailableReason: nil),
+            .init(id: Dolphin8B.catalogID, name: Dolphin8B.name,
+                  description: "Dolphin 3.0 med Llama 3.1 8B · Q3_K_M. En mere komprimeret iPhone-udgave.",
+                  bestFor: "Lokal chat, tekster og agentopgaver. Kræver meget RAM og en prøve på din iPhone.",
+                  model: nil, modelCardRepository: Dolphin8B.repository, packageFormat: .gguf,
+                  estimatedDownloadBytes: Dolphin8B.bytes, minimumFreeBytes: Dolphin8B.bytes + 1_000_000_000,
                   unavailableReason: nil)
         ]
     }
@@ -573,6 +597,7 @@ enum PhoneModels {
 
 @MainActor final class FadedAIModelDownloadDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        FadedKeyboardDismiss.shared.start()
         PCChatBackgroundDelivery.register()
         UNUserNotificationCenter.current().delegate = JobNotifications.shared
         UIDevice.current.isBatteryMonitoringEnabled = true

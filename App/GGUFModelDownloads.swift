@@ -19,12 +19,28 @@ enum GGUFHub {
             repository == GGUFHub.miniCPM.repository && name == GGUFHub.miniCPM.name &&
                 bytes == GGUFHub.miniCPM.bytes && sha256 == GGUFHub.miniCPM.sha256
         }
+        var catalogFolder: UUID? {
+            if isCatalogMiniCPM { return GGUFPhoneModel.miniCPMFolder }
+            if repository == Qwen35HauhauCS.repository, revision == Qwen35HauhauCS.revision,
+               name == Qwen35HauhauCS.filename, bytes == Qwen35HauhauCS.bytes, sha256 == Qwen35HauhauCS.sha256 {
+                return Qwen35HauhauCS.folder
+            }
+            if repository == Dolphin8B.repository, revision == Dolphin8B.revision,
+               name == Dolphin8B.filename, bytes == Dolphin8B.bytes, sha256 == Dolphin8B.sha256 {
+                return Dolphin8B.folder
+            }
+            return nil
+        }
     }
 
     static let miniCPM = File(repository: "openbmb/MiniCPM5-1B-GGUF",
                               revision: "5385560dd3e232bcc3577fd9442c332cad2facbd",
                               name: "MiniCPM5-1B-Q4_K_M.gguf", bytes: 688_065_920,
                               sha256: "81b64d05a23b17b34c475f42b3e72fbde62d4b92cc34541f7a8031d0752deafa")
+    static let qwenHauhau = File(repository: Qwen35HauhauCS.repository, revision: Qwen35HauhauCS.revision,
+                                name: Qwen35HauhauCS.filename, bytes: Qwen35HauhauCS.bytes, sha256: Qwen35HauhauCS.sha256)
+    static let dolphin8B = File(repository: Dolphin8B.repository, revision: Dolphin8B.revision,
+                               name: Dolphin8B.filename, bytes: Dolphin8B.bytes, sha256: Dolphin8B.sha256)
 
     enum Failure: Error {
         case request, credentials, invalidHash
@@ -180,7 +196,7 @@ enum GGUFHubKey {
     struct Pending: Codable, Equatable, Sendable {
         let uuid: UUID
         let file: GGUFHub.File
-        var installationID: UUID { file.isCatalogMiniCPM ? GGUFPhoneModel.miniCPMFolder : uuid }
+        var installationID: UUID { file.catalogFolder ?? uuid }
     }
 
     private(set) var pending: Pending?
@@ -228,8 +244,8 @@ enum GGUFHubKey {
     func start(_ file: GGUFHub.File) {
         guard pending == nil else { return }
         noticeFile = file
-        if file.isCatalogMiniCPM, GGUFPhoneModel.installed(GGUFPhoneModel.miniCPMFolder) != nil {
-            notice = "MiniCPM5 er allerede hentet."
+        if let folder = file.catalogFolder, GGUFPhoneModel.installed(folder) != nil {
+            notice = "Modellen er allerede hentet."
             return
         }
         guard PhoneModels.hasDownloadSpace(bytes: file.bytes + 100_000_000) else {

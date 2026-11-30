@@ -53,6 +53,12 @@ struct OfflineStudio: View {
     @State var privateModelProblem: String?
     @State var confirmPrivateModelRemoval = false
     @State var showSessionNote = false
+    @State var showStudioSettings = false
+    @State var confirmNewConversation = false
+    @State var privateScrollState = ChatFollowState()
+    @State var privateScrollTask: Task<Void, Never>?
+    @State var privateScrollID: UUID?
+    @State var privateSearchJump: UUID?
     @State var sessionNote = ""
     @State var dictation = ChatDictation()
     @State var idleRevision = UUID()
@@ -154,6 +160,7 @@ struct OfflineStudio: View {
     enum Page: String, CaseIterable, Identifiable {
         case chat = "Chat", images = "Billeder", gallery = "Galleri og indstillinger"
         var id: Self { self }
+        var title: String { self == .gallery ? "Galleri" : rawValue }
     }
 
     init(api: LiveAPI?, sessionUnlocked: Binding<Bool>, onPrivateSessionEnded: @escaping () -> Void = {},
@@ -266,7 +273,7 @@ struct OfflineStudio: View {
         AnyView(studioContent)
             .navigationBarBackButtonHidden(true)
             .background { FadedBackground(variant: privateSession ? .privateChat : .standard) }
-            .navigationTitle(ephemeralOnly ? (imageOnly ? "Lumi · iPhone" : "Privat chat") : (sessionUnlocked ? studioPage.rawValue : "Privat område"))
+            .navigationTitle(ephemeralOnly ? (imageOnly ? "Lumi · iPhone" : "Privat chat") : (sessionUnlocked ? studioPage.title : "Privat område"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .overlay(alignment: .top) {
@@ -294,27 +301,38 @@ struct OfflineStudio: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Tilbage", systemImage: "chevron.left") {
-                        stopStudioImageQueue()
-                        closeChatSession()
-                        if let onBack { onBack() } else { dismiss() }
+                if !showStudioSettings {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Tilbage", systemImage: "chevron.left") {
+                            stopStudioImageQueue()
+                            closeChatSession()
+                            if let onBack { onBack() } else { dismiss() }
+                        }
                     }
-                }
-                if sessionUnlocked && studioPage == .chat {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu("Samtale", systemImage: "ellipsis.circle") {
-                            Button("Ny samtale", systemImage: "square.and.pencil") { newPrivateConversation() }
-                            if privateSession {
-                                if !imageOnly {
-                                    Button("Søg i denne samtale", systemImage: "magnifyingglass") {
+                    if sessionUnlocked && studioPage == .chat {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            HStack(spacing: 8) {
+                                if privateSession, !imageOnly {
+                                    Button("Søg i samtalen", systemImage: "magnifyingglass") {
                                         if canShowStudio { conversationSearch.presented = true }
-                                    }.disabled(currentBotTurns.isEmpty)
+                                    }.disabled(currentBotTurns.isEmpty || task != nil)
                                 }
-                                Button("Galleri og indstillinger", systemImage: "gearshape") { studioPage = .gallery }
+                                Menu("Samtale", systemImage: "ellipsis.circle") {
+                                    Button("Ny samtale", systemImage: "square.and.pencil") {
+                                        if !hasConversationToClear { newPrivateConversation() }
+                                        else { confirmNewConversation = true }
+                                    }
+                                    if privateSession {
+                                        Button("Galleri", systemImage: "photo.on.rectangle") { studioPage = .gallery }
+                                    }
+                                    Button("Indstillinger", systemImage: "slider.horizontal.3") { showStudioSettings = true }
+                                }.disabled(task != nil)
                             }
                         }
-                            .disabled(task != nil)
+                    } else if sessionUnlocked {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Indstillinger", systemImage: "slider.horizontal.3") { showStudioSettings = true }
+                        }
                     }
                 }
             }
@@ -323,6 +341,10 @@ struct OfflineStudio: View {
     private var studioPresentations: some View {
         AnyView(studioChrome)
             .sheet(isPresented: $showModels, onDismiss: {
+                if privateSession, sessionPreferences.textModel != DolphinPhoneRuntime.modelID,
+                   !PhoneModels.isReady(sessionPreferences.textModel) {
+                    sessionPreferences.textModel = DolphinPhoneRuntime.modelID
+                }
                 textContextLimit = contextWindow(for: effectiveTextModel)
             }) { PhoneModelsView(allowsImageDownloads: !privateSession) }
             .sheet(isPresented: $showImageDownloads) {
@@ -396,8 +418,17 @@ struct OfflineStudio: View {
         AnyView(studioPresentations)
             .sheet(isPresented: $conversationSearch.presented, onDismiss: { conversationSearch.close() }) {
                 if privateSession && !imageOnly && canShowStudio {
-                    PrivateConversationSearchSheet(search: conversationSearch, turns: currentBotTurns)
+                    PrivateConversationSearchSheet(search: conversationSearch, turns: currentBotTurns) { id in
+                        privateSearchJump = id
+                    }
                 }
+            }
+            .navigationDestination(isPresented: $showStudioSettings) { studioSettingsPage }
+            .confirmationDialog("Start en ny samtale?", isPresented: $confirmNewConversation, titleVisibility: .visible) {
+                Button("Start ny samtale", role: .destructive) { newPrivateConversation() }
+            } message: {
+                Text(privateSession ? "Denne samtale, sessionsnoter og midlertidige billeder ryddes. Downloadede modeller bevares."
+                                    : "Samtalen med den valgte bot ryddes. De andre samtaler bevares.")
             }
             .sheet(isPresented: $showSessionNote) { sessionNoteSheet }
             .fileImporter(isPresented: $importChatText, allowedContentTypes: [.plainText]) { result in
@@ -437,6 +468,10 @@ struct OfflineStudio: View {
                 if page != .chat { promptFocused = false; dictation.stop() }
                 if page != .images { imagePromptFocused = false }
                 resetIdleTimer()
+            }
+            .onChange(of: showStudioSettings) { _, _ in resetIdleTimer() }
+            .onChange(of: conversationSearch.presented) { _, visible in
+                if visible { privateSearchJump = nil }
             }
             .onChange(of: studioPhase) { _, phase in handleStudioPhase(phase) }
             .onChange(of: privateBotID) { imageRevision = nil; conversationSearch.close(); stopStudioSpeech() }
@@ -478,8 +513,8 @@ struct OfflineStudio: View {
                 privateBatteryLevel = UIDevice.current.batteryLevel
             }
             .onDisappear {
-                guard !conversationSearch.presented, !showModels, !showImageDownloads, !showPrivateVideo, !showBotBuilder, !showPromptEditor, !showSessionNote,
-                      !showReferenceMaskEditor, imageViewer == nil,
+                guard !conversationSearch.presented, !showStudioSettings, !showModels, !showImageDownloads, !showPrivateVideo, !showBotBuilder, !showPromptEditor, !showSessionNote,
+                      !showReferenceMaskEditor, !importPromptFile, !importChatText, !importLoRA, imageViewer == nil,
                       imageDetailsSheet == nil, studioShareSheet == nil else { return }
                 stopStudioImageQueue()
                 closeChatSession()
@@ -492,10 +527,15 @@ struct OfflineStudio: View {
         } else if canShowStudio {
             VStack(spacing: 0) {
                 if privateSession {
-                    Label("Privat session. Gemmes ikke.", systemImage: "lock.fill")
-                        .font(.caption).foregroundStyle(palette.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16).padding(.vertical, 8)
+                    HStack(spacing: 8) {
+                        Label("Privat session", systemImage: "lock.shield")
+                        Spacer()
+                        Label("Chat på iPhone", systemImage: "iphone")
+                    }
+                        .font(.caption.weight(.medium)).foregroundStyle(palette.secondary)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .fadedGlassSurface(radius: 16)
+                        .padding(.horizontal, 16).padding(.vertical, 4)
                         .accessibilityHint("Samtaler og billeder ryddes, når sessionen slutter.")
                 }
                 Group {
@@ -519,9 +559,9 @@ struct OfflineStudio: View {
             }.padding(24)
         } else {
             VStack(spacing: 18) {
-                Image(systemName: "faceid").font(.system(size: 56)).foregroundStyle(palette.purple)
+                Image(systemName: "faceid").font(.system(size: 56)).foregroundStyle(FadedBrand.sky)
                     .accessibilityHidden(true)
-                Text("Privat Studio").font(.largeTitle.bold())
+                Text("Privat chat").font(.largeTitle.bold())
                     .foregroundStyle(palette.text)
                 Text("Lås op én gang pr. session med Face ID eller Touch ID.")
                     .multilineTextAlignment(.center).foregroundStyle(palette.secondary)
@@ -559,8 +599,8 @@ struct OfflineStudio: View {
     private var studioPicker: some View {
         Picker(imageOnly ? "Visning i Billeder" : "Visning i Privat Studio", selection: $studioPage) {
             ForEach(Page.allCases.filter { !imageOnly || $0 != .chat }) { page in
-                Text(page == .gallery && !studioTypeSize.isAccessibilitySize ? "Galleri" : page.rawValue).tag(page)
-                    .accessibilityLabel(page.rawValue)
+                Text(page.title).tag(page)
+                    .accessibilityLabel(page.title)
             }
         }
     }

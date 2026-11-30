@@ -565,8 +565,13 @@ def ollama_reports(settings, *, phone_actions=False, mail_appointments=False, we
             user = json.dumps(details, ensure_ascii=False)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         if model is not None:
+            from sweatcaster.local_chat_models import MODELS as LOCAL_MODELS, installed, payload as local_payload
             from sweatcaster.bot_task_models import reply
 
+            if model in LOCAL_MODELS:
+                if model not in installed(settings):
+                    raise BotComputerError(409, "Den valgte lokale model er ikke installeret på PC’en.")
+                return run_local_text(settings, local_payload(settings, model, messages), purpose="code-batch")
             return reply(model, messages)
         payload = chat_payload(settings, messages,
                                stream=False, temperature=0.2)

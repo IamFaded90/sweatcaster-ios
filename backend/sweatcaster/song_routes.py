@@ -25,7 +25,7 @@ def register_song_studio(app, settings, authorize, *, idle=None):
 
     @router.get("")
     def catalog():
-        return {"ready": service.engine.available(), "voiceReference": True, **service.list()}
+        return {"ready": service.engine.available(), "voiceReference": True, "remixControls": True, **service.list()}
 
     @router.put("/jobs/{key}")
     async def create(key: str, request: Request):
@@ -57,6 +57,19 @@ def register_song_studio(app, settings, authorize, *, idle=None):
                 raise SongStudioError("Sangen er ikke klar til hentning.")
             return {"audio": base64.b64encode(path.read_bytes()).decode("ascii")}
         return checked(read)
+
+    @router.get("/jobs/{key}/analysis")
+    def analysis(key: str):
+        value = checked(lambda: service.load(key))
+        if value["state"] != "completed":
+            raise ApiError(422, "INVALID_INPUT", "Sangen er ikke færdig.")
+        try:
+            from sweatcaster.music_analysis import analyze
+            return analyze(service.folder(key) / "song.wav")
+        except ImportError:
+            raise ApiError(503, "DEPENDENCY_MISSING", "Musikanalyse mangler på PC’en. Hent sangen og mål den på iPhone.") from None
+        except (ValueError, RuntimeError, OSError):
+            raise ApiError(422, "INVALID_INPUT", "Lydfilen kunne ikke måles.") from None
 
     app.include_router(router)
     return service

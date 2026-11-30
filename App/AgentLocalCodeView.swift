@@ -54,14 +54,16 @@ import SwiftUI
                             TextField(linux ? "Fx: Sortér navnene i min fil og tæl gentagelser" : "Fx: Læg beløbene i min JSON-fil sammen", text: $request, axis: .vertical).lineLimit(2...5).disabled(busy)
                             Picker("Brug fil", selection: $fileID) { Text("Indsæt selv tekst nedenfor").tag(Optional<UUID>.none); ForEach(files) { Text($0.name).tag(Optional($0.id)) } }.disabled(busy)
                                 .onChange(of: fileID) { _, id in if let file = files.first(where: { $0.id == id }) { input = file.text } }
-                            TextEditor(text: $input).font(.system(.footnote, design: .monospaced)).frame(minHeight: 120).disabled(busy)
+                            TextEditor(text: $input).scrollContentBackground(.hidden).font(.system(.footnote, design: .monospaced))
+                                .padding(10).frame(minHeight: 120).fadedGlassSurface(radius: 16).disabled(busy)
                             if linux { extraFileControls.disabled(busy) }
                             Button("Lad \(bot.name) skrive koden", systemImage: "sparkles") { draft() }.frame(minHeight: 44).disabled(busy || request.isEmpty || draftModel.isEmpty)
                             if draftModel.isEmpty {
                                 Text("Vælg en klar tekstmodel under Lokale modeller for at lade agenten skrive koden. Du kan også skrive den selv.").font(.caption)
                             }
                             TextField("Værktøjets navn", text: $name).disabled(busy)
-                            TextEditor(text: $code).font(.system(.footnote, design: .monospaced)).frame(minHeight: 180).disabled(busy)
+                            TextEditor(text: $code).scrollContentBackground(.hidden).font(.system(.footnote, design: .monospaced))
+                                .padding(10).frame(minHeight: 180).fadedGlassSurface(radius: 16).disabled(busy)
                             FadedPrimaryButton("Kør koden på kopien", icon: "play") { run() }.disabled(!canRun)
                             if busy { ProgressView("Arbejder…"); Button("Stop") { executor.stop(); operation?.cancel() }.frame(minHeight: 44) }
                             if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }

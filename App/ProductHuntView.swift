@@ -48,7 +48,7 @@ import UIKit
                                 }.frame(minHeight: 44)
                             }
                             TextField("Hvad leder du efter? Fx grøn lænestol i velour", text: $hunt.query, axis: .vertical)
-                                .lineLimit(2...4).textFieldStyle(.roundedBorder)
+                                .lineLimit(2...4).textFieldStyle(.fadedTask)
                             if !hunt.observations.isEmpty {
                                 DisclosureGroup("Forslaget fra billedet") { Text(hunt.observations).font(.caption).textSelection(.enabled) }
                             }

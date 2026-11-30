@@ -48,6 +48,9 @@ struct ArcadeView: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 14)], spacing: 16) {
                         ForEach(visibleGames) { game in
                             Button {
+                                guard FileManager.default.fileExists(atPath: ArcadeStorage.shared.rom(game).path) else {
+                                    library.notice = "Spilfilen mangler. Importér spillet igen fra Filer."; return
+                                }
                                 playing = game
                                 Task { await library.played(game) }
                             } label: {

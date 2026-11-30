@@ -4,6 +4,16 @@ import SwiftUI
 import VideoEditorKit
 
 struct GamingClip: Codable, Identifiable, Sendable {
+    struct Revision: Codable, Sendable {
+        var edited: String?
+        var voice: String?
+        var thumbnail: String?
+        var duration: Double
+        var settings: VideoEditingConfiguration?
+        var safe: Bool {
+            duration.isFinite && duration > 0 && [edited, voice, thumbnail].compactMap { $0 }.allSatisfy(ArcadeFilePolicy.isLeaf)
+        }
+    }
     var id: UUID
     var title: String
     var original: String
@@ -13,8 +23,12 @@ struct GamingClip: Codable, Identifiable, Sendable {
     var duration: Double
     var updated: Date
     var settings: VideoEditingConfiguration?
+    var revisions: [Revision]? = nil
+    var parentID: UUID? = nil
+    var revision: Revision { .init(edited: edited, voice: voice, thumbnail: thumbnail, duration: duration, settings: settings) }
     var safe: Bool {
         duration.isFinite && duration > 0 && [original, edited, voice, thumbnail].compactMap { $0 }.allSatisfy(ArcadeFilePolicy.isLeaf)
+            && (revisions?.count ?? 0) <= 3 && (revisions ?? []).allSatisfy(\.safe)
     }
 }
 
@@ -58,7 +72,7 @@ actor GamingClipStorage {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try JSONEncoder().encode(clips).write(to: index, options: .atomic)
     }
-    func importClip(_ source: URL, title: String? = nil) async throws -> [GamingClip] {
+    func importClip(_ source: URL, title: String? = nil, parentID: UUID? = nil, id: UUID = UUID()) async throws -> [GamingClip] {
         let access = source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }
         let asset = AVURLAsset(url: source)
@@ -66,7 +80,7 @@ actor GamingClipStorage {
         guard duration.isFinite, duration > 0, !(try await asset.loadTracks(withMediaType: .video)).isEmpty else { throw GamingClipError.invalidVideo }
         try Task.checkCancellation()
         let ext = ["mov", "mp4", "m4v"].contains(source.pathExtension.lowercased()) ? source.pathExtension.lowercased() : "mov"
-        let clip = GamingClip(id: UUID(), title: title ?? ArcadeFilePolicy.readableTitle(source.lastPathComponent), original: "original." + ext, duration: duration, updated: Date())
+        let clip = GamingClip(id: id, title: title ?? ArcadeFilePolicy.readableTitle(source.lastPathComponent), original: "original." + ext, duration: duration, updated: Date(), parentID: parentID)
         let directory = folder(clip)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         do {
@@ -77,7 +91,8 @@ actor GamingClipStorage {
             return clips
         } catch { try? FileManager.default.removeItem(at: directory); throw error }
     }
-    func save(_ result: SavedVideo, for id: UUID) throws -> [GamingClip] {
+    func save(_ result: SavedVideo, for id: UUID) async throws -> [GamingClip] {
+        try await AssistantMediaCheck.media(at: result.url, video: true, expectedDuration: result.metadata.duration)
         var clips = try load()
         guard let i = clips.firstIndex(where: { $0.id == id }) else { throw GamingClipError.invalidLibrary }
         var clip = clips[i]
@@ -91,6 +106,7 @@ actor GamingClipStorage {
             guard (try target.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 else { throw GamingClipError.exportFailed }
             var settings = result.editingConfiguration
             clip.voice = nil
+            clip.thumbnail = nil
             if let audio = settings.audio.recordedClip {
                 let voice = "voice-" + revision + ".m4a"
                 let audioTarget = directory.appendingPathComponent(voice)
@@ -101,16 +117,40 @@ actor GamingClipStorage {
                 let name = "cover-" + revision + ".jpg", target = directory.appendingPathComponent(name)
                 try data.write(to: target, options: .atomic); added.append(target); clip.thumbnail = name
             }
+            let old = clips[i]
+            clip.revisions = Array(([old.revision] + (old.revisions ?? [])).prefix(3))
             clip.edited = edited; clip.settings = settings; clip.duration = result.metadata.duration; clip.updated = Date()
             guard clip.safe else { throw GamingClipError.exportFailed }
-            let old = clips[i]
             clips[i] = clip; try persist(clips)
-            // Only obsolete edited resources are removed after the new index is durable.
-            for name in [old.edited, old.voice, old.thumbnail].compactMap({ $0 }) where ![clip.edited, clip.voice, clip.thumbnail].contains(name) {
+            // Retain original and three actual prior versions; clean only evicted resources after commit.
+            let retained = Set(([clip.original, clip.edited, clip.voice, clip.thumbnail].compactMap { $0 })
+                + (clip.revisions ?? []).flatMap { [$0.edited, $0.voice, $0.thumbnail].compactMap { $0 } })
+            let prior = [old.revision] + (old.revisions ?? [])
+            for name in Set(prior.flatMap({ [$0.edited, $0.voice, $0.thumbnail].compactMap { $0 } })) where !retained.contains(name) {
                 try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
             }
             return clips
         } catch { for file in added { try? FileManager.default.removeItem(at: file) }; throw error }
+    }
+    func restorePrevious(_ id: UUID) throws -> GamingClip {
+        var clips = try load()
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { throw GamingClipError.invalidLibrary }
+        if clips[i].revisions?.isEmpty != false, let parent = clips[i].parentID,
+           let original = clips.first(where: { $0.id == parent }) {
+            guard (try playback(original).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 else { throw GamingClipError.invalidVideo }
+            return original
+        }
+        guard let previous = clips[i].revisions?.first else { throw GamingClipError.invalidLibrary }
+        var clip = clips[i]
+        let target = folder(clip).appendingPathComponent(previous.edited ?? clip.original)
+        guard (try target.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 else { throw GamingClipError.invalidVideo }
+        // Keep the version being left, making a mistaken undo reversible too.
+        clip.revisions = [clip.revision] + Array((clip.revisions ?? []).dropFirst())
+        clip.edited = previous.edited; clip.voice = previous.voice; clip.thumbnail = previous.thumbnail
+        clip.duration = previous.duration; clip.settings = previous.settings; clip.updated = Date()
+        guard clip.safe else { throw GamingClipError.invalidLibrary }
+        clips[i] = clip; try persist(clips)
+        return clip
     }
 }
 

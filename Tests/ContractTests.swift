@@ -74,18 +74,43 @@ extension ContractTests {
         XCTAssertEqual(OfflineStudio.Page.allCases, [.chat, .images, .gallery])
     }
 
-    func testFivePhoneModelsIncludeOnlySupportedDownloadChoices() {
+    func testPhoneCatalogPreservesExistingModelsAndAddsPinnedLargeGGUFChoices() {
         XCTAssertEqual(Set(PhoneModels.catalog.map(\.name)),
-                       Set(["MiniCPM5 1B", "Gemma 4 E2B", "Qwen3.5 0.8B", "Qwen3-VL 2B", "LFM2.5 350M"]))
+                       Set(["MiniCPM5 1B", "Gemma 4 E2B", "Qwen3.5 0.8B", "Qwen3-VL 2B", "LFM2.5 350M",
+                            Qwen35HauhauCS.name, Dolphin8B.name]))
         XCTAssertEqual(Set(PhoneModels.catalog.filter { PhoneModels.supportsLocalInference($0.id) }.map(\.name)),
                        Set(["LFM2.5 350M", "Qwen3.5 0.8B", "Qwen3-VL 2B", "Gemma 4 E2B"]))
+    }
+
+    func testPinnedGGUFChoicesUseTheSameSelectionIDAfterDownload() throws {
+        for (id, phoneID, file) in [(Qwen35HauhauCS.catalogID, Qwen35HauhauCS.phoneID, GGUFHub.qwenHauhau),
+                                    (Dolphin8B.catalogID, Dolphin8B.phoneID, GGUFHub.dolphin8B)] {
+            let entry = try XCTUnwrap(PhoneModels.catalog.first { $0.id == id })
+            XCTAssertEqual(entry.selectionID, phoneID)
+            XCTAssertEqual(entry.ggufFile, file)
+            let folder = try XCTUnwrap(file.catalogFolder)
+            XCTAssertEqual(GGUFPhoneModel.prefix + folder.uuidString.lowercased(), phoneID)
+            var changed = file
+            changed = GGUFHub.File(repository: changed.repository, revision: changed.revision,
+                                    name: changed.name, bytes: changed.bytes, sha256: String(repeating: "0", count: 64))
+            XCTAssertNil(changed.catalogFolder)
+        }
+    }
+    func testSharedToolRequestAcceptsBoundedDescriptionsAndRejectsOversizedOnes() throws {
+        let input = String(repeating: "musik ", count: 50)
+        let data = try JSONSerialization.data(withJSONObject: ["tool": "open_song", "input": input])
+        XCTAssertEqual(AgentLocalTool.requests(String(decoding: data, as: UTF8.self))?.first?.input, input.trimmingCharacters(in: .whitespacesAndNewlines))
+        let huge = try JSONSerialization.data(withJSONObject: ["tool": "save_note", "input": String(repeating: "a", count: 750)])
+        XCTAssertNil(AgentLocalTool.requests(String(decoding: huge, as: UTF8.self)))
     }
 
     func testDarkModeFollowsSystemAndAppStorage() {
         XCTAssertNil(FadedAppearance.system.preferredScheme(for: .faded))
         XCTAssertEqual(FadedAppearance.system.resolve(theme: .faded, system: .light), .day)
         XCTAssertEqual(FadedAppearance.system.resolve(theme: .faded, system: .dark), .faded)
-        XCTAssertEqual(FadedAppearance.system.resolve(theme: .oled, system: .light), .oled)
+        XCTAssertNil(FadedAppearance.system.preferredScheme(for: .oled))
+        XCTAssertEqual(FadedAppearance.system.resolve(theme: .oled, system: .light), .day)
+        XCTAssertEqual(FadedAppearance.system.resolve(theme: .oled, system: .dark), .oled)
         XCTAssertEqual(FadedAppearance.dark.resolve(theme: .day, system: .light), .faded)
         XCTAssertEqual(FadedAppearance.light.resolve(theme: .oled, system: .dark), .day)
         let suite = UUID().uuidString
@@ -95,6 +120,31 @@ extension ContractTests {
         storage.wrappedValue = .light
         XCTAssertEqual(defaults.string(forKey: "appearance.mode"), FadedAppearance.light.rawValue)
         XCTAssertEqual(AppStorage(wrappedValue: FadedAppearance.system, "appearance.mode", store: defaults).wrappedValue, .light)
+    }
+
+    func testLegacyDayThemeIsPreservedWithoutOverridingTheAppearanceControl() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(FadedTheme.day.rawValue, forKey: AppStorageKeys.appearanceTheme)
+        defaults.set(FadedAppearance.system.rawValue, forKey: AppStorageKeys.appearanceMode)
+        FadedTheme.migrateIfNeeded(defaults, domain: suite)
+        XCTAssertEqual(defaults.string(forKey: AppStorageKeys.appearanceTheme), FadedTheme.faded.rawValue)
+        XCTAssertEqual(defaults.string(forKey: AppStorageKeys.appearanceMode), FadedAppearance.light.rawValue)
+        // An explicit choice must survive a subsequent launch.
+        defaults.set(FadedAppearance.dark.rawValue, forKey: AppStorageKeys.appearanceMode)
+        FadedTheme.migrateIfNeeded(defaults, domain: suite)
+        XCTAssertEqual(defaults.string(forKey: AppStorageKeys.appearanceMode), FadedAppearance.dark.rawValue)
+    }
+
+    func testTextSizeFollowsThePhoneOrUsesABoundedExplicitChoice() {
+        XCTAssertEqual(FadedTextSize(stored: 0).resolve(system: .accessibility3), .accessibility3)
+        XCTAssertEqual(FadedTextSize(stored: 1).resolve(system: .small), .xLarge)
+        XCTAssertEqual(FadedTextSize(stored: 5).resolve(system: .small), .accessibility2)
+        XCTAssertEqual(FadedTextSize(stored: .nan), .system)
+        XCTAssertEqual(FadedTextSize(stored: .infinity), .system)
+        XCTAssertEqual(FadedTextSize(stored: -9), .system)
+        XCTAssertEqual(FadedTextSize(stored: 999), .moreAccessible)
     }
 
     @MainActor func testWipeOnlyDeletesOwnFolders() throws {

@@ -25,6 +25,8 @@ extension ChatView {
     func composer(compact: Bool, showHistoryShortcut: Bool) -> some View {
         let inputLayout = AnyLayout(HStackLayout(spacing: FadedSpacing.xs))
         return VStack(alignment: .leading, spacing: 6) {
+            if !demo { AssistantJobsView(owner: preferenceOwnerID, api: api as? LiveAPI) }
+            if !demo, imageRevision == nil, stagedPhoto == nil, attachedNote == nil, attachedQuote == nil { AssistantContextBadge() }
             if !compact { composerNotices }
             ChatComposer {
                 if !compact && !demo {
@@ -47,9 +49,6 @@ extension ChatView {
                         if showHistoryShortcut {
                             composerIconButton("Samtaler", icon: "bubble.left.and.bubble.right", action: openChatHistory)
                                 .accessibilityIdentifier("open-chat-history-compact")
-                        }
-                        composerIconButton("Skjul tastatur", icon: "keyboard.chevron.compact.down") {
-                            composerFocused = false
                         }
                     }
                     dictationAction.disabled(task != nil)

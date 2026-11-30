@@ -29,3 +29,17 @@ kontrollerer den valgte stemmes egen model, ikke alene Supertonic-installationen
 SwiftPM-opløsning med Swift 6.2.1 og lokale Foundation-prøver bestod. Det er ikke
 en Apple-kompilering eller en prøvelytning. Dansk kvalitet, lighed, RAM, kolde
 Core ML-indlæsninger og samtidig animation afventer iPhone. Ingen IPA/push.
+
+## Åbning af oprettelse, 29. november 2026
+
+Brugeren oplevede, at “Opret en stemme” ikke åbnede noget, selv om modellen var
+hentet. Præsentationen lå på en sektion i den rullende stemmeliste. Tilstanden og
+arket ejes nu af selve stemmeskærmen, både i Indstillinger og i agenternes
+stemmevælger. Hele knaprækken kan trykkes. Arket åbner “Ny stemme” med navn,
+mikrofon og lydfil; modellen indlæses først ved oprettelse af prøvestemmen.
+Eksisterende model og stemmer genbruges uden ny hentning.
+
+Swift-syntaks, kaldesteder, projektkontrol og diff-kontrol bestod lokalt.
+Åbning, lukning og genåbning fra begge stemmeskærme samt optagelse/import skal
+stadig afprøves på iPhone. Fejlen er ikke reproduceret på en fysisk enhed her.
+Ingen push eller IPA er startet.

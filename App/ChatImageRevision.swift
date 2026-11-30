@@ -66,6 +66,8 @@ extension AgentPhoneChat {
         guard running == nil, keepHistory else { return }
         do {
             imageRevision = try .saved(name)
+            AssistantContextStore.shared.publish(.init(id: "image:" + name, kind: .image,
+                title: "Valgt billede", fields: []))
             attachedPhoto = nil; nextDocument = nil; web = false; answerAsCard = false
             composerFocused = true; notice = "Beskriv ændringen, og tryk Send."
         } catch { notice = "Billedet kunne ikke åbnes. Originalen er ikke ændret." }
@@ -90,13 +92,18 @@ extension AgentPhoneChat {
                 let file = StudioImageFiles.destination(in: StudioImageFiles.library)
                 output = file
                 try bytes.write(to: file, options: .atomic)
-                let turn = PrivateChatTurn(prompt: instruction, reply: "Ny version klar. Originalen er bevaret.",
+                try AssistantMediaCheck.image(at: file)
+                notice = "Ser før og efter igennem…"
+                let visual = await AssistantVisualReview.image(bytes, before: selection.bytes, instruction: instruction, api: pc ? api : nil)
+                let turn = PrivateChatTurn(prompt: instruction, reply: "Ny version klar. Originalen er bevaret.\n\n" + visual,
                     imageName: file.lastPathComponent, source: pc ? "PC" : "iPhone", botID: bot.id,
                     replyModelName: pc ? "FLUX.2" : StudioImageModel.fluxKlein.title, imageParentName: selection.name)
                 if keepHistory {
                     try MigratedAppData.shared.saveRegularStudioTurns(MigratedAppData.shared.regularStudioTurns() + [turn])
                 }
                 turns.append(turn); imageRevision = nil; notice = nil
+                AssistantContextStore.shared.publish(.init(id: "image:" + file.lastPathComponent, kind: .image,
+                    title: "Ny billedversion", fields: []))
             } catch {
                 if let output { try? StudioImageFiles.deleteSavedImage(output) }
                 if draft.isEmpty { draft = originalDraft }

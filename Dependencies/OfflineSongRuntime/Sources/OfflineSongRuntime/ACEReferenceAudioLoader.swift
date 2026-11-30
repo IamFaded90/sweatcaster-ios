@@ -56,6 +56,8 @@ enum ACEReferenceAudioLoader {
               (1...2).contains(input.channelCount),
               let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
                                          channels: 2, interleaved: false),
+              let diskFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                             channels: 2, interleaved: true),
               let converter = AVAudioConverter(from: input, to: target) else { throw Failure.unsupportedInput }
 
         let manager = FileManager.default
@@ -64,7 +66,9 @@ enum ACEReferenceAudioLoader {
         guard !manager.fileExists(atPath: output.path) else { throw Failure.outputBuffer }
         var keep = false
         defer { if !keep { try? manager.removeItem(at: output) } }
-        var writer: AVAudioFile? = try AVAudioFile(forWriting: output, settings: target.settings,
+        // WAV stores interleaved frames. The converter/MLX buffers remain
+        // planar; AVAudioFile handles the difference between disk and buffers.
+        var writer: AVAudioFile? = try AVAudioFile(forWriting: output, settings: diskFormat.settings,
                                                    commonFormat: .pcmFormatFloat32, interleaved: false)
         defer { writer = nil }
         #if os(iOS)

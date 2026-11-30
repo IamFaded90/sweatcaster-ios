@@ -32,6 +32,7 @@ import SwiftUI
     var villagePause: Bool { simulation.isPaused }
     @State private var basicBotID: UUID?
     @State private var basicRemoteAgentID: String?
+    @State private var agentListExpanded = false
     @State private var cinematic = true
     @StateObject private var life = VillageLifeSimulator()
     @State private var inspectedLifeBot: VillageLifeBot?
@@ -40,6 +41,7 @@ import SwiftUI
     @State private var completions = 0
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @AppStorage(AppStorageKeys.qolReduceMotion) var calmMotion = false
+    @AppStorage(AppStorageKeys.qolHaptics) private var haptics = true
     @State var details: V2Hub.Agent?
     @State private var achievements = false
 
@@ -113,7 +115,7 @@ import SwiftUI
             .navigationDestination(isPresented: $showBuilding) {
                 VillageBuildingRoomView(zone: selectedBuilding, life: life, onOpenProfile: openLifeProfile)
             }
-            .sensoryFeedback(.success, trigger: completions)
+            .sensoryFeedback(.success, trigger: completions) { _, _ in haptics }
             .sheet(isPresented: $showBuilder) { botLibrary }
             .sheet(item: $localBot, content: botProfile)
             .sheet(item: $computerBot, content: botComputer)
@@ -146,15 +148,23 @@ import SwiftUI
             .onChange(of: villageVisible, initial: true) { _, visible in
                 life.setActive(visible)
             }
-            .onChange(of: villageOnly) { _, village in
-                guard village else { return }
+            .onChange(of: villageOnly) { _, _ in
+                // Both dock entries share this stack. Leaving a village room
+                // must reveal the agent list, not leave the room over that tab.
                 showOffice = false; showCemetery = false; showTasks = false
                 showVillageSettings = false; showBuilding = false
             }
             .onChange(of: villagePause, initial: true) { _, paused in life.setPaused(paused) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Tilbage", systemImage: "chevron.left", action: onBack)
+                    HStack(spacing: 10) {
+                        Button("Tilbage", systemImage: "chevron.left", action: onBack)
+                        if !villageOnly {
+                            Button(agentListExpanded ? "Skjul agentliste" : "Vælg agent", systemImage: "sidebar.left") {
+                                agentListExpanded.toggle()
+                            }.accessibilityValue(agentListExpanded ? "Åben" : "Lukket")
+                        }
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
@@ -180,12 +190,14 @@ import SwiftUI
         let remoteSelection = remoteAgents.first { $0.id == basicRemoteAgentID }
             ?? (selected == nil ? remoteAgents.first : nil)
         return HStack(alignment: .top, spacing: 8) {
+            if agentListExpanded {
             ScrollView {
                 VStack(spacing: 8) {
                     ForEach(bots) { bot in
                         Button {
                             basicRemoteAgentID = nil
                             basicBotID = bot.id
+                            agentListExpanded = false
                         } label: {
                             VStack(spacing: 4) {
                                 VillageBotAvatar(bot: bot, size: 34, radius: 10)
@@ -207,6 +219,7 @@ import SwiftUI
                         ForEach(remoteAgents) { agent in
                             Button {
                                 basicRemoteAgentID = agent.id
+                                agentListExpanded = false
                             } label: {
                                 VStack(spacing: 4) {
                                     Image(systemName: icon(agent.icon))
@@ -234,8 +247,10 @@ import SwiftUI
                 }
                 .padding(8)
             }
-            .frame(width: 84)
-            .background(palette.text.opacity(0.025), in: RoundedRectangle(cornerRadius: 20))
+            .frame(width: 122)
+            .fadedGlassSurface(radius: 20)
+            .transition(.move(edge: .leading).combined(with: .opacity))
+            }
             ScrollView {
                 if let agent = remoteSelection {
                     agentCard(agent).padding(.vertical, 8).padding(.horizontal, 4)
@@ -266,6 +281,7 @@ import SwiftUI
                 }
             }
         }
+        .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.22), value: agentListExpanded)
         .padding(.horizontal, 16).padding(.top, 8)
     }
 

@@ -32,14 +32,14 @@ import SwiftUI
                         VStack(alignment: .leading, spacing: 12) {
                             step("1. Find ordren", done: journey.messageID != nil)
                             if journey.messageID == nil {
-                                TextField("Butik, emne eller ordrenummer", text: $query).textFieldStyle(.roundedBorder)
+                                TextField("Butik, emne eller ordrenummer", text: $query).textFieldStyle(.fadedTask)
                                 Button("Find i Gmail", systemImage: "magnifyingglass") { find() }.frame(minHeight: 44).disabled(busy || !loaded)
                                 ForEach(messages) { message in
                                     Button { select(message) } label: {
                                         VStack(alignment: .leading) { Text(message.subject); Text(message.sender).font(.caption).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                                     }.disabled(busy)
                                 }
-                                if !AgentInternetTools.phoneAvailable { ComposioCloudSetup(api: nil) }
+                                if !AgentInternetTools.phoneAvailable { ComposioCloudSetup(api: api) }
                             } else {
                                 Text(journey.subject).font(.headline)
                                 DisclosureGroup("Ordren, jeg bruger") { Text(journey.orderText).font(.caption).textSelection(.enabled) }
@@ -51,10 +51,11 @@ import SwiftUI
                             VStack(alignment: .leading, spacing: 12) {
                                 step("2. Butikkens returvejledning", done: !journey.policyText.isEmpty)
                                 TextField("Link til butikkens returvejledning", text: $journey.policyURL)
-                                    .textInputAutocapitalization(.never).keyboardType(.URL).textFieldStyle(.roundedBorder).disabled(prepared || busy)
+                                    .textInputAutocapitalization(.never).keyboardType(.URL).textFieldStyle(.fadedTask).disabled(prepared || busy)
                                 Button("Læs vejledningen", systemImage: "globe") { readPolicy() }.frame(minHeight: 44).disabled(busy || prepared)
                                 Text("Du kan også indsætte den relevante tekst nedenfor. Der bruges kun de frister og krav, som faktisk står i vejledningen.").font(.caption).foregroundStyle(.secondary)
-                                TextEditor(text: $journey.policyText).frame(minHeight: 100).disabled(busy || prepared)
+                                TextEditor(text: $journey.policyText).scrollContentBackground(.hidden)
+                                    .padding(10).frame(minHeight: 120).fadedGlassSurface(radius: 16).disabled(busy || prepared)
                                 Button("Gem vejledningen") { save() }.frame(minHeight: 44).disabled(busy)
                             }
                         }
@@ -143,7 +144,7 @@ import SwiftUI
         busy = true; notice = nil
         operation = Task {
             defer { busy = false }
-            do { let result = try await AgentInternetTools.gmailMessages(query: query, api: nil); try Task.checkCancellation(); messages = result.messages; if messages.isEmpty { notice = "Ingen match. Prøv butikkens navn eller ordrenummeret." } }
+            do { let result = try await AgentInternetTools.gmailMessages(query: query, api: api); try Task.checkCancellation(); messages = result.messages; if messages.isEmpty { notice = "Ingen match. Prøv butikkens navn eller ordrenummeret." } }
             catch { if !Task.isCancelled { notice = error.localizedDescription } }
         }
     }
@@ -152,7 +153,7 @@ import SwiftUI
         operation = Task {
             defer { busy = false }
             do {
-                let value = try await AgentInternetTools.gmailMessage(id: message.id, api: nil); try Task.checkCancellation()
+                let value = try await AgentInternetTools.gmailMessage(id: message.id, api: api); try Task.checkCancellation()
                 journey.messageID = message.id; journey.subject = message.subject; journey.orderText = String(value.text.prefix(16_000)); save()
             } catch { if !Task.isCancelled { notice = error.localizedDescription } }
         }
@@ -164,7 +165,7 @@ import SwiftUI
         operation = Task {
             defer { busy = false }
             do {
-                let value = try await AgentInternetTools.research(query: url.absoluteString, api: nil); try Task.checkCancellation()
+                let value = try await AgentInternetTools.research(query: url.absoluteString, api: api); try Task.checkCancellation()
                 journey.policyText = String(value.context.prefix(16_000)); save()
             } catch { if !Task.isCancelled { notice = error.localizedDescription } }
         }

@@ -31,6 +31,9 @@ import SwiftUI
                                     Text(result.notice)
                                     if result.state == "completed" {
                                         playButton(result, title: "Hør den nye version")
+                                        Button("Sammenlign lydmålinger", systemImage: "waveform.path") {
+                                            session.compareAudio(original: song, result: result, api: api)
+                                        }.disabled(working)
                                         if SongLibrary().localURL(SongLibrary.trackID(result.id)) == nil {
                                             Button("Hent den nye version", systemImage: "arrow.down.circle") { session.downloadRevision(result, api: api) }
                                         }
@@ -67,6 +70,10 @@ import SwiftUI
             .navigationTitle("Ret sangen i chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Tilbage") { dismiss() } }
+            .onAppear {
+                AssistantContextStore.shared.publish(session.assistantContext)
+                if session.autoRevision { session.autoRevision = false; session.reviseSong(api: api) }
+            }
         }
     }
     private var working: Bool { session.busy || phone.busy || (result != nil && result?.finished == false) }
@@ -83,6 +90,7 @@ extension SongStudioSession {
     func chooseRevision(_ job: SongJob) {
         guard !busy, !PhoneSongStudio.shared.busy, job.state == "completed" else { return }
         revisionSource = job; revisionInstruction = ""; revisionAttempt = nil; revisionOnPhone = nil
+        autoRevision = false
         notice = nil; showRevision = true
     }
     func reviseSong(api: LiveAPI?) {
@@ -135,6 +143,7 @@ extension SongStudioSession {
                     let rendered = try await SongRevisionAudio.adjust(file, edit: adjustment)
                     defer { try? FileManager.default.removeItem(at: rendered) }
                     try Task.checkCancellation()
+                    try await AssistantMediaCheck.media(at: rendered, expectedDuration: source.seconds)
                     let job = SongJob(id: version.id, title: String(source.title.prefix(82)) + " · ny version", prompt: source.prompt,
                         lyrics: source.lyrics, favorite: source.favorite, mode: .remix, seconds: source.seconds,
                         instrumental: source.instrumental, state: "completed",
@@ -154,7 +163,7 @@ extension SongStudioSession {
                         notice = "Sender remix til PC…"
                         let result = try await api.createSong(input)
                         catalog = SongStudioCatalog(ready: true, voiceReference: catalog?.voiceReference ?? false,
-                            jobs: [result] + (catalog?.jobs ?? []).filter { $0.id != result.id })
+                            jobs: [result] + (catalog?.jobs ?? []).filter { $0.id != result.id }, remixControls: catalog?.remixControls)
                         lastPCUpdate = .now; pcStatusUnavailable = false; notice = result.notice
                     }
                 }
@@ -172,7 +181,7 @@ extension SongStudioSession {
             do {
                 let data = try await api.songAudio(job.id)
                 try Task.checkCancellation()
-                let track = try SongLibrary().save(data, job: job)
+                let track = try await AssistantMediaCheck.saveSong(data, job: job)
                 MusicLibrary.shared.addGenerated(track); notice = "Den nye version er gemt i Musik."
             } catch { notice = "Hentningen blev ikke færdig. Prøv igen." }
         }

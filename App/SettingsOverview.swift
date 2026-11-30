@@ -74,6 +74,7 @@ struct SettingsDownloadedVoices: View {
     @AppStorage(AppStorageKeys.chatVoiceBot) private var voiceBot = ""
     @StateObject private var speech = ChristelPlayer()
     @State private var preview: String?
+    @State private var showVoiceCreation = false
     var body: some View {
         Form {
             Section { Text("Vælg standardstemmen til chatten. Hver agent kan fortsat have sin egen stemme valgt på profilen.") }
@@ -81,9 +82,12 @@ struct SettingsDownloadedVoices: View {
                 choose: { selected = $0; voiceBot = "" }, preview: { voice in
                     if preview == voice.id && (speech.playing || speech.loading) { speech.stop(); preview = nil }
                     else { preview = voice.id; speech.playDownloaded(text: "Hej! Jeg er en af dine danske stemmer. Hvad har du lyst til i dag?", voice: voice, agentID: nil, rate: 1) }
-                }, stop: { speech.stop(); preview = nil })
+                }, stop: { speech.stop(); preview = nil }, createVoice: { showVoiceCreation = true })
             if let notice = speech.notice { Text(notice) }
         }.scrollContentBackground(.hidden).background { FadedBackground() }
             .navigationTitle("Stemmer på telefonen").onDisappear { speech.stop() }
+            .sheet(isPresented: $showVoiceCreation, onDismiss: { ClonedVoiceManager.shared.refresh() }) {
+                VoiceCloneCreationView()
+            }
     }
 }

@@ -81,6 +81,20 @@ def test_plan_is_observed_and_single_use_then_returns_fresh_result():
     assert native.clicked == 1
 
 
+def test_preview_never_plans_or_refreshes_controls_and_stopped_session_cannot_capture():
+    native, _, automation, operator, _, job = fixture()
+    def forbidden(*args):
+        raise AssertionError("Frame preview cannot plan or operate")
+    operator.planner = forbidden
+    automation.controls = forbidden
+    native.text = "Ny videoramme"
+    from base64 import b64decode
+    assert b64decode(operator.frame(job)["jpeg"]).decode() == "Ny videoramme"
+    assert native.clicked == 0
+    operator.stop(job)
+    with pytest.raises(ApiError): operator.frame(job)
+
+
 def test_changed_control_or_window_never_receives_stale_step():
     native, _, automation, operator, _, job = fixture()
     plan = operator.plan(job, "Gem")

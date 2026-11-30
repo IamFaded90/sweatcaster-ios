@@ -39,6 +39,7 @@ enum GamingClipComposition {
     @Published private(set) var history: [String] = []
     @Published private(set) var busy = false
     @Published private(set) var status = ""
+    @Published private(set) var visualReview = ""
     @Published private(set) var fraction: Double?
     @Published private(set) var preview: URL?
     @Published private(set) var saved: GamingClip?
@@ -106,6 +107,10 @@ enum GamingClipComposition {
                 defer { progress.cancel() }
                 try await session.export(to: output, as: .mp4)
                 try Task.checkCancellation()
+                status = "Kontrollerer den eksporterede video…"
+                try await AssistantMediaCheck.media(at: output, video: true, expectedDuration: composition.duration.seconds)
+                status = "Ser tre billedprøver fra resultatet igennem…"
+                visualReview = await AssistantVisualReview.video(output, instruction: history.suffix(2).joined(separator: "\n"), api: nil)
                 preview = output; status = "Forhåndsvisningen er klar. Gem den som en ny version, eller ret forslaget."
             } catch { try? FileManager.default.removeItem(at: output); status = Task.isCancelled ? "Stoppet. Dit klip er bevaret." : error.localizedDescription }
         }
@@ -116,15 +121,16 @@ enum GamingClipComposition {
         task = Task {
             defer { busy = false; task = nil }
             do {
-                let clips = try await GamingClipStorage.shared.importClip(preview, title: clip.title + " · ny version")
-                saved = clips.first
+                let id = UUID()
+                let clips = try await GamingClipStorage.shared.importClip(preview, title: clip.title + " · ny version", parentID: clip.id, id: id)
+                saved = clips.first { $0.id == id }
                 await GamingClipLibrary.shared.refresh()
                 status = "Ny version gemt i Klip og Fortsæt. Den tidligere version er bevaret."
             } catch { status = error.localizedDescription }
         }
     }
     func discardPreview() {
-        preview = nil; saved = nil
+        preview = nil; saved = nil; visualReview = ""
     }
     func useMusic(_ enabled: Bool) { guard !busy else { return }; plan?.useMusic = enabled; discardPreview() }
     func updateAudio(_ mix: GamingAudioMix) {

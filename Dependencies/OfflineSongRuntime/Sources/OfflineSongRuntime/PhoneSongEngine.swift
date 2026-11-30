@@ -8,12 +8,14 @@ public struct PhoneSongInput: Sendable {
     public let instrumental, enhancePrompt: Bool
     public let language: String
     public let referenceAudio, remixAudio: URL?
+    public let coverStrength: Double
     public init(id: UUID, style: String, lyrics: String, seconds: Double, instrumental: Bool,
                 enhancePrompt: Bool = true, language: String = "da",
-                referenceAudio: URL? = nil, remixAudio: URL? = nil) {
+                referenceAudio: URL? = nil, remixAudio: URL? = nil, coverStrength: Double = 0.8) {
         self.id = id; self.style = style; self.lyrics = lyrics; self.seconds = seconds
         self.instrumental = instrumental; self.enhancePrompt = enhancePrompt; self.language = language
         self.referenceAudio = referenceAudio; self.remixAudio = remixAudio
+        self.coverStrength = coverStrength
     }
 }
 
@@ -58,6 +60,17 @@ public actor PhoneSongEngine {
     public nonisolated static func installed(at root: URL) -> Bool {
         PhoneSongAsset.all.allSatisfy { $0.present(at: root) }
     }
+    /// Read the file while its document-picker grant is current. The caller
+    /// owns the bounded copy, which remains readable after the picker closes.
+    public nonisolated static func importReference(_ source: URL, into directory: URL,
+                                                   maximumSeconds: Double = 180) async throws -> (url: URL, seconds: Double) {
+        #if canImport(AVFAudio)
+        let prepared = try await ACEReferenceAudioLoader.prepare(source, in: directory, maxSeconds: maximumSeconds)
+        return (prepared.url, Double(prepared.info.originalFrames) / Double(ACEReferencePCM.sampleRate))
+        #else
+        throw PhoneSongFailure.unsupported
+        #endif
+    }
     public func download(to root: URL, progress: @Sendable @escaping (PhoneSongDownloadUpdate) -> Void) async throws {
         guard !busy else { throw PhoneSongFailure.busy }
         busy = true; defer { busy = false }
@@ -77,7 +90,8 @@ public actor PhoneSongEngine {
         guard !busy else { throw PhoneSongFailure.busy }
         guard Self.installed(at: models) else { throw PhoneSongFailure.missing }
         guard (10...180).contains(input.seconds), !input.style.isEmpty, input.style.count <= 1_500,
-              input.lyrics.count <= 6_000, input.instrumental || !input.lyrics.isEmpty else { throw PhoneSongFailure.input }
+              input.lyrics.count <= 6_000, input.instrumental || !input.lyrics.isEmpty,
+              input.coverStrength.isFinite, (0...1).contains(input.coverStrength) else { throw PhoneSongFailure.input }
         busy = true
         let token = SongCancellation()
         defer { busy = false; StageMemory.release() }
@@ -89,6 +103,7 @@ public actor PhoneSongEngine {
             generator.transformerEngine = .neuralEngine
             generator.plannerExpandsCaption = input.enhancePrompt
             if input.referenceAudio != nil || input.remixAudio != nil {
+                progress("Kontrollerer modeldelene til lydreference…")
                 generator.referenceDirectory = try await PhoneSongReferenceModels.shared.preparedDirectory(at: models)
             }
             var metadata = PromptMetadata(parsing: input.style)
@@ -108,7 +123,7 @@ public actor PhoneSongEngine {
             try Task.checkCancellation()
             _ = try generator.generate(caption: input.style, lyrics: input.instrumental ? "" : input.lyrics,
                 language: input.language, seconds: input.seconds, seed: UInt64.random(in: 1...UInt64.max),
-                to: output, known: metadata, referenceTimbreAudio: timbre, remixAudio: remix,
+                to: output, known: metadata, referenceTimbreAudio: timbre, remixAudio: remix, coverStrength: input.coverStrength,
                 isCancelled: { token.cancelled || !Self.foreground.open }) { stage in
                     progress(Self.description(stage))
                 }

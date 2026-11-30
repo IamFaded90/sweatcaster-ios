@@ -11,6 +11,7 @@ import time
 from fastapi import APIRouter, Body, Depends, Request, Response
 
 from sweatcaster import window_capture as desktop
+from sweatcaster import window_automation
 from sweatcaster.dto import ApiError
 
 
@@ -69,13 +70,15 @@ def _read_image(settings, image, question, tag):
 
 
 class WindowHelp:
-    def __init__(self, settings, native=desktop, vision=_vision):
+    def __init__(self, settings, native=desktop, vision=_vision, automation=window_automation):
         self.settings = settings
         self.native = native
         self.vision = vision
+        self.automation = automation
         self.lock = Lock()
         self.tokens = {}
         self.actions = {}
+        self.tab_tokens = {}
         self.during_capture = BoundedSemaphore(1)
 
     def _remember(self, table, value, seconds):
@@ -110,7 +113,35 @@ class WindowHelp:
         except (ValueError, OSError) as exc:
             raise ApiError(409, "NOT_READY", "Vinduet er lukket eller ændret. Vælg det igen.") from exc
 
-    def inspect(self, token, question):
+    def tabs(self, token):
+        window = self._get(self.tokens, token)
+        if self._state(window) != "visible":
+            raise ApiError(409, "NOT_READY", "Åbn vinduet for at hente browserfanerne.")
+        try:
+            tabs = self.automation.tabs(window)
+            self._state(window)
+        except (ValueError, OSError) as exc:
+            raise ApiError(409, "NOT_READY", "Programmet kunne ikke vise sine faner. Du kan stadig styre det gennem vinduet.") from exc
+        return {"tabs": [{"id": self._remember(self.tab_tokens, (token, row["id"]), 300),
+                          "title": row["name"], "selected": bool(row.get("selected"))}
+                         for row in tabs[:100] if row.get("role") == "TabItem" and row.get("name")]}
+
+    def select_tab(self, token, tab):
+        window = self._get(self.tokens, token)
+        owner, control = self._get(self.tab_tokens, tab)
+        if owner != token:
+            raise ApiError(409, "NOT_READY", "Fanen hører til et andet vindue.")
+        self._state(window)
+        try:
+            result = self.automation.select_tab(window, control)
+            self._state(window)
+            if result.get("verified") is not True:
+                raise ValueError("Faneskiftet blev ikke bekræftet.")
+        except (ValueError, OSError) as exc:
+            raise ApiError(409, "NOT_READY", "Fanen kunne ikke vælges. Hent fanerne igen.") from exc
+        return {"selected": True}
+
+    def inspect(self, token, question, *, analyze=True):
         window = self._get(self.tokens, token)
         state = self._state(window)
         result = {"title": window.title, "labels": []}
@@ -125,7 +156,7 @@ class WindowHelp:
             raise ApiError(409, "NOT_READY", "Et vindue er ved at blive læst. Prøv igen om et øjeblik.")
         try:
             try:
-                result["labels"] = self.native.labels(window)
+                result["labels"] = self.native.labels(window) if analyze else []
                 pixels = self.native.capture(window)
             except (ValueError, OSError):
                 pixels = None
@@ -133,7 +164,7 @@ class WindowHelp:
             if pixels:
                 result["jpeg"] = b64encode(pixels).decode("ascii")
                 try:
-                    result["reading"] = self.vision(self.settings, result["jpeg"], question)
+                    result["reading"] = self.vision(self.settings, result["jpeg"], question) if analyze else None
                 except (ValueError, RuntimeError, OSError, sqlite3.Error):
                     result["reading"] = None
             evidence = " ".join(result["labels"])
@@ -146,6 +177,8 @@ class WindowHelp:
                 result["summary"] = "Jeg har taget et nyt billede af vinduet. Her er billedmodellens vurdering."
             elif result["labels"]:
                 result["summary"] = "Windows kunne læse teksten nedenfor i vinduet."
+            elif pixels and not analyze:
+                result["summary"] = "Her er et nyt billede af vinduet."
             elif pixels:
                 result["summary"] = "Her er vinduet lige nu. PC’ens billedmodel kunne ikke give en vurdering."
             else:
@@ -188,11 +221,25 @@ def register_window_help(app, settings, authorize):
     def inspect(token: str = Body(..., max_length=64), question: str = Body("", max_length=500)):
         return service.inspect(token, question)
 
+    @router.put("/frame")
+    def frame(token: str = Body(..., embed=True, max_length=64)):
+        return service.inspect(token, "", analyze=False)
+
+    @router.get("/windows/{token}/tabs")
+    def tabs(token: str):
+        return service.tabs(token)
+
+    @router.put("/select-tab")
+    def select_tab(token: str = Body(..., max_length=64), tab: str = Body(..., max_length=64)):
+        return service.select_tab(token, tab)
+
     @router.put("/restore")
     def restore(token: str = Body(..., max_length=64), approval: str = Body(..., max_length=64)):
         return service.approve(token, approval)
 
     from sweatcaster.window_operator import register_window_operator
     register_window_operator(router, service)
+    from sweatcaster.remote_desktop import register_remote_desktop
+    register_remote_desktop(router, app)
     app.include_router(router)
     return service

@@ -62,12 +62,13 @@ import UniformTypeIdentifiers
                             .accessibilityValue(favorites.contains(entry.selectionID) ? "Valgt" : "Ikke valgt")
                     }
                     FadedDetailText(entry.description)
-                    if downloads.pending?.file.isCatalogMiniCPM == true {
+                    FadedDetailText(entry.bestFor)
+                    if let file = entry.ggufFile, downloads.pending?.file == file {
                         GGUFTransferStatus()
-                    } else {
-                        FadedSecondaryButton("Hent MiniCPM5 · 688 MB", icon: "arrow.down.circle") { downloads.start(GGUFHub.miniCPM) }
+                    } else if let file = entry.ggufFile {
+                        FadedSecondaryButton("Hent · " + ModelDiskStorage.gigabytes(file.bytes), icon: "arrow.down.circle") { downloads.start(file) }
                             .disabled(!canStart || downloads.pending != nil)
-                        if downloads.noticeFile?.isCatalogMiniCPM == true, let message = downloads.notice, downloads.pending == nil {
+                        if downloads.noticeFile == file, let message = downloads.notice, downloads.pending == nil {
                             FadedDetailText(message)
                         }
                     }
@@ -161,6 +162,16 @@ import UniformTypeIdentifiers
                 if OfflineAgentModels.installedChat == nil {
                     FadedSecondaryButton("Qwen3 4B · samtale · 2,5 GB", icon: "arrow.down.circle") { downloadChoice = OfflineAgentModels.chat }
                         .disabled(lookingUp || downloads.pending != nil)
+                }
+                if GGUFPhoneModel.installed(id: Qwen35HauhauCS.phoneID) == nil {
+                    FadedSecondaryButton("Qwen3.5 9B · HauhauCS · 5,63 GB", icon: "arrow.down.circle") {
+                        downloadChoice = GGUFHub.qwenHauhau
+                    }.disabled(lookingUp || downloads.pending != nil)
+                }
+                if GGUFPhoneModel.installed(id: Dolphin8B.phoneID) == nil {
+                    FadedSecondaryButton("Dolphin 3.0 Llama 3.1 8B · 4,02 GB", icon: "arrow.down.circle") {
+                        downloadChoice = GGUFHub.dolphin8B
+                    }.disabled(lookingUp || downloads.pending != nil)
                 }
                 Button("Hugging Face-adgang", systemImage: "key") { showKey = true }
                     .frame(minHeight: 44)

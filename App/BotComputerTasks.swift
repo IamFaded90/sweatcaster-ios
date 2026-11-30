@@ -5,6 +5,16 @@ import UIKit
 import UniformTypeIdentifiers
 
 extension BotComputerView {
+    private func localTaskModel(_ id: String) -> Bool {
+        id == Qwen35HauhauCS.pcID || id == Dolphin8B.pcID
+    }
+
+    private func taskModelTitle(_ id: String) -> String {
+        if id == Qwen35HauhauCS.pcID { return Qwen35HauhauCS.name }
+        if id == Dolphin8B.pcID { return Dolphin8B.name }
+        return OpenRouterCloud.title(id)
+    }
+
     func jobs(_ client: BotComputerClient) -> some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 12) {
@@ -12,12 +22,14 @@ extension BotComputerView {
                 if phoneKind == nil, let available = store.status?.taskModels, !available.isEmpty {
                     Picker("Model til opgaven", selection: $taskModel) {
                         Text("Lokal PC-model").tag(nil as String?)
-                        ForEach(available.filter { OpenRouterCloud.preferredModels.contains($0) }, id: \.self) { model in
-                            Text(OpenRouterCloud.title(model)).tag(Optional(model))
+                        ForEach(available.filter { localTaskModel($0) || OpenRouterCloud.preferredModels.contains($0) }, id: \.self) { model in
+                            Text(taskModelTitle(model)).tag(Optional(model))
                         }
                     }.frame(minHeight: 44).disabled(store.busy)
-                    if taskModel != nil {
+                    if let taskModel, !localTaskModel(taskModel) {
                         FadedDetailText("Opgaven og eventuelle bilag sendes til OpenRouter. Kun gratis adgang bruges. PC’en gemmer resultatet i agentens arbejdsrum.")
+                    } else if taskModel != nil {
+                        FadedDetailText("Modellen kører lokalt på PC’en. Resultatet gemmes i agentens arbejdsrum.")
                     }
                 }
                 FadedSecondaryButton("Hverdagsværktøjer", icon: "wrench.and.screwdriver") { showEverydayTools = true }
@@ -44,7 +56,10 @@ extension BotComputerView {
                 }
                 TextField(phoneKind == nil ? "Giv \(bot.name) en opgave" : "Skriv hvad der skal ske og hvornår",
                           text: $prompt, axis: .vertical)
-                    .lineLimit(3...6).textFieldStyle(.roundedBorder).frame(minHeight: 44)
+                    .lineLimit(3...6).textFieldStyle(.plain).foregroundStyle(palette.text)
+                    .padding(14).frame(minHeight: 96, alignment: .topLeading)
+                    .fadedGlassSurface(radius: 18)
+                    .accessibilityLabel(phoneKind == nil ? "Opgave til " + bot.name : "Opgavens indhold og tidspunkt")
                 if phoneKind == nil && sourceFile == nil && taskContext == nil && store.status?.webSearch == true {
                     Toggle("Brug nettet", isOn: $webSearch)
                         .disabled(!store.canSend || store.busy)
@@ -155,7 +170,7 @@ extension BotComputerView {
                 .font(.caption.weight(.semibold)).foregroundStyle(palette.secondary)
             Text(job.prompt).font(.subheadline).lineLimit(3)
             if let model = job.taskModel {
-                Label(OpenRouterCloud.title(model), systemImage: "cloud").font(.caption)
+                Label(taskModelTitle(model), systemImage: localTaskModel(model) ? "desktopcomputer" : "cloud").font(.caption)
             }
             if let error = job.error { Text(error).font(.subheadline).foregroundStyle(palette.secondary) }
             if let result = job.result, !result.isEmpty {

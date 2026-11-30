@@ -7,6 +7,7 @@ import SwiftUI
     static let root = URL.applicationSupportDirectory.appending(path: "FadedAI/OfflineSongs", directoryHint: .isDirectory)
     @Published private(set) var installed = PhoneSongEngine.installed(at: root)
     @Published private(set) var busy = false
+    @Published private(set) var showingSongStatus = false
     @Published private(set) var progress = ""
     @Published private(set) var downloadFraction: Double?
     @Published private(set) var downloadSize = ""
@@ -20,6 +21,7 @@ import SwiftUI
     private var operation: Task<Void, Never>?
     private var downloadID: UUID?
     private var referenceOperation: Task<Void, Never>?
+    private var generationID: UUID?
     private let journal = URL.applicationSupportDirectory.appending(path: "FadedAI/Songs/local-jobs.json")
     private init() {
         PhoneSongEngine.cleanupReferenceScratch()
@@ -39,6 +41,7 @@ import SwiftUI
     }
     func download() {
         guard !busy, !referenceBusy else { return }
+        showingSongStatus = false
         busy = true; notice = nil; progress = "Gør modelhentningen klar…"
         let id = UUID(); downloadID = id; downloadFraction = 0; downloadSize = ""
         operation = Task {
@@ -89,6 +92,7 @@ import SwiftUI
     }
     func downloadReferenceModel() {
         guard !busy, !referenceBusy, installed else { return }
+        showingSongStatus = false
         referenceBusy = true; notice = nil; referenceProgress = "Gør lydreferencen klar…"
         referenceOperation = Task {
             defer { referenceBusy = false }
@@ -118,6 +122,7 @@ import SwiftUI
     }
     func removeReferenceModel() {
         guard !busy, !referenceBusy else { return }
+        showingSongStatus = false
         referenceBusy = true; deletingReferenceModel = true
         referenceOperation = Task {
             defer { referenceBusy = false; deletingReferenceModel = false }
@@ -130,6 +135,7 @@ import SwiftUI
     }
     func removeModel() {
         guard !busy, !referenceBusy else { return }
+        showingSongStatus = false
         busy = true; deletingModel = true
         operation = Task {
             defer { busy = false; deletingModel = false }
@@ -137,21 +143,24 @@ import SwiftUI
             catch { notice = "Modellen kunne ikke slettes." }
         }
     }
-    func create(_ draft: SongDraft, musicReference: URL? = nil, voiceReference: URL? = nil) {
+    func create(_ draft: SongDraft, musicReference: URL? = nil, voiceReference: URL? = nil, styleReference: URL? = nil) {
         // The PC draft stores bounded WAV bytes. iPhone references are file
         // URLs instead, so validation must reflect the selected phone files.
         var validated = draft
         validated.source = musicReference.map { _ in Data([0]) }
         validated.voice = voiceReference.map { _ in Data([0]) }
+        validated.styleReference = styleReference.map { _ in Data([0]) }
         guard !busy, !referenceBusy else { notice = "Vent, til den igangværende sang eller modelklargøring er færdig."; return }
+        showingSongStatus = true
         guard installed else { notice = "Hent først sangmodellen på iPhone."; return }
         guard validated.problem == nil else { notice = validated.problem; return }
-        guard (musicReference == nil && voiceReference == nil) || referenceReady else {
+        guard (musicReference == nil && voiceReference == nil && styleReference == nil) || referenceReady else {
             notice = "Hent først modeldelene til lydreference på iPhone."; return
         }
         busy = true; notice = nil; progress = "Gør klar på iPhone…"
+        let attempt = UUID(); generationID = attempt
         operation = Task {
-            defer { busy = false }
+            defer { generationID = nil; progress = ""; busy = false; operation = nil }
             do {
                 MusicPlayer.shared.pause()
                 await AgentVoiceDownload.releaseSynthesisResources()
@@ -160,16 +169,22 @@ import SwiftUI
                 let input = PhoneSongInput(id: draft.id, style: style, lyrics: draft.lyrics,
                     seconds: draft.seconds, instrumental: draft.instrumental,
                     enhancePrompt: draft.enhancePrompt, language: draft.language,
-                    referenceAudio: draft.mode == .remix ? voiceReference : (voiceReference ?? musicReference),
-                    remixAudio: draft.mode == .remix ? musicReference : nil)
+                    referenceAudio: draft.mode == .remix ? (styleReference ?? voiceReference) : (voiceReference ?? musicReference),
+                    remixAudio: draft.mode == .remix ? musicReference : nil,
+                    coverStrength: draft.effectiveCoverStrength)
                 let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("song-" + draft.id.uuidString + ".wav")
                 defer { try? FileManager.default.removeItem(at: scratch) }
                 let duration = try await LocalCompute.run(minimumMiB: 3_800) {
                     try await PhoneSongEngine.shared.generate(input, models: Self.root, output: scratch) { value in
-                        Task { @MainActor in self.progress = value }
+                        Task { @MainActor in
+                            guard self.generationID == attempt else { return }
+                            self.progress = value
+                        }
                     }
                 }
                 try Task.checkCancellation()
+                progress = "Kontrollerer lydfil og længde…"
+                try await AssistantMediaCheck.media(at: scratch, expectedDuration: draft.seconds)
                 let job = SongJob(id: draft.id, title: draft.title, prompt: style, lyrics: draft.lyrics, favorite: draft.favorite,
                     mode: draft.mode, seconds: duration, instrumental: draft.instrumental, state: "completed",
                     notice: "Lavet på denne iPhone · \(Int(duration)) sek.", created: Date.now.timeIntervalSince1970)
@@ -185,8 +200,21 @@ import SwiftUI
                 }
                 progress = ""
             } catch is CancellationError { notice = "Forsøget blev stoppet. Dine færdige sange er bevaret." }
-            catch { notice = (error as? LocalizedError)?.errorDescription ?? AppErrorPresentation(error).title }
+            catch {
+                AppDiagnostics.record(error)
+                notice = Self.failureMessage(error)
+            }
         }
+    }
+    /// A local audio failure must never suggest that a remote chat job exists.
+    static func failureMessage(_ error: Error) -> String {
+        if let local = error as? LocalComputeError {
+            switch local {
+            case .lowMemory: return "Sangen kunne ikke starte: iPhone har for lidt ledig RAM lige nu. Stop andre lokale AI-opgaver, og prøv igen. Du skal ikke hente sangmodellen igen."
+            case .busy: return "iPhone arbejder på en anden AI-opgave. Vent, til den er færdig, og prøv sangen igen."
+            }
+        }
+        return SongAudioFailure.message(error)
     }
     func remove(_ job: SongJob) {
         guard !busy else { return }

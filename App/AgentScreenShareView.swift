@@ -192,6 +192,18 @@ struct PhoneScreenFrameStatus: Decodable {
                     resumeAfterSpeech()
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
+                guard voice, let type = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      type == AVAudioSession.InterruptionType.began.rawValue else { return }
+                voice = false; stopListening()
+                notice = "Mikrofonen blev afbrudt af iPhone. Slå samtale til igen, når lyden er klar."
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { event in
+                guard voice, let reason = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+                voice = false; stopListening()
+                notice = "Din lydenhed blev frakoblet. Slå samtale til igen for at bruge den aktuelle mikrofon."
+            }
             .onDisappear { stop() }
     }
 
@@ -437,7 +449,9 @@ struct PhoneScreenFrameStatus: Decodable {
             defer { if microphoneRun == run { microphoneJob = nil } }
             guard !Task.isCancelled, microphoneRun == run, voice, configuration != nil,
                   !asking, !speakingTurn, speech.playback == nil, !pcSpeech.playing, !pcSpeech.loading else { return }
-            await dictation.start(conversation: true) { self.voiceDraft = $0 }
+            // Screen sharing already owns a ReplayKit audio route. Avoid the
+            // voiceChat hardware mode's route rebuild when opening this microphone.
+            await dictation.start(language: bot.language ?? "da-DK", conversation: false) { self.voiceDraft = $0 }
         }
     }
 

@@ -3,6 +3,8 @@ import SwiftUI
 
 struct GamingClipChat: View {
     let clip: GamingClip
+    var initialInstruction = ""
+    var comparisonClip: GamingClip? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @StateObject private var editor = GamingClipRevision()
@@ -10,6 +12,7 @@ struct GamingClipChat: View {
     @State private var dictation = ChatDictation()
     @State private var player: AVPlayer?
     @State private var listening: Task<Void, Never>?
+    @State private var playsOriginal = false
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -17,6 +20,19 @@ struct GamingClipChat: View {
                     Text(clip.title).font(.title2.bold())
                     Text("Beskriv klipning, slowmotion i slutningen eller lyd. Agenten arbejder på din iPhone og viser resultatet før gemning.").foregroundStyle(.secondary)
                     if let player { VideoPlayer(player: player).frame(height: 230).clipShape(RoundedRectangle(cornerRadius: 18)) }
+                    if comparisonClip != nil || clip.edited != nil {
+                        HStack {
+                            Button("Før ændringen", systemImage: "film") {
+                                let url = comparisonClip.flatMap { $0.id != clip.id ? GamingClipStorage.shared.playback($0) : nil }
+                                    ?? GamingClipStorage.shared.original(clip)
+                                player?.pause(); player = AVPlayer(url: url); playsOriginal = true
+                            }
+                            Button("Nyeste version", systemImage: "film.stack") {
+                                player?.pause(); player = AVPlayer(url: GamingClipStorage.shared.playback(editor.saved ?? clip)); playsOriginal = false
+                            }
+                        }.buttonStyle(.bordered).disabled(editor.busy)
+                        Text(playsOriginal ? "Viser klippet før ændringen" : "Viser nyeste gemte version").font(.caption).foregroundStyle(.secondary)
+                    }
                     ForEach(Array(editor.history.enumerated()), id: \.offset) { _, message in
                         Text(message).padding(14).frame(maxWidth: .infinity, alignment: .leading).fadedGlassSurface(radius: 18)
                     }
@@ -51,6 +67,7 @@ struct GamingClipChat: View {
                     }
                     if editor.busy { Button("Stop", role: .destructive) { editor.cancel() } }
                     if !editor.status.isEmpty { Text(editor.status).font(.callout) }
+                    if !editor.visualReview.isEmpty { Text(editor.visualReview).font(.footnote).textSelection(.enabled) }
                     if editor.preview != nil && editor.saved == nil {
                         Button("Gem som ny version", systemImage: "square.and.arrow.down") { editor.save(clip: clip) }.disabled(editor.busy)
                         Button("Fortryd forhåndsvisning", role: .destructive) { player?.pause(); editor.discardPreview() }.disabled(editor.busy)
@@ -61,9 +78,22 @@ struct GamingClipChat: View {
                 .navigationTitle("Ret klippet i chat").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { editor.cancel(); dismiss() } } }
         }
-        .onAppear { player = AVPlayer(url: GamingClipStorage.shared.playback(clip)) }
+        .onAppear {
+            player = AVPlayer(url: GamingClipStorage.shared.playback(clip))
+            if !initialInstruction.isEmpty, editor.draft.isEmpty, editor.history.isEmpty {
+                editor.draft = initialInstruction; editor.propose(for: clip, soundtrack: audio)
+            }
+            AssistantContextStore.shared.publish(.init(id: "clip:" + clip.id.uuidString, kind: .clip, title: clip.title,
+                fields: [.init(name: "duration", value: String(clip.duration))]))
+        }
         .onChange(of: editor.preview) { _, url in
             player?.pause(); player = AVPlayer(url: url ?? GamingClipStorage.shared.playback(clip))
+        }
+        .onChange(of: editor.saved?.id) { _, _ in
+            if let saved = editor.saved {
+                AssistantContextStore.shared.publish(.init(id: "clip:" + saved.id.uuidString, kind: .clip, title: saved.title,
+                    fields: [.init(name: "duration", value: String(saved.duration))]))
+            }
         }
         .onChange(of: audio.mix) { _, value in editor.updateAudio(value) }
         .onChange(of: phase) { _, value in if value == .background { editor.cancel(); dictation.stop(); player?.pause(); audio.leave() } }

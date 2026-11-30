@@ -27,13 +27,16 @@ extension OfflineStudio {
                     if currentBotTurns.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Image(systemName: "bubble.left.and.bubble.right")
-                                .font(.title2).foregroundStyle(palette.secondary)
-                            Text("Klar til en samtale").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                                .font(.system(size: 34, weight: .light)).foregroundStyle(FadedBrand.sky)
+                            Text("Klar, når du er").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                             Text(privateSession ? "Dit eget rum til en uforstyrret samtale."
                                                 : "Skriv en besked. Chatten kører på telefonen.")
                                 .font(.subheadline).foregroundStyle(palette.secondary)
+                            Text("Stemme, sprog og baggrund finder du under Indstillinger i menuen øverst.")
+                                .font(.footnote).foregroundStyle(palette.secondary)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 24)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                        .fadedGlassSurface(radius: 24)
                     }
                     if privateSession && (!textReady || privateModelDownload != nil) { privateTextModelSetup }
                     ForEach(currentBotTurns) { turn in privateTurn(turn) }
@@ -45,11 +48,28 @@ extension OfflineStudio {
                                startPoint: .top, endPoint: .bottom)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onScrollPhaseChange { _, phase in if phase == .interacting { resetIdleTimer() } }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.height - geometry.visibleRect.maxY < 90
+            } action: { _, near in privateScrollState.measure(nearBottom: near) }
+            .onScrollPhaseChange { _, phase in
+                privateScrollState.interaction(phase == .tracking || phase == .interacting || phase == .decelerating)
+                if phase == .interacting { resetIdleTimer() }
+            }
             .defaultScrollAnchor(currentBotTurns.isEmpty ? .top : .bottom)
-            .onChange(of: currentBotTurns.last?.id) { scrollPrivate(proxy) }
-            .onChange(of: privateBotID) { scrollPrivate(proxy) }
-            .onChange(of: answer) { scrollPrivate(proxy) }
+            .onChange(of: currentBotTurns.last?.id) { privateScrollState.jumpToLatest(); scrollPrivate(proxy, force: true) }
+            .onChange(of: privateBotID) { privateScrollState.jumpToLatest(); scrollPrivate(proxy, force: true) }
+            .onChange(of: answer) { privateScrollState.receivedContent(); scrollPrivate(proxy) }
+            .onChange(of: privateSearchJump) { _, id in
+                if let id { privateScrollState.browseEarlier(); scrollPrivate(proxy, force: true, target: id) }
+            }
+            .overlay(alignment: .bottom) {
+                if !privateScrollState.followsLatest {
+                    Button(privateScrollState.hasUnread ? "Nyt svar" : "Seneste besked", systemImage: "arrow.down") {
+                        privateScrollState.jumpToLatest(); scrollPrivate(proxy, force: true)
+                    }.buttonStyle(.borderedProminent).tint(FadedBrand.blue).clipShape(Capsule()).padding(12)
+                }
+            }
+            .onDisappear { privateScrollTask?.cancel(); privateScrollTask = nil; privateScrollID = nil }
         }
     }
 
@@ -99,12 +119,12 @@ extension OfflineStudio {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Skriv til din private bot…", text: $prompt, axis: .vertical)
-                    .lineLimit(1...5).frame(minHeight: 44).focused($promptFocused)
+                    .textFieldStyle(.plain).lineLimit(1...5).frame(minHeight: 44).focused($promptFocused)
                 studioEditorButton(forImage: false)
                 Button { sendPrivateMessage() } label: {
                     Image(systemName: "arrow.up")
                         .foregroundStyle(FadedColors.deep)
-                        .frame(width: 40, height: 40).background(palette.lime, in: Circle())
+                        .frame(width: 40, height: 40).background(FadedBrand.gradient, in: Circle())
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -124,8 +144,7 @@ extension OfflineStudio {
                 Button("Ryd") { prompt = "" }.disabled(prompt.isEmpty || task != nil)
             }
         }
-        .padding(10).background(palette.card, in: RoundedRectangle(cornerRadius: 22))
-        .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(privateSession ? palette.purple : palette.border) }
+        .padding(12).background { ChatGlassSurface(radius: 24, colors: [FadedBrand.blue, FadedBrand.sky]) }
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
 
@@ -157,22 +176,17 @@ extension OfflineStudio {
             HStack(alignment: .bottom, spacing: 4) {
                 sessionPlusMenu
                 TextField("Skriv til din private bot…", text: $prompt, axis: .vertical)
-                    .lineLimit(1...(promptFocused ? 3 : 5)).frame(minHeight: 44).focused($promptFocused)
-                if promptFocused && !dictation.active {
-                    Button("Skjul tastatur", systemImage: "keyboard.chevron.compact.down") { promptFocused = false }
-                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
-                } else {
-                    Button(action: toggleSessionDictation) {
-                        Image(systemName: dictation.active ? "stop.fill" : "mic")
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).foregroundStyle(palette.text)
-                    .accessibilityLabel(dictation.microphoneLabel)
-                    .disabled(task != nil)
+                    .textFieldStyle(.plain).lineLimit(1...(promptFocused ? 3 : 5)).frame(minHeight: 44).focused($promptFocused)
+                Button(action: toggleSessionDictation) {
+                    Image(systemName: dictation.active ? "stop.fill" : "mic")
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain).foregroundStyle(palette.text)
+                .accessibilityLabel(dictation.microphoneLabel)
+                .disabled(task != nil)
                 Button(action: sendPrivateMessage) {
                     Image(systemName: "arrow.up").foregroundStyle(FadedColors.deep)
-                        .frame(width: 40, height: 40).background(palette.lime, in: Circle())
+                        .frame(width: 40, height: 40).background(FadedBrand.gradient, in: Circle())
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityLabel("Send besked")
@@ -180,9 +194,8 @@ extension OfflineStudio {
                 .opacity(canSendPrivateMessage ? 1 : 0.5)
             }
         }
-        .padding(10)
-        .background(palette.text.opacity(0.045), in: RoundedRectangle(cornerRadius: 22))
-        .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(palette.text.opacity(0.10)).allowsHitTesting(false) }
+        .padding(12)
+        .background { ChatGlassSurface(radius: 24, colors: [FadedBrand.blue, FadedBrand.sky]) }
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
 
@@ -217,6 +230,7 @@ extension OfflineStudio {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Noten slettes sammen med sessionen.").font(.footnote).foregroundStyle(palette.secondary)
                     TextEditor(text: $sessionNote)
+                        .scrollContentBackground(.hidden).padding(12).fadedGlassSurface(radius: 18)
                         .accessibilityLabel("Privat sessionsnote")
                         .onChange(of: sessionNote) { _, note in
                             if note.count > 12_000 { sessionNote = String(note.prefix(12_000)) }
@@ -403,7 +417,7 @@ extension OfflineStudio {
             output = ""
             let rules = attempt == 0 ? instructions : AgentReplyQuality.repairInstructions(original: instructions)
             let receive: (String) -> Void = { value in output = value; update(value) }
-            if privateSession {
+            if model == DolphinPhoneRuntime.modelID {
                 try await DolphinPhoneRuntime.stream(prompt: prompt, instructions: rules, history: context, update: receive)
             } else {
                 try await PhoneModels.reply(modelID: model, prompt: prompt, instructions: rules, history: context, update: receive)
@@ -452,12 +466,12 @@ extension OfflineStudio {
                     } else if case .busy? = error as? LocalComputeError {
                         issue = "Telefonen kører allerede en AI-opgave. Prøv igen om lidt."
                     } else if case .lowMemory? = error as? LocalComputeError {
-                        issue = privateSession ? "Dolphin mangler ledig hukommelse. Luk andre tunge apps, og prøv igen."
+                        issue = privateSession ? "Modellen mangler ledig hukommelse. Vælg en mindre model, eller luk andre tunge apps."
                             : "Telefonen har for lidt ledig hukommelse. Prøv en mindre lokal model."
                     } else if case .contextLimit? = error as? PhoneModelError {
                         issue = "Samtalen er for lang til modellen. Forkort beskeden, eller start en ny samtale."
                     } else {
-                        issue = failureText ?? (privateSession ? "Dolphin kunne ikke svare. Prøv igen, eller start en ny samtale."
+                        issue = failureText ?? (privateSession ? "Modellen kunne ikke svare. Prøv igen, eller vælg en anden lokal model."
                             : "Telefonen kunne ikke svare. Prøv igen, eller skift lokal tekstmodel.")
                     }
                     if privateSession {
@@ -546,11 +560,19 @@ extension OfflineStudio {
         return chunks
     }
 
-    private func scrollPrivate(_ proxy: ScrollViewProxy) {
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(80))
+    private func scrollPrivate(_ proxy: ScrollViewProxy, force: Bool = false, target: UUID? = nil) {
+        guard force || privateScrollState.followsLatest else { return }
+        if force { privateScrollTask?.cancel(); privateScrollTask = nil }
+        guard privateScrollTask == nil else { return }
+        let id = UUID(); privateScrollID = id
+        privateScrollTask = Task { @MainActor in
+            defer { if privateScrollID == id { privateScrollTask = nil; privateScrollID = nil } }
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            guard !Task.isCancelled, canShowStudio, privateScrollID == id,
+                  target != nil || privateScrollState.followsLatest else { return }
             withAnimation(reduceMotion || calmMotion ? nil : .easeOut(duration: 0.2)) {
-                proxy.scrollTo("private-bottom", anchor: .bottom)
+                if let target { proxy.scrollTo(target, anchor: .center) }
+                else { proxy.scrollTo("private-bottom", anchor: .bottom) }
             }
         }
     }
@@ -570,7 +592,7 @@ extension OfflineStudio {
     }
 
     var effectiveTextModel: String {
-        if privateSession { return DolphinPhoneRuntime.modelID }
+        if privateSession { return sessionPreferences.textModel }
         guard liteBatteryEnabled, privateBatteryLevel >= 0, privateBatteryLevel < 0.20 else { return textModel }
         return PhoneModels.effectiveModelID(textModel)
     }
@@ -587,19 +609,22 @@ extension OfflineStudio {
     }
 
     var privateConversationText: String {
-        turns.map { "Dig: \($0.prompt)\n\(selectedPrivateBot?.name ?? "Privat bot"): \($0.reply)" }
+        currentBotTurns.map { "Dig: \($0.prompt)\n\(selectedPrivateBot?.name ?? "Privat bot"): \($0.reply)" }
             .joined(separator: "\n\n")
     }
 
     func deleteTurn(_ id: UUID) {
         turns.removeAll { $0.id == id }
         privateReplyIssues[id] = nil
+        sentChatPhotos[id] = nil
         savePrivateConversation()
     }
 
     var hasPrompt: Bool { !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var textReady: Bool {
-        if privateSession { return privateModelDownload == nil && DolphinPhoneRuntime.isInstalled }
+        if privateSession, effectiveTextModel == DolphinPhoneRuntime.modelID {
+            return privateModelDownload == nil && DolphinPhoneRuntime.isInstalled
+        }
         return effectiveTextModel != "apple" && PhoneModels.isReady(effectiveTextModel)
     }
 }

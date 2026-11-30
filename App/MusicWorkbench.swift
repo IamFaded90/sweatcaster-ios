@@ -34,7 +34,8 @@ import SwiftUI
         modelReady = StemSeparator.installed
         if let data = try? Data(contentsOf: root.appendingPathComponent("source.json")),
            let saved = try? JSONDecoder().decode(Source.self, from: data),
-           ["source.m4a", "source.wav"].contains(saved.filename), (1...901).contains(saved.seconds),
+           saved.filename.range(of: #"^source\.[a-z0-9]{1,8}$"#, options: .regularExpression) != nil,
+           (1...901).contains(saved.seconds),
            FileManager.default.fileExists(atPath: root.appendingPathComponent(saved.folder.uuidString).appendingPathComponent(saved.filename).path) {
             source = saved; length = min(30, saved.seconds)
         }
@@ -83,6 +84,8 @@ import SwiftUI
     }
     private func accept(_ file: URL, title: String) async throws {
         let seconds = try await WorkbenchAudio.duration(file)
+        guard seconds.isFinite, seconds >= 1 else { throw WorkbenchError.invalidAudio }
+        guard seconds <= 900 else { throw YouTubeSongLink.Failure.tooLarge }
         let peaks = try await WorkbenchAudio.waveform(file)
         try Task.checkCancellation()
         guard let folder = UUID(uuidString: file.deletingLastPathComponent().lastPathComponent) else { throw WorkbenchError.invalidAudio }
@@ -97,7 +100,9 @@ import SwiftUI
         begin("Finder lyden på YouTube…") { [self] id in
             let directory = try folder(); var accepted = false
             defer { if !accepted { try? FileManager.default.removeItem(at: directory) } }
-            let imported = try await YouTubeSongDownload.download(parsed, into: directory) { bytes, total in
+            let imported = try await YouTubeSongDownload.download(parsed, into: directory, status: { title in
+                Task { @MainActor in self.progress(-1, title: title, id: id) }
+            }) { bytes, total in
                 Task { @MainActor in
                     self.progress(total > 0 ? Double(bytes) / Double(total) : -1,
                         title: "Henter lyd · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))", id: id)
@@ -107,12 +112,22 @@ import SwiftUI
             try await accept(imported.file, title: imported.title); accepted = true
         }
     }
+    func importAudio(_ selection: Result<URL, Error>) {
+        switch selection {
+        case .success(let file): importFile(file, title: file.deletingPathExtension().lastPathComponent)
+        case .failure(let error): notice = "Lydfilen kunne ikke åbnes. " + error.localizedDescription
+        }
+    }
+
     func importFile(_ url: URL, title: String) {
         begin("Åbner lyden…") { [self] _ in
             let directory = try folder(); var accepted = false
             defer { if !accepted { try? FileManager.default.removeItem(at: directory) } }
-            // This entry point accepts only an existing local song; copy off the main thread.
-            let target = directory.appendingPathComponent("source.wav")
+            // Keep the real container extension for imported MP3/M4A/WAV files.
+            // Only the private copy is processed; the source remains untouched.
+            let suffix = url.pathExtension.lowercased()
+            let safeSuffix = suffix.range(of: #"^[a-z0-9]{1,8}$"#, options: .regularExpression) != nil ? suffix : "audio"
+            let target = directory.appendingPathComponent("source." + safeSuffix)
             let copy = Task.detached {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -189,7 +204,7 @@ import SwiftUI
             let directory = try folder(); var accepted = false
             defer { if !accepted { try? FileManager.default.removeItem(at: directory) } }
             let excerpt = directory.appendingPathComponent("reference.wav")
-            _ = try await WorkbenchAudio.excerpt(file, start: from, seconds: seconds, to: excerpt)
+            let actualSeconds = try await WorkbenchAudio.excerpt(file, start: from, seconds: seconds, to: excerpt)
             let data = onPhone ? nil : try await SongReferenceAudio.prepare(excerpt, seconds: seconds)
             try Task.checkCancellation()
             guard !SongStudioSession.shared.busy, !PhoneSongStudio.shared.busy, !PhoneSongStudio.shared.referenceBusy else {
@@ -198,8 +213,10 @@ import SwiftUI
             }
             let session = SongStudioSession.shared
             session.onPhone = onPhone; session.draft.mode = mode; session.draft.favorite = title
-            session.draft.seconds = min(session.draft.seconds, max(10, seconds.rounded(.down)))
+            session.draft.seconds = min(session.draft.seconds, max(10, actualSeconds.rounded(.down)))
+            session.clearPhoneMusic()
             session.phoneMusicURL = excerpt; session.phoneMusicName = title
+            session.phoneMusicSeconds = actualSeconds
             session.draft.source = data; session.sourceName = onPhone ? "" : title
             session.notice = "Dit valgte lyduddrag bruges som reference."
             accepted = true; completion()

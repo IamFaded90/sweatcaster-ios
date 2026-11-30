@@ -1,18 +1,60 @@
 import Foundation
 import YouTubeKit
 
+/// One local extractor for playback, library downloads and the audio workbench.
+/// The video object is retained by the caller if it also needs optional metadata.
+enum YouTubeAudio {
+    static func stream(from video: YouTube,
+                       status: @escaping @Sendable (String) -> Void = { _ in }) async throws -> YouTubeKit.Stream {
+        status("Henter afspilningsoplysninger fra YouTube…")
+        let streams: [YouTubeKit.Stream]
+        do { streams = try await video.streams }
+        catch {
+            if Task.isCancelled { throw CancellationError() }
+            AppDiagnostics.record(error)
+            throw normalized(error)
+        }
+        try Task.checkCancellation()
+        guard let stream = streams.filterAudioOnly()
+            .filter({ ($0.fileExtension == .m4a || $0.fileExtension == .mp4) && YouTubeSongDownload.allowedStream($0.url) })
+            .highestAudioBitrateStream() else { throw YouTubeSongLink.Failure.unavailable }
+        // Requesting the URL before this time can invalidate it permanently.
+        let wait = stream.availableAt.timeIntervalSinceNow
+        guard wait.isFinite, wait <= 120 else { throw YouTubeSongLink.Failure.unavailable }
+        if wait > 0 { status("Venter på, at YouTube gør lyden klar…") }
+        try await stream.waitUntilAvailable()
+        try Task.checkCancellation()
+        return stream
+    }
+
+    static func normalized(_ error: Error) -> Error {
+        if error is CancellationError { return error }
+        if error is SignatureSolverError || error is DecodingError { return YouTubeSongLink.Failure.extractorChanged }
+        if let failure = error as? YouTubeKitError {
+            switch failure {
+            case .htmlParseError, .extractError, .regexMatchError:
+                return YouTubeSongLink.Failure.extractorChanged
+            case .videoPrivate, .membersOnly, .videoAgeRestricted:
+                return YouTubeSongLink.Failure.restricted
+            default: return YouTubeSongLink.Failure.unavailable
+            }
+        }
+        if error is URLError { return error }
+        return YouTubeSongLink.Failure.unavailable
+    }
+}
+
 enum YouTubeSongDownload {
     struct Result: Sendable { let file: URL; let title: String }
     static func download(_ link: YouTubeSongLink, into directory: URL,
+                         status: @escaping @Sendable (String) -> Void = { _ in },
                          progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> Result {
         let video = YouTube(videoID: link.videoID, methods: [.local])
-        let streams = try await video.streams
-        try Task.checkCancellation()
-        guard let stream = streams.filterAudioOnly().filter({ $0.fileExtension == .m4a || $0.fileExtension == .mp4 }).highestAudioBitrateStream(),
-              allowedStream(stream.url) else { throw YouTubeSongLink.Failure.unavailable }
+        let stream = try await YouTubeAudio.stream(from: video, status: status)
         // Metadata is optional; a missing title must not discard working audio.
         let title = (try? await video.metadata)?.title ?? "YouTube · \(link.videoID)"
         try Task.checkCancellation()
+        status("Henter lyden…")
         let file = directory.appendingPathComponent("source.m4a")
         try await AudioLinkTransfer().download(stream.url, to: file, progress: progress)
         return Result(file: file, title: String(title.prefix(100)))

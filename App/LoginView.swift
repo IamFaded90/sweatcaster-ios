@@ -15,6 +15,7 @@ struct LoginView: View {
     let exportDiagnostics: () -> Void
 
     @Environment(\.fadedPalette) private var palette
+    @AppStorage(AppStorageKeys.qolHaptics) private var haptics = true
     @State private var profile: ConnectionProfile
     @State private var address: String
     @State private var token = ""
@@ -349,7 +350,7 @@ struct LoginView: View {
         do {
             scannedPairing = try PairingQRSession.accept(result.get())
             manualExpanded = false
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if haptics { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         } catch {
             AppDiagnostics.record(error)
             if case .pairingExpired? = error as? APIError {

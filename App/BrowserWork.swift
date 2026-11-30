@@ -1,6 +1,23 @@
 import Foundation
 
 enum BrowserWork {
+    // Observation only. Consent choices are left visible for the owner.
+    static let consentProbe = #"""
+    (() => {
+      const visible = e => {
+        const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+        return r.width > 180 && r.height > 100 && r.bottom > 0 && r.top < innerHeight && s.display !== 'none' && s.visibility !== 'hidden';
+      };
+      const words = /cookies?|samtykke|consent|gdpr|personoplysninger/i;
+      for (const e of document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], [id*="qc-cmp"], [class*="qc-cmp"], [id*="onetrust-banner"]')) {
+        if (visible(e) && words.test((e.innerText || '').slice(0, 5000))) return true;
+      }
+      for (const e of document.querySelectorAll('iframe')) {
+        if (visible(e) && /consent|quantcast|privacy-mgmt|sp_message/i.test((e.id || '') + ' ' + (e.src || '') + ' ' + (e.title || ''))) return true;
+      }
+      return false;
+    })()
+    """#
     static func command(_ text: String) -> Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).range(of:
             #"^(?:(?:kan|vil) du (?:lige )?)?(?:brug(?:e)? browseren|åbn(?:e)? agentbrowseren|arbejd(?:e)? i browseren|gå ind på https?://)"#,

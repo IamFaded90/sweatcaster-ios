@@ -158,7 +158,7 @@ enum TeamActionPanel: String, Identifiable {
             guard let api else { throw APIError.offline }
             let catalog = try await api.v2Models()
             models = PCModelSelection.installed(in: catalog).filter {
-                PCModelSelection.usable($0) && !PCModelSelection.isAdultRoleplayModel($0.id)
+                PCModelSelection.usable($0)
             }
             guard !models.isEmpty else { throw PhoneModelError.unavailable }
         } else { models = [] }

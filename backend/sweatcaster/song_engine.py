@@ -59,7 +59,7 @@ class SongEngine:
         except SongEngineError:
             return False
 
-    def submit(self, project, source=None, voice=None):
+    def submit(self, project, source=None, voice=None, style=None):
         payload = {
             "prompt": project["prompt"], "lyrics": project["lyrics"],
             "audio_duration": project["seconds"], "audio_format": "wav",
@@ -68,7 +68,9 @@ class SongEngine:
             "instrumental": project["instrumental"], "inference_steps": 8,
             "vocal_language": project.get("language", "da"),
         }
-        if source or voice:
+        if project["mode"] == "remix":
+            payload["audio_cover_strength"] = project.get("coverStrength", 1.0)
+        if source or voice or style:
             with ExitStack() as stack:
                 files = {}
                 if source:
@@ -76,6 +78,8 @@ class SongEngine:
                     files[key] = ("reference.wav", stack.enter_context(Path(source).open("rb")), "audio/wav")
                 if voice:
                     files["reference_audio"] = ("my-voice.wav", stack.enter_context(Path(voice).open("rb")), "audio/wav")
+                if style:
+                    files["reference_audio"] = ("style-reference.wav", stack.enter_context(Path(style).open("rb")), "audio/wav")
                 value = self._json("/release_task", files=files,
                                    data={k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in payload.items()})
         else:

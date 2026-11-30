@@ -50,10 +50,16 @@ try {
         throw "Port $Port bruges af en anden tjeneste. Den bliver ikke stoppet."
     }
     $oldInit = $env:ACESTEP_INIT_LLM
+    $oldOffload = $env:ACESTEP_OFFLOAD_TO_CPU
+    $oldDitOffload = $env:ACESTEP_OFFLOAD_DIT_TO_CPU
     $oldTemp = $env:TEMP
     $oldTmp = $env:TMP
     try {
         $env:ACESTEP_INIT_LLM = 'false'
+        # The 8 GB GPU is shared with the desktop and FadedAI's other engines.
+        # Cast weights on CPU first and load only the generation stage onto CUDA.
+        $env:ACESTEP_OFFLOAD_TO_CPU = 'true'
+        $env:ACESTEP_OFFLOAD_DIT_TO_CPU = 'true'
         $tempDir = Join-Path $SongRoot 'tmp'
         New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
         $env:TEMP = $tempDir
@@ -64,6 +70,8 @@ try {
             -RedirectStandardError (Join-Path $SongRoot 'api-error.log') | Out-Null
     } finally {
         $env:ACESTEP_INIT_LLM = $oldInit
+        $env:ACESTEP_OFFLOAD_TO_CPU = $oldOffload
+        $env:ACESTEP_OFFLOAD_DIT_TO_CPU = $oldDitOffload
         $env:TEMP = $oldTemp
         $env:TMP = $oldTmp
     }

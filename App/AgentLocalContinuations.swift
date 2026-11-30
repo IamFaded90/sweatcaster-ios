@@ -37,6 +37,7 @@ enum AgentLocalDestination: String { case audio, scan, dayPlan, capture, memory 
         }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading) }
     }
     private func load() {
+        notice = nil
         do {
             audio = try AudioTranscript.Store(botID: bot.id).load(); plans = try DayPlan.Store(botID: bot.id).load()
             scans = try ScanDocument.Store(botID: bot.id).load().count; captures = try CapturedInsight.Store(botID: bot.id).load().count

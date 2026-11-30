@@ -1,7 +1,75 @@
 import AVFAudio
 import Foundation
+import OfflineSongRuntime
+import FadedAIWhisperRuntime
 
 enum SongReferenceAudio {
+    /// Read the selected, owned reference in small chunks before loading ACE.
+    /// Whisper supplies an editable draft, never a guaranteed lyric transcript.
+    @MainActor static func transcribeLyrics(_ url: URL, language: String) async throws -> String {
+        guard let model = AgentWhisper.availableModels(for: language).first else { throw APIError.storage }
+        await AgentVoiceDownload.releaseSynthesisResources()
+        let cancel = LocalWhisperEngine.Cancellation()
+        return try await LocalCompute.run(minimumMiB: model.minimumMemoryMiB) {
+            let work = Task.detached(priority: .userInitiated) {
+                let reader = try AVAudioFile(forReading: url)
+                let input = reader.processingFormat
+                guard input.sampleRate.isFinite, input.sampleRate > 0,
+                      let target = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1) else { throw APIError.malformed }
+                let end = min(reader.length, AVAudioFramePosition(input.sampleRate * 180))
+                var result: [String] = []
+                while reader.framePosition < end {
+                    try Task.checkCancellation(); try cancel.checkCancellation()
+                    let count = AVAudioFrameCount(min(end - reader.framePosition, AVAudioFramePosition(input.sampleRate * 30)))
+                    guard let source = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: count),
+                          let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 480_064),
+                          let converter = AVAudioConverter(from: input, to: target) else { throw APIError.malformed }
+                    try reader.read(into: source, frameCount: count)
+                    guard source.frameLength > 0 else { break }
+                    var supplied = false
+                    var error: NSError?
+                    let state = converter.convert(to: converted, error: &error) { _, status in
+                        if supplied { status.pointee = .endOfStream; return nil }
+                        supplied = true; status.pointee = .haveData; return source
+                    }
+                    if let error { throw error }
+                    guard state != .error, converted.frameLength > 0, let samples = converted.floatChannelData?[0] else { throw APIError.malformed }
+                    if !AgentWhisper.hasMicrophoneSignal(UnsafeBufferPointer(start: samples, count: Int(converted.frameLength))) { continue }
+                    let spans = withExtendedLifetime(converted) {
+                        LocalWhisperEngine.transcribeSegments(modelPath: model.file.path, samples: samples,
+                            count: Int32(converted.frameLength), language: AgentWhisper.languageCode(language),
+                            timestamped: model != .danish, cancellation: cancel)
+                    }
+                    try cancel.checkCancellation()
+                    guard let spans else { throw AgentWhisper.Failure.inference }
+                    result.append(spans.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                let text = result.filter { !$0.isEmpty }.joined(separator: "\n")
+                guard !text.isEmpty, text.count <= 6_000 else { throw APIError.malformed }
+                return text
+            }
+            return try await withTaskCancellationHandler { try await work.value } onCancel: { cancel.cancel(); work.cancel() }
+        }
+    }
+
+    static var phoneDirectory: URL {
+        URL.applicationSupportDirectory.appending(path: "FadedAI/SongReferences", directoryHint: .isDirectory)
+    }
+
+    static func importPhone(_ source: URL, voice: Bool) async throws -> (url: URL, seconds: Double) {
+        try await PhoneSongEngine.importReference(source, into: phoneDirectory, maximumSeconds: voice ? 30 : 180)
+    }
+
+    /// Only discard copies made by importPhone, never a library track or a
+    /// source selected in Files or the workbench.
+    static func discardPhoneCopy(_ url: URL?) {
+        guard let url, url.isFileURL,
+              url.deletingLastPathComponent().standardizedFileURL == phoneDirectory.standardizedFileURL,
+              url.pathExtension == "wav", url.lastPathComponent.hasPrefix("ace-reference-"),
+              UUID(uuidString: String(url.deletingPathExtension().lastPathComponent.dropFirst(14))) != nil else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
     /// A bounded PCM reference, never a complete copied listening library.
     static func prepare(_ url: URL, seconds: Double = 30) async throws -> Data {
         let work = Task.detached(priority: .userInitiated) {

@@ -27,7 +27,7 @@ import SwiftUI
                 Text(record.target.subject).font(.headline)
                 Text("Til: \(record.target.recipient)").textSelection(.enabled)
                 if record.state == .review {
-                    TextField("Dit svar", text: $bodyText, axis: .vertical).lineLimit(4...12).textFieldStyle(.roundedBorder)
+                    TextField("Dit svar", text: $bodyText, axis: .vertical).lineLimit(4...12).textFieldStyle(.fadedTask)
                     Button("Send svaret", systemImage: "paperplane") { saveDraft(); confirmation = self.record?.body == bodyText }
                         .buttonStyle(.borderedProminent).disabled(busy || bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || bodyText.count > 12_000)
                     Button("Vælg en anden mail") { self.record = nil; Task { await search() } }.disabled(busy)
@@ -39,7 +39,7 @@ import SwiftUI
                     Link("Åbn Sendt i Gmail", destination: URL(string: "https://mail.google.com/mail/u/0/#sent")!)
                 }
             } else {
-                TextField("Afsender eller emne", text: $query).textFieldStyle(.roundedBorder)
+                TextField("Afsender eller emne", text: $query).textFieldStyle(.fadedTask)
                 Button("Find mailen", systemImage: "magnifyingglass") { Task { await search() } }.disabled(busy || query.count > 500)
                 ForEach(messages, id: \.id) { mail in
                     Button { Task { await select(mail) } } label: {

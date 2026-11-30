@@ -6,6 +6,12 @@ enum SongMode: String, CaseIterable, Codable, Identifiable {
     var title: String { switch self { case .new: "Ny sang"; case .inspiration: "Inspiration"; case .remix: "Remix" } }
 }
 
+enum SongLyricsChoice: String, Codable, CaseIterable, Identifiable {
+    case original, new
+    var id: Self { self }
+    var title: String { self == .original ? "Behold teksten" : "Ny sangtekst" }
+}
+
 struct SongDraft: Codable, Equatable {
     var id = UUID()
     var title = "Min nye sang"
@@ -19,6 +25,24 @@ struct SongDraft: Codable, Equatable {
     var enhancePrompt = true
     var source: Data?
     var voice: Data?
+    var styleReference: Data?
+    var coverStrength: Double?
+    var lyricsChoice: SongLyricsChoice?
+    var effectiveCoverStrength: Double { coverStrength ?? 0.8 }
+    var keepsOriginalLyrics: Bool { mode == .remix && lyricsChoice != .new && !instrumental }
+    var shouldWriteLyrics: Bool { !instrumental && !keepsOriginalLyrics && lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    func phoneReferenceProblem(sourceSeconds: Double?) -> String? {
+        guard mode == .remix, let sourceSeconds else { return nil }
+        guard sourceSeconds.isFinite, sourceSeconds >= 10 else {
+            return "Vælg mindst 10 sekunders lyd til et remix. En kortere fil kan bruges som inspiration."
+        }
+        // Allow the same single resampling hop as the native audio loader.
+        if seconds > sourceSeconds + 0.04 {
+            return "Remixet er længere end lydreferencen. Vælg højst \(Int(sourceSeconds)) sekunder eller en længere lydfil."
+        }
+        return nil
+    }
 
     static func request(_ text: String) -> SongDraft? {
         let pattern = #"^(?:(?:kan|vil) du (?:lige )?)?(?:lav|skab|skriv) (?:en |et |min |mit |ny |nyt )*(sang|nummer|remix)(?:[ ,:]+(.*))?$"#
@@ -40,6 +64,12 @@ struct SongDraft: Codable, Equatable {
         if !["da", "en"].contains(language) { return "Vælg dansk eller engelsk til sangteksten." }
         if !seconds.isFinite || !(10...180).contains(seconds) { return "Vælg en længde mellem 10 og 180 sekunder." }
         if mode == .remix && source == nil { return "Vælg selve lydfilen til remix. Favorittens navn er ikke nok." }
+        if !effectiveCoverStrength.isFinite || !(0...1).contains(effectiveCoverStrength) { return "Vælg, hvor tæt remixet skal følge originalen." }
+        if keepsOriginalLyrics && lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Tilføj originalens sangtekst, eller vælg Ny sangtekst. Remix skriver ikke automatisk en anden tekst." }
+        if let styleReference {
+            if mode != .remix || styleReference.isEmpty || styleReference.count > 12_000_000 { return "Vælg en kort stilreference til dit remix." }
+            if voice != nil { return "Brug enten sang B som stilreference eller din egen stemmereference." }
+        }
         if let source, source.isEmpty || source.count > 12_000_000 { return "Vælg en kortere musikreference." }
         if let voice, voice.isEmpty || voice.count > 12_000_000 { return "Vælg en kortere optagelse af din stemme." }
         if voice != nil && instrumental { return "Slå instrumental fra for at prøve din stemme." }
@@ -47,6 +77,27 @@ struct SongDraft: Codable, Equatable {
             return "Til en stemmeprøve: brug favoritnavnet og din stilbeskrivelse, eller vælg Remix med en lydfil."
         }
         return nil
+    }
+}
+
+enum SongAudioFailure {
+    static func message(_ error: Error) -> String {
+        let native = error as NSError
+        if native.domain == NSCocoaErrorDomain {
+            switch native.code {
+            case CocoaError.fileReadNoPermission.rawValue, CocoaError.fileReadNoSuchFile.rawValue:
+                return "Lydfilen er ikke tilgængelig. Vælg den igen via Vælg lydfil; en fil i iCloud skal hentes til telefonen først."
+            case CocoaError.fileWriteOutOfSpace.rawValue:
+                return "Der mangler lagerplads til sangens lydfiler. Frigør plads, og prøv igen."
+            case CocoaError.fileReadCorruptFile.rawValue:
+                return "Lydfilen kunne ikke læses. Prøv en anden WAV-, M4A- eller MP3-fil."
+            default: break
+            }
+        }
+        if let explanation = (error as? LocalizedError)?.errorDescription, !explanation.isEmpty {
+            return explanation
+        }
+        return "Sangmotoren på iPhone stoppede. Prøv igen, eller vælg lydfilen på ny. Fejlkode: \(native.domain) \(native.code)."
     }
 }
 
@@ -64,6 +115,18 @@ struct SongJob: Codable, Identifiable, Equatable {
     let created: Double
     var progress: SongJobProgress? = nil
     var finished: Bool { ["completed", "failed", "removed"].contains(state) }
+}
+
+extension SongDraft {
+    /// Called only when the user presses Create. An acknowledged terminal job
+    /// needs a fresh ID; a lost response must keep its ID for idempotent recovery.
+    func needsNewPCJob(previous: SongDraft?, knownJob: SongJob?) -> Bool {
+        if let knownJob, knownJob.id == id, knownJob.finished { return true }
+        guard let previous else { return false }
+        var comparison = self
+        comparison.id = previous.id
+        return comparison != previous
+    }
 }
 
 struct SongJobProgress: Codable, Equatable {
@@ -92,6 +155,7 @@ struct SongStudioCatalog: Decodable {
     let ready: Bool
     let voiceReference: Bool
     let jobs: [SongJob]
+    var remixControls: Bool? = nil
     var hasActiveJobs: Bool { jobs.contains { !$0.finished } }
 }
 
@@ -99,6 +163,15 @@ struct SongLibrary {
     var root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("FadedAI/Songs", isDirectory: true)
     static func trackID(_ id: UUID) -> String { "faded-song-" + id.uuidString.lowercased() }
+    func storedJob(_ trackID: String) -> SongJob? {
+        guard let audio = localURL(trackID) else { return nil }
+        let metadata = audio.deletingPathExtension().appendingPathExtension("json")
+        guard let size = try? metadata.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size <= 100_000, let data = try? Data(contentsOf: metadata),
+              let job = try? JSONDecoder().decode(SongJob.self, from: data),
+              Self.trackID(job.id) == trackID else { return nil }
+        return job
+    }
     func localURL(_ id: String) -> URL? {
         guard id.hasPrefix("faded-song-"), let key = UUID(uuidString: String(id.dropFirst(11))) else { return nil }
         let file = root.appendingPathComponent(key.uuidString.lowercased() + ".wav")

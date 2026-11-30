@@ -63,9 +63,24 @@ def fields(body):
         raise SongStudioError("Et remix kræver selve lydfilen. En favoritmarkering er ikke en lydfil.")
     if body.get("voice") and (body.get("instrumental") or mode == "inspiration" and body.get("source")):
         raise SongStudioError("Prøv egen stemme med en ny sang eller et remix, uden instrumentalvalg.")
+    extra = {}
+    if body.get("coverStrength") is not None:
+        strength = body["coverStrength"]
+        if type(strength) not in (int, float) or not math.isfinite(strength) or not 0 <= strength <= 1:
+            raise SongStudioError("Vælg en gyldig lighed med originalen.")
+        extra["coverStrength"] = float(strength)
+    if body.get("lyricsChoice") is not None:
+        if body["lyricsChoice"] not in ("original", "new"):
+            raise SongStudioError("Vælg original eller ny sangtekst.")
+        extra["lyricsChoice"] = body["lyricsChoice"]
+        if mode == "remix" and not body.get("instrumental") and body["lyricsChoice"] == "original" and not text("lyrics", 6000):
+            raise SongStudioError("Tilføj originalens sangtekst før remixet startes.")
+    if body.get("styleReference") is not None:
+        if mode != "remix" or body.get("voice"):
+            raise SongStudioError("Brug sang B til et remix, og vælg enten stilreference eller egen stemme.")
     return {"title": text("title", 100, True), "prompt": text("prompt", 1500, True),
             "lyrics": text("lyrics", 6000), "favorite": text("favorite", 220),
-            "mode": mode, "seconds": float(seconds), "instrumental": body.get("instrumental", False), "language": language}
+            "mode": mode, "seconds": float(seconds), "instrumental": body.get("instrumental", False), "language": language, **extra}
 
 
 class SongStudio:
@@ -106,7 +121,7 @@ class SongStudio:
         key = identifier(key)
         value = fields(body)
         incoming = {}
-        for name in ("source", "voice"):
+        for name in ("source", "voice", "styleReference"):
             raw = body.get(name)
             if raw is not None:
                 try:
@@ -121,13 +136,15 @@ class SongStudio:
         digest = sha256(json.dumps(value, sort_keys=True).encode()
                         + sha256(incoming.get("source", b"")).digest()
                         + sha256(incoming.get("voice", b"")).digest()).hexdigest()
+        if "styleReference" in incoming:
+            digest = sha256(digest.encode() + sha256(incoming["styleReference"]).digest()).hexdigest()
         durations = {}
         for name, data in incoming.items():
             limit = 180 if name == "source" else 60
             try:
                 durations[name] = self.checked_wave(BytesIO(data), maximum_seconds=limit)
             except SongStudioError:
-                label = "Musikreferencen" if name == "source" else "Stemmereferencen"
+                label = {"source": "Musikreferencen", "voice": "Stemmereferencen", "styleReference": "Stilreferencen"}[name]
                 raise SongStudioError(f"{label} skal være en læsbar WAV på højst {limit} sekunder med højst to kanaler.") from None
         if value["mode"] == "remix" and value["seconds"] > durations["source"] + 0.1:
             raise SongStudioError("Remixet kan ikke være længere end lydklippet. Vælg en længere lydfil eller en kortere sang.")
@@ -208,7 +225,7 @@ class SongStudio:
             return True
         folder = self.folder(key)
         pending = False
-        for name in ("song.wav", "song.tmp", "source.wav", "source-trimmed.wav", "voice.wav"):
+        for name in ("song.wav", "song.tmp", "source.wav", "source-trimmed.wav", "voice.wav", "styleReference.wav"):
             try:
                 (folder / name).unlink(missing_ok=True)
             except OSError:
@@ -265,6 +282,7 @@ class SongStudio:
                     self.save(value)
                 source = self.folder(value["id"]) / "source.wav"
                 voice = self.folder(value["id"]) / "voice.wav"
+                style = self.folder(value["id"]) / "styleReference.wav"
                 trimmed = self.folder(value["id"]) / "source-trimmed.wav"
                 try:
                     if value["mode"] == "remix" and source.exists():
@@ -272,7 +290,8 @@ class SongStudio:
                         source_for_engine = trimmed
                     else:
                         source_for_engine = source if source.exists() else None
-                    task = self.engine.submit(value, source_for_engine, voice if voice.exists() else None)
+                    references = {"style": style} if style.exists() else {}
+                    task = self.engine.submit(value, source_for_engine, voice if voice.exists() else None, **references)
                 finally:
                     try:
                         trimmed.unlink(missing_ok=True)

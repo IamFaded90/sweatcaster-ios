@@ -1,8 +1,70 @@
 import Foundation
 import XCTest
+import YouTubeKit
 @testable import SweatCaster
 
 final class MusicCatalogTests: XCTestCase {
+    func testYouTubePlayerJSONFailureIsActionableWithoutBlamingTheSong() {
+        let decoding = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "undefined"))
+        let raw = SignatureSolverError.jsonDecodingFailed(decoding)
+        XCTAssertTrue(raw.localizedDescription.contains("Failed to decode JSON response"))
+        let errors: [Error] = [raw, decoding, YouTubeKitError.extractError]
+        for error in errors {
+            let translated = YouTubeAudio.normalized(error)
+            XCTAssertEqual(translated.localizedDescription, YouTubeSongLink.Failure.extractorChanged.localizedDescription)
+            XCTAssertFalse(translated.localizedDescription.contains("Failed to decode"))
+        }
+    }
+
+    func testYouTubeAccessAndNetworkFailuresDoNotBecomePlayerUpdateErrors() {
+        for error in [YouTubeKitError.videoPrivate, .membersOnly, .videoAgeRestricted] {
+            XCTAssertEqual(YouTubeAudio.normalized(error).localizedDescription,
+                           YouTubeSongLink.Failure.restricted.localizedDescription)
+        }
+        XCTAssertTrue(YouTubeAudio.normalized(CancellationError()) is CancellationError)
+        let offline = URLError(.notConnectedToInternet)
+        XCTAssertEqual((YouTubeAudio.normalized(offline) as? URLError)?.code, .notConnectedToInternet)
+        XCTAssertEqual(YouTubeAudio.normalized(YouTubeKitError.videoUnavailable).localizedDescription,
+                       YouTubeSongLink.Failure.unavailable.localizedDescription)
+    }
+
+    @MainActor func testClosingMiniPlayerCancelsLoadingAndTimerButKeepsResumePoint() throws {
+        let player = MusicPlayer.shared
+        let tracks = [MusicTrack(id: "aaaaaaaaaaa", title: "Første", artist: "Test", duration: 90),
+                      MusicTrack(id: "bbbbbbbbbbb", title: "Næste", artist: "Test", duration: 90)]
+        // Remain on the main actor: the cancelled loading task never reaches the network.
+        defer { while !player.queue.isEmpty { player.remove(at: 0) } }
+        for paused in [false, true] {
+            player.play(tracks)
+            player.seek(12)
+            player.setSleep(minutes: 15)
+            if paused { player.pause() }
+            XCTAssertTrue(player.showsMiniPlayer, "Pause should keep the controls visible")
+            player.dismissMiniPlayer()
+            XCTAssertFalse(player.showsMiniPlayer)
+            XCTAssertFalse(player.loading)
+            XCTAssertFalse(player.canPause)
+            XCTAssertFalse(player.playing)
+            XCTAssertNil(player.player.currentItem)
+            XCTAssertNil(player.sleepUntil)
+            XCTAssertEqual(player.queue, tracks)
+            XCTAssertEqual(player.position, 12)
+            let saved = try XCTUnwrap(MusicPlaybackSnapshot.load())
+            XCTAssertTrue(saved.miniPlayerDismissed)
+            XCTAssertEqual(saved.resumePosition, 12)
+
+            player.resume()
+            XCTAssertTrue(player.showsMiniPlayer)
+            XCTAssertTrue(player.loading)
+            XCTAssertEqual(player.position, 12)
+            player.dismissMiniPlayer()
+            player.play(tracks[1])
+            XCTAssertTrue(player.showsMiniPlayer, "A new song should reopen the player")
+            XCTAssertEqual(player.position, 0)
+            player.pause()
+        }
+    }
+
     @MainActor func testEditingPausedQueueKeepsNextSongSilentAndCanCancelPendingPlayback() async {
         let player = MusicPlayer.shared
         let first = MusicTrack(id: "aaaaaaaaaaa", title: "Første", artist: "Test")

@@ -3,9 +3,9 @@ import SwiftUI
 extension Home {
     // Keep each overloaded modifier in its own expression for Swift's type checker.
     private var homeNavigationFeedback: some View {
-        let trigger: String = appHaptics ? (selectedModuleTab ?? space.rawValue) : ""
+        let trigger: String = selectedModuleTab ?? space.rawValue
         return homeLifecycle
-            .sensoryFeedback(SensoryFeedback.impact(weight: .light), trigger: trigger)
+            .sensoryFeedback(SensoryFeedback.impact(weight: .light), trigger: trigger) { _, _ in appHaptics }
     }
 
     private var homeCompletedFeedback: some View {

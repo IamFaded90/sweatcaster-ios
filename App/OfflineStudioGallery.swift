@@ -44,22 +44,6 @@ extension OfflineStudio {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     studioImageHistory
-                    DisclosureGroup("Indstillinger") {
-                        if !imageOnly {
-                            DisclosureGroup("Chat og stemme") {
-                                if privateSession { sessionChatSettings.padding(.top, 10) }
-                                else { privateSettings.padding(.top, 10) }
-                            }.padding(.top, 10)
-                        }
-                        DisclosureGroup("Billedmodel og LoRA") { privateImageSettings.padding(.top, 10) }
-                        StudioRAMStatus()
-                        if !imageOnly {
-                            FadedSecondaryButton("Slet studiets indhold og modeller", icon: "trash", role: .destructive) {
-                                panicDeletesDownloads = true
-                                confirmStudioPanic = true
-                            }.disabled(task != nil)
-                        }
-                    }
                 }.padding(16)
             }
             .onChange(of: imageViewer?.url) { opened, current in
@@ -68,6 +52,54 @@ extension OfflineStudio {
             .onScrollPhaseChange { _, phase in if phase == .interacting { resetIdleTimer() } }
         }
         if privateSession { gallery } else { gallery.refreshable { await refreshPublicGallery() } }
+    }
+
+    var studioSettingsPage: some View {
+        Group {
+            if canShowStudio {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        FadedCard {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label(privateSession ? "Kun denne session" : "Dit studio", systemImage: "lock.shield").font(.title2.bold())
+                                Text(privateSession
+                                    ? "Samtale og noter ryddes, når sessionen slutter. Filer, du selv eksporterer, bliver på deres nye placering."
+                                    : "Tilpas din lokale samtale, stemme og baggrund ét sted.")
+                                    .font(.subheadline).foregroundStyle(palette.secondary)
+                            }
+                        }
+                        if !imageOnly {
+                            Text("Samtale og stemme").font(.headline)
+                            FadedCard {
+                                if privateSession { sessionChatSettings }
+                                else { privateSettings }
+                            }
+                        }
+                        DisclosureGroup("Billedmodel og LoRA") { privateImageSettings.padding(.top, 12) }
+                            .padding(16).fadedGlassSurface(radius: 20)
+                        DisclosureGroup("Hukommelse og oprydning") {
+                            VStack(alignment: .leading, spacing: 14) {
+                                StudioRAMStatus()
+                                if !imageOnly {
+                                    FadedSecondaryButton("Slet studiets indhold og modeller", icon: "trash", role: .destructive) {
+                                        panicDeletesDownloads = true
+                                        confirmStudioPanic = true
+                                    }.disabled(task != nil)
+                                }
+                            }.padding(.top, 12)
+                        }.padding(16).fadedGlassSurface(radius: 20)
+                    }.padding(16)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .textFieldStyle(.fadedTask)
+                .simultaneousGesture(TapGesture().onEnded { resetIdleTimer() })
+                .onScrollPhaseChange { _, phase in if phase == .interacting { resetIdleTimer() } }
+            } else { Color.clear }
+        }
+        .background { FadedBackground(variant: privateSession ? .privateChat : .standard) }
+        .navigationTitle("Indstillinger").navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(false)
+        .privacySensitive()
     }
 
     func refreshPublicGallery() async {

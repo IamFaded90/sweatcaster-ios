@@ -62,8 +62,9 @@ struct PhoneModelsView: View {
     private var favorites: Set<String> { Set(favoriteModels.split(separator: "|").map(String.init)) }
     private var orderedCatalog: [PhoneModels.Entry] {
         let coreModel = requestedDownloadID ?? PhoneModelDownloads.shared.preparingModelID ?? (downloader.isDownloading ? downloader.downloadingModelId : nil)
-        let active = GGUFModelDownloads.shared.pending?.file.isCatalogMiniCPM == true ? PhoneModels.miniCPMCatalogID : coreModel
         let catalog = PhoneModels.catalog
+        let activeGGUF = GGUFModelDownloads.shared.pending?.file.catalogFolder.map { GGUFPhoneModel.prefix + $0.uuidString.lowercased() }
+        let active = catalog.first(where: { $0.selectionID == activeGGUF })?.id ?? coreModel
         let others = catalog.filter { $0.id != active }
         return catalog.filter { $0.id == active } + others.filter { favorites.contains($0.selectionID) } + others.filter { !favorites.contains($0.selectionID) }
     }
@@ -251,7 +252,7 @@ struct PhoneModelsView: View {
             let supported = PhoneModels.catalog.filter { $0.packageFormat == .gguf || PhoneModels.supportsLocalInference($0.id) }.count
             FadedSectionHeader("Tekstmodeller til iPhone",
                                detail: "\(supported) modeller kan hentes og bruges offline.")
-            if let pending = GGUFModelDownloads.shared.pending, !pending.file.isCatalogMiniCPM {
+            if let pending = GGUFModelDownloads.shared.pending, pending.file.catalogFolder == nil {
                 GGUFTransferStatus()
             } else if let active = requestedDownloadID ?? PhoneModelDownloads.shared.preparingModelID ?? (downloader.isDownloading ? downloader.downloadingModelId : nil) {
                 FadedDetailText("Hentningen af \(PhoneModels.textModelName(active)) ligger øverst. Du kan stoppe den dér og hente en anden model.")

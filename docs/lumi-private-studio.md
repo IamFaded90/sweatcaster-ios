@@ -1,5 +1,61 @@
 # Lumi private studio
 
+## Conversation UI and privacy review, 29 November 2026
+
+Private chat now uses blue glass message/composer surfaces and a separate
+Settings destination. Gallery no longer mixes images and configuration. Settings
+stay accessible from the chat menu and other studio pages, and their contents
+are hidden when the app is inactive or the session has expired. Opening Settings
+does not itself clear the private session.
+
+Local private chat and Lumi's PC conversation share a tested reading-intent model:
+streaming content does not pull the user away from earlier messages. A Latest/New
+reply button resumes following. Private search results link back to the matching
+message, and the visible search button removes the extra menu step. Copy, draft
+and delete actions are grouped under each message's menu. Attached photo bytes
+are released when their conversation turn is removed.
+
+New conversation asks before clearing an existing conversation, draft, notes or
+temporary private images. Regular studio conversation export is scoped to the
+selected bot; it previously included turns from other bots. An explicit copy to
+the clipboard or export remains outside session cleanup.
+
+Lumi's PC screen now groups its figure, voice and conversation controls in a
+collapsible panel, with clearer PC/iPhone routing and a quieter empty state.
+This is a UI/readability/privacy change; model instructions and media generation
+routes were not changed in this review.
+
+Validation: five portable XCTest checks for reading intent, Swift syntax and
+Xcode project wiring. Physical iPhone checks are still required for scrolling,
+search-result jumps, keyboard layout, Settings/back navigation, inactive-screen
+privacy and clearing/reopening a session. No push, IPA build or PC deployment.
+
+## Voice settings cleanup, 29 November 2026
+
+Removed the separate Christel/Azure setup screen, its entry point and the
+extra online-Christel playback action from Lumi. Lumi no longer checks that
+service when opened. “Vælg og hør Lumis stemme” remains the single voice
+selection entry point, and read-aloud uses the selected downloaded, iPhone
+or paired-PC voice. The shared playback implementation used by downloaded
+voices remains in place. No installed voices or stored credentials are deleted.
+
+## Local chat entry, 29 November 2026
+
+The existing Private chat screen uses the downloaded Dolphin model directly
+on iPhone. Opening Chat from Lumi's profile instead opened LumiStudio, whose
+composer requires the PC API. This distinction explains why downloading Dolphin
+did not enable that composer.
+
+LumiStudio now offers “Åbn lokal chat på iPhone” above its conversation controls,
+including a ready/download explanation. It opens the existing OfflineStudio
+private chat with no PC API. This starts a separate local conversation; it does
+not silently transfer the PC transcript or change image/video routing. The
+existing Face ID/session lifecycle and downloaded model are reused. Speech and
+pending portrait initiative are stopped before presenting the local chat.
+
+Swift syntax and project wiring checks passed locally. The new shortcut still
+needs a device check in the next authorized IPA; no push or build was started.
+
 ## Video repair, 20 November 2026
 
 The uploaded failing `Lumi.mp4` contained 17 frames at 12 fps (1.42 seconds).

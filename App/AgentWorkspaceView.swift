@@ -229,7 +229,7 @@ import UniformTypeIdentifiers
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                TextField("Indhold", text: $text, axis: .vertical).lineLimit(10...35).textFieldStyle(.roundedBorder)
+                TextField("Indhold", text: $text, axis: .vertical).lineLimit(10...35).textFieldStyle(.fadedTask)
                 if let notice { Text(notice).foregroundStyle(.secondary) }
                 HStack {
                     Button("Gem", systemImage: "checkmark") { save() }

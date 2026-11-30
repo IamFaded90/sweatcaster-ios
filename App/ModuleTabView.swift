@@ -121,6 +121,7 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
     @State private var notice: String?
     @State private var working: Task<Void, Never>?
     @State private var loaded = false
+    @State private var loadID = UUID()
 
     var body: some View {
         List {
@@ -155,9 +156,14 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
         .navigationTitle("Tilføjelser")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: api?.queueTargetID) {
+            // A result from the previous PC must not become an installable
+            // proposal on the newly selected PC.
+            working?.cancel()
             loaded = false
             entries = []
             proposal = nil
+            removing = nil
+            notice = nil
             await reload()
         }
         .refreshable { await reload() }
@@ -212,6 +218,8 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
     }
 
     private func reload() async {
+        let request = UUID()
+        loadID = request
         guard let api else {
             notice = "Forbind din PC for at hente tilføjelser."
             return
@@ -219,12 +227,13 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
         do {
             let result = try await api.codeAddOns()
             try Task.checkCancellation()
+            guard loadID == request else { return }
             entries = Array(result.items.filter(\.valid).prefix(40))
             loaded = true
             notice = nil
         } catch is CancellationError {
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, loadID == request else { return }
             notice = error is APIError ? "Kunne ikke hente tilføjelser. Tjek PC-forbindelsen og versionen." : "Prøv at hente igen."
         }
     }

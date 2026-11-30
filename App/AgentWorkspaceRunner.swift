@@ -41,11 +41,16 @@ import SwiftUI
                     let driver = AgentReplyDriver(provider: .phone, model: model)
                     let input = try inputText(job)
                     try storage.update(id) { $0.inputSnapshot = input; $0.review = nil }
-                    result = try await driver.respond(to: job.prompt + input, original: job.prompt,
-                        instructions: "Lav det ønskede dokument som tekst på dansk. Du kan ikke udføre eksterne handlinger i denne opgave.\n"
-                            + OfflineStudio.companionInstructions(for: bot)
-                            + AgentChatPreferences.instructions(for: bot.id, question: job.prompt),
-                        history: [], usesTools: false, showsPartialText: false) { _ in }
+                    let checked = try await AssistantResultCheck.checkedText(instruction: job.prompt) { correction in
+                        if correction != nil { self.notice = "Retter dokumentet efter resultatkontrollen…" }
+                        return try await driver.respond(to: job.prompt + input, original: job.prompt,
+                            instructions: "Lav det ønskede dokument som tekst på dansk. Du kan ikke udføre eksterne handlinger i denne opgave.\n"
+                                + OfflineStudio.companionInstructions(for: bot)
+                                + AgentChatPreferences.instructions(for: bot.id, question: job.prompt)
+                                + (correction.map { "\nRet de målte fejl: " + $0 } ?? ""),
+                            history: [], usesTools: false, showsPartialText: false) { _ in }
+                    }
+                    result = checked.text
                 }
                 try Task.checkCancellation()
                 guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PhoneModelError.emptyResponse }

@@ -23,6 +23,16 @@ import SwiftUI
     @State private var operation: Task<Void, Never>?
     @State private var limit: Task<Void, Never>?
     @State private var busy = false
+    @State private var contextVisible = false
+    private var assistantContext: AssistantWorkingContext? {
+        guard !filmTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let playback = CastLibraryBridge.nowPlaying
+        return .init(id: "film:" + (playback?.id ?? filmTitle), kind: .film, title: filmTitle, fields: [
+            .init(name: "position", value: String(playback?.position ?? 0)),
+            .init(name: "seen_excerpt", value: context == nil || context?.stillApplies(to: currentContext()) == true ? String(transcript.suffix(450)) : ""),
+            .init(name: "selected_actor", value: actor),
+            .init(name: "actor_identity_known", value: actor.isEmpty ? "false" : "true")])
+    }
     @State private var showModels = false
     @State private var showVoices = false
     var body: some View {
@@ -111,6 +121,7 @@ import SwiftUI
                 .sheet(isPresented: $showModels) { PhoneModelsView() }
                 .sheet(isPresented: $showVoices) { NavigationStack { SettingsDownloadedVoices() } }
                 .onAppear {
+                    contextVisible = true
                     filmTitle = CastLibraryBridge.nowPlaying?.title ?? ""
                     observedPlaybackID = CastLibraryBridge.nowPlaying?.id
                 }
@@ -131,7 +142,10 @@ import SwiftUI
                     }
                 }
                 .onChange(of: phase) { _, value in if value != .active { stop() } }
-                .onDisappear { stop() }
+                .onChange(of: assistantContext) { _, value in
+                    if contextVisible, let value { AssistantContextStore.shared.publish(value) }
+                }
+                .onDisappear { contextVisible = false; stop() }
         }
     }
     @ViewBuilder private var questionButtons: some View {

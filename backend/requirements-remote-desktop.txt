@@ -1,0 +1,5 @@
+# Optional Windows live desktop; loaded only when Live PC is started.
+aiortc==1.17.0
+mss==10.2.0
+PyAudioWPatch==0.2.12.9; sys_platform == "win32"
+Pillow>=10,<13

@@ -13,6 +13,13 @@ import AVFAudio
     @State private var designerID: UUID
     @State private var voiceID = ""
     @State private var busy = false
+    @State private var contextVisible = false
+    private var assistantContext: AssistantWorkingContext {
+        .init(id: "project:" + project.id.uuidString, kind: .project,
+              title: project.title.isEmpty ? project.kind.rawValue : project.title, fields: [
+                .init(name: "brief", value: project.brief), .init(name: "text", value: String(project.text.prefix(450)))],
+              privateContent: bot.id == VillageBot.lumiID)
+    }
     @State private var operation: Task<Void, Never>?
     @State private var notice: String?
     @State private var showImages = false
@@ -51,10 +58,11 @@ import AVFAudio
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Tekst og motiv").font(.headline)
-                            TextField("Titel", text: $project.title).textFieldStyle(.roundedBorder).disabled(busy)
-                            TextEditor(text: $project.text).frame(minHeight: 160).disabled(busy)
+                            TextField("Titel", text: $project.title).textFieldStyle(.fadedTask).disabled(busy)
+                            TextEditor(text: $project.text).scrollContentBackground(.hidden).padding(10)
+                                .frame(minHeight: 160).fadedGlassSurface(radius: 16).disabled(busy)
                             TextField("Billedbeskrivelse", text: $project.imagePrompt, axis: .vertical).lineLimit(2...6).disabled(busy)
-                            Button("Gem tekst og idé", systemImage: "square.and.arrow.down") { save(); saveText() }.frame(minHeight: 44)
+                            Button("Gem tekst og idé", systemImage: "square.and.arrow.down") { if save() { saveText() } }.frame(minHeight: 44)
                             Button("Tidligere versioner", systemImage: "clock.arrow.circlepath") {
                                 save()
                                 do { versions = try storage.revisions(project.id); showVersions = true }
@@ -133,11 +141,11 @@ import AVFAudio
                     }
                 }
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Luk") { save(); dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { Button("Luk") { if save() { dismiss() } } }
                     ToolbarItem(placement: .primaryAction) {
                         Menu("Forløb", systemImage: "ellipsis") {
                             Button("Mine kreative forløb") { projects = (try? storage.list(botID: bot.id)) ?? []; showLibrary = true }
-                            Button("Nyt forløb") { save(); project = .init(botID: bot.id) }
+                            Button("Nyt forløb") { if save() { project = .init(botID: bot.id) } }
                             Button("Slet forløbets tekst, lyd og PDF", role: .destructive) { confirmDelete = true }
                         }.disabled(busy)
                     }
@@ -150,7 +158,11 @@ import AVFAudio
                         if DownloadedAgentVoice.selected(voiceID) == nil { voiceID = DownloadedAgentVoice.playable.first?.id ?? DownloadedAgentVoice.presets[0].id }
                     }
                 }
-                .onDisappear { operation?.cancel(); speech.stop(); audio?.stop() }
+                .onChange(of: assistantContext) { _, value in
+                    if contextVisible { AssistantContextStore.shared.publish(value) }
+                }
+                .onAppear { contextVisible = true; AssistantContextStore.shared.publish(assistantContext) }
+                .onDisappear { contextVisible = false; operation?.cancel(); speech.stop(); audio?.stop() }
                 .sheet(isPresented: $showImages) {
                     AgentImageWorkbench(bot: designer, api: nil, prompt: project.imagePrompt,
                         reference: project.imageName.flatMap(StudioImageFiles.savedImage).flatMap { try? Data(contentsOf: $0) }) { turn in
@@ -161,7 +173,9 @@ import AVFAudio
                 .sheet(isPresented: $showRooms) { NavigationStack { AgentRoomPublishedView(api: nil) } }
                 .sheet(isPresented: $showLibrary) {
                     NavigationStack {
-                        List(projects) { item in Button(item.title.isEmpty ? item.kind.rawValue : item.title) { save(); project = item; showLibrary = false } }
+                        List(projects) { item in Button(item.title.isEmpty ? item.kind.rawValue : item.title) {
+                            guard save() else { return }; project = item; showLibrary = false
+                        } }
                             .navigationTitle("Mine kreative forløb").toolbar { Button("Luk") { showLibrary = false } }
                     }
                 }
@@ -173,10 +187,10 @@ import AVFAudio
                 } message: { Text("Billeder, en tekstkopi i Mine projekter og et gemt agentrum har deres egne sletknapper.") }
         }
     }
-    private func save() {
+    @discardableResult private func save() -> Bool {
         if !voiceID.isEmpty { project.voiceID = voiceID }
         project.updated = .now
-        do { try storage.save(project) } catch { notice = error.localizedDescription }
+        do { try storage.save(project); return true } catch { notice = error.localizedDescription; return false }
     }
     private func captureMusic() {
         if MusicPlayer.shared.playing, let track = MusicPlayer.shared.current {

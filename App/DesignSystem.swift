@@ -9,12 +9,24 @@ enum FadedTheme: String, CaseIterable, Identifiable {
     var id: Self { self }
     var colorScheme: ColorScheme { self == .day ? .light : .dark }
 
-    static func migrateIfNeeded(_ defaults: UserDefaults = .standard) {
-        guard let domain = Bundle.main.bundleIdentifier,
-              let saved = defaults.persistentDomain(forName: domain), saved[AppStorageKeys.appearanceTheme] == nil else { return }
+    static func migrateIfNeeded(_ defaults: UserDefaults = .standard, domain: String? = Bundle.main.bundleIdentifier) {
+        guard let domain,
+              let saved = defaults.persistentDomain(forName: domain) else { return }
+        // Day used to be both a palette and an appearance override. Keep the look,
+        // but let the explicit light/dark control be the only appearance override.
+        if saved[AppStorageKeys.appearanceTheme] as? String == day.rawValue {
+            let mode = saved[AppStorageKeys.appearanceMode] as? String
+            if mode == nil || mode == FadedAppearance.system.rawValue {
+                defaults.set(FadedAppearance.light.rawValue, forKey: AppStorageKeys.appearanceMode)
+            }
+            defaults.set(faded.rawValue, forKey: AppStorageKeys.appearanceTheme)
+            return
+        }
+        guard saved[AppStorageKeys.appearanceTheme] == nil else { return }
         if saved[AppStorageKeys.appFollowSystemAppearance] as? Bool == false,
            saved[AppStorageKeys.appManualDarkMode] as? Bool == false {
-            defaults.set(day.rawValue, forKey: AppStorageKeys.appearanceTheme)
+            defaults.set(faded.rawValue, forKey: AppStorageKeys.appearanceTheme)
+            defaults.set(FadedAppearance.light.rawValue, forKey: AppStorageKeys.appearanceMode)
         } else if saved[AppStorageKeys.spacesTheme] as? String == oled.rawValue {
             defaults.set(oled.rawValue, forKey: AppStorageKeys.appearanceTheme)
         }
@@ -28,7 +40,7 @@ enum FadedAppearance: String, CaseIterable {
 
     func preferredScheme(for theme: FadedTheme) -> ColorScheme? {
         switch self {
-        case .system: theme == .faded ? nil : theme.colorScheme
+        case .system: nil
         case .dark: .dark
         case .light: .light
         }
@@ -169,7 +181,7 @@ enum FadedTypography {
     static let title = Font.system(.title2).bold()
     static let section = Font.system(.headline).weight(.semibold)
     static let action = Font.system(.headline).weight(.semibold)
-    static let body = Font.system(.body, design: .default)
+    static let body = Font.system(.body)
     static let code = Font.system(.footnote, design: .monospaced)
     static let number = Font.system(.body, design: .monospaced).monospacedDigit()
 }
@@ -204,14 +216,13 @@ struct FadedBackground: View {
             }
             .overlay { if palette.theme != .oled && variant != .standard { texture } }
             .overlay {
-                if palette.theme != .oled && lookPreset == nil {
-                    FadedBlueWallpaper()
-                }
-            }
-            .overlay {
                 if let lookPreset, palette.theme == .faded && variant == .standard {
                     lookPreset.background(in: palette)
                 }
+            }
+            .overlay {
+                // Presets keep their pattern, but must not swallow the motion setting.
+                if palette.theme != .oled { FadedBlueWallpaper() }
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
@@ -245,5 +256,35 @@ struct FadedBackground: View {
 struct FadedBlueWallpaper: View {
     var body: some View {
         BlueGlassSmoke()
+    }
+}
+
+enum FadedTextSize: Int, CaseIterable {
+    case system, large, larger, largest, accessible, moreAccessible
+
+    init(stored: Double) {
+        self = stored.isFinite ? Self(rawValue: Int(min(5, max(0, stored.rounded())))) ?? .system : .system
+    }
+
+    var title: String {
+        switch self {
+        case .system: "Følg iPhone"
+        case .large: "Stor"
+        case .larger: "Større"
+        case .largest: "Ekstra stor"
+        case .accessible: "Meget stor"
+        case .moreAccessible: "Størst"
+        }
+    }
+
+    func resolve(system: DynamicTypeSize) -> DynamicTypeSize {
+        switch self {
+        case .system: system
+        case .large: .xLarge
+        case .larger: .xxLarge
+        case .largest: .xxxLarge
+        case .accessible: .accessibility1
+        case .moreAccessible: .accessibility2
+        }
     }
 }

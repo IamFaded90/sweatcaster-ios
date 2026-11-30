@@ -4,7 +4,7 @@ import AVFAudio
 import PhotosUI
 import SwiftUI
 import UIKit
-/// Lumi's PC studio has dedicated routes and can open a private local image session.
+/// Lumi's PC studio also links to the existing private on-device chat and image sessions.
 @MainActor struct LumiStudio: View {
     enum SceneSheet: String, Identifiable {
         case library, new, edit, saveAs
@@ -31,10 +31,7 @@ import UIKit
     @State var showVoicePicker = false
     @State var voiceLanguage = "da-DK"
     @AppStorage(PhoneModels.agentVoiceKey(VillageBot.lumiID)) var voiceOverride = ""
-    @State var showChristelSettings = false
     @State var showEverydayTools = false
-    @State var christelReady = false
-    @State var christelPCReady = false
     @State var lumiPCVoiceReady = false
     @Environment(\.scenePhase) var phase
     @State var messages: [LumiSceneMessage] = []
@@ -72,6 +69,7 @@ import UIKit
     @State var pcImageCatalog = StudioPCImageCatalog.checking
     @State private var pcImageRefresh = 0
     @State private var showPhoneImageStudio = false
+    @State private var showPhoneChat = false
     @State var videoPlayer: AVPlayer?
     @State var videoFile: URL?
     @State var videoResultID: UUID?
@@ -80,6 +78,8 @@ import UIKit
     @State var studioRevision = UUID()
     @State var busy = false
     @State var notice: String?
+    @State private var chatReadState = ChatFollowState()
+    @State private var showConversationDetails = false
     init(api: LiveAPI?, videoOnly: Bool = false, initialVideoReference: Data? = nil, initialVideoPrompt: String = "",
          onVideoActivity: @escaping () -> Void = {}) {
         self.api = api
@@ -91,7 +91,7 @@ import UIKit
     }
     var canReceivePortrait: Bool {
         !videoOnly && mode == 0 && phase == .active && sceneSheet == nil && !confirmSceneSwitch
-            && !showEverydayTools && !showVoicePicker && !showChristelSettings && !showPhoneImageStudio
+            && !showEverydayTools && !showVoicePicker && !showPhoneImageStudio && !showPhoneChat
     }
 
     var pendingVideoJobID: String {
@@ -124,9 +124,26 @@ import UIKit
                 .onScrollPhaseChange { _, phase in
                     if videoOnly && phase == .interacting { onVideoActivity() }
                 }
-                .onChange(of: messages.count) {
+                .onChange(of: messages.count) { oldCount, newCount in
                     guard mode == 0 else { return }
-                    scroll.scrollTo("latest-lumi-message", anchor: .bottom)
+                    let added = messages.suffix(max(0, newCount - oldCount))
+                    if added.contains(where: { $0.role == .user }) {
+                        chatReadState.jumpToLatest(); showConversationDetails = false
+                    } else { chatReadState.receivedContent() }
+                    if chatReadState.followsLatest { scroll.scrollTo("latest-lumi-message", anchor: .bottom) }
+                }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentSize.height - geometry.visibleRect.maxY < 90
+                } action: { _, near in if mode == 0 { chatReadState.measure(nearBottom: near) } }
+                .onScrollPhaseChange { _, phase in
+                    if mode == 0 { chatReadState.interaction(phase == .tracking || phase == .interacting || phase == .decelerating) }
+                }
+                .overlay(alignment: .bottom) {
+                    if mode == 0, !chatReadState.followsLatest {
+                        Button(chatReadState.hasUnread ? "Nyt svar" : "Seneste besked", systemImage: "arrow.down") {
+                            chatReadState.jumpToLatest(); scroll.scrollTo("latest-lumi-message", anchor: .bottom)
+                        }.buttonStyle(.borderedProminent).tint(FadedBrand.blue).clipShape(Capsule()).padding(12)
+                    }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { promptComposer }
             }
@@ -185,8 +202,9 @@ import UIKit
                 OfflineStudio(api: nil, sessionUnlocked: .constant(false), initialPage: .images,
                               initialBotID: VillageBot.lumiID, ephemeralOnly: true, imageOnly: true)
             }
-            .sheet(isPresented: $showChristelSettings, onDismiss: refreshChristel) {
-                ChristelSettingsView(pcReady: christelPCReady)
+            .sheet(isPresented: $showPhoneChat) {
+                OfflineStudio(api: nil, sessionUnlocked: .constant(false), initialPage: .chat,
+                              initialBotID: VillageBot.lumiID, ephemeralOnly: true)
             }
             .sheet(item: $sceneSheet, onDismiss: finishSceneSheet, content: sceneSheetContent)
             .alert("Skift scene?", isPresented: $confirmSceneSwitch) {
@@ -205,16 +223,13 @@ import UIKit
         return presentedContent
             .task(id: voiceRefreshID) {
                 if !videoOnly && phase == .active {
-                    async let christelStatus: Void = refreshChristelPC()
                     let voices = try? await api?.agentPCVoices(for: VillageBot.lumiID)
                     if !Task.isCancelled { lumiPCVoiceReady = voices?.contains(.roestLumi) == true }
-                    await christelStatus
                 }
             }
             .task {
                 if !videoOnly {
                     if sceneCard == nil { language = defaultReplyLanguage }
-                    christelReady = ChristelConfiguration.load() != nil
                     loadScenes()
                 }
                 if let source = videoInputToPrepare {
@@ -267,9 +282,22 @@ import UIKit
     var studioContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             if mode == 0 {
-                AgentSpeakingStage(bot: .lumi(), listening: dictation.active, thinking: busy, api: api)
-                sceneControls
-                voiceControls
+                phoneChatEntry
+                DisclosureGroup("Lumi, stemme og samtale", isExpanded: $showConversationDetails) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        AgentSpeakingStage(bot: .lumi(), listening: dictation.active, thinking: busy, api: api)
+                        sceneControls
+                        voiceControls
+                    }.padding(.top, 12)
+                }.padding(16).fadedGlassSurface(radius: 22)
+                if messages.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("Plads til din samtale", systemImage: "bubble.left.and.bubble.right").font(.title3.bold())
+                        Text(api == nil ? "Åbn chat på iPhone for at tale uden PC. Indstillingerne ligger samlet ovenfor."
+                             : "Skriv nedenfor. Du kan læse tilbage uden at blive flyttet, når et nyt svar kommer.")
+                            .font(.subheadline).foregroundStyle(palette.secondary)
+                    }.padding(20).frame(maxWidth: .infinity, alignment: .leading).fadedGlassSurface(radius: 24)
+                }
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(messages) { item in messageCard(item) }
                 }
@@ -322,6 +350,27 @@ import UIKit
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var phoneChatEntry: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(api == nil ? "PC er ikke valgt" : "PC er valgt", systemImage: "desktopcomputer")
+                    .font(.caption.weight(.semibold)).foregroundStyle(palette.secondary)
+                Spacer()
+                Text("Lumi").font(.headline)
+            }
+            FadedSecondaryButton("Åbn lokal chat på iPhone", icon: "iphone") {
+                composerFocused = false
+                portraits.interrupt()
+                stopAudio()
+                showPhoneChat = true
+            }
+            .disabled(busy)
+            FadedDetailText(DolphinPhoneRuntime.isInstalled
+                ? "Dolphin er klar. Åbn en ny, lokal samtale uden PC."
+                : "Åbn lokal chat for at hente Dolphin én gang. Derefter kan du chatte uden PC.")
+        }.padding(16).fadedGlassSurface(radius: 22)
+    }
+
     var promptComposer: some View {
         let currentDraft = promptDraft(for: mode)
         let placeholder = mode == 0 ? "Skriv til Lumi" : mode == 1 ? "Beskriv dit billede" : "Beskriv din video"
@@ -332,7 +381,8 @@ import UIKit
                 Text(notice).font(.footnote).foregroundStyle(palette.coralText)
                     .accessibilityAddTraits(.updatesFrequently)
             } else if api == nil {
-                FadedDetailText(mode == 1 ? "Forbind PC’en, eller vælg Lav billeder på iPhone." : "Forbind din PC for at fortsætte.")
+                FadedDetailText(mode == 0 ? "Vælg Chat med Lumi på iPhone ovenfor, eller forbind din PC."
+                    : mode == 1 ? "Forbind PC’en, eller vælg Lav billeder på iPhone." : "Forbind din PC for at fortsætte.")
             }
             if busy {
                 FadedThinkingIndicator(title: chatImagePending ? "Lumi laver billedet på PC’en…"
@@ -360,12 +410,6 @@ import UIKit
                     .frame(minHeight: 44)
                     .textFieldStyle(.plain)
                     .focused($composerFocused)
-                if composerFocused {
-                    Button("Skjul tastatur", systemImage: "keyboard.chevron.compact.down") { composerFocused = false }
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
-                        .fadedGlassSurface()
-                }
                 Button(action, systemImage: icon) { send() }
                     .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)

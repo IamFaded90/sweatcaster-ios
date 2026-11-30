@@ -1,5 +1,21 @@
 # Musik og Cast
 
+## Miniafspiller · 29. november 2026, lokal ændring
+
+Swipe ned på miniafspilleren stopper og skjuler den, både på Musik-siden
+og i den fælles bundbjælke. Afventende indlæsning, musikvært og sovetimer
+stoppes også. Kø og tidspunkt bevares, og en lukket afspiller holdes skjult
+efter appstart. Pause beholder knapperne synlige; ny afspilning eller
+genoptagelse viser dem igen. Favoritter, hentet musik og historik ændres ikke.
+
+Et kort eller vandret swipe lukker ikke afspilleren. Langt tryk har også
+“Stop og luk afspilleren”, og VoiceOver har samme handling.
+Fem portable tests for lagring og ældre køfiler bestod lokalt sammen med
+Swift-syntaks- og projektkontrol. Apples test-suite har desuden en endnu
+ikke kørt prøve for lukning under indlæsning/pause, annullering af sovetimer
+og genoptagelse. Gestus, lyd og animation skal verificeres på iPhone.
+Ingen push eller IPA er startet.
+
 ## 22. november 2026
 
 I Musik kan du sætte en sang på pause, mens den åbner. Fjerner du sangen fra en pauset kø, står den næste klar, til du selv trykker afspil. Spoler du tilbage på Chromecast, bruger FadedAI det nye tidspunkt ved næste forsøg på at genoptage filmen.
@@ -16,7 +32,17 @@ Cast giver TV’et tid til at melde tilbage, når iPhone kommer tilbage i appen.
 
 ## Musik inde i FadedAI
 
-`App/MusicView.swift` er nu en intern afspiller. Spotubes kø- og mediesessionsadfærd er adapteret til Swift med AVPlayer; hele Spotube-appen er ikke indlejret. YouTubeKit 0.4.10 leverer lydudtræk, og den offentlige YouTube-søgning leverer kataloget. Ingen Spotify-login, udviklernøgle eller PC kræves af musikklienten. Spotify-indhold sendes ikke til AI.
+`App/MusicView.swift` er nu en intern afspiller. Spotubes kø- og mediesessionsadfærd er adapteret til Swift med AVPlayer; hele Spotube-appen er ikke indlejret. YouTubeKit leverer lydudtræk, og den offentlige YouTube-søgning leverer kataloget. Ingen Spotify-login, udviklernøgle eller PC kræves af musikklienten. Spotify-indhold sendes ikke til AI.
+
+### YouTube-kompatibilitet, 29. november 2026
+
+Brugeren præciserer, at det var almindelig musikafspilning, der virkede sidste gang: sange kunne vælges og afspilles uden den nu viste JSON-fejl. Det tidligere noterede udsagn om vellykket vokal-/instrumentopdeling var en misforståelse og er trukket tilbage. Demucs-opdeling er fortsat ikke brugerbekræftet. Den aktuelle skærmbilledfejl opstår ved YouTube-udtræk; hentningen i lydværkstedet rammer også denne fejl, før lydkilden når Demucs. Det præcise buildnummer for den tidligere fungerende afspilning er ikke fastslået, og historikken alene afgør ikke, om forskellen skyldes en appændring eller ændringer hos YouTube. Kontrollér musikafspilning og lydværkstedets opdeling som særskilte forløb i næste godkendte IPA.
+
+Build 108 bruger 0.4.10, hvor YouTubes `player_ias` kan fejle med `addOnDisposeCallback`, efterfulgt af en JSON-dekodningsfejl. Den lokale rettelse fastlåser `urshofer/YouTubeKit` til `bcb286a4480e810f0ca007999a99177141e5f39e`: [upstream PR 155](https://github.com/alexeichhorn/YouTubeKit/pull/155) vælger TV-afspillervarianten og bygger på den allerede sammenflettede [PR 150](https://github.com/alexeichhorn/YouTubeKit/pull/150). Skift tilbage til en officiel fastlåst udgivelse, når begge rettelser er udgivet.
+
+Både musikafspilning, bibliotekets hentning og lydværksted bruger nu samme `YouTubeAudio`-udtræk med eksplicit lokal behandling på telefonen. Det vælger AAC/MP4 og venter på `availableAt` før første lydanmodning. Ventetid over 120 sekunder eller ugyldige tidsværdier afvises; ventetiden kan annulleres. Afspilleren og lydværkstedet viser status under udtræk og ventetid samt en dansk besked ved en fremtidig afspiller-/JSON-fejl. Begrænset adgang til en video og netværksfejl holdes adskilt fra fejl i YouTube-afspilleren. En sen status fra en annulleret sang må ikke ændre status på den næste. Der tilføjes ingen ekstern fallback-server.
+
+Lokal kontrol: Bibliotekets uændrede JavaScript-hjælper og miljøopsætning blev kørt mod begge offentlige varianter af spiller `b485e332` i Node. Web-varianten reproducerede `addOnDisposeCallback`; TV-varianten gav gyldige n- og sig-svar på testudfordringerne. Swift-syntaks og projektets 1136 objekter er kontrolleret; fem portable tests af kø og gemt afspilning bestod. To nye Apple-tests dækker den præcise JSON-fejl fra skærmbilledet samt adgangsbegrænsninger, annullering og offline-fejl; de kræver Apple-testværten og er ikke kørt her. Dette er ikke en fuld iPhone-downloadtest: Apple SDK-kompilering samt hentning og afspilning på telefonen mangler i næste godkendte build. Ingen push eller IPA er startet.
 
 Der er søgning, favoritter, playlister, kø, blanding, gentagelse, sovetimer, hentning, annullering og sletning af hentet musik. Afspilleren lever på tværs af faner. Låseskærmens betjening og iOS-baggrundslyd er koblet til AVAudioSession og MPRemoteCommandCenter.
 

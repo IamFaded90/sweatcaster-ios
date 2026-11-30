@@ -30,8 +30,9 @@ import UIKit
     }
 
     static func schedule(using api: LiveAPI?) {
-        guard let api, !isSuspended else { return }
-        guard PCChatOutbox().pendingCount(for: api.server.address, targetID: api.queueTargetID) > 0 else { return }
+        guard !isSuspended else { return }
+        let queued = api.map { PCChatOutbox().pendingCount(for: $0.server.address, targetID: $0.queueTargetID) > 0 } ?? false
+        guard queued || AssistantWatches.shared.hasPending else { return }
         submit()
     }
 
@@ -61,20 +62,20 @@ import UIKit
                 submit()
                 return
             }
-            guard let address = UserDefaults.standard.string(forKey: Pairing.addressKey),
-                  let server = try? Server(address), let key = try? Pairing.load(address),
-                  let api = try? LiveAPI(server: server, token: key) else {
-                if !UIApplication.shared.isProtectedDataAvailable { submit() }
-                return
+            var api: LiveAPI?
+            if let address = UserDefaults.standard.string(forKey: Pairing.addressKey),
+               let server = try? Server(address), let key = try? Pairing.load(address) {
+                api = try? LiveAPI(server: server, token: key)
             }
-            if !Task.isCancelled { await PCChatOutbox().deliverReady(using: api) }
+            if !Task.isCancelled, let api { await PCChatOutbox().deliverReady(using: api) }
+            if !Task.isCancelled { await AssistantWatches.shared.check(api: api) }
             // Expiration can leave work waiting. Schedule a new run without marking this run successful.
             guard UIApplication.shared.isProtectedDataAvailable else {
                 submit()
                 return
             }
-            let pending = PCChatOutbox().pendingCount(for: address, targetID: api.queueTargetID)
-            if pending > 0 { submit() }
+            let pending = api.map { PCChatOutbox().pendingCount(for: $0.server.address, targetID: $0.queueTargetID) } ?? 0
+            if pending > 0 || AssistantWatches.shared.hasPending { submit() }
             completed = pending == 0
         }
         running = work

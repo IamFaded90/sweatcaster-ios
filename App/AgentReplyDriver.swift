@@ -10,6 +10,7 @@ import Foundation
 
     let provider: Provider
     let model: String
+    var toolRuntime: AssistantToolRuntime? = nil
     var fallbackModel: String? = nil
     var onFallback: (@MainActor (String) -> Void)? = nil
     var onModel: (@MainActor (String) -> Void)? = nil
@@ -40,7 +41,7 @@ import Foundation
             guard case .computer = provider, let fallbackModel, PhoneModels.isReady(fallbackModel),
                   AgentInternetTools.isConnectionFailure(error) else { throw error }
             onFallback?(fallbackModel)
-            let phone = AgentReplyDriver(provider: .phone, model: fallbackModel)
+            let phone = AgentReplyDriver(provider: .phone, model: fallbackModel, toolRuntime: toolRuntime)
             return try await phone.respond(to: prompt, original: original, instructions: instructions, history: history,
                 previousReplies: previousReplies,
                 usesTools: usesTools, showsPartialText: showsPartialText, readCalendar: readCalendar, update: update)
@@ -58,9 +59,16 @@ import Foundation
         }
         try Task.checkCancellation()
         guard usesTools else { return text }
+        return try await finishTools(first: text, prompt: prompt, original: original, instructions: instructions,
+                                     history: history, readCalendar: readCalendar)
+    }
+
+    func finishTools(first: String, prompt: String, original: String, instructions: String,
+                     history: [PhoneModels.ChatExchange], readCalendar: (@MainActor (Date) -> String)? = nil) async throws -> String {
         let now = Date.now
         let calendar = Calendar.current
-        return try await Self.finishToolRounds(first: text) { request in
+        return try await Self.finishToolRounds(first: first) { request in
+            if let result = try await toolRuntime?.execute(request) { return result }
             if request.tool == "calendar", let readCalendar {
                 guard let days = Int(request.input), (-365...365).contains(days),
                       let date = calendar.date(byAdding: .day, value: days, to: now) else {
@@ -71,42 +79,19 @@ import Foundation
             return AgentLocalTool.answer(request, now: now, calendar: calendar)
         } followUp: { results, final in
             let rule = final ? "Afslut nu med almindelig tekst." : "Bed kun om et nyt opslag, hvis du mangler oplysninger."
-            let evidence = "\n\nVerificerede læseopslag:\n" + results.joined(separator: "\n")
+            let evidence = AssistantToolEvidence.make(results, question: original)
             let budget = max(0, 2_000 - evidence.unicodeScalars.count)
             guard original.unicodeScalars.count <= budget else { throw AgentModelContract.Failure.question }
             let context = prompt.hasPrefix(original) && prompt.unicodeScalars.count <= budget ? prompt : original
-            return try await request(context + evidence, instructions: rule + " Du har kun læst oplysninger.\n" + instructions,
+            return try await request(context + evidence, instructions: rule + " Meld kun de handlinger som udført, der har en konkret kvittering.\n" + instructions,
                                      history: history) { _ in }
         }
     }
 
-    static func finishToolRounds(first: String, resolve: (AgentLocalTool.Request) -> String?,
+    static func finishToolRounds(first: String, resolve: (AgentLocalTool.Request) async throws -> String?,
                                  followUp: ([String], Bool) async throws -> String) async throws -> String {
-        var reply = first
-        var seen = Set<AgentLocalTool.Request>()
-        var results: [String] = []
-        while true {
-            try Task.checkCancellation()
-            guard let calls = AgentLocalTool.requests(reply) else {
-                return !results.isEmpty && isToolPayload(reply) ? results.joined(separator: "\n") : displayText(reply)
-            }
-            for call in calls {
-                try Task.checkCancellation()
-                guard seen.count < 3, seen.insert(call).inserted, let result = resolve(call) else {
-                    return results.isEmpty ? displayText(reply) : results.joined(separator: "\n")
-                }
-                results.append(result)
-            }
-            do {
-                try Task.checkCancellation()
-                reply = try await followUp(results, seen.count == 3)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                try Task.checkCancellation()
-                return results.joined(separator: "\n")
-            }
-        }
+        try await AssistantToolLoop.run(first: first, parse: AgentLocalTool.requests,
+                                       resolve: resolve, followUp: followUp, display: displayText)
     }
 
     nonisolated static func displayText(_ reply: String) -> String {
@@ -184,9 +169,13 @@ extension AgentLocalTool {
 
     static func requests(_ text: String) -> [Request]? {
         let data = ModelJSON.payload(text)
-        guard data.count <= 720 else { return nil }
+        guard data.count <= 24_000 else { return nil }
         let decoder = JSONDecoder()
+        if let call = try? decoder.decode(Request.self, from: data), call.tool == "run_javascript", call.input.utf8.count <= 12_000 { return [call] }
+        guard data.count <= 720 else { return nil }
         if data.count <= 240, let call = try? decoder.decode(Request.self, from: data) { return [call] }
+        if let call = try? decoder.decode(Request.self, from: data),
+           AssistantToolCatalog.ID(rawValue: call.tool) != nil, call.input.utf8.count <= 600 { return [call] }
         if let batch = try? decoder.decode([Request].self, from: data), (1...3).contains(batch.count) { return batch }
         // Some local models emit one complete JSON object per line in the same answer.
         let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)

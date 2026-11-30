@@ -25,6 +25,7 @@ import UIKit
         let message: String?
         let evidence: String?
     }
+    private struct Frame: Decodable { let title: String; let jpeg: Data? }
     struct Reply: Decodable {
         let job: String
         let observation: Observation?
@@ -49,6 +50,10 @@ import UIKit
     @State private var polling: Task<Void, Never>?
     @State private var directTouch = false
     @State private var lastReceipt: String?
+    @State private var driveManually = true
+    @State private var livePreview = false
+    @State private var liveFrame: Frame?
+    @State private var frameDate: Date?
     @Environment(\.scenePhase) private var phase
     @Environment(\.fadedPalette) private var palette
 
@@ -57,7 +62,7 @@ import UIKit
             VStack(alignment: .leading, spacing: 16) {
                 if let observation = result?.observation {
                     Text(observation.title).font(.headline)
-                    if let data = observation.jpeg, let image = UIImage(data: data) {
+                    if let data = liveFrame?.jpeg ?? observation.jpeg, let image = UIImage(data: data) {
                         GeometryReader { geometry in
                             Image(uiImage: image).resizable().scaledToFit()
                                 .frame(width: geometry.size.width, height: geometry.size.height)
@@ -69,6 +74,7 @@ import UIKit
                                 })
                         }
                         .aspectRatio(image.size.width / image.size.height, contentMode: .fit)
+                        .clipShape(.rect(cornerRadius: 18))
                         .accessibilityLabel("Aktuelt PC-vindue")
                     }
                     if let step = result?.step {
@@ -81,10 +87,16 @@ import UIKit
                     if working { ProgressView(botName + " arbejder på PC’en…") }
                     if let message = message ?? result?.message { Text(message).font(.callout) }
                     if !stopped {
-                        taskControls
-                        DisclosureGroup("Styr vinduet selv") {
+                        Toggle("Løbende billede fra PC’en", isOn: $livePreview)
+                        if let frameDate { Text("Opdateret · " + frameDate.formatted(date: .omitted, time: .standard)).font(.caption.monospacedDigit()).foregroundStyle(palette.secondary) }
+                        Picker("Betjening", selection: $driveManually) {
+                            Label("Fjernbetjening", systemImage: "hand.point.up.left").tag(true)
+                            Label("Agentopgave", systemImage: "sparkles").tag(false)
+                        }.pickerStyle(.segmented).disabled(working || busy)
+                        if driveManually {
                             directControls(observation)
-                        }.disabled(working || busy)
+                                .disabled(working || busy)
+                        } else { taskControls }
                     } else {
                         FadedSecondaryButton("Åbn en ny PC-opgave", icon: "arrow.clockwise") { connect() }
                     }
@@ -105,6 +117,18 @@ import UIKit
             }
         }
         .task { goal = initialGoal; connect() }
+        .task(id: "\(job ?? ""):\(livePreview):\(busy):\(working):\(stopped):\(phase == .active)") {
+            guard livePreview, !busy, !working, !stopped, phase == .active, let job else { return }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(2))
+                    let frame: Frame = try await api.moduleJSON("window-help/jobs/" + job + "/frame", timeout: 8)
+                    try Task.checkCancellation()
+                    liveFrame = frame; frameDate = .now
+                } catch is CancellationError { return }
+                catch { livePreview = false; message = "Billedopdateringen er sat på pause. Du kan stadig prøve Hent nyt billede."; return }
+            }
+        }
         .onChange(of: phase) { _, next in
             if next == .active, job != nil { startPolling() }
             else { polling?.cancel() }
@@ -140,14 +164,20 @@ import UIKit
     private func directControls(_ observation: Observation) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle("Tryk på billedet for at klikke", isOn: $directTouch)
+            Text("Tryk på et sted i billedet, eller brug tekst og taster nedenfor. Kun det valgte vindue betjenes.").font(.caption).foregroundStyle(palette.secondary)
             HStack {
                 Button("Rul op") { input(.scroll(2)) }
                 Button("Rul ned") { input(.scroll(-2)) }
                 Button("Enter") { input(.key("enter")) }
                 Button("Tab") { input(.key("tab")) }
             }.buttonStyle(.bordered)
+            HStack {
+                Button("Tilbage", systemImage: "delete.left") { input(.key("backspace")) }
+                Button("Escape") { input(.key("escape")) }
+                Button("Adresselinje", systemImage: "link") { input(.key("ctrl+l")) }
+            }.buttonStyle(.bordered).frame(minHeight: 44)
             TextField("Skriv i det aktive felt", text: $text, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain).padding(14).fadedGlassSurface(radius: 16)
             Button("Skriv på PC’en", systemImage: "keyboard") { input(.type(text)) }
                 .disabled(text.isEmpty || text.count > 1000)
             ForEach(observation.controls.prefix(35)) { control in
@@ -196,6 +226,7 @@ import UIKit
                 let reply: Reply = try await api.moduleJSON("window-help/" + path, upload: body, timeout: 125)
                 try Task.checkCancellation()
                 result = reply
+                liveFrame = nil; frameDate = .now
                 if path != "session" { emitReceipt(reply) }
                 complete(reply)
             } catch is CancellationError { return }

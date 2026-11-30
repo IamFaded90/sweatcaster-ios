@@ -3,16 +3,6 @@ import AVFAudio
 import SwiftUI
 
 extension LumiStudio {
-    func refreshChristel() {
-        christelReady = ChristelConfiguration.load() != nil
-        Task { await refreshChristelPC() }
-    }
-
-    func refreshChristelPC() async {
-        let available = (try? await api?.christelConfigured()) == true
-        if !Task.isCancelled { christelPCReady = available }
-    }
-
     func replyAudio(_ text: String, language: String) -> some View {
         let locale = LocalSpeechVoice.detectedReplyLanguage(text) ?? language
         let identifier = AgentVoiceSelection.lumiIdentifier(profile: inheritedVoice, override: voiceOverride,
@@ -41,14 +31,6 @@ extension LumiStudio {
                             as: .preview, agentID: VillageBot.lumiID)
             }
             .frame(minHeight: 44)
-            if locale == "da-DK" && (christelReady || christelPCReady) {
-                Button("Læs med Christel · online", systemImage: "waveform") {
-                    dictation.stop()
-                    speech.stop()
-                    christel.play(text: LocalSpeechVoice.replyText(text), pc: christelPCReady ? api : nil)
-                }
-                .frame(minHeight: 44)
-            }
         }
     }
 
@@ -90,12 +72,6 @@ extension LumiStudio {
                 stopAudio()
                 showVoicePicker = true
             }
-            .frame(minHeight: 44)
-            Button(christelReady || christelPCReady ? "Christel · indstillinger" : "Sæt Christel op", systemImage: "waveform") {
-                stopAudio()
-                showChristelSettings = true
-            }
-            .font(.footnote)
             .frame(minHeight: 44)
             if christel.loading {
                 ProgressView("Gør oplæsningen klar…").font(.caption)

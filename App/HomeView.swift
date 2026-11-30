@@ -286,21 +286,28 @@ struct Home: View {
         .task(id: "\(model.isDemo):\(model.address):\((model.api as? LiveAPI)?.queueTargetID ?? ""):\(model.connected):\(phase == .active && !privateStudioPresented)") {
             if phase == .active && !privateStudioPresented { await loadModuleTabs() }
         }
+        .task(id: "watches:\(model.isDemo):\((model.api as? LiveAPI)?.queueTargetID ?? ""):\(phase == .active && !privateStudioPresented)") {
+            guard !model.isDemo, phase == .active, !privateStudioPresented else { return }
+            while !Task.isCancelled {
+                await AssistantWatches.shared.check(api: model.api as? LiveAPI)
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            }
+        }
         .onChange(of: space) { _, value in
             if value == .brain { refreshDashboard() }
             if rememberLastSpace { lastSpace = value.rawValue }
             if autoRefreshTabs && !model.isDemo && !privateStudioPresented { Task { await model.refresh() } }
         }
-        .onChange(of: keepScreenAwake) { ChatScreenWake.setUserPreference(keepScreenAwake) }
+        .onChange(of: rememberLastSpace) { _, remember in
+            lastSpace = remember ? space.rawValue : Space.brain.rawValue
+        }
         .onAppear {
             if !restoredNavigation {
                 restoredNavigation = true
                 if tabHistory.isEmpty, rememberLastSpace, let saved = Space(rawValue: lastSpace) { space = saved }
             }
             refreshDashboard()
-            ChatScreenWake.setUserPreference(keepScreenAwake)
         }
-        .onDisappear { ChatScreenWake.setUserPreference(false) }
     }
 
     private var selectedHomeTab: String {
@@ -573,20 +580,14 @@ struct Home: View {
     }
 
     var homeBackground: some View {
-        tabBackground.overlay {
-            if motion && !reduceMotion && !calmMotion && phase == .active && palette.theme == .faded && space == .brain {
-                TimelineView(.animation(minimumInterval: 1.0 / 12)) { clock in
-                    let strength = 0.04 + 0.02 * sin(clock.date.timeIntervalSinceReferenceDate / 2)
-                    LinearGradient(colors: [palette.cyan.opacity(strength), .clear], startPoint: .topLeading, endPoint: .center)
-                }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
-            }
-        }
+        tabBackground
     }
 
     var body: some View {
         homeSearchPresentation
             .sheet(item: $media) { Preview(media: $0) }
             .sheet(isPresented: $showChat, onDismiss: refreshAfterChat) { chatSheet }
+            .fontDesign(font == "Afrundet" ? .rounded : font == "Monospace" ? .monospaced : .default)
             .environment(\.fadedPalette, palette)
             .environment(\.fadedLookPreset, v0LookPreset)
             .preferredColorScheme(appearanceMode.preferredScheme(for: theme))

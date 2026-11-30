@@ -5,7 +5,7 @@ import SwiftUI
 import CastBrowserFeature
 
 extension ChatView {
-    private func responsePreferences() -> [String] {
+    private func responsePreferences(for question: String? = nil) -> [String] {
         var rules = ["tone=\(aiTone)", "længde=\(aiLength)", "sprog=\(aiLanguage)", "kreativitet=\(aiCreativity)"]
         let flags: [(Bool, String)] = [
             (aiBullets, "punktform"), (aiExamples, "eksempler"), (aiSummary, "kort resumé først"),
@@ -20,6 +20,8 @@ extension ChatView {
             (aiProsCons, "fordele og ulemper"), (aiChecklist, "tjekliste ved opgaver")
         ]
         rules.append(contentsOf: flags.filter { $0.0 }.map { $0.1 })
+        let remembered = AgentChatPreferences.instructions(for: preferenceOwnerID, question: question ?? draft)
+        if !remembered.isEmpty { rules.append(remembered) }
         return rules
     }
 
@@ -52,13 +54,17 @@ extension ChatView {
     func send() { send(via: nil) }
 
     func send(via requested: ResolvedRoute?) {
+        let route = requested ?? resolvedRoute
+        if handleSongJob(draft.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
+        if stagedPhoto == nil, imageRevision == nil, attachedNote == nil, attachedQuote == nil,
+           handlePreference(draft.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
+        if handleWorkingRevision(draft.trimmingCharacters(in: .whitespacesAndNewlines), route: route) { return }
         if imageRevision != nil { generateChatImage(onPC: (requested?.source ?? effectiveReplySource) == .pc); return }
         if stagedPhoto != nil { sendStagedPhoto(via: requested ?? resolvedRoute); return }
         dictation.stop()
         let originalDraft = draft
         let message = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let route = requested ?? resolvedRoute
-        let outgoing = transportMessage(for: route.source)
+        var outgoing = transportMessage(for: route.source)
         if !demo, task == nil, attachedNote == nil, attachedQuote == nil,
            let request = FilmPlaybackRequest.parse(message) {
             draft = ""; savedDraft = ""; composerFocused = false
@@ -74,13 +80,18 @@ extension ChatView {
             chatNotice = "Telefonmodellen er ikke klar. Din kladde bliver gemt."
             return
         }
+        if !demo, attachedNote == nil, attachedQuote == nil {
+            outgoing = AssistantContextStore.shared.append(to: outgoing)
+        }
         guard task == nil, !message.isEmpty, outgoing.unicodeScalars.count <= 2000, canSend(to: route) else { return }
         let source = route.source
         let phoneNote = source == .phone && noteDestination == .phone ? attachedNote : nil
         let phoneQuote = source == .phone && quoteDestination == .phone ? attachedQuote : nil
         let routeGrok = source == .grok && !demo
         let collectionQuestion = message.lowercased().hasPrefix("kortsamling:")
-        let preferences = responsePreferences()
+        let toolbox = source == .grok || demo ? nil : sharedToolbox(original: message)
+        let toolRules = toolbox.map { AgentLocalTool.instructions + $0.instructions } ?? ""
+        let preferences = responsePreferences() + (toolRules.isEmpty ? [] : [toolRules])
         let modelMessage = source == .pc && !collectionQuestion ? enhancedPrompt(outgoing, preferences: preferences) : outgoing
         clearPCFallbackAction()
         if source == .pc && canQueuePC, let address = pcTargetAddress {
@@ -129,9 +140,26 @@ extension ChatView {
                                                 modelID: route.modelID ?? phoneModel, turnID: turnID)
                     case .pc: try await answerOnPC(input, modelID: route.modelID, turnID: turnID)
                     case .grok: try await answerOnGrok(cloudMessages, turnID: turnID)
-                    case .openrouter: try await answerOnOpenRouter(outgoing, modelID: route.modelID ?? "openrouter/free", turnID: turnID)
-                    case .nvidia: try await answerOnComposio(outgoing, modelID: route.modelID ?? "", turnID: turnID, nvidia: true)
-                    case .composio: try await answerOnComposio(outgoing, modelID: route.modelID ?? "deepseek-chat", turnID: turnID)
+                    case .openrouter: try await answerOnOpenRouter(outgoing, modelID: route.modelID ?? "openrouter/free", turnID: turnID, toolRules: toolRules)
+                    case .nvidia: try await answerOnComposio(outgoing, modelID: route.modelID ?? "", turnID: turnID, nvidia: true, toolRules: toolRules)
+                    case .composio: try await answerOnComposio(outgoing, modelID: route.modelID ?? "deepseek-chat", turnID: turnID, toolRules: toolRules)
+                    }
+                    if let toolbox, let index = turnIndex(turnID), AgentLocalTool.requests(turns[index].reply) != nil {
+                        let provider: AgentReplyDriver.Provider
+                        if source == .pc {
+                            guard let live = api as? LiveAPI else {
+                                turns[index].reply = "Denne PC-forbindelse understøtter ikke appværktøjer. Intet værktøj er kørt."
+                                return
+                            }
+                            provider = .computer(live)
+                        }
+                        else if source == .phone { provider = .phone }
+                        else { provider = .cloud }
+                        let chosen = route.modelID ?? (source == .phone ? phoneModel : pcDefaultModelID)
+                        let driver = AgentReplyDriver(provider: provider, model: chosen, toolRuntime: toolbox)
+                        let result = try await driver.finishTools(first: turns[index].reply, prompt: outgoing, original: message,
+                            instructions: "Svar på dansk. " + preferences.joined(separator: ", "), history: history)
+                        if let current = turnIndex(turnID) { turns[current].reply = safeText(result, complete: true) }
                     }
                 }
                 if let index = turnIndex(turnID), turns[index].notice == nil {
@@ -140,7 +168,7 @@ extension ChatView {
                         let elapsed = startedAt.duration(to: ContinuousClock.now).components.seconds
                         responseDuration = (turnID, Int(clamping: elapsed))
                     }
-                    if voiceMode && !turns[index].reply.isEmpty && !dictation.active {
+                    if chatVisible && chatScenePhase == .active && voiceMode && !turns[index].reply.isEmpty && !dictation.active {
                         speak(turns[index].reply, turnID: turnID)
                     }
                 }
@@ -244,10 +272,16 @@ extension ChatView {
                     throw PhoneModelError.unavailable
                 }
                 try Task.checkCancellation()
+                try AssistantMediaCheck.image(at: file)
+                status = "Ser resultatet igennem…"
+                let visual = await AssistantVisualReview.image(try Data(contentsOf: file, options: .mappedIfSafe),
+                    before: revision?.bytes, instruction: prompt, api: onPC ? pc : nil)
                 guard let index = turnIndex(id) else { return }
-                turns[index].reply = revision == nil ? "Billede klar." : "Ny version klar. Originalen er bevaret."
+                turns[index].reply = (revision == nil ? "Billede klar." : "Ny version klar. Originalen er bevaret.") + "\n\n" + visual
                 if imageRevision == revision { imageRevision = nil }
                 saved = true
+                AssistantContextStore.shared.publish(.init(id: "image:" + file.lastPathComponent, kind: .image,
+                    title: revision == nil ? "Nyt billede" : "Ny billedversion", fields: []))
                 completedReplies += 1
             } catch {
                 if let index = turnIndex(id) {
@@ -300,14 +334,14 @@ extension ChatView {
         }
     }
 
-    private func answerOnComposio(_ message: String, modelID: String, turnID: UUID, nvidia: Bool = false) async throws {
+    private func answerOnComposio(_ message: String, modelID: String, turnID: UUID, nvidia: Bool = false, toolRules: String = "") async throws {
         guard let index = turnIndex(turnID) else { return }
         let name = modelID.hasPrefix("deepseek") ? "DeepSeek" : "Grok"
         let source = nvidia ? NvidiaCloud.title(modelID) : name + " · Composio"
         turns[index].source = source
         turns[index].replyModelID = modelID
         status = source + " · Venter på svar…"
-        var messages = [["role": "system", "content": "Svar på dansk. " + responsePreferences().joined(separator: ", ")]]
+        var messages = [["role": "system", "content": "Svar efter brugerens sprogønske. " + responsePreferences(for: message).joined(separator: ", ") + toolRules]]
         for turn in turns.filter({ $0.source == source && $0.notice == nil && !$0.reply.isEmpty }).suffix(4) {
             messages.append(["role": "user", "content": String(turn.prompt.prefix(2000))])
             messages.append(["role": "assistant", "content": String(turn.reply.prefix(3000))])
@@ -320,11 +354,11 @@ extension ChatView {
         if let current = turnIndex(turnID) { turns[current].reply = safeText(answer, complete: true) }
     }
 
-    private func answerOnOpenRouter(_ message: String, modelID: String, turnID: UUID) async throws {
+    private func answerOnOpenRouter(_ message: String, modelID: String, turnID: UUID, toolRules: String = "") async throws {
         guard let index = turnIndex(turnID) else { return }
         turns[index].source = "OpenRouter"
         status = OpenRouterCloud.title(modelID) + " · Venter på svar…"
-        var messages = [["role": "system", "content": "Svar på dansk. " + responsePreferences().joined(separator: ", ")]]
+        var messages = [["role": "system", "content": "Svar efter brugerens sprogønske. " + responsePreferences(for: message).joined(separator: ", ") + toolRules]]
         for turn in turns.filter({ $0.source == "OpenRouter" && $0.notice == nil && !$0.reply.isEmpty }).suffix(4) {
             messages.append(["role": "user", "content": String(turn.prompt.prefix(2000))])
             messages.append(["role": "assistant", "content": String(turn.reply.prefix(3000))])

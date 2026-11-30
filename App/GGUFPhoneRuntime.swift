@@ -14,12 +14,17 @@ struct GGUFPhoneModel: Identifiable, Sendable {
     let bytes: Int64
     var id: String { Self.prefix + uuid.uuidString.lowercased() }
     var name: String {
+        if isQwenHauhau { return Qwen35HauhauCS.name }
+        if isDolphin8B { return Dolphin8B.name }
         if uuid == Self.miniCPMFolder { return "MiniCPM5 1B" }
         return OfflineAgentModels.matches(self) ? "Qwen3 4B · samtale" : url.deletingPathExtension().lastPathComponent
     }
+    var isQwenHauhau: Bool { Qwen35HauhauCS.matches(filename: url.lastPathComponent, bytes: bytes) }
+    var isDolphin8B: Bool { Dolphin8B.matches(filename: url.lastPathComponent, bytes: bytes) }
     var memoryEstimateMiB: UInt64 { UInt64((Double(bytes) * 1.25 / 1_048_576).rounded(.up)) + 420 }
 
     func chatPrompt(from formatted: String) -> String {
+        if isQwenHauhau { return Qwen35HauhauCS.nonThinkingPrompt(formatted) }
         guard uuid == Self.miniCPMFolder ||
             (url.lastPathComponent == GGUFHub.miniCPM.name && bytes == GGUFHub.miniCPM.bytes) else { return formatted }
         // MiniCPM's template includes BOS even though its tokenizer does not add it.
@@ -207,6 +212,11 @@ enum GGUFPhoneRuntime {
         contextParameters.n_ctx = OfflineAgentModels.matches(file) ? 4_096 : 2_048
         contextParameters.n_batch = 256
         contextParameters.n_ubatch = 256
+        if file.isQwenHauhau {
+            contextParameters.n_ctx = Qwen35HauhauCS.contextTokens
+            contextParameters.n_batch = Qwen35HauhauCS.batchTokens
+            contextParameters.n_ubatch = Qwen35HauhauCS.batchTokens
+        }
         contextParameters.n_threads = 4
         contextParameters.n_threads_batch = 4
         guard let context = llama_init_from_model(model, contextParameters) else { throw Failure.inference }
@@ -248,7 +258,7 @@ enum GGUFPhoneRuntime {
             guard code == 0 else { throw Failure.inference }
         }
 
-        let sampler = try makeSampler(conversation: OfflineAgentModels.matches(file))
+        let sampler = try makeSampler(conversation: OfflineAgentModels.matches(file) || file.isQwenHauhau || file.isDolphin8B)
         defer { llama_sampler_free(sampler) }
         var reply = ""
         var pendingUTF8: [UInt8] = []

@@ -3,14 +3,19 @@ import SwiftUI
 /// The host dock and the film screens share this exact canvas and theme choice.
 public struct FilmBackground: View {
     @AppStorage(FilmAppearance.storageKey) private var appearance = FilmAppearance.followApp.rawValue
+    @AppStorage("appearance.theme") private var appTheme = "Faded"
     @Environment(\.colorScheme) private var appScheme
 
     public init() { }
 
     public var body: some View {
+        let followsOLED = FilmAppearance(storedValue: appearance) == .followApp && appScheme == .dark && appTheme == "OLED Sort"
         ZStack {
-            Style.canvas
-            BlueGlassSmoke()
+            if followsOLED { Color.black }
+            else {
+                Style.canvas
+                BlueGlassSmoke()
+            }
         }
             .environment(\.colorScheme, FilmAppearance(storedValue: appearance).colorScheme(following: appScheme))
             .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)

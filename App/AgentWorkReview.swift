@@ -10,11 +10,20 @@ enum AgentWorkReview {
         let excerptOnly: Bool
         let summary: String
         let checks: [Check]
+        var automatic: Bool? = nil
     }
     enum Failure: LocalizedError { case invalid
         var errorDescription: String? { "Kontrollen mangler et gyldigt citat i det faktiske input/resultat. Intet er ændret." }
     }
     struct Assessment: Equatable { let title: String; let detail: String; let canReview: Bool }
+    static func automatic(job: AgentWorkspace.Job, file: AgentWorkspace.File) -> Report {
+        .init(created: Date(), outputSignature: signature(file.text), inputSignature: signature(input(job)), excerptOnly: false,
+              summary: "Tekstfilen er gemt og kontrolleret for indhold. Fakta og eksterne handlinger er ikke verificeret af filkontrollen.",
+              checks: [.init(title: "Gemt tekstresultat", status: .pass, source: "output", quote: String(file.text.prefix(120)),
+                             reason: "Filen indeholder \(file.text.count) tegn."),
+                       .init(title: "Fakta og eksterne handlinger", status: .unknown, source: "output", quote: "",
+                             reason: "Et tekstresultat dokumenterer ikke i sig selv faktuel korrekthed eller handlinger uden for arbejdsrummet.")], automatic: true)
+    }
     static func signature(_ value: String) -> String {
         // Cache invalidation only, not an authentication or integrity credential.
         var hash: UInt64 = 14_695_981_039_346_656_037

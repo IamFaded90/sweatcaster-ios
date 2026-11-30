@@ -157,6 +157,8 @@ extension AgentPhoneChat {
 
     var composer: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if keepHistory { AssistantJobsView(owner: bot.id, api: api) }
+            if keepHistory, nextDocument == nil, attachedPhoto == nil, imageRevision == nil, !web { AssistantContextBadge() }
             if let notice { FadedDetailText(notice) }
             if running != nil { FadedThinkingIndicator(title: "\(bot.name) svarer…") }
             if running == nil || handsFree {
@@ -215,12 +217,6 @@ extension AgentPhoneChat {
                     .lineLimit(1...4).frame(minHeight: 44)
                     .textFieldStyle(.plain).padding(.horizontal, 12)
                     .focused($composerFocused)
-                if composerFocused {
-                    Button("Skjul tastatur", systemImage: "keyboard.chevron.compact.down") { composerFocused = false }
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
-                        .fadedGlassSurface()
-                }
                 if running != nil {
                     Button("Stop svar", systemImage: "stop.fill") { running?.cancel() }
                         .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)

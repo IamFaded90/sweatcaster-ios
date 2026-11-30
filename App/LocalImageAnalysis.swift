@@ -354,7 +354,18 @@ struct ChatPhotoPicker: View {
     }
 
     static func answer(_ data: Data, question: String, agent: String, language: String, pc: LiveAPI?,
-                       preferredModel: String? = nil) async throws -> Result {
+                       preferredModel: String? = nil,
+                       compose: ((Result) async throws -> Result)? = nil) async throws -> Result {
+        guard let compose else {
+            return try await observe(data, question: question, agent: agent, language: language, pc: pc, preferredModel: preferredModel)
+        }
+        return try await AssistantSpecialistHandoff.run(observe: {
+            try await observe(data, question: question, agent: agent, language: language, pc: pc, preferredModel: preferredModel)
+        }, compose: compose)
+    }
+
+    private static func observe(_ data: Data, question: String, agent: String, language: String, pc: LiveAPI?,
+                                preferredModel: String?) async throws -> Result {
         let image = try LocalImageText.checkedImage(data)
         let instruction = language == "en-US"
             ? "You are \(agent). Answer in English and distinguish what is visible from guesses."

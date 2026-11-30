@@ -339,6 +339,7 @@ struct StudioImageRequest {
 }
 
 struct StudioSessionPreferences {
+    var textModel = DolphinPhoneRuntime.modelID
     var imageRoute = StudioImageRoute.phone
     var pcImageModel = StudioPCImageModel.flux2Adult
     var imageModel = "sd_v1.5_f16.ckpt"

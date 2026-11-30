@@ -8,6 +8,7 @@ struct AgentWorkspace {
         var text: String
         var updated: Date
         var previous: [String] = []
+        var parentID: UUID? = nil
     }
     enum Kind: String, Codable, CaseIterable { case document, research, computer, shortcut, localCode }
     struct CodeFile: Codable, Equatable, Identifiable {
@@ -93,6 +94,7 @@ struct AgentWorkspace {
         try change(&snapshot)
         guard snapshot != previous else { return snapshot }
         guard snapshot.files.count <= 50, snapshot.jobs.count <= 100, snapshot.shortcuts.count <= 30 else { throw Failure.full }
+        guard Set(snapshot.files.map(\.id)).count == snapshot.files.count else { throw Failure.invalid }
         guard snapshot.files.allSatisfy({ !$0.name.isEmpty && $0.name.count <= 160 && $0.text.count <= 80_000 }) else { throw Failure.invalid }
         let bytes = try JSONEncoder().encode(snapshot)
         guard bytes.count <= 12_000_000 else { throw Failure.full }
@@ -115,6 +117,24 @@ struct AgentWorkspace {
             snapshot.files[i].text = text
             snapshot.files[i].updated = .now
         }
+    }
+
+    /// A conversational edit is a new immutable branch, never an overwrite of its source.
+    func addRevision(of parent: UUID, expected: String, text: String, id: UUID = UUID()) throws -> File {
+        var created: File?
+        try edit { snapshot in
+            guard let source = snapshot.files.first(where: { $0.id == parent }), source.text == expected,
+                  id != parent, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.invalid }
+            if let existing = snapshot.files.first(where: { $0.id == id }) {
+                guard existing.parentID == parent, existing.text == text else { throw Failure.invalid }
+                created = existing; return
+            }
+            var file = File(id: id, name: String(source.name.prefix(130)) + " · ny version", text: text, updated: .now)
+            file.parentID = parent
+            snapshot.files.append(file); created = file
+        }
+        guard let created else { throw Failure.missing }
+        return created
     }
 
     func enqueue(_ prompt: String, kind: Kind, pcID: String? = nil,
@@ -169,17 +189,25 @@ struct AgentWorkspace {
         let snapshot = try edit { snapshot in
             guard let i = snapshot.jobs.firstIndex(where: { $0.id == id }) else { throw Failure.missing }
             guard snapshot.jobs[i].state != .completed, snapshot.jobs[i].state != .cancelled else { return }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.invalid }
+            if snapshot.jobs[i].kind == .document || snapshot.jobs[i].kind == .research {
+                let check = AssistantResultCheck.text(text, instruction: snapshot.jobs[i].prompt)
+                guard check.accepted else { throw AssistantResultCheck.Failure(report: check) }
+            }
             let file = File(id: id, name: String(name.prefix(160)), text: text, updated: .now)
             snapshot.files.removeAll { $0.id == id }
             snapshot.files.append(file)
             snapshot.jobs[i].state = .completed
             snapshot.jobs[i].fileID = id
             snapshot.jobs[i].result = "Resultatet er gemt i arbejdsrummet."
-            snapshot.jobs[i].review = nil
+            snapshot.jobs[i].review = AgentWorkReview.automatic(job: snapshot.jobs[i], file: file)
         }
-        guard let finished = snapshot.jobs.first(where: { $0.id == id && $0.state == .completed }),
+        let persisted = try load()
+        guard let finished = persisted.jobs.first(where: { $0.id == id && $0.state == .completed }),
               let fileID = finished.fileID else { return nil }
-        return snapshot.files.first { $0.id == fileID }
+        guard let file = persisted.files.first(where: { $0.id == fileID }),
+              snapshot.files.first(where: { $0.id == fileID })?.text == file.text else { throw Failure.invalid }
+        return file
     }
 
     func recover() throws {

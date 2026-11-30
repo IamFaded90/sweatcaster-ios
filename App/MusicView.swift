@@ -75,9 +75,9 @@ import Kingfisher
                 .alert("Ny playliste", isPresented: $showPlaylistName) {
                     TextField("Navn", text: $playlistName)
                     Button("Opret") { library.createPlaylist(playlistName); playlistName = ""; section = .library }
-                        .disabled(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(!(1...100).contains(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).count))
                     Button("Annuller", role: .cancel) {}
-                }
+                } message: { Text("Giv listen et navn på højst 100 tegn.") }
                 .sheet(isPresented: $showPlayer) { MusicPlayingView() }
                 .sheet(isPresented: $showMix) { MusicMixView() }
                 .sheet(isPresented: $showSongs) { SongStudioView(api: api) }
@@ -100,7 +100,7 @@ import Kingfisher
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Find din næste sang")
-                            .font(.system(.title, design: .serif, weight: .bold))
+                            .font(.title.bold())
                             .fixedSize(horizontal: false, vertical: true)
                         Label("Søg i musik", systemImage: "magnifyingglass")
                             .font(.subheadline.weight(.semibold))
@@ -232,12 +232,12 @@ import Kingfisher
     }
 
     private func shelfTitle(_ title: String) -> some View {
-        Text(title).font(.system(.title2, design: .serif, weight: .bold))
+        Text(title).font(.title2.bold())
             .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder private var miniPlayer: some View {
-        if let track = player.current {
+        if player.showsMiniPlayer, let track = player.current {
             HStack(spacing: 12) {
                 Button { showPlayer = true } label: {
                     HStack {
@@ -265,6 +265,7 @@ import Kingfisher
                             .allowsHitTesting(false)
                     }
                 }
+                .modifier(MusicMiniPlayerDismissal { player.dismissMiniPlayer() })
                 .padding(.horizontal, FadedSpacing.edge)
         }
     }
@@ -427,7 +428,8 @@ struct MusicBackdrop: View {
             MusicEdition.paper(palette)
             if palette.theme == .faded, let lookPreset {
                 lookPreset.background(in: palette)
-            } else if palette.theme != .oled && contrast == .standard {
+            }
+            if palette.theme != .oled && contrast == .standard {
                 FadedBlueWallpaper()
                 Canvas { context, size in
                     let center = CGPoint(x: size.width * 1.12, y: size.height * 0.78)

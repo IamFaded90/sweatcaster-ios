@@ -233,6 +233,7 @@ struct AgentVoicePackSection: View {
     let choose: (String) -> Void
     let preview: (DownloadedAgentVoice) -> Void
     let stop: () -> Void
+    let createVoice: () -> Void
     @ObservedObject private var pack = AgentVoiceDownload.shared
     @State private var confirmRemoval = false
 
@@ -272,6 +273,7 @@ struct AgentVoicePackSection: View {
             Button("Slet stemmepakken", role: .destructive) { stop(); pack.remove() }
             Button("Annuller", role: .cancel) {}
         } message: { Text("Agenter med en stemme fra pakken kan bruge den igen, når du henter pakken.") }
-        OwnVoiceSection(selected: selected, previewing: previewing, choose: choose, preview: preview, stop: stop)
+        OwnVoiceSection(selected: selected, previewing: previewing, choose: choose, preview: preview,
+                        stop: stop, createVoice: createVoice)
     }
 }

@@ -80,6 +80,7 @@ struct AgentBuiltTool: Decodable, Identifiable {
     }
 
     private func build() {
+        guard !building, (1...1000).contains(brief.trimmingCharacters(in: .whitespacesAndNewlines).count) else { return }
         building = true; message = nil
         let input = ["brief": brief, "requestID": requestID.uuidString.lowercased()]
         Task {

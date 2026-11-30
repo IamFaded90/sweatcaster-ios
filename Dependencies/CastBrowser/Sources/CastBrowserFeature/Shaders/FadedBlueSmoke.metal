@@ -8,7 +8,7 @@ using namespace metal;
 [[ stitchable ]] half4 fadedBlueSmoke(float2 position, half4 color, float2 size, float time, float light) {
     float2 uv = position / max(size, float2(1.0));
     float2 rp = uv * 2.0 - 1.0;
-    float phase = fmod(time * 0.045, 6.2831853);
+    float phase = fmod(time * 0.14, 6.2831853);
     float angle = atan2(rp.y, rp.x) + phase;
     // Retain Inferno's angle-based gradient, using it only as a faint blue glow.
     float glow = abs(sin(angle)) * (1.0 - smoothstep(0.1, 1.3, length(rp)));
@@ -20,6 +20,6 @@ using namespace metal;
         smoke += exp(-distance * distance * 95.0) * 0.29;
     }
     half3 ink = mix(half3(0.18h, 0.40h, 0.76h), half3(0.66h, 0.79h, 0.98h), half(smoke));
-    half alpha = half(clamp(smoke * 0.23 + glow * 0.07, 0.0, 0.26) * (light > 0.5 ? 0.55 : 1.0));
+    half alpha = half(clamp(smoke * 0.42 + glow * 0.12, 0.0, 0.32) * (light > 0.5 ? 0.70 : 1.0));
     return half4(ink * alpha, alpha) * color.a;
 }

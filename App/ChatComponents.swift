@@ -43,7 +43,7 @@ struct StatsBar: View {
 }
 
 @MainActor @Observable final class ChatDictation {
-    private let engine = AVAudioEngine()
+    private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
     private var recognizer: SFSpeechRecognizer?
@@ -143,6 +143,10 @@ struct StatsBar: View {
             } else { try audio.setCategory(.record, mode: .measurement) }
             try audio.setActive(true)
             sessionActive = true
+            // ReplayKit, Bluetooth and TTS may change the input format between
+            // turns. A stopped engine can retain its previous hardware graph.
+            let engine = AVAudioEngine()
+            self.engine = engine
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = true
             request.shouldReportPartialResults = true
@@ -150,12 +154,14 @@ struct StatsBar: View {
             self.request = request
             self.recognizer = recognizer
             let node = engine.inputNode
-            let format = node.outputFormat(forBus: 0)
-            guard format.channelCount > 0, format.sampleRate > 0 else {
+            let format = node.inputFormat(forBus: 0)
+            guard format.channelCount > 0, format.sampleRate.isFinite, format.sampleRate > 0 else {
                 fail("Mikrofonen er ikke klar.")
                 return
             }
-            node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
+            // Let AVAudioEngine use the current hardware format instead of
+            // asserting a stale output format during a screen-broadcast route change.
+            node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in request.append(buffer) }
             tapInstalled = true
             recognition = recognizer.recognitionTask(with: request) { result, error in
                 let text = result?.bestTranscription.formattedString
@@ -186,11 +192,12 @@ struct StatsBar: View {
         runID = UUID()
         offline.cancel()
         appleActive = false
-        engine.stop()
+        engine?.stop()
         if tapInstalled {
-            engine.inputNode.removeTap(onBus: 0)
+            engine?.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
+        engine = nil
         request?.endAudio()
         recognition?.cancel()
         recognition = nil

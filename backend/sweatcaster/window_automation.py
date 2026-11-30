@@ -28,15 +28,22 @@ foreach ($element in $elements) {
     try {
         $c = $element.Current
         $role = $c.ControlType.ProgrammaticName.Replace('ControlType.','')
-        if ($c.IsOffscreen -or -not $c.IsEnabled -or $c.IsPassword -or $role -notin $allowed) { continue }
+        $tabMode = $inputData.action -in @('tabs', 'selectTab')
+        if (-not $c.IsEnabled -or $c.IsPassword -or $role -notin $allowed) { continue }
+        if ($tabMode -and $role -ne 'TabItem') { continue }
+        if (-not $tabMode -and $c.IsOffscreen) { continue }
         $rect = $c.BoundingRectangle
-        if ($rect.IsEmpty -or $rect.Width -lt 2 -or $rect.Height -lt 2) { continue }
+        if (-not $tabMode -and ($rect.IsEmpty -or $rect.Width -lt 2 -or $rect.Height -lt 2)) { continue }
         $id = ($element.GetRuntimeId() -join '-')
         $name = [string]$c.Name
         if ($name.Length -gt 140) { $name = $name.Substring(0,140) }
-        if ($inputData.action -eq 'read') {
+        if ($inputData.action -in @('read', 'tabs')) {
             if ($items.Count -lt 100) {
                 $item = [ordered]@{id=$id; role=$role; name=$name}
+                $selection = $null
+                if ($role -eq 'TabItem' -and $element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)) {
+                    $item['selected'] = ([System.Windows.Automation.SelectionItemPattern]$selection).Current.IsSelected
+                }
                 $toggle = $null
                 if ($role -eq 'CheckBox' -and $element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)) {
                     $item['value'] = if (([System.Windows.Automation.TogglePattern]$toggle).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) {'Markeret'} else {'Ikke markeret'}
@@ -49,7 +56,7 @@ foreach ($element in $elements) {
         }
     } catch {}
 }
-if ($inputData.action -eq 'read') {
+if ($inputData.action -in @('read', 'tabs')) {
     ConvertTo-Json -Depth 5 -Compress -InputObject ([ordered]@{controls=@($items)})
     exit
 }
@@ -57,6 +64,14 @@ if ($null -eq $target) { throw 'Kontrollen er ændret. Hent en ny plan.' }
 $pattern = $null
 $verified = $false
 switch ($inputData.action) {
+    'selectTab' {
+        if (-not $target.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+            throw 'Fanen understøtter ikke valg. Vælg fanen i browseren.'
+        }
+        ([System.Windows.Automation.SelectionItemPattern]$pattern).Select()
+        $verified = ([System.Windows.Automation.SelectionItemPattern]$pattern).Current.IsSelected
+        if (-not $verified) { throw 'Faneskiftet blev ikke bekræftet.' }
+    }
     'click' {
         if ($target.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
             ([System.Windows.Automation.InvokePattern]$pattern).Invoke()
@@ -119,6 +134,14 @@ def controls(window):
     except OSError:
         pass
     return _native_controls(window)
+
+
+def tabs(window):
+    return _call(window, "tabs")["controls"]
+
+
+def select_tab(window, target):
+    return _call(window, "selectTab", target=target)
 
 
 def _native_controls(window):

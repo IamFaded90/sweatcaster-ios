@@ -1,6 +1,7 @@
 // Viser indstillinger, noter, forbindelsestest og eksport af fejllog.
 
 import AVFAudio
+import CastBrowserFeature
 import SwiftUI
 import UIKit
 
@@ -366,20 +367,25 @@ extension Home {
     }
 
     @ViewBuilder private var appearanceSettings: some View {
-        let colors = [Color(red: 0.83, green: 1, blue: 0.93), FadedBrand.mint, FadedBrand.blue, palette.raised]
+        let colors = [palette.text, palette.lime, FadedBrand.blue, palette.raised]
         Section {
-            FadedCard(size: .hero) {
-                VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                    HStack(spacing: FadedSpacing.s) {
-                        ForEach(colors.indices, id: \.self) { index in
-                            Circle().fill(colors[index]).frame(width: 26, height: 26)
-                        }
+            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                HStack(spacing: FadedSpacing.s) {
+                    ForEach(colors.indices, id: \.self) { index in
+                        Circle().fill(colors[index]).frame(width: 26, height: 26)
                     }
-                    .accessibilityHidden(true)
-                    Text("Premium Dark. Supreme Sky.").font(FadedTypography.title)
-                    FadedDetailText("Mørkt, roligt og helt dit. Tilpas tema, tekst og bevægelse her.")
                 }
+                .accessibilityHidden(true)
+                Text("Sådan ser FadedAI ud").font(FadedTypography.title)
+                Text("Din skrifttype, tekststørrelse og baggrund vises her, mens du vælger.")
+                    .font(FadedTypography.body).foregroundStyle(palette.secondary)
             }
+            .padding(FadedSpacing.xl)
+            .frame(maxWidth: .infinity, minHeight: 180, alignment: .leading)
+            .background { FadedBackground() }
+            .clipShape(RoundedRectangle(cornerRadius: FadedRadius.hero))
+            .overlay { RoundedRectangle(cornerRadius: FadedRadius.hero).strokeBorder(palette.border) }
+            .accessibilityIdentifier("appearance.preview")
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
         } header: {
@@ -389,9 +395,10 @@ extension Home {
             Picker("Lys og mørke", selection: $appearanceMode) {
                 ForEach(FadedAppearance.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
             }
-            Picker("Tema", selection: $theme) {
-                ForEach(FadedTheme.allCases) { choice in Text(choice.rawValue).tag(choice) }
+            Picker("Tema", selection: Binding(get: { theme == .day ? .faded : theme }, set: { theme = $0 })) {
+                ForEach([FadedTheme.faded, .oled]) { choice in Text(choice.rawValue).tag(choice) }
             }
+            FadedDetailText("Lys og mørke bestemmer udseendet. OLED Sort giver en helt sort baggrund i mørkt udseende.")
             textSizeSetting
             Picker("Skrift", selection: $font) {
                 ForEach(["Standard", "Afrundet", "Monospace"], id: \.self) { Text($0) }
@@ -399,25 +406,43 @@ extension Home {
         }
         Section("Bevægelse og navigation") {
             Toggle("Bevægelse i baggrunden", isOn: $motion)
+            if palette.theme == .oled {
+                FadedDetailText("OLED Sort har ingen baggrundseffekt. Vælg Faded for at se den blå røg.")
+            } else {
+                BlueGlassMotionStatus()
+            }
             Toggle("Ekstra rolig bevægelse", isOn: $calmMotion)
             Toggle("Husk seneste fane", isOn: $rememberLastSpace)
+            FadedDetailText(rememberLastSpace
+                ? "FadedAI åbner på den seneste fane, næste gang appen starter."
+                : "FadedAI åbner på Hjem, næste gang appen starter.")
             Toggle("Hold skærmen vågen", isOn: $keepScreenAwake)
+            FadedDetailText("Forhindrer automatisk skærmlås, mens FadedAI er åben. Du kan stadig låse telefonen selv.")
         }
-        Section("Video") {
+        Section {
             Toggle("Kompakte klipkort", isOn: $compactClipCards)
             Toggle("Vis kliplængde", isOn: $showClipDurations)
             Toggle("Vis jobdetaljer", isOn: $showJobDetails)
+        } header: {
+            Text("Video Studio")
+        } footer: {
+            Text("Gælder kliplisten og jobs i Video Studio. Film-afspilleren har sine egne kontroller.")
         }
     }
 
     private var textSizeSetting: some View {
-        let slider = Slider<Text, EmptyView>(value: $textScale, in: 0.0...5.0, step: 1.0,
-                                             label: { Text("Tekststørrelse") })
-        return slider
+        let selection = FadedTextSize(stored: textScale)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Tekststørrelse").font(.body)
+            Text(selection.title).font(.subheadline).foregroundStyle(palette.secondary)
+            Slider(value: Binding(get: { Double(FadedTextSize(stored: textScale).rawValue) },
+                                  set: { textScale = $0 }), in: 0...5, step: 1)
             .accessibilityLabel("Tekststørrelse i appen")
+            .accessibilityValue(selection.title)
             .sensoryFeedback(.selection, trigger: textScale) { (old: Double, new: Double) in
                 appHaptics && old != new && (new == 0 || new == 5)
             }
+        }.padding(.vertical, 4)
     }
 
     func exportDiagnostics() {

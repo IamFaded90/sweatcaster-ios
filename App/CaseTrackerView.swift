@@ -156,7 +156,8 @@ import SwiftUI
                     FadedCard {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Mine noter").font(.headline)
-                            TextEditor(text: $record.notes).frame(minHeight: 95)
+                            TextEditor(text: $record.notes).scrollContentBackground(.hidden).padding(10)
+                                .frame(minHeight: 110).fadedGlassSurface(radius: 16)
                             Button("Gem noterne") { save() }.frame(minHeight: 44)
                         }
                     }

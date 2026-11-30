@@ -27,7 +27,8 @@ import SwiftUI
             List {
                 Section("Fang én gang · gennemgå bagefter") {
                     Text("Skriv, dikter eller læs teksten i et foto. Forslagene knyttes til dine egne ord. Der gemmes eller oprettes først noget, når du vælger det.").foregroundStyle(.secondary)
-                    TextEditor(text: $text).frame(minHeight: 130).accessibilityLabel("Kildetekst")
+                    TextEditor(text: $text).scrollContentBackground(.hidden).padding(10)
+                        .frame(minHeight: 130).fadedGlassSurface(radius: 16).accessibilityLabel("Kildetekst")
                         .disabled(busy || capture.active || !proposals.isEmpty)
                     HStack {
                         PhotosPicker(selection: $photo, matching: .images) { Label("Læs foto", systemImage: "photo") }

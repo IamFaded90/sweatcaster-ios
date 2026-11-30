@@ -54,6 +54,46 @@ def test_only_selected_window_is_read_and_every_inspection_is_fresh():
     assert "demo" not in str(app.tokens)
 
 
+def test_live_frame_is_fresh_but_never_starts_vision_or_reads_window_text():
+    app, native, token = instance()
+    def forbidden(*args):
+        raise AssertionError("Preview must only capture the selected window")
+    app.vision = forbidden
+    native.labels = forbidden
+    first = app.inspect(token, "", analyze=False)
+    native.pixels = b"next frame"
+    second = app.inspect(token, "", analyze=False)
+    assert first["jpeg"] != second["jpeg"] and native.reads == 2
+    assert first["labels"] == [] and first.get("reading") is None
+
+
+def test_browser_tabs_remain_scoped_to_the_selected_window_and_expire():
+    app, native, token = instance()
+    class Tabs:
+        def __init__(self): self.selected = []
+        def tabs(self, window):
+            assert window == native.window
+            return [{"id": "uia-1", "role": "TabItem", "name": "Video", "selected": True},
+                    {"id": "not-a-tab", "role": "Button", "name": "Close"}]
+        def select_tab(self, window, target):
+            assert window == native.window
+            self.selected.append(target)
+            return {"verified": True}
+    automation = Tabs(); app.automation = automation
+    tabs = app.tabs(token)["tabs"]
+    assert len(tabs) == 1 and tabs[0]["title"] == "Video" and tabs[0]["selected"]
+    other = app.windows()["windows"][0]["id"]
+    with pytest.raises(ApiError): app.select_tab(other, tabs[0]["id"])
+    assert automation.selected == []
+    assert app.select_tab(token, tabs[0]["id"]) == {"selected": True}
+    assert automation.selected == ["uia-1"]
+    row, _ = app.tab_tokens[tabs[0]["id"]]
+    app.tab_tokens[tabs[0]["id"]] = (row, 0)
+    with pytest.raises(ApiError): app.select_tab(token, tabs[0]["id"])
+    native.mode = "minimized"
+    with pytest.raises(ApiError): app.tabs(token)
+
+
 def test_replaced_window_and_expired_selection_do_not_capture():
     app, native, token = instance()
     native.window = window_capture.Window(17, 99, "Andet vindue", "Test")
@@ -135,6 +175,10 @@ def test_routes_require_pairing_and_never_cache():
     assert client.get(path + "windows").status_code == 401
     assert client.put(path + "inspect", json={"token": "a", "question": "b"}).status_code == 401
     assert client.put(path + "restore", json={"token": "a", "approval": "b"}).status_code == 401
+    assert client.put(path + "frame", json={"token": "a"}).status_code == 401
+    assert client.get(path + "windows/a/tabs").status_code == 401
+    assert client.put(path + "select-tab", json={"token": "a", "tab": "b"}).status_code == 401
+    assert client.get(path + "jobs/a/frame").status_code == 401
     result = client.get(path + "windows", headers={"Authorization": "Bearer paired"})
     assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
     token = result.json()["windows"][0]["id"]

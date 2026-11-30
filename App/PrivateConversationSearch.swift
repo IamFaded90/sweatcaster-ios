@@ -59,7 +59,9 @@ import SwiftUI
 @MainActor struct PrivateConversationSearchSheet: View {
     @ObservedObject var search: PrivateConversationSearch
     let turns: [PrivateChatTurn]
+    var onSelect: (UUID) -> Void = { _ in }
     @Environment(\.scenePhase) private var phase
+    @Environment(\.fadedPalette) private var palette
     @State private var query = ""
 
     var body: some View {
@@ -68,6 +70,7 @@ import SwiftUI
                 List {
                     Section {
                         TextField("Ord fra beskeden", text: $query)
+                            .textFieldStyle(.fadedTask)
                             .submitLabel(.search)
                             .onSubmit { search.search(query, turns: turns) }
                             .onChange(of: query) { search.reset() }
@@ -79,14 +82,21 @@ import SwiftUI
                     if let notice = search.notice { Text(notice).foregroundStyle(.secondary) }
                     ForEach(search.hits, id: \.self) { id in
                         if let turn = turns.first(where: { $0.id == id }) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(turn.prompt).font(.headline)
-                                if !turn.reply.isEmpty { Text(turn.reply).foregroundStyle(.secondary) }
-                            }
+                            Button {
+                                onSelect(id); search.close()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(turn.prompt).font(.headline).lineLimit(3)
+                                    if !turn.reply.isEmpty { Text(turn.reply).foregroundStyle(palette.secondary).lineLimit(5) }
+                                    Label("Vis i samtalen", systemImage: "arrow.up.left").font(.caption.weight(.medium)).foregroundStyle(palette.cyan)
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                            }.buttonStyle(.plain).listRowBackground(palette.card.opacity(0.6))
                         }
                     }
                 }
                 .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+                .listRowSpacing(12)
                 .background { FadedBackground(variant: .privateChat) }
                 .navigationTitle("Søg i denne samtale")
                 .navigationBarTitleDisplayMode(.inline)

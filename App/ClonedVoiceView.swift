@@ -8,8 +8,8 @@ import UniformTypeIdentifiers
     let choose: (String) -> Void
     let preview: (DownloadedAgentVoice) -> Void
     let stop: () -> Void
+    let createVoice: () -> Void
     @ObservedObject private var manager = ClonedVoiceManager.shared
-    @State private var creating = false
     @State private var removing: ClonedVoice.Voice?
     @State private var removeModel = false
     var body: some View {
@@ -22,7 +22,17 @@ import UniformTypeIdentifiers
                 Text("Kræver en særskilt modelpakke. Appen kontrollerer pladsen til de filer, der mangler. Efter hentning foregår oprettelse og tale på telefonen.").font(.footnote)
                 Button("Hent eller fortsæt stemmemodellen", systemImage: "arrow.down.circle") { manager.download() }.frame(minHeight: 44)
             }
-            Button("Opret en stemme", systemImage: "waveform.badge.plus") { stop(); creating = true }.frame(minHeight: 44).disabled(!manager.installed)
+            Button {
+                stop()
+                createVoice()
+            } label: {
+                Label("Opret en stemme", systemImage: "waveform.badge.plus")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!manager.installed)
+            .accessibilityIdentifier("voice.create.open")
             ForEach(manager.voices) { voice in
                 let local = DownloadedAgentVoice(code: "clone." + voice.id.uuidString.lowercased())
                 VStack(alignment: .leading, spacing: 8) {
@@ -45,7 +55,6 @@ import UniformTypeIdentifiers
             Link("ChatterboxCoreML · kilde og model", destination: URL(string: "https://github.com/iliasaz/chatterbox-coreml")!).font(.footnote)
         }
         .onAppear { manager.refresh() }
-        .sheet(isPresented: $creating, onDismiss: { manager.refresh() }) { VoiceCloneCreationView() }
         .confirmationDialog("Slet \(removing?.name ?? "stemmen") fra telefonen?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button("Slet stemmen", role: .destructive) { if let removing { stop(); manager.remove(removing) }; removing = nil }
         }
@@ -71,6 +80,7 @@ import UniformTypeIdentifiers
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Giv stemmen sit eget navn").font(.title2.bold())
+                        .accessibilityIdentifier("voice.create.heading")
                     TextField("Fx min stemme eller Lumis stemme", text: $name).textFieldStyle(.roundedBorder).disabled(busy)
                         .onChange(of: name) { _, value in if value.count > 60 { name = String(value.prefix(60)) } }
                     FadedCard {
@@ -99,7 +109,8 @@ import UniformTypeIdentifiers
                     }
                     if let notice { Text(notice).foregroundStyle(.secondary).textSelection(.enabled) }
                 }.padding()
-            }.background { FadedBackground() }.navigationTitle("Ny stemme").navigationBarTitleDisplayMode(.inline)
+            }.scrollDismissesKeyboard(.interactively)
+                .background { FadedBackground() }.navigationTitle("Ny stemme").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Luk") { operation?.cancel(); dismiss() } }
                 .fileImporter(isPresented: $choosing, allowedContentTypes: [.audio]) { result in
                     do {

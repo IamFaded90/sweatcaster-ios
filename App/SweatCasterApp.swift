@@ -142,16 +142,19 @@ struct PromptExample: Identifiable {
 @main struct SweatCasterApp: App {
     @UIApplicationDelegateAdaptor(FadedAIModelDownloadDelegate.self) private var modelDownloadDelegate
     @AppStorage(AppStorageKeys.appTextScale) private var textScale = 0.0
+    @AppStorage(AppStorageKeys.qolKeepAwake) private var keepScreenAwake = false
     @AppStorage(AppStorageKeys.appResetGeneration) private var resetGeneration = ""
     @Environment(\.dynamicTypeSize) private var systemTextSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var villageNotice: String?
     var body: some Scene {
         WindowGroup {
-            Home().id(resetGeneration).dynamicTypeSize(textScale == 0 ? systemTextSize :
-                [DynamicTypeSize.large, .xLarge, .xxLarge, .xxxLarge,
-                 .accessibility1, .accessibility2][min(5, max(0, Int(textScale)))])
+            Home().id(resetGeneration).dynamicTypeSize(FadedTextSize(stored: textScale).resolve(system: systemTextSize))
+                .onChange(of: keepScreenAwake, initial: true) { _, enabled in
+                    ChatScreenWake.setUserPreference(enabled && scenePhase == .active)
+                }
                 .onChange(of: scenePhase, initial: true) { _, phase in
+                    ChatScreenWake.setUserPreference(keepScreenAwake && phase == .active)
                     PhoneSongStudio.changePhase(phase)
                     SongStudioSession.shared.handlePhase(phase)
                     if phase == .background { MusicWorkbench.shared.background() }

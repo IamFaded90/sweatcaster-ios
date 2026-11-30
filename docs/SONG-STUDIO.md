@@ -1,7 +1,107 @@
 # Sangstudie · lokal status
 
-25. november 2026. Ældre opfølgninger nedenfor beskriver tilstanden på det
-tidspunkt, de blev skrevet; den aktuelle tilstand står først.
+## Remix og stilforslag · 29. november 2026
+
+Kodet lokalt til næste godkendte IPA og PC-opdatering:
+
+- Stilfeltet viser forslag i grupperne Genre, Melodi, Stemning og Instrumenter. De vælges lokalt uden modelkald. Et delvist genrenavn fuldføres; øvrige valg føjes til brugerens tekst. Grænsen på 1.500 tegn bevares uden at skære brugerens tekst af.
+- Den eksisterende promptuddybning genkender nu også bl.a. R&B, afrobeats, drum and bass, country og reggaeton samt flere melodibeskrivelser. Kombinationer kan indeholde flere genrer. Angivet tempo, ingen trommer, ingen bas og ingen omkvæd respekteres som før.
+- Remix har valgene Behold teksten og Ny sangtekst. Et tomt felt med Behold teksten stopper med en forklaring, i stedet for at skrive en ny tekst. Gemte FadedAI-sanges tekst kan genbruges gennem favoritvalget. Den kan stadig rettes manuelt.
+- En importeret originals tekst kan forsøges genkendt med en allerede hentet Whisper-talemodel på iPhone. Lyden læses i stykker på højst 30 sekunder, med annullering og en RAM-kø før ACE indlæses. Resultatet skal gennemgås; sanggenkendelse kan være upræcis. Der hentes ingen talemodel automatisk.
+- Remixets lighed med originalen styres nu fra appen. PC modtager `audio_cover_strength`; den lokale pipeline bruger den tilsvarende overgang fra kildebetingning til fri generering. Standard er 0,8. Det er en modelindstilling, ikke en målt procentvis lydlighed.
+- Sang B kan vælges som separat, højst 30 sekunders stilreference. Sang A sendes som `src_audio` og B som `reference_audio`. Begge ruter bruger private filkopier og bevarer originalerne. B deler motorens klangindgang med egen stemme, så disse to valg kan ikke anvendes samtidigt.
+- Backend gemmer og validerer B, inkluderer den i jobbets identitet og sletter jobkopien sammen med sangjobbet. Gamle job uden de nye felter kan stadig læses. PC-kataloget annoncerer understøttelse, så appen ikke sender de nye remixvalg til en gammel server uden forklaring.
+
+Kontroller: 18 portable Swift-tests for sangmodeller/prompt/lagring og 37 backendtests (inklusive API-ruten) bestået. Referenceplanen bestod 120 sammenligninger mod eksisterende testdata fra PC-handleren. De ændrede Swift-filer er syntakskontrolleret. Native AVFAudio-/SwiftUI-/MLX-typekontrol og de tilføjede Apple-lydtests kræver Apple SDK.
+
+Der er ikke udført en ny hørbar prøve med to referencer eller tekstgenkendelse på iPhone. Et cover genfortolker vokalen; genbrug af den præcise originale vokal over et nyt arrangement er et særskilt Demucs-/mixforløb og er ikke implementeret af denne ændring. Ingen push, IPA-build eller opdatering af den kørende PC-server er udført i denne omgang.
+
+## Lokale rettelser efter build 108 · 29. november 2026
+
+### PC-sangmotor
+
+ACE-Step-processen svarede på health, men modelindlæsningen var fejlet med
+CUDA out-of-memory på 8 GB GPU. Startscriptet sætter nu både
+`ACESTEP_OFFLOAD_TO_CPU=true` og `ACESTEP_OFFLOAD_DIT_TO_CPU=true`;
+modeldele flyttes til GPU i de relevante generationstrin. Rettelsen er også
+lagt i den installerede PC-genvej, og kun den tomme ACE-Step-kø blev genstartet.
+
+Efter genstart og indlæsning blev én 30-sekunders instrumental bestilt gennem
+FadedAIs parrede sang-API. Jobbet gik fra queued til rendering til completed,
+og den færdige WAV kunne hentes gennem appens audio-endpoint. Første forsøg
+efter indlæsning tog cirka 92 sekunder. Det er en faktisk PC-generation;
+den dokumenterer ikke kvaliteten af vokal, remix eller iPhone-inference.
+
+Appkoden starter nu et nyt jobnummer ved et brugerinitieret forsøg efter en
+bekræftet fejl. Verserende jobs og mistede svar genbruger deres jobnummer, så
+en netværksafbrydelse ikke i sig selv dublerer en sang. Sletning af det aktuelle
+forsøg frigør kladden til et nyt job. Fejlen vises ved startknappen, som skifter
+til “Start et nyt forsøg på PC”. Den portable suite består 14 tests, inklusive
+gentagne forsøg og manglende kvittering; Swift-syntaks og projektstruktur er
+kontrolleret. Disse UI-rettelser afventer næste autoriserede IPA. I build 108
+kan en ændret sangtitel bruges til at sende et nyt forsøg efter en gammel fejl.
+
+### Reference og inspiration på PC
+
+To yderligere forsøg via den kørende, parrede PC-API brugte den genererede
+testsang som faktisk WAV-reference: inspiration (`reference_audio`) og remix
+(`src_audio`). Begge gik til completed og leverede 20 sekunders ikke-tom
+48 kHz stereolyd, forskellig fra kilden. De gemte referencer var byteidentiske
+med originalen. Med modellen indlæst tog forsøgene cirka 20 og 15 sekunder.
+Det er en teknisk lyd-/rutetest, ikke en vurdering af kunstnerisk kvalitet.
+
+Kodegennemgangen fandt en særskilt klientfejl: referencevalg var splittet i
+en iPhone-fil og en PC-payload. Skift af udførelsessted kunne derfor miste den
+valgte reference eller genbruge en ældre. Begge ruter bruger nu samme lokale
+kopi. PC-payloaden klargøres fra kopien før afsendelse; udskiftning og sletning
+rydder også payloaden. Manglende lyd stopper forsøget med en synlig fejl før
+afsendelse. Den samme varighedskontrol bruges for begge ruter.
+
+Apple-tests er tilføjet for referenceskift, bevaret original, cache/sletning
+og utilgængelig lyd. Syntaks er kontrolleret lokalt, men AVFAudio-testene og
+den konkrete fejl på brugerens iPhone er ikke reproduceret på Apple-hardware.
+I build 108 kan brugeren vælge PC først og derefter vælge lydfilen på ny.
+Klientrettelsen afventer en autoriseret IPA; ingen push eller build er startet.
+
+Brugeren præciserede, at startknappen var deaktiveret. Den blev tidligere låst
+af både formularfejl, manglende model og manglende PC-status. Nu er knappen kun
+låst, mens skærmens eget arbejde kører. Manglende titel/beskrivelse åbner det
+relevante felt; manglende remixlyd åbner filvælgeren. Modelklargøring og PC-status
+har forklarende knaptekst og en faktisk handling. Andre hindringer vises ved
+knappen. Der startes stadig ikke en sang med ugyldige oplysninger, og en
+statuskontrol sender ikke automatisk et sangjob.
+
+### iPhone og lydreference
+
+Tekst-til-sang er brugertestet på iPhone, men remix og inspiration stopper
+kort efter start. Beskeden om et muligt startet job var en generisk
+chat-fallback; den fastslår hverken årsagen eller at et sangjob findes.
+Den konkrete stopårsag er ikke reproduceret på Apple-hardware endnu.
+
+- Sangfejl har nu særskilt visning for RAM, optaget motor, utilgængelig fil
+  og ukendte lydfejl med fejlkode. Genereringsfejl logges uden lydindhold.
+  Status og fejl vises ved startknappen, og Stop ligger uden for de låste input.
+- Lydreferencer fra filvælgeren klargøres til en afgrænset lokal kopi ved
+  valg. Den tidligere reference bevares ved mislykket import. Remixets
+  varighed kontrolleres mod den læste lyd, før generation starter.
+- Referenceforbehandling og lydværksted bruger nu interleaved WAV på disk
+  med separate floatkanaler under behandling. Tidligere blev bufferformatet
+  også brugt som filformat. Apple skelner mellem de to i
+  [AVAudioFile](https://developer.apple.com/documentation/avfaudio/avaudiofile/init(forwriting:settings:commonformat:interleaved:)).
+- Sangstudie og Lydværksted bruger nu appens fælles Skjul tastatur-knap
+  ([implementering og teststatus](KEYBOARD-DISMISS.md)) og interaktiv lukning
+  ved rulning. En gammel fremdriftsopdatering kan ikke overskrive et nyt forsøg.
+
+Den portable SongStudioTests-suite og syntaks-/projektkontrol køres lokalt.
+Apple-tests er tilføjet for lydkopiering, stereoformat og fejlbeskeder;
+de kan ikke køres på Windows. Hørbart remix, inspiration, file-provider-adgang
+og tastaturbetjening skal stadig verificeres på iPhone. Ingen push eller IPA
+er startet i denne omgang.
+
+## Historiske statusnoter
+
+25. november 2026. Nedenstående afsnit beskriver tidligere arbejde og er
+ikke den aktuelle teststatus.
 
 ## Aktuel status efter GitHub-build 94
 

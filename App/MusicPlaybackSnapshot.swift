@@ -5,6 +5,7 @@ struct MusicPlaybackSnapshot: Codable, Equatable {
     let index: Int
     let position: Double
     let repeats: Bool
+    var miniPlayerDismissed = false
     var valid: Bool {
         !queue.isEmpty && queue.count <= 200 && queue.indices.contains(index)
             && position.isFinite && position >= 0 && position < 86_400
@@ -30,5 +31,17 @@ struct MusicPlaybackSnapshot: Codable, Equatable {
         guard valid else { return }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(self).write(to: file, options: .atomic)
+    }
+}
+
+extension MusicPlaybackSnapshot {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        queue = try values.decode([MusicTrack].self, forKey: .queue)
+        index = try values.decode(Int.self, forKey: .index)
+        position = try values.decode(Double.self, forKey: .position)
+        repeats = try values.decode(Bool.self, forKey: .repeats)
+        // Older saved queues did not distinguish pause from closing the player.
+        miniPlayerDismissed = try values.decodeIfPresent(Bool.self, forKey: .miniPlayerDismissed) ?? false
     }
 }

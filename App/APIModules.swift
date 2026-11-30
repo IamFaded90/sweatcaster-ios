@@ -304,12 +304,12 @@ extension LiveAPI {
         guard result.ok else { throw APIError.malformed }
     }
 
-    func composioProviders(refresh: Bool = false) async throws -> ComposioProviders {
+    func composioProviders(refresh: Bool = false, timeout: TimeInterval = 85) async throws -> ComposioProviders {
         do {
-            return try await moduleJSON("composio/integrations", timeout: 85,
+            return try await moduleJSON("composio/integrations", timeout: timeout,
                                         query: refresh ? [URLQueryItem(name: "refresh", value: "true")] : [])
         } catch APIError.http(404, _) {
-            return try await moduleJSON("composio", timeout: 85)
+            return try await moduleJSON("composio", timeout: timeout)
         }
     }
 

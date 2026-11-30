@@ -33,6 +33,11 @@ private struct WindowObservation: Decodable {
     let jpeg: Data?
 }
 
+private struct PCBrowserTab: Decodable, Identifiable {
+    let id, title: String
+    let selected: Bool
+}
+
 struct AgentWindowHelp: View {
     let api: LiveAPI?
     let botName: String
@@ -50,24 +55,58 @@ struct AgentWindowHelp: View {
     @State private var confirmRestore = false
     @State private var approved = false
     @State private var followup = ""
+    @State private var search = ""
+    @State private var browserTabs: [PCBrowserTab] = []
+    @State private var livePreview = false
+    @State private var lastFrame: Date?
+    @State private var showLivePC = false
+    @Environment(\.fadedPalette) private var palette
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    FadedCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Din PC · med " + botName, systemImage: "desktopcomputer").font(.title2.bold())
+                            Text("Se og styr PC’en med livevideo, eller vælg ét vindue til agentens skærmhjælp.").font(.subheadline).foregroundStyle(palette.secondary)
+                            if api != nil {
+                                FadedPrimaryButton("Live PC · video og fjernstyring", icon: "play.desktopcomputer") {
+                                    livePreview = false; showLivePC = true
+                                }
+                            }
+                        }
+                    }
                     if let observation, let choice {
                         Text(observation.title).font(.headline)
                         if let api {
                             NavigationLink {
                                 AgentWindowControl(api: api, token: choice.id, botName: botName,
-                                                   initialGoal: prompt, onResult: onResult)
+                                                   initialGoal: prompt == "Se lige min skærm" ? "" : prompt, onResult: onResult)
                             } label: { Label("Arbejd i dette PC-vindue", systemImage: "cursorarrow.click") }
                                 .buttonStyle(FadedButtonStyle(kind: .primary))
                         }
                         Text(observation.summary)
                         if let data = observation.jpeg, let image = UIImage(data: data) {
                             Image(uiImage: image).resizable().scaledToFit()
+                                .clipShape(.rect(cornerRadius: 18))
                                 .accessibilityLabel("Nyt billede af \(observation.title)")
+                        }
+                        Toggle("Opdatér billedet løbende", isOn: $livePreview)
+                        if let lastFrame {
+                            Text("Seneste billede · " + lastFrame.formatted(date: .omitted, time: .standard)).font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                        }
+                        Text("Billedet fornyes cirka hvert andet sekund. Video og beskyttet indhold kan afhænge af, hvad programmet deler med Windows.").font(.caption).foregroundStyle(palette.secondary)
+                        DisclosureGroup("Browserfaner i dette vindue") {
+                            VStack(alignment: .leading, spacing: 10) {
+                                FadedSecondaryButton("Hent browserfaner", icon: "rectangle.on.rectangle") { loadTabs(choice) }
+                                ForEach(browserTabs) { tab in
+                                    Button { selectTab(tab, in: choice) } label: {
+                                        Label(tab.title, systemImage: tab.selected ? "checkmark.circle.fill" : "rectangle.on.rectangle")
+                                            .lineLimit(2).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    }.buttonStyle(.plain)
+                                }
+                            }.padding(.vertical, 8)
                         }
                         if let reading = observation.reading { Text(reading) }
                         if !observation.labels.isEmpty {
@@ -78,22 +117,34 @@ struct AgentWindowHelp: View {
                             FadedPrimaryButton("Gendan vinduet", icon: "macwindow") { confirmRestore = true }
                         }
                         TextField("Spørg om dette vindue", text: $followup, axis: .vertical)
-                            .textFieldStyle(.roundedBorder)
+                            .textFieldStyle(.plain).padding(14).fadedGlassSurface(radius: 16)
                         if !followup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             FadedSecondaryButton("Spørg \(botName)", icon: "text.bubble") {
                                 inspect(choice, question: followup)
                             }
                         }
-                        FadedSecondaryButton("Tjek vinduet igen", icon: "arrow.clockwise") { inspect(choice) }
+                        FadedSecondaryButton("Hent nyt billede", icon: "arrow.clockwise") { inspect(choice, analyze: false) }
+                        FadedSecondaryButton("Lad \(botName) læse vinduet", icon: "text.viewfinder") { inspect(choice) }
                         FadedSecondaryButton("Vælg et andet vindue", icon: "rectangle.on.rectangle") { refresh() }
                     } else if api == nil {
                         Text("Forbind din iPhone til FadedAI på PC’en for at bruge skærmhjælp.")
                     } else {
                         Text("Hvilket vindue må \(botName) se?").font(.headline)
-                        Text("Tryk på et vindue for at dele ét øjebliksbillede. Det vises kun her og analyseres på din PC.")
+                        Text("Vinduet deles først, når du vælger det. Andre vinduer kommer ikke med på billedet.")
                             .foregroundStyle(.secondary)
-                        ForEach(windows) { window in
-                            FadedSecondaryButton(window.title, icon: "macwindow") { inspect(window) }
+                        TextField("Find program, video eller vindue", text: $search)
+                            .textFieldStyle(.plain).padding(14).fadedGlassSurface(radius: 16)
+                        ForEach(windows.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }) { window in
+                            Button { inspect(window, analyze: false) } label: {
+                                FadedCard {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "macwindow").foregroundStyle(palette.cyan)
+                                        Text(window.title).lineLimit(2)
+                                        Spacer(minLength: 0)
+                                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(palette.secondary)
+                                    }.frame(minHeight: 44)
+                                }
+                            }.buttonStyle(.plain)
                         }
                         FadedSecondaryButton("Hent vinduer fra PC’en", icon: "arrow.clockwise") { refresh() }
                     }
@@ -104,6 +155,8 @@ struct AgentWindowHelp: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
             }
+            .scrollDismissesKeyboard(.interactively)
+            .background { FadedBackground() }
             .navigationTitle("Skærmhjælp")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
@@ -115,7 +168,25 @@ struct AgentWindowHelp: View {
             }
         }
         .privacySensitive()
+        .fullScreenCover(isPresented: $showLivePC) {
+            if let api { AgentRemoteDesktop(api: api, botName: botName) }
+        }
         .onAppear { if api != nil { refresh() } }
+        .task(id: "\(choice?.id ?? ""):\(livePreview):\(phase == .active)") {
+            guard livePreview, phase == .active, let choice, let api else { return }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(2))
+                    guard !busy else { continue }
+                    let body = try JSONEncoder().encode(["token": choice.id])
+                    let reply: WindowObservation = try await api.moduleJSON("window-help/frame", upload: body, timeout: 8)
+                    try Task.checkCancellation()
+                    guard self.choice?.id == choice.id, !busy else { continue }
+                    observation = reply; lastFrame = .now
+                } catch is CancellationError { return }
+                catch { livePreview = false; message = "Billedopdateringen er sat på pause. Hent vinduet igen for at fortsætte."; return }
+            }
+        }
         .onDisappear { clear() }
         .onChange(of: phase) { _, newPhase in
             if newPhase != .active {
@@ -137,6 +208,7 @@ struct AgentWindowHelp: View {
         followup = ""
         confirmRestore = false
         busy = false
+        livePreview = false; browserTabs = []; lastFrame = nil
     }
 
     private func run(_ action: @escaping @MainActor (LiveAPI) async throws -> Void) {
@@ -161,6 +233,7 @@ struct AgentWindowHelp: View {
     }
 
     private func refresh() {
+        livePreview = false; browserTabs = []; lastFrame = nil
         choice = nil
         observation = nil
         windows = []
@@ -174,15 +247,42 @@ struct AgentWindowHelp: View {
         }
     }
 
-    private func inspect(_ window: WindowChoice, question: String? = nil) {
+    private func inspect(_ window: WindowChoice, question: String? = nil, analyze: Bool = true) {
+        if choice?.id != window.id { browserTabs = []; livePreview = false }
         choice = window
         observation = nil
         approved = false
         run { api in
             let body = try JSONEncoder().encode(["token": window.id, "question": String((question ?? prompt).prefix(500))])
-            let reply: WindowObservation = try await api.moduleJSON("window-help/inspect", upload: body, timeout: 65)
+            let reply: WindowObservation = try await api.moduleJSON(analyze ? "window-help/inspect" : "window-help/frame", upload: body, timeout: analyze ? 65 : 8)
             try Task.checkCancellation()
             observation = reply
+            lastFrame = .now
+        }
+    }
+
+    private func loadTabs(_ window: WindowChoice) {
+        run { api in
+            struct Tabs: Decodable { let tabs: [PCBrowserTab] }
+            let reply: Tabs = try await api.moduleJSON("window-help/windows/" + window.id + "/tabs", timeout: 12)
+            try Task.checkCancellation()
+            browserTabs = reply.tabs
+            if browserTabs.isEmpty { message = "Programmet viser ingen browserfaner. Du kan stadig betjene vinduet direkte." }
+        }
+    }
+
+    private func selectTab(_ tab: PCBrowserTab, in window: WindowChoice) {
+        livePreview = false
+        run { api in
+            struct Receipt: Decodable { let selected: Bool }
+            let body = try JSONEncoder().encode(["token": window.id, "tab": tab.id])
+            let reply: Receipt = try await api.moduleJSON("window-help/select-tab", upload: body, timeout: 12)
+            guard reply.selected else { throw APIError.malformed }
+            let frameBody = try JSONEncoder().encode(["token": window.id])
+            let frame: WindowObservation = try await api.moduleJSON("window-help/frame", upload: frameBody, timeout: 8)
+            try Task.checkCancellation()
+            observation = frame; lastFrame = .now; browserTabs = []
+            message = "Fanen er valgt. Hent fanerne igen for at se det aktuelle valg."
         }
     }
 

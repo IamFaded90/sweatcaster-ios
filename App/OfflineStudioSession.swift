@@ -118,7 +118,7 @@ extension OfflineStudio {
     func activateChatIfNeeded() {
         guard sessionUnlocked, !loaded else { return }
         loaded = true
-        if privateSession { configureSessionPreferences() }
+        if privateSession { AssistantContextStore.shared.clear(); configureSessionPreferences() }
         else if !imageOnly { enabled = true }
         UIDevice.current.isBatteryMonitoringEnabled = true
         privateBatteryLevel = UIDevice.current.batteryLevel
@@ -156,6 +156,7 @@ extension OfflineStudio {
 
     func newPrivateConversation() {
         conversationSearch.close()
+        privateScrollState = ChatFollowState(); privateSearchJump = nil
         stopStudioSpeech()
         imageComparisonSource = nil
         if privateSession {
@@ -179,8 +180,16 @@ extension OfflineStudio {
         prompt = ""; answer = ""; status = ""
     }
 
+    var hasConversationToClear: Bool {
+        !currentBotTurns.isEmpty || !prompt.isEmpty || attachedChatPhoto != nil || imageRevision != nil
+            || (privateSession && (!history.isEmpty || !sessionNote.isEmpty))
+    }
+
     func closeChatSession() {
         conversationSearch.close()
+        showStudioSettings = false; confirmNewConversation = false
+        privateScrollTask?.cancel(); privateScrollTask = nil; privateScrollID = nil
+        privateScrollState = ChatFollowState(); privateSearchJump = nil
         if !privateSession { StudioGalleryThumbnailCache.shared.clear() }
         imageComparisonSource = nil
         studioAuthentication?.invalidate()
@@ -298,7 +307,7 @@ extension OfflineStudio {
             Text("Kun for voksne. Den valgte lokale models egne begrænsninger gælder stadig.")
                 .font(.caption).foregroundStyle(.secondary)
             if !privateBots.isEmpty {
-                Picker("Companion", selection: $privateBotID) {
+                Picker("Samtalepartner", selection: $privateBotID) {
                     ForEach(privateBots) { bot in Text(bot.name).tag(bot.id.uuidString) }
                 }
             }
@@ -306,7 +315,7 @@ extension OfflineStudio {
             Button("Lokale modeller") { showModels = true }.frame(minHeight: 44).disabled(task != nil)
             Text(textReady ? "Tekstmodellen er klar." : "Vælg en downloadet Core ML-model til privat chat.")
                 .font(.caption)
-            Picker("Systemprompt", selection: $personalityPreset) {
+            Picker("Stil i svarene", selection: $personalityPreset) {
                 Text("Bottens egen").tag("bot")
                 Text("Kort og rolig").tag("calm")
                 Text("Kreativ og legende").tag("creative")
@@ -338,7 +347,7 @@ extension OfflineStudio {
                 ShareLink(item: privateConversationText) {
                     Label("Eksportér samtale", systemImage: "square.and.arrow.up")
                         .frame(minHeight: 44)
-                }.disabled(turns.isEmpty)
+                }.disabled(currentBotTurns.isEmpty)
             }
             Text(textReady && imageReady ? "Klar på iPhone · Chat og billeder"
                  : textReady ? "Klar på iPhone · Chat"
@@ -349,6 +358,20 @@ extension OfflineStudio {
 
     var sessionChatSettings: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Picker("Lokal chatmodel", selection: $sessionPreferences.textModel) {
+                Text(DolphinPhoneRuntime.modelName).tag(DolphinPhoneRuntime.modelID)
+                ForEach(PhoneModels.textOptions.filter { $0.id != "apple" && PhoneModels.isReady($0.id) }) { model in
+                    Text(model.name).tag(model.id)
+                }
+            }
+            .disabled(task != nil || privateModelDownload != nil)
+            .onChange(of: sessionPreferences.textModel) { _, model in
+                textContextLimit = contextWindow(for: model)
+            }
+            Button("Hent flere lokale modeller", systemImage: "arrow.down.circle") { showModels = true }
+                .frame(minHeight: 44).disabled(task != nil)
+            Text("Modelvalget gælder denne session. Samtalen sendes ikke til PC eller en nettjeneste.")
+                .font(.caption).foregroundStyle(palette.secondary)
             privateTextModelSetup
             Link("Built with Llama · Model og licens", destination: DolphinPhoneRuntime.modelCardURL)
                 .font(.footnote).frame(minHeight: 44, alignment: .leading)
@@ -397,7 +420,7 @@ extension OfflineStudio {
                     Text(privateModelProgress < 0.97 ? "Henter modellen…" : "Gør modellen klar på iPhone…")
                 }
                 Button("Stop hentning", role: .cancel) { privateModelDownload?.cancel() }.frame(minHeight: 44)
-            } else if !textReady {
+            } else if !DolphinPhoneRuntime.isInstalled {
                 FadedDetailText(privateModelProblem ?? "Hent modellen én gang med internet. Derefter kan du chatte offline.")
                 FadedSecondaryButton(privateModelProblem == nil ? "Hent Dolphin · ca. 1,8 GB" : "Prøv at hente igen",
                                      icon: "arrow.down.circle", action: downloadPrivateTextModel)
@@ -430,7 +453,7 @@ extension OfflineStudio {
     }
 
     private func downloadPrivateTextModel() {
-        guard privateSession, sessionUnlocked, privateModelDownload == nil, !textReady else { return }
+        guard privateSession, sessionUnlocked, privateModelDownload == nil, !DolphinPhoneRuntime.isInstalled else { return }
         guard PhoneModels.hasDownloadSpace(bytes: DolphinPhoneRuntime.minimumFreeBytes) else {
             privateModelProblem = "Frigør mindst 5 GB på iPhone, og prøv at hente Dolphin igen."
             return

@@ -1,31 +1,38 @@
 import MusicWorkbenchRuntime
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor struct MusicWorkbenchView: View {
     let onPhone: Bool
     @ObservedObject private var bench = MusicWorkbench.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.fadedPalette) private var palette
+    @FocusState private var linkFocused: Bool
+    @State private var importAudio = false
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     Text("Fra YouTube til dit eget mix").font(.title2.bold())
-                    Text("Hent lyden, vælg det stykke du vil arbejde med, og brug det i sangstudiet. Hentning kræver internet; lydmix og Demucs kører på iPhone.")
+                    Text("Hent lyden fra YouTube, eller vælg en lydfil fra Filer. Lydmix og Demucs kører på iPhone.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             Label("YouTube-link", systemImage: "link").font(.headline)
                             TextField("https://youtu.be/…", text: $bench.link)
+                                .focused($linkFocused)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                                 .textFieldStyle(.plain).padding(14).background(palette.raised, in: .rect(cornerRadius: 14))
-                            Button("Hent lyden", systemImage: "arrow.down.circle") { bench.downloadLink() }
+                            Button("Hent lyden", systemImage: "arrow.down.circle") { linkFocused = false; bench.downloadLink() }
                                 .buttonStyle(.borderedProminent).frame(minHeight: 44)
                                 .disabled((try? YouTubeSongLink(bench.link)) == nil)
                             Text("Én video · højst 15 minutter. Du arbejder med op til tre minutter ad gangen.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }.disabled(bench.busy)
                     }
+                    Button("Vælg lydfil fra Filer", systemImage: "folder") {
+                        linkFocused = false; importAudio = true
+                    }.frame(minHeight: 44).disabled(bench.busy)
                     if bench.busy {
                         FadedCard {
                             VStack(alignment: .leading, spacing: 12) {
@@ -66,11 +73,17 @@ import SwiftUI
                     }
                 }.padding()
             }.background { MusicBackdrop() }.navigationTitle("Lydværksted").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+                .scrollDismissesKeyboard(.interactively)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
+                }
                 .onChange(of: bench.start) { bench.invalidateMix() }
                 .onChange(of: bench.length) { bench.invalidateMix() }
                 .onChange(of: bench.mix) { bench.invalidateMix() }
                 .onDisappear { bench.stopPlayback() }
+        }
+        .fileImporter(isPresented: $importAudio, allowedContentTypes: [.audio]) { result in
+            bench.importAudio(result)
         }
     }
     private func sourceCard(_ source: MusicWorkbench.Source, file: URL) -> some View {

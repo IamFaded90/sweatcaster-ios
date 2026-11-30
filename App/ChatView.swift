@@ -67,6 +67,7 @@ struct ChatView: View {
     @State var agentMode = false
     @State var selectedTaskAgent: UUID?
     @State var showSongStudio = false
+    @State var artifactRevision: AssistantArtifactDestination?
     @State var pendingHubDestination: ChatHubDestination?
     @State var pendingMusic = false
     @State var pickedPhoto: PhotosPickerItem?
@@ -89,6 +90,7 @@ struct ChatView: View {
     @State var busyPCTurn: UUID?
     @State var searchSteps: [String] = []
     @State var loaded = false
+    @State var chatVisible = false
     var notes: String { MigratedAppData.shared.notes }
     @State var sourceExcerpt: String?
     @State var models: [V2Models.Entry] = []
@@ -180,6 +182,7 @@ struct ChatView: View {
     @AppStorage(AppStorageKeys.aiWordCount) var aiWordCount = false
     @AppStorage(AppStorageKeys.aiShowTools) var aiShowTools = true
     @AppStorage(AppStorageKeys.qolReduceMotion) var calmMotion = false
+    @AppStorage(AppStorageKeys.qolHaptics) private var haptics = true
 
     private static let chatPortraits = [
         "FadedChatPortraitPixel",
@@ -257,6 +260,7 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showChatSettings) { chatSettingsSheet }
         .sheet(isPresented: $showSongStudio) { SongStudioView(api: api as? LiveAPI) }
+        .sheet(item: $artifactRevision) { AssistantArtifactEditor(destination: $0, api: api as? LiveAPI, model: phoneModel) }
         .fullScreenCover(isPresented: $showChatCamera, onDismiss: {
             if let data = capturedPhotoData { capturedPhotoData = nil; stageChatPhoto(data) }
         }) {
@@ -451,15 +455,20 @@ struct ChatView: View {
             .onChange(of: phoneModel) { phonePromptCache = PhonePromptCache() }
             .onChange(of: draft) { _, value in if loaded { savedDraft = value } }
             .onAppear {
+                chatVisible = true
+                ChatScreenWake.hold(wakeID, whileReplying: chatScenePhase == .active && task != nil)
                 prepareConversation()
                 consumeEntryRequests()
                 scrollChat(proxy)
             }
             .onDisappear {
+                chatVisible = false
                 phonePromptCache = PhonePromptCache()
                 ChatScreenWake.hold(wakeID, whileReplying: false)
                 onComposerFocusChange?(false)
-                stop()
+                // The main Chat tab remains alive when another tab is selected.
+                // Stop only when a standalone chat is actually being dismissed.
+                if !embedded { stop() }
                 dictation.stop()
                 stopChatSpeech()
             }
@@ -475,7 +484,7 @@ struct ChatView: View {
                 Task { @MainActor in availableVoiceRevision += 1 }
             }
             .onChange(of: chatScenePhase) { _, phase in
-                ChatScreenWake.hold(wakeID, whileReplying: phase == .active && task != nil)
+                ChatScreenWake.hold(wakeID, whileReplying: chatVisible && phase == .active && task != nil)
                 if phase == .background { phonePromptCache = PhonePromptCache(); dictation.stop(); stopChatSpeech() }
             }
             .onReceive(NotificationCenter.default.publisher(for: PCChatOutbox.didChange)) { _ in reloadOutbox() }
@@ -485,11 +494,11 @@ struct ChatView: View {
             .onChange(of: initialSearch) { consumeEntryRequests() }
             .onChange(of: preferPhone) { consumeEntryRequests() }
             .onChange(of: task != nil) { _, active in
-                ChatScreenWake.hold(wakeID, whileReplying: active && chatScenePhase == .active)
+                ChatScreenWake.hold(wakeID, whileReplying: chatVisible && active && chatScenePhase == .active)
                 if !active { reloadOutbox(); consumeEntryRequests() }
             }
             .task(id: (api as? LiveAPI)?.queueTargetID) { await loadModels() }
-            .sensoryFeedback(.success, trigger: completedReplies)
+            .sensoryFeedback(.success, trigger: completedReplies) { _, _ in haptics }
     }
 
     private func prepareConversation() {

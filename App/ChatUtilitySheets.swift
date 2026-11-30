@@ -123,6 +123,7 @@ extension ChatView {
         let original = draft
         let outgoing = transportMessage(for: route.source)
         let question = outgoing.isEmpty ? "Beskriv billedet." : outgoing
+        let compose = photoComposer(question: question, route: route)
         let id = UUID(), session = sessionID
         turns.append(ChatTurn(id: id, prompt: question, createdAt: .now))
         sentPhotos[id] = photo.data
@@ -134,11 +135,12 @@ extension ChatView {
             do {
                 let result = try await AgentChatPhotoReply.answer(photo.data, question: question,
                     agent: "FadedAI", language: aiLanguage.lowercased().hasPrefix("en") ? "en-US" : "da-DK",
-                    pc: pc, preferredModel: route.source == .phone ? (route.modelID ?? phoneModel) : phoneModel)
+                    pc: pc, preferredModel: route.source == .phone ? (route.modelID ?? phoneModel) : phoneModel,
+                    compose: compose)
                 try Task.checkCancellation()
                 guard sessionID == session, let index = turns.firstIndex(where: { $0.id == id }) else { return }
                 turns[index].reply = result.text
-                turns[index].source = result.source == "PC" ? "PC" : "Telefon"
+                turns[index].source = result.source == "PC" ? "PC" : result.source == "Cloud" ? route.source.rawValue : "Telefon"
                 turns[index].replyModelID = result.model
                 attachedNote = nil; attachedQuote = nil
                 completedReplies += 1

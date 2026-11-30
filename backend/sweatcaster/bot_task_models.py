@@ -1,4 +1,4 @@
-"""Explicit, free OpenRouter model selection for durable agent tasks."""
+"""Explicit local or free OpenRouter model selection for durable agent tasks."""
 
 import os
 from pathlib import Path
@@ -14,16 +14,20 @@ def credential_path():
     return Path(root) / "FadedAI" / "openrouter.dpapi" if root else None
 
 
-def available_models():
+def available_models(settings=None):
+    from sweatcaster.local_chat_models import installed
+
     path = credential_path()
-    return list(MODELS) if path is not None and path.is_file() else []
+    cloud = list(MODELS) if path is not None and path.is_file() else []
+    return (installed(settings) if settings is not None else []) + cloud
 
 
 def validate_model(model):
     from sweatcaster.bot_computers import BotComputerError
+    from sweatcaster.local_chat_models import MODELS as LOCAL_MODELS
 
-    if model is not None and (not isinstance(model, str) or model not in MODELS):
-        raise BotComputerError(422, "Vælg den lokale PC-model, Nemotron Ultra eller Lightning.")
+    if model is not None and (not isinstance(model, str) or model not in (MODELS | LOCAL_MODELS)):
+        raise BotComputerError(422, "Vælg en understøttet lokal model, Nemotron Ultra eller Lightning.")
 
 
 def reply(model, messages):
@@ -32,7 +36,7 @@ def reply(model, messages):
     from sweatcaster.emby_settings import _protect
 
     validate_model(model)
-    if model is None:
+    if model not in MODELS:
         raise BotComputerError(422, "Vælg en gratis opgavemodel.")
     path = credential_path()
     try:

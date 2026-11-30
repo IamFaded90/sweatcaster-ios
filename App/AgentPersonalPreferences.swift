@@ -25,6 +25,10 @@ enum AgentChatPreferences {
         if ["glem de fælles ønsker", "glem alle fælles præferencer"].contains(text) { return .clearShared }
         let shared = clean.range(of: #"^(?:til|for) alle (?:mine )?agenter\s*[:,]\s*"#, options: [.regularExpression, .caseInsensitive])
         let wish = shared.map { String(clean[$0.upperBound...]) } ?? clean
+        guard !AssistantPreferenceSemantics.temporary(wish) else { return nil }
+        if AssistantPreferenceSemantics.directCorrection(wish) {
+            return .remember(String(wish.prefix(240)), shared: shared != nil)
+        }
         let remember = #"^(?:(?:kan|vil) du (?:lige )?huske|husk)\s*,?\s*at\s+(?=(?:jeg|min|mit|mine|du)\s+)"#
         if let prefix = wish.range(of: remember, options: [.regularExpression, .caseInsensitive]) {
             let value = String(wish[prefix.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "?!., "))
@@ -78,11 +82,11 @@ enum AgentChatPreferences {
     private static func write(_ value: String, to bot: UUID?, previous: [String], defaults: UserDefaults) {
         let language = AgentReplyQuality.preferredLanguage(value)
         let name = isFormOfAddress(value)
-        var updated = previous.filter { old in
+        var updated = previous.flatMap(AssistantPreferenceSemantics.atoms).filter { old in
             normalized(old) != normalized(value) && !(name && isFormOfAddress(old))
                 && !(language != nil && AgentReplyQuality.preferredLanguage(old) != nil)
         }
-        updated.append(String(value.prefix(240)))
+        updated = AssistantPreferenceSemantics.replacing(updated, with: String(value.prefix(240)))
         defaults.set(Array(updated.suffix(8)), forKey: storageKey(bot))
     }
 
@@ -136,12 +140,16 @@ enum AgentChatPreferences {
         let style = #"\b(?:jeg hedder|mit navn er|korte svar|lange svar|korte sætninger|svar i punktform|(?:svar|skriv|tal|forklar)(?:e|er)? (?:mig |det )?(?:(?:altid|fremover|helst|lidt) )*(?:kort(?:ere)?|enkelt|direkte|udførligt|roligt|uden fagsprog|i punkter|i punktform|på dansk|på engelsk)|du tiltaler mig)\b"#
         var relevant: [String] = []
         var includedName = false
+        var includedTopics = Set<AssistantPreferenceSemantics.Topic>()
         for entry in entries(for: bot, defaults: defaults) {
             let name = isFormOfAddress(entry.value)
             if name && includedName { continue }
+            let semanticTopics = AssistantPreferenceSemantics.topics(entry.value)
+            if !semanticTopics.isDisjoint(with: includedTopics) { continue }
             if !subject.isDisjoint(with: topics(entry.value)) ||
-                (useChatStyle && (name || entry.value.range(of: style, options: [.regularExpression, .caseInsensitive]) != nil)) {
+                (useChatStyle && (name || !semanticTopics.isEmpty || entry.value.range(of: style, options: [.regularExpression, .caseInsensitive]) != nil)) {
                 if !relevant.contains(entry.value) { relevant.append(entry.value) }
+                includedTopics.formUnion(semanticTopics)
                 if name { includedName = true }
                 if relevant.count == 3 { break }
             }

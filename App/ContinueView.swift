@@ -21,6 +21,7 @@ import SwiftUI
     @State private var notice: String?
     @State private var cast = CastLibraryBridge.nowPlaying
     @State private var mystery: VillageMystery?
+    @State private var villageStory: VillageStoryRecord?
     @State private var showMystery = false
     @State private var journeys: [UUID: AgentTaskJourney] = [:]
     @State private var journeyBot: VillageBot?
@@ -35,7 +36,9 @@ import SwiftUI
                     Text("Tilbage til det, du var i gang med.").font(.title2.bold())
                     SongActivityLink(api: api, includeFinished: true)
                     GamingContinuations()
-                    if let mystery, !mystery.finished {
+                    if let villageStory, !villageStory.beat.finished {
+                        row(villageStory.story.title, detail: "Landsbyens historie · \(villageStory.evidence.count) spor", icon: "book.pages") { showMystery = true }
+                    } else if villageStory == nil, let mystery, !mystery.finished {
                         row(mystery.title, detail: "Landsbyens mysterium · \(mystery.clues.count)/3 spor", icon: "moon.stars") { showMystery = true }
                     }
                     if let cast {
@@ -93,7 +96,7 @@ import SwiftUI
                             row(track.title, detail: track.artist, icon: "music.note") { player.play(track); open(.music) }
                         }
                     }
-                    if bots.isEmpty && turns.isEmpty && projects.isEmpty && pages.isEmpty && player.current == nil && library.recent.isEmpty && arcade.games.allSatisfy({ $0.lastPlayed == nil }) && clips.clips.isEmpty {
+                    if showsEmptyOverview {
                         ContentUnavailableView("Her venter dit næste kapitel", systemImage: "play.circle",
                             description: Text("Når du starter en samtale, et projekt eller noget underholdning, finder du det igen her."))
                     }
@@ -142,6 +145,12 @@ import SwiftUI
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { FadedBackground() }
     }
+    private var showsEmptyOverview: Bool {
+        bots.isEmpty && turns.isEmpty && projects.isEmpty && creativeProjects.isEmpty
+            && pages.isEmpty && cast == nil && villageStory == nil && mystery == nil
+            && player.current == nil && library.recent.isEmpty
+            && arcade.games.allSatisfy { $0.lastPlayed == nil } && clips.clips.isEmpty
+    }
     private func row(_ title: String, detail: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             FadedCard {
@@ -161,6 +170,8 @@ import SwiftUI
         turns = MigratedAppData.shared.regularStudioTurns().filter { $0.botID != VillageBot.lumiID }
         pages = CastLibraryBridge.items().filter { !$0.isSource }
         jobs = [:]; journeys = [:]; trackedCases = [:]; notice = nil
+        villageStory = nil; mystery = nil
+        do { villageStory = try VillageStoryRecord.Store().load() } catch { notice = "Den gemte landsbyhistorie kunne ikke læses. Den er ikke ændret." }
         do { mystery = try VillageMystery.Store().load() } catch { notice = "Det gemte mysterium kunne ikke læses." }
         for bot in bots {
             do { trackedCases[bot.id] = try CaseTracker.Store(botID: bot.id).list() }

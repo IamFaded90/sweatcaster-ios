@@ -4,6 +4,12 @@ import Foundation
 
 public enum WorkbenchAudio {
     private static func format() -> AVAudioFormat { AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)! }
+    private static func makeWriter(at url: URL) throws -> AVAudioFile {
+        guard let disk = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44_100,
+                                       channels: 2, interleaved: true) else { throw WorkbenchError.invalidAudio }
+        return try AVAudioFile(forWriting: url, settings: disk.settings,
+                               commonFormat: .pcmFormatFloat32, interleaved: false)
+    }
     private static func detached<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
         try Task.checkCancellation()
         let task = Task.detached(priority: .userInitiated) {
@@ -38,7 +44,7 @@ public enum WorkbenchAudio {
             guard end > first else { throw WorkbenchError.invalidAudio }
             source.framePosition = first
             let expected = AVAudioFramePosition(Double(end - first) / input.sampleRate * 44_100)
-            let writer = try AVAudioFile(forWriting: output, settings: target.settings)
+            let writer = try makeWriter(at: output)
             var readError: Error?, stalled = 0
             while writer.framePosition < expected {
                 try Task.checkCancellation()
@@ -85,7 +91,7 @@ public enum WorkbenchAudio {
         try await detached {
             guard left.count == right.count, !left.isEmpty, left.count <= 44_100 * 181,
                   let buffer = AVAudioPCMBuffer(pcmFormat: format(), frameCapacity: 4096), let data = buffer.floatChannelData else { throw WorkbenchError.invalidAudio }
-            let file = try AVAudioFile(forWriting: url, settings: format().settings)
+            let file = try makeWriter(at: url)
             for offset in stride(from: 0, to: left.count, by: 4096) {
                 try Task.checkCancellation()
                 let count = min(4096, left.count - offset)
@@ -149,7 +155,7 @@ public enum WorkbenchAudio {
             defer { players.forEach { $0.stop() }; av.stop(); av.disableManualRenderingMode() }
             try av.enableManualRenderingMode(.offline, format: outputFormat, maximumFrameCount: 4096)
             av.reset(); try av.start(); players.forEach { $0.play() }
-            let writer = try AVAudioFile(forWriting: output, settings: outputFormat.settings)
+            let writer = try makeWriter(at: output)
             guard let buffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: 4096) else { throw WorkbenchError.renderFailed }
             let total = AVAudioFramePosition(seconds * 44_100)
             var retries = 0

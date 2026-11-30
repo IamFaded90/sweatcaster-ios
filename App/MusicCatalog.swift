@@ -80,13 +80,12 @@ enum MusicCatalog {
         return result
     }
 
-    static func audio(_ track: MusicTrack) async throws -> URL {
+    static func audio(_ track: MusicTrack, status: @escaping @Sendable (String) -> Void = { _ in }) async throws -> URL {
         guard track.id.range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil else { throw Failure.noAudio }
         // Spotube selects audio streams separately from video. Use an iPhone-compatible
         // extractor and AAC/MP4 selection so AVPlayer handles background playback.
-        let streams = try await YouTube(videoID: track.id).streams
-        guard let stream = streams.filterAudioOnly().filter({ $0.fileExtension == .m4a || $0.fileExtension == .mp4 })
-            .highestAudioBitrateStream() else { throw Failure.noAudio }
+        let video = YouTube(videoID: track.id, methods: [.local])
+        let stream = try await YouTubeAudio.stream(from: video, status: status)
         return stream.url
     }
 }
