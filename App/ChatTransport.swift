@@ -197,7 +197,7 @@ extension ChatView {
         }
     }
 
-    private func turnIndex(_ id: UUID) -> Int? { turns.firstIndex { $0.id == id } }
+    func turnIndex(_ id: UUID) -> Int? { turns.firstIndex { $0.id == id } }
 
     @MainActor func generateChatImage(onPC: Bool) {
         let original = draft

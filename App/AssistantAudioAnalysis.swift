@@ -54,13 +54,14 @@ extension LiveAPI {
 extension SongStudioSession {
     func compareAudio(original: SongJob, result: SongJob, api: LiveAPI?) {
         guard !busy else { return }
+        let compareOnPhone = onPhone
         busy = true; notice = "Måler original og ny version…"
         task = Task {
             defer { busy = false; task = nil }
             do {
                 func measure(_ job: SongJob) async throws -> AssistantAudioMetrics {
                     if let url = SongLibrary().localURL(SongLibrary.trackID(job.id)) { return try await AssistantAudioAnalysis.read(url) }
-                    if !onPhone, let api { return try await api.analyzeSong(job.id) }
+                    if !compareOnPhone, let api { return try await api.analyzeSong(job.id) }
                     throw AssistantJobError.message("Hent begge lydfiler først for at sammenligne på iPhone.")
                 }
                 let before = try await measure(original)
