@@ -52,6 +52,11 @@ class BuildWatchTests(unittest.TestCase):
             watch.notify("thread", "codex", Path(directory), state)
             self.assertIn("monitor_stopped", run.call_args.args[0][-1])
 
+    def test_cancelled_run_with_failed_test_is_not_an_automatic_retry(self):
+        state = self.state("cancelled")
+        state["failures"] = [{"name": "test", "conclusion": "failure"}]
+        self.assertEqual(watch.event(state), "stopped")
+
 
 if __name__ == "__main__":
     unittest.main()

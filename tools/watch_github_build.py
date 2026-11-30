@@ -75,6 +75,8 @@ def save(folder, state):
 
 
 def event(state):
+    if state.get("conclusion") == "cancelled":
+        return "stopped"
     if state.get("failures") or state.get("conclusion") in FAILURES:
         return "failure"
     if state.get("status") == "completed":

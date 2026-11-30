@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from verify_dynamic_packages import verify_dynamic_packages
+from verify_dynamic_packages import verify_dynamic_packages, verify_test_dynamic_links
 
 
 class DynamicPackageEmbeddingTests(unittest.TestCase):
@@ -47,6 +47,26 @@ class DynamicPackageEmbeddingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             rows, target = self.fixture(root, embedded=False, dynamic=False)
             self.assertEqual(verify_dynamic_packages(root, rows, target), [])
+
+    def test_imported_dynamic_library_needs_its_own_test_link(self):
+        with tempfile.TemporaryDirectory() as root:
+            rows, target = self.fixture(root)
+            source = Path(root) / "AudioTests.swift"
+            source.write_text("import Song\n", encoding="utf-8")
+            verify_test_dynamic_links(rows, target, [source], ["Song"])
+            undeclared = target.replace(f"packageProductDependencies = ({2:024X});", "packageProductDependencies = ();")
+            with self.assertRaisesRegex(AssertionError, "does not declare.*Song"):
+                verify_test_dynamic_links(rows, undeclared, [source], ["Song"])
+            rows[f"{5:024X}"] = "isa = PBXFrameworksBuildPhase; files = ();"
+            with self.assertRaisesRegex(AssertionError, "does not link.*Song"):
+                verify_test_dynamic_links(rows, target, [source], ["Song"])
+
+    def test_host_only_dynamic_library_does_not_need_a_test_link(self):
+        with tempfile.TemporaryDirectory() as root:
+            rows, _ = self.fixture(root)
+            source = Path(root) / "AppTests.swift"
+            source.write_text("@testable import SweatCaster\n", encoding="utf-8")
+            verify_test_dynamic_links(rows, "buildPhases = (); packageProductDependencies = ();", [source], ["Song"])
 
 
 if __name__ == "__main__":
