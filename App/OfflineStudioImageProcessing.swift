@@ -418,7 +418,7 @@ extension OfflineStudio {
             if status == 401 { return "PC’en afviste forbindelsen. Forbind til PC’en igen fra Hjem." }
             if status == 404 { return "Denne PC-installation mangler billedgenerering. Vælg Telefon, eller opdatér FadedAI på PC’en." }
             if code == "DEPENDENCY_MISSING" {
-            if message.localizedCaseInsensitiveContains("GPU-hukommelse") { return message }
+                if let message, message.localizedCaseInsensitiveContains("GPU-hukommelse") { return message }
                 if message?.contains("Stable Diffusion") == true {
                     return "PC’en mangler sin Stable Diffusion-billedmodel. Tjek modellen i ComfyUI."
                 }
