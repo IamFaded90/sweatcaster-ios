@@ -44,7 +44,23 @@ import SwiftUI
     }
 
     private var content: some View {
-        ScrollView {
+        workspaceForm
+            .background { FadedBackground() }
+            .navigationTitle(linux ? "Linux-terminal" : "Lokal kode")
+            .navigationBarTitleDisplayMode(.inline)
+            .background { LocalCodeHost(runner: executor).frame(width: 1, height: 1).opacity(0.01).accessibilityHidden(true) }
+            .toolbar {
+                if !embeddedInNavigation { Button("Luk") { stopWork(); dismiss() } }
+            }
+            .sheet(isPresented: $showingComputer) { computerSheet }
+            .onAppear { prepareWorkspace() }
+            .task { if linux { installed = await PhoneLinuxAssets.shared.available() } }
+            .onChange(of: phase) { _, phase in if phase == .background { operation?.cancel(); executor.stop() } }
+            .onDisappear { stopWork() }
+    }
+
+    private var workspaceForm: some View {
+        ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 16) {
                 Text(linux ? "Linux på din iPhone" : "Et lille værktøj på din iPhone").font(.title2.bold())
                 Text(linux ? "Brug shell, BusyBox og Lua på en kopi af en fil. Du kan læse input.txt eller standardinput. Tekst fra standardoutput gemmes i agentens arbejdsrum." : "Bearbejd en kopi af tekst, JSON eller CSV. Koden får kun det valgte input og kan hverken bruge nettet eller ændre andre filer. Resultatet gemmes som en ny fil i agentens arbejdsrum.").font(.subheadline).foregroundStyle(.secondary)
@@ -61,26 +77,7 @@ import SwiftUI
                     Label(computerScreen.phase.title, systemImage: computerScreen.phase.active ? "circle.dotted" : "checkmark.circle")
                         .font(.subheadline).accessibilityAddTraits(.updatesFrequently)
                 }
-                FadedCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        TextField(linux ? "Fx: Sortér navnene i min fil og tæl gentagelser" : "Fx: Læg beløbene i min JSON-fil sammen", text: $request, axis: .vertical).lineLimit(2...5).textFieldStyle(.fadedTask).disabled(busy)
-                        Picker("Brug fil", selection: $fileID) { Text("Indsæt selv tekst nedenfor").tag(Optional<UUID>.none); ForEach(files) { Text($0.name).tag(Optional($0.id)) } }.disabled(busy)
-                            .onChange(of: fileID) { _, id in if let file = files.first(where: { $0.id == id }) { input = file.text } }
-                        TextEditor(text: $input).scrollContentBackground(.hidden).font(.system(.footnote, design: .monospaced))
-                            .padding(10).frame(minHeight: 120).fadedGlassSurface(radius: 16).disabled(busy)
-                        if linux { extraFileControls.disabled(busy) }
-                        FadedSecondaryButton("Lad \(bot.name) skrive koden", icon: "curlybraces") { draft() }.disabled(busy || request.isEmpty || draftModel.isEmpty)
-                        if draftModel.isEmpty {
-                            Text("Vælg en klar tekstmodel under Lokale modeller for at lade agenten skrive koden. Du kan også skrive den selv.").font(.caption)
-                        }
-                        TextField("Værktøjets navn", text: $name).textFieldStyle(.fadedTask).disabled(busy)
-                        TextEditor(text: $code).scrollContentBackground(.hidden).font(.system(.footnote, design: .monospaced))
-                            .padding(10).frame(minHeight: 180).fadedGlassSurface(radius: 16).disabled(busy)
-                        FadedPrimaryButton("Kør koden på kopien", icon: "play") { run() }.disabled(!canRun)
-                        if busy { ProgressView("Arbejder…"); Button("Stop") { executor.stop(); operation?.cancel() }.frame(minHeight: 44) }
-                        if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-                    }
-                }
+                codeEditor
                 if let output {
                     FadedCard { VStack(alignment: .leading, spacing: 12) {
                         Text("Resultat").font(.headline)
@@ -94,34 +91,57 @@ import SwiftUI
                     } }
                 }
             }.padding()
-        }.background { FadedBackground() }.navigationTitle(linux ? "Linux-terminal" : "Lokal kode").navigationBarTitleDisplayMode(.inline)
-            .background { LocalCodeHost(runner: executor).frame(width: 1, height: 1).opacity(0.01).accessibilityHidden(true) }
-            .toolbar {
-                if !embeddedInNavigation { Button("Luk") { executor.stop(); operation?.cancel(); dismiss() } }
-            }
-            .sheet(isPresented: $showingComputer) {
-                NavigationStack {
-                    AgentComputerScreenView(bot: bot, screen: computerScreen, files: files,
-                        terminal: linux && draftScreen.phase == .ready, onStop: busy ? stopWork : nil,
-                        useFile: onResult)
-                        .toolbar { Button("Tilbage til opgaven") { showingComputer = false } }
-                }.presentationDetents([.large]).presentationDragIndicator(.visible)
-            }
-            .onAppear {
-                files = (try? storage.load().files) ?? []
-                draftModel = PhoneModels.isReady(model) ? PhoneModels.selectionID(for: model) : PhoneModels.readyTextModel(for: bot.id)
-                guard !loaded else { return }; loaded = true; request = initial
-                if linux { code = "sort input.txt | uniq -c"; name = "Optælling"; input = "æble\npære\næble\n" }
-                extraFiles = initialFiles; lastJob = initialJob
-                if let initialRecipe { code = initialRecipe.code; name = initialRecipe.name }; if let initialInput { input = initialInput }
-                if initialRecipe == nil && !initial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    code = ""; input = initialInput ?? ""; name = "Mit værktøj"
-                    if !draftModel.isEmpty { draft() }
+        }
+    }
+
+    private var codeEditor: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 12) {
+                TextField(linux ? "Fx: Sortér navnene i min fil og tæl gentagelser" : "Fx: Læg beløbene i min JSON-fil sammen", text: $request, axis: .vertical).lineLimit(2...5).textFieldStyle(.fadedTask).disabled(busy)
+                Picker("Brug fil", selection: $fileID) { Text("Indsæt selv tekst nedenfor").tag(Optional<UUID>.none); ForEach(files) { Text($0.name).tag(Optional($0.id)) } }.disabled(busy)
+                    .onChange(of: fileID) { _, id in if let file = files.first(where: { $0.id == id }) { input = file.text } }
+                TextEditor(text: $input).scrollContentBackground(.hidden).font(.system(.footnote, design: .monospaced))
+                    .padding(10).frame(minHeight: 120).fadedGlassSurface(radius: 16).disabled(busy)
+                if linux { extraFileControls.disabled(busy) }
+                FadedSecondaryButton("Lad \(bot.name) skrive koden", icon: "curlybraces") { draft() }.disabled(busy || request.isEmpty || draftModel.isEmpty)
+                if draftModel.isEmpty {
+                    Text("Vælg en klar tekstmodel under Lokale modeller for at lade agenten skrive koden. Du kan også skrive den selv.").font(.caption)
                 }
+                TextField("Værktøjets navn", text: $name).textFieldStyle(.fadedTask).disabled(busy)
+                TextEditor(text: $code).scrollContentBackground(.hidden).font(.system(.footnote, design: .monospaced))
+                    .padding(10).frame(minHeight: 180).fadedGlassSurface(radius: 16).disabled(busy)
+                FadedPrimaryButton("Kør koden på kopien", icon: "play") { run() }.disabled(!canRun)
+                if busy { ProgressView("Arbejder…"); Button("Stop") { stopWork() }.frame(minHeight: 44) }
+                if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             }
-            .task { if linux { installed = await PhoneLinuxAssets.shared.available() } }
-            .onChange(of: phase) { _, phase in if phase == .background { operation?.cancel(); executor.stop() } }
-            .onDisappear { executor.stop(); operation?.cancel() }
+        }
+    }
+
+    private var computerSheet: some View {
+        NavigationStack {
+            AgentComputerScreenView(bot: bot, screen: computerScreen, files: files,
+                terminal: linux && draftScreen.phase == .ready, onStop: stopComputerAction,
+                useFile: onResult)
+                .toolbar { Button("Tilbage til opgaven") { showingComputer = false } }
+        }.presentationDetents([.large]).presentationDragIndicator(.visible)
+    }
+
+    private var stopComputerAction: (() -> Void)? {
+        guard busy else { return nil }
+        return { stopWork() }
+    }
+
+    private func prepareWorkspace() {
+        files = (try? storage.load().files) ?? []
+        draftModel = PhoneModels.isReady(model) ? PhoneModels.selectionID(for: model) : PhoneModels.readyTextModel(for: bot.id)
+        guard !loaded else { return }; loaded = true; request = initial
+        if linux { code = "sort input.txt | uniq -c"; name = "Optælling"; input = "æble\npære\næble\n" }
+        extraFiles = initialFiles; lastJob = initialJob
+        if let initialRecipe { code = initialRecipe.code; name = initialRecipe.name }; if let initialInput { input = initialInput }
+        if initialRecipe == nil && !initial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            code = ""; input = initialInput ?? ""; name = "Mit værktøj"
+            if !draftModel.isEmpty { draft() }
+        }
     }
     private var computerScreen: AgentComputerScreen {
         draftScreen.phase != .ready ? draftScreen : executor.screen
