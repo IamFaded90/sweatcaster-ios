@@ -46,89 +46,64 @@ import UniformTypeIdentifiers
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    introduction
-                    if typeSize.isAccessibilitySize { pagePicker.pickerStyle(.menu) }
-                    else { pagePicker.pickerStyle(.segmented) }
-                    if let notice = runner.notice {
-                        FadedCard(size: .compact) {
-                            Label(notice, systemImage: "info.circle").font(.subheadline)
-                                .foregroundStyle(palette.text).accessibilityAddTraits(.updatesFrequently)
-                        }
-                    }
-                    switch page {
-                    case .work:
-                        if !runner.snapshot.jobs.isEmpty { jobs }
-                        if prompt.isEmpty && runner.snapshot.jobs.isEmpty { suggestions }
-                        composer
-                    case .files: files
-                    case .tools: tools
+            presentedWorkspace
+                .task { prepareInitialRequest() }
+                .task(id: phase) { if phase == .active { await runner.poll(bot: bot, api: api, model: selectedModel) } }
+                .onChange(of: phase) { _, value in if value != .active { runner.pause() } }
+                .onReceive(NotificationCenter.default.publisher(for: AgentShortcutBridge.changed)) { _ in runner.refresh() }
+                .onAppear { runner.refresh(); refreshModels() }
+                .onChange(of: selectedModel) { _, value in
+                    if PhoneModels.isReady(value) { UserDefaults.standard.set(value, forKey: PhoneModels.agentModelKey(bot.id)) }
+                }
+                .onChange(of: page) { _, _ in promptFocused = false }
+                .onDisappear { runner.pause() }
+        }
+    }
+
+    private var workspaceContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                introduction
+                if typeSize.isAccessibilitySize { pagePicker.pickerStyle(.menu) }
+                else { pagePicker.pickerStyle(.segmented) }
+                if let notice = runner.notice {
+                    FadedCard(size: .compact) {
+                        Label(notice, systemImage: "info.circle").font(.subheadline)
+                            .foregroundStyle(palette.text).accessibilityAddTraits(.updatesFrequently)
                     }
                 }
-                .padding(20).frame(maxWidth: 680).frame(maxWidth: .infinity)
+                switch page {
+                case .work:
+                    if !runner.snapshot.jobs.isEmpty { jobs }
+                    if prompt.isEmpty && runner.snapshot.jobs.isEmpty { suggestions }
+                    composer
+                case .files: files
+                case .tools: tools
+                }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .background { FadedBackground() }
-            .foregroundStyle(palette.text)
-            .tint(palette.lime)
-            .navigationTitle("Arbejdsrum")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
+            .padding(20).frame(maxWidth: 680).frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background { FadedBackground() }
+        .foregroundStyle(palette.text)
+        .tint(palette.lime)
+        .navigationTitle("Arbejdsrum")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
+    }
+
+    private var presentedWorkspace: some View {
+        workspaceContent
             .sheet(isPresented: $showingModels, onDismiss: refreshModels) {
                 PhoneModelsView(allowsImageDownloads: false) { id in
                     selectedModel = id
                     showingModels = false
                 }
             }
-            .sheet(isPresented: $showingComputer) {
-                NavigationStack {
-                    AgentComputerScreenView(bot: bot, screen: runner.screen, files: runner.snapshot.files,
-                        onStop: runner.active != nil ? runner.pause : nil, useFile: fileAction)
-                        .toolbar { Button("Tilbage til opgaver") { showingComputer = false } }
-                }.presentationDetents([.large]).presentationDragIndicator(.visible)
-            }
+            .sheet(isPresented: $showingComputer) { computerSheet }
             .fileImporter(isPresented: $importing, allowedContentTypes: AgentDocumentIndex.localTypes) { result in
-                do {
-                    let url = try result.get()
-                    let access = url.startAccessingSecurityScopedResource()
-                    defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    let document = try AgentDocumentIndex.ingest(url)
-                    runner.change {
-                        let file = try runner.storage.addFile(name: document.name,
-                            text: document.passages.map(\.text).joined(separator: "\n\n"))
-                        if page == .work { inputFileID = file.id }
-                    }
-                } catch let error as CocoaError where error.code == .userCancelled { }
-                catch { runner.notice = error.localizedDescription }
+                importDocument(result)
             }
-            .task {
-                if !started {
-                    started = true
-                    prompt = initialPrompt
-                    if let initialKind, initialKind != .shortcut {
-                        kind = initialKind
-                        if !prompt.isEmpty { start() }
-                    }
-                    if initialKind == .shortcut {
-                        page = .tools
-                        let pieces = initialPrompt.components(separatedBy: " | ")
-                        shortcutInput = pieces.dropFirst().joined(separator: " | ")
-                        pendingShortcut = runner.snapshot.shortcuts.first { $0.name.localizedCaseInsensitiveCompare(pieces[0]) == .orderedSame }
-                        if pendingShortcut == nil { runner.notice = "Tilføj genvejen nedenfor med præcis samme navn som i Apples Genveje." }
-                        prompt = ""
-                    }
-                }
-            }
-            .task(id: phase) { if phase == .active { await runner.poll(bot: bot, api: api, model: selectedModel) } }
-            .onChange(of: phase) { _, value in if value != .active { runner.pause() } }
-            .onReceive(NotificationCenter.default.publisher(for: AgentShortcutBridge.changed)) { _ in runner.refresh() }
-            .onAppear { runner.refresh(); refreshModels() }
-            .onChange(of: selectedModel) { _, value in
-                if PhoneModels.isReady(value) { UserDefaults.standard.set(value, forKey: PhoneModels.agentModelKey(bot.id)) }
-            }
-            .onChange(of: page) { _, _ in promptFocused = false }
-            .onDisappear { runner.pause() }
             .confirmationDialog("Kør genvejen?", isPresented: Binding(get: { pendingShortcut != nil }, set: { if !$0 { pendingShortcut = nil } }), titleVisibility: .visible) {
                 if let shortcut = pendingShortcut {
                     Button("Kør \(shortcut.name)") { launch(shortcut) }
@@ -137,6 +112,51 @@ import UniformTypeIdentifiers
             } message: {
                 Text("Apples Genveje åbner og udfører den valgte genvej. Input: \(shortcutInput.isEmpty ? "Intet" : shortcutInput)")
             }
+    }
+
+    private var computerSheet: some View {
+        NavigationStack {
+            AgentComputerScreenView(bot: bot, screen: runner.screen, files: runner.snapshot.files,
+                onStop: stopComputerAction, useFile: fileAction)
+                .toolbar { Button("Tilbage til opgaver") { showingComputer = false } }
+        }.presentationDetents([.large]).presentationDragIndicator(.visible)
+    }
+
+    private var stopComputerAction: (() -> Void)? {
+        guard runner.active != nil else { return nil }
+        return { runner.pause() }
+    }
+
+    private func importDocument(_ result: Result<URL, Error>) {
+        do {
+            let url = try result.get()
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            let document = try AgentDocumentIndex.ingest(url)
+            runner.change {
+                let file = try runner.storage.addFile(name: document.name,
+                    text: document.passages.map(\.text).joined(separator: "\n\n"))
+                if page == .work { inputFileID = file.id }
+            }
+        } catch let error as CocoaError where error.code == .userCancelled { }
+        catch { runner.notice = error.localizedDescription }
+    }
+
+    private func prepareInitialRequest() {
+        guard !started else { return }
+        started = true
+        prompt = initialPrompt
+        if let initialKind, initialKind != .shortcut {
+            kind = initialKind
+            if !prompt.isEmpty { start() }
+        }
+        if initialKind == .shortcut {
+            page = .tools
+            let pieces = initialPrompt.components(separatedBy: " | ")
+            shortcutInput = pieces.dropFirst().joined(separator: " | ")
+            pendingShortcut = runner.snapshot.shortcuts.first { $0.name.localizedCaseInsensitiveCompare(pieces[0]) == .orderedSame }
+            if pendingShortcut == nil { runner.notice = "Tilføj genvejen nedenfor med præcis samme navn som i Apples Genveje." }
+            prompt = ""
         }
     }
 
@@ -286,7 +306,11 @@ import UniformTypeIdentifiers
             FadedSectionHeader("Giv \(bot.name) flere muligheder", detail: "Lav små værktøjer, arbejd med lokale filer, eller brug dine Apple-genveje.")
             FadedCard { modelPicker }
             DisclosureGroup("Telefonens kræfter og igangværende AI") { PhoneResourceStatusView(selectedModel: selectedModel) }
-            NavigationLink("Alle opgaver og resultater", systemImage: "checklist") { UnifiedTasksView(api: api, owner: bot.id) }
+            NavigationLink {
+                UnifiedTasksView(api: api, owner: bot.id)
+            } label: {
+                Label("Alle opgaver og resultater", systemImage: "checklist")
+            }
             NavigationLink { AgentBrowserView(bot: bot, model: selectedModel) } label: {
                 toolLabel("Agentens browser", detail: "Se siden live, tag over, og vend tilbage til samme opgave. Resultatet gemmes i arbejdsrummet.", icon: "globe")
             }.buttonStyle(.plain)
@@ -432,7 +456,10 @@ import UniformTypeIdentifiers
                               passages: [.init(page: nil, text: file.text, vector: nil)]))
         dismiss()
     }
-    private var fileAction: ((AgentWorkspace.File) -> Void)? { useFile == nil ? nil : openFileInChat }
+    private var fileAction: ((AgentWorkspace.File) -> Void)? {
+        guard useFile != nil else { return nil }
+        return { file in openFileInChat(file) }
+    }
     private func start() {
         promptFocused = false
         page = .work
