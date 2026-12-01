@@ -108,7 +108,8 @@ def main():
              "-DSD_BUILD_EXAMPLES=OFF", "-DSD_BUILD_SHARED_LIBS=ON", "-DSD_BUILD_SHARED_GGML_LIB=OFF",
              "-DSD_WEBP=OFF", "-DSD_WEBM=OFF", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF", "-DGGML_CPU_KLEIDIAI=OFF",
              f"-DSD_METAL={'ON' if sdk == 'iphoneos' else 'OFF'}", "-DGGML_METAL_EMBED_LIBRARY=ON"])
-        run([cmake, "--build", build, "--target", "stable-diffusion", "-j", "4"])
+        # Bound peak compiler RAM on hosted Intel runners.
+        run([cmake, "--build", build, "--target", "stable-diffusion", "-j", "2"])
         framework = build / "FastWanNative.framework"
         (framework / "Headers").mkdir(parents=True, exist_ok=True)
         (framework / "Modules").mkdir(exist_ok=True)

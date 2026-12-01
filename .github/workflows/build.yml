@@ -31,12 +31,38 @@ jobs:
       - name: Fetch pinned Arkade engines
         run: python3 tools/prepare_arcade.py
       - name: Restore native FastWan framework
-        uses: actions/cache@v4
+        id: native-cache
+        uses: actions/cache/restore@v4
         with:
           path: Dependencies/OfflineVideoRuntime/Frameworks
           key: fastwan-native-v1-intel-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py') }}
       - name: Prepare pinned native FastWan runtime
+        timeout-minutes: 45
         run: python3 tools/prepare_fastwan_native.py
+      - name: Save prepared native framework before later tests
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: Dependencies/OfflineVideoRuntime/Frameworks
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - name: Restore Swift package downloads
+        id: swift-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/FadedAISourcePackages
+          key: spm-xcode263-${{ runner.arch }}-test-${{ hashFiles('SweatCaster.xcodeproj/project.pbxproj', 'Dependencies/**/Package.swift') }}
+          restore-keys: spm-xcode263-${{ runner.arch }}-test-
+      - name: Resolve packages with bounded network waits
+        timeout-minutes: 42
+        run: python3 tools/resolve_packages.py --packages "$RUNNER_TEMP/FadedAISourcePackages" --log "$RUNNER_TEMP/FadedAI-Packages.log"
+      - name: Save resolved Swift packages before compilation
+        if: steps.swift-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/FadedAISourcePackages
+          key: ${{ steps.swift-cache.outputs.cache-primary-key }}
       - name: Verify project wiring before compiling
         run: python3 verify_project.py
       - name: Verify native FastWan kernels against original reference
@@ -68,12 +94,24 @@ jobs:
           ')"
           xcodebuild -project SweatCaster.xcodeproj -scheme SweatCaster \
             -configuration Release ENABLE_TESTABILITY=YES \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/FadedAISourcePackages" \
+            -disableAutomaticPackageResolution -skipPackageUpdates -scmProvider system \
             -destination "platform=iOS Simulator,id=$simulator" \
             -parallel-testing-enabled NO ARCHS="$simulator_arch" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO test \
             2>&1 | tee "$RUNNER_TEMP/FadedAI-XCTest.log"
       - name: Show actionable Xcode errors
         if: ${{ failure() }}
-        run: python3 tools/report_xcode_errors.py --workspace "$GITHUB_WORKSPACE" "$RUNNER_TEMP/FadedAI-XCTest.log" "$RUNNER_TEMP/FadedAI-Device.log"
+        run: python3 tools/report_xcode_errors.py --workspace "$GITHUB_WORKSPACE" "$RUNNER_TEMP/FadedAI-Packages.log" "$RUNNER_TEMP/FadedAI-XCTest.log" "$RUNNER_TEMP/FadedAI-Device.log"
+      - name: Preserve simulator and package diagnostics
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: FadedAI-test-diagnostics
+          path: |
+            ${{ runner.temp }}/FadedAI-Packages.log
+            ${{ runner.temp }}/FadedAI-XCTest.log
+          if-no-files-found: ignore
+          retention-days: 3
 
   build:
     if: ${{ github.event.inputs.repackage_build_102 != 'true' && github.ref_name != 'codex/ipa-launch-repair-a78156f' && github.ref_name != 'codex/fadedai-village-integration' }}
@@ -88,12 +126,38 @@ jobs:
       - name: Fetch pinned Arkade engines
         run: python3 tools/prepare_arcade.py
       - name: Restore native FastWan framework
-        uses: actions/cache@v4
+        id: native-cache
+        uses: actions/cache/restore@v4
         with:
           path: Dependencies/OfflineVideoRuntime/Frameworks
           key: fastwan-native-v1-intel-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py') }}
       - name: Prepare pinned native FastWan runtime
+        timeout-minutes: 45
         run: python3 tools/prepare_fastwan_native.py
+      - name: Save prepared native framework before later tests
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: Dependencies/OfflineVideoRuntime/Frameworks
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - name: Restore Swift package downloads
+        id: swift-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/FadedAISourcePackages
+          key: spm-xcode263-${{ runner.arch }}-device-${{ hashFiles('SweatCaster.xcodeproj/project.pbxproj', 'Dependencies/**/Package.swift') }}
+          restore-keys: spm-xcode263-${{ runner.arch }}-device-
+      - name: Resolve packages with bounded network waits
+        timeout-minutes: 42
+        run: python3 tools/resolve_packages.py --packages "$RUNNER_TEMP/FadedAISourcePackages" --log "$RUNNER_TEMP/FadedAI-Packages.log"
+      - name: Save resolved Swift packages before compilation
+        if: steps.swift-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/FadedAISourcePackages
+          key: ${{ steps.swift-cache.outputs.cache-primary-key }}
       - name: Verify project wiring before compiling
         run: python3 verify_project.py
       - name: Verify unchanged source for the packaging-only retry
@@ -107,12 +171,14 @@ jobs:
           set -o pipefail
           xcodebuild -project SweatCaster.xcodeproj -scheme SweatCaster \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/FadedAISourcePackages" \
+            -disableAutomaticPackageResolution -skipPackageUpdates -scmProvider system \
             -derivedDataPath "$RUNNER_TEMP/SweatCasterBuild" \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build \
             2>&1 | tee "$RUNNER_TEMP/FadedAI-Device.log"
       - name: Show actionable Xcode errors
         if: ${{ failure() }}
-        run: python3 tools/report_xcode_errors.py --workspace "$GITHUB_WORKSPACE" "$RUNNER_TEMP/FadedAI-XCTest.log" "$RUNNER_TEMP/FadedAI-Device.log"
+        run: python3 tools/report_xcode_errors.py --workspace "$GITHUB_WORKSPACE" "$RUNNER_TEMP/FadedAI-Packages.log" "$RUNNER_TEMP/FadedAI-XCTest.log" "$RUNNER_TEMP/FadedAI-Device.log"
       - name: Package IPA
         run: |
           set -euxo pipefail
@@ -156,6 +222,7 @@ jobs:
           path: |
             ${{ runner.temp }}/FadedAI-unsigned.ipa
             ${{ runner.temp }}/SweatCasterBuild/Build/Products/Release-iphoneos/PackageFrameworks
+            ${{ runner.temp }}/FadedAI-Packages.log
             ${{ runner.temp }}/FadedAI-Device.log
           if-no-files-found: ignore
           retention-days: 1
