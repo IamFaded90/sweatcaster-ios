@@ -109,13 +109,7 @@ extension BotComputerView {
     }
 
     var agentProfile: String? {
-        let instructions = bot.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let specialty = bot.specialty?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let responsibility = bot.responsibility?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !instructions.isEmpty || !specialty.isEmpty || !responsibility.isEmpty else { return nil }
-        let sections = [instructions, specialty.isEmpty ? "" : "Speciale: " + String(specialty.prefix(64)),
-                        responsibility.isEmpty ? "" : "Ansvar: " + String(responsibility.prefix(400))]
-        return String(decoding: sections.filter { !$0.isEmpty }.joined(separator: "\n").utf8.prefix(5_900), as: UTF8.self)
+        AgentWorkspace.excerpt(OfflineStudio.companionInstructions(for: bot), maximumBytes: 5_800)
     }
 
     func preparePhoneTask(_ kind: BotPhoneActionKind) {

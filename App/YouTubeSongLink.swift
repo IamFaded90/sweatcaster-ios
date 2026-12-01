@@ -46,10 +46,12 @@ struct SongMixSettings: Equatable, Codable, Sendable {
     var warmthDB = 0.0
     var reverb = 0.0
     var compression = false
+    var tempoRate: Double?
+    var effectiveTempo: Double { let rate = tempoRate ?? 1; return abs(rate - 1) < 0.001 ? 1 : rate }
     var valid: Bool {
         [vocals, drums, bass, other].allSatisfy { $0.isFinite && (0...1.5).contains($0) } &&
         bassDB.isFinite && (-6...6).contains(bassDB) && warmthDB.isFinite && (-4...4).contains(warmthDB) &&
-        reverb.isFinite && (0...0.35).contains(reverb)
+        reverb.isFinite && (0...0.35).contains(reverb) && effectiveTempo.isFinite && (0.8...1.4).contains(effectiveTempo)
     }
     var gains: [String: Float] { ["vocals": Float(vocals), "drums": Float(drums), "bass": Float(bass), "other": Float(other)] }
 }

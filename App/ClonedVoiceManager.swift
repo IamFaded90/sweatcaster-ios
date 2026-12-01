@@ -63,7 +63,7 @@ import SwiftUI
         defer { if !committed { try? store.remove(voice.id) } }
         let output = try store.conditions(voice.id)
         await AgentVoiceDownload.releaseSynthesisResources()
-        try await LocalCompute.run(minimumMiB: 2_200) {
+        try await LocalCompute.run(minimumMiB: 2_200, label: "Opretter lokal stemme") {
             try await CloneVoiceEngine.shared.clone(reference: reference, root: Self.base, output: output)
         }
         try Task.checkCancellation(); try store.save(voice)
@@ -74,7 +74,7 @@ import SwiftUI
         guard Self.ready(), ClonedVoice.Store().ready(id) else { throw ClonedVoice.Failure.missing }
         let voice = try ClonedVoice.Store().conditions(id)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= 1_000 else { throw ClonedVoice.Failure.samples }
-        return try await LocalCompute.run(minimumMiB: 1_800) {
+        return try await LocalCompute.run(minimumMiB: 1_800, label: "Oplæsning med egen stemme") {
             let samples = try await CloneVoiceEngine.shared.samples(text: text, voice: voice, root: Self.base, language: language.hasPrefix("en") ? "en" : "da")
             try Task.checkCancellation(); return try ClonedVoice.wav(samples)
         }

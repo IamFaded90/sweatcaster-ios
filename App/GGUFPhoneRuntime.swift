@@ -21,7 +21,7 @@ struct GGUFPhoneModel: Identifiable, Sendable {
     }
     var isQwenHauhau: Bool { Qwen35HauhauCS.matches(filename: url.lastPathComponent, bytes: bytes) }
     var isDolphin8B: Bool { Dolphin8B.matches(filename: url.lastPathComponent, bytes: bytes) }
-    var memoryEstimateMiB: UInt64 { UInt64((Double(bytes) * 1.25 / 1_048_576).rounded(.up)) + 420 }
+    var memoryEstimateMiB: UInt64 { PhoneMemoryBudget.ggufRequiredMiB(bytes: bytes) }
 
     func chatPrompt(from formatted: String) -> String {
         if isQwenHauhau { return Qwen35HauhauCS.nonThinkingPrompt(formatted) }

@@ -360,7 +360,7 @@ extension OfflineStudio {
         VStack(alignment: .leading, spacing: 12) {
             Picker("Lokal chatmodel", selection: $sessionPreferences.textModel) {
                 Text(DolphinPhoneRuntime.modelName).tag(DolphinPhoneRuntime.modelID)
-                ForEach(PhoneModels.textOptions.filter { $0.id != "apple" && PhoneModels.isReady($0.id) }) { model in
+                ForEach(PhoneModels.textOptions.filter { $0.id != "apple" && $0.id != DolphinPhoneRuntime.modelID && PhoneModels.isReady($0.id) }) { model in
                     Text(model.name).tag(model.id)
                 }
             }

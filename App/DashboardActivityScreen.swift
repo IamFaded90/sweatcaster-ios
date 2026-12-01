@@ -143,11 +143,15 @@ struct DashboardActivityScreen: View {
     let playVideo: (URL) -> Void
     let openVideoLibrary: () -> Void
     let refresh: () -> Void
+    var api: LiveAPI? = nil
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FadedSpacing.section) {
                 connection
+                NavigationLink { UnifiedTasksView(api: api) } label: {
+                    Label("Alle opgaver og resultater", systemImage: "checklist").frame(minHeight: 44)
+                }.buttonStyle(FadedButtonStyle(kind: .secondary))
                 queue
                 if let approval = approval() { approval }
                 if let activeJob = activeJob() { activeJob }

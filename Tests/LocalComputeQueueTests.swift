@@ -2,6 +2,19 @@ import XCTest
 @testable import SweatCaster
 
 final class LocalComputeQueueTests: XCTestCase {
+    func testResourceNamesStayWithTheirTicketsThroughQueueingAndStop() throws {
+        var queue = LocalComputeQueue()
+        let chat = try queue.enqueue(label: "Chat · Dolphin", minimumMiB: 2_700)
+        let song = try queue.enqueue(label: "Sang · ACE-Step", minimumMiB: 3_800)
+        XCTAssertTrue(queue.start(chat))
+        XCTAssertEqual(queue.running?.label, "Chat · Dolphin")
+        XCTAssertEqual(queue.waiting.first?.minimumMiB, 3_800)
+        queue.cancelWaiting()
+        XCTAssertEqual(queue.running?.id, chat.id)
+        XCTAssertFalse(queue.valid(song))
+        queue.finish(chat)
+        XCTAssertNil(queue.running)
+    }
     func testFIFOAndCancellationKeepNativeOperationExclusiveUntilItReturns() throws {
         var queue = LocalComputeQueue()
         let first = try queue.enqueue(), second = try queue.enqueue()

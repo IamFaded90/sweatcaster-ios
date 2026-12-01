@@ -15,11 +15,15 @@ import SwiftUI
     @Published var start = 0.0
     @Published var length = 30.0
     @Published var mix = SongMixSettings()
+    @Published private(set) var quality = StemQuality.high
     @Published private(set) var stems: [String: URL] = [:]
     @Published private(set) var modelReady = false
     @Published private(set) var result: URL?
     @Published private(set) var playing: URL?
-    private var stemRange: ClosedRange<Double>?
+    @Published private(set) var importedSourceURL: URL?
+    private var comparisonKey: String?
+    private var comparisonOffset = 0.0
+    private var stemKey: StemCacheKey?
     private var task: Task<Void, Never>?
     private var playback: AVAudioPlayer?
     private var playbackEnd: Task<Void, Never>?
@@ -27,11 +31,16 @@ import SwiftUI
     private let root: URL
     var sourceURL: URL? { source.map { root.appendingPathComponent($0.folder.uuidString).appendingPathComponent($0.filename) } }
     var clipSeconds: Double { min(max(1, length), max(1, (source?.seconds ?? 30) - start), 180) }
-    var stemsMatch: Bool { stemRange == start...(start + clipSeconds) && stems.count == 4 }
+    private var cache: StemCache { StemCache(root: root) }
+    private var selectedStemKey: StemCacheKey? {
+        source.flatMap { try? StemCacheKey(source: $0.folder, start: start, seconds: clipSeconds, quality: quality) }
+    }
+    var stemsMatch: Bool { stemKey != nil && stemKey == selectedStemKey && stems.count == 4 }
     private init() {
         root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FadedAI/MusicWorkbench")
+        quality = UserDefaults.standard.string(forKey: "fadedai.stems.quality").flatMap(StemQuality.init(rawValue:)) ?? .high
         StemSeparator.configure(root.appendingPathComponent("Models"))
-        modelReady = StemSeparator.installed
+        modelReady = StemSeparator.installed(quality)
         if let data = try? Data(contentsOf: root.appendingPathComponent("source.json")),
            let saved = try? JSONDecoder().decode(Source.self, from: data),
            saved.filename.range(of: #"^source\.[a-z0-9]{1,8}$"#, options: .regularExpression) != nil,
@@ -39,17 +48,29 @@ import SwiftUI
            FileManager.default.fileExists(atPath: root.appendingPathComponent(saved.folder.uuidString).appendingPathComponent(saved.filename).path) {
             source = saved; length = min(30, saved.seconds)
         }
+        restoreCachedStems()
     }
     func cancel() { task?.cancel(); status = "Stopper…" }
-    func invalidateMix() { result = nil; stopPlayback() }
+    func invalidateMix() { result = nil; stopPlayback(); restoreCachedStems() }
+    func selectQuality(_ value: StemQuality) {
+        guard !busy, quality != value else { return }
+        quality = value; UserDefaults.standard.set(value.rawValue, forKey: "fadedai.stems.quality")
+        modelReady = StemSeparator.installed(value); invalidateMix()
+        notice = stemsMatch ? "Dine gemte spor er klar · " + quality.title : nil
+    }
+    private func restoreCachedStems() {
+        guard let key = selectedStemKey, key != stemKey, let saved = cache.files(for: key) else { return }
+        stems = saved; stemKey = key
+    }
     func removeModel() {
         guard !busy else { return }
-        StemSeparator.removeModel(); modelReady = StemSeparator.installed
-        notice = modelReady ? "Modellen kunne ikke slettes. Prøv igen." : "Demucs er slettet. Dine lydfiler er bevaret."
+        StemSeparator.removeModel(quality); modelReady = StemSeparator.installed(quality)
+        notice = modelReady ? "Modellen kunne ikke slettes. Prøv igen." : quality.modelName + " er slettet. Dine lydfiler og færdige spor er bevaret."
     }
     func background() { if busy { cancel() }; stopPlayback() }
     func stopPlayback() { playbackEnd?.cancel(); playback?.stop(); playback = nil; playing = nil }
     func preview(_ file: URL, excerpt: Bool = false) {
+        comparisonKey = nil
         if playing == file { stopPlayback(); return }
         stopPlayback(); MusicPlayer.shared.pause()
         do {
@@ -63,12 +84,30 @@ import SwiftUI
             playbackEnd = Task { do { try await Task.sleep(for: .seconds(seconds)); stopPlayback() } catch {} }
         } catch { notice = "Lyden kunne ikke afspilles. " + error.localizedDescription }
     }
+    /// Switch at the same relative time, so A/B is useful for judging a remix.
+    func compare(original: URL, version: URL, originalStart: Double = 0, seconds: Double, playOriginal: Bool) {
+        let key = original.absoluteString + "|" + version.absoluteString + "|\(originalStart)|\(seconds)"
+        let position = comparisonKey == key ? SongComparison.position(current: playback?.currentTime ?? comparisonOffset, offset: comparisonOffset, seconds: seconds) : 0
+        stopPlayback(); MusicPlayer.shared.pause()
+        comparisonKey = key; comparisonOffset = playOriginal ? originalStart : 0
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            try AVAudioSession.sharedInstance().setActive(true)
+            let file = playOriginal ? original : version
+            let player = try AVAudioPlayer(contentsOf: file)
+            player.currentTime = min(comparisonOffset + position, max(0, player.duration - 0.05))
+            guard player.play() else { throw WorkbenchError.invalidAudio }
+            playback = player; playing = file
+            let remaining = min(max(0.05, seconds - position), max(0.05, player.duration - player.currentTime))
+            playbackEnd = Task { do { try await Task.sleep(for: .seconds(remaining)); stopPlayback() } catch {} }
+        } catch { notice = "Sammenligningen kunne ikke afspilles. " + error.localizedDescription }
+    }
     private func begin(_ title: String, work: @escaping @MainActor (UUID) async throws -> Void) {
         guard !busy else { return }
         stopPlayback(); busy = true; notice = nil; fraction = nil; status = title
         let id = UUID(); operation = id
         task = Task {
-            defer { busy = false; fraction = nil; task = nil; modelReady = StemSeparator.installed }
+            defer { busy = false; fraction = nil; task = nil; modelReady = StemSeparator.installed(quality) }
             do { try await work(id); try Task.checkCancellation() }
             catch { notice = Task.isCancelled ? "Stoppet. Din valgte lyd er bevaret; du kan prøve igen." : error.localizedDescription }
         }
@@ -91,8 +130,8 @@ import SwiftUI
         guard let folder = UUID(uuidString: file.deletingLastPathComponent().lastPathComponent) else { throw WorkbenchError.invalidAudio }
         let value = Source(folder: folder, filename: file.lastPathComponent, title: title, seconds: seconds)
         try JSONEncoder().encode(value).write(to: root.appendingPathComponent("source.json"), options: [.atomic, .completeFileProtection])
-        source = value; waveform = peaks; start = 0; length = min(30, seconds)
-        stems = [:]; stemRange = nil; result = nil; mix = SongMixSettings()
+        source = value; importedSourceURL = nil; waveform = peaks; start = 0; length = min(30, seconds)
+        stems = [:]; stemKey = nil; result = nil; mix = SongMixSettings()
         status = "Lyden er klar"; notice = "Vælg et uddrag nedenfor. Originalen er bevaret."
     }
     func downloadLink() {
@@ -136,42 +175,51 @@ import SwiftUI
                 try FileManager.default.copyItem(at: url, to: target)
             }
             try await withTaskCancellationHandler { try await copy.value } onCancel: { copy.cancel() }
-            try await accept(target, title: title); accepted = true
+            try await accept(target, title: title); importedSourceURL = url; accepted = true
         }
     }
     func downloadModel() {
-        begin("Henter Demucs · ca. 84 MB…") { [self] id in
-            try await StemSeparator.download { value in
+        let selected = quality
+        begin("Henter \(selected.modelName) · ca. \(selected.downloadMB) MB…") { [self] id in
+            try await StemSeparator.download(selected) { value in
                 let percent = value.isFinite ? Int(min(1, max(0, value)) * 100) : 0
                 Task { @MainActor in self.progress(value, title: "Henter Demucs · \(percent) %", id: id) }
             }
-            notice = "Demucs er klar. Sporene kan nu laves på denne iPhone."
+            notice = selected.title + " er klar. Sporene laves på denne iPhone."
         }
     }
     func separate() {
-        guard let file = sourceURL, modelReady else { return }
-        let from = start, seconds = clipSeconds
+        guard let file = sourceURL, let key = selectedStemKey, !busy else { return }
+        if let saved = cache.files(for: key) { stems = saved; stemKey = key; notice = "Dine gemte spor er klar."; return }
+        guard modelReady else { notice = "Hent først " + quality.modelName + "."; return }
+        let from = start, seconds = clipSeconds, selected = quality, store = cache
         begin("Klargør dit uddrag…") { [self] id in
-            let directory = try folder(); var accepted = false
-            defer { if !accepted { try? FileManager.default.removeItem(at: directory) } }
+            let directory = try folder()
+            defer { try? FileManager.default.removeItem(at: directory) }
             let excerpt = directory.appendingPathComponent("excerpt.wav")
             _ = try await WorkbenchAudio.excerpt(file, start: from, seconds: seconds, to: excerpt)
             await AgentVoiceDownload.releaseSynthesisResources()
             status = "Venter på plads til Demucs…"
-            let separated = try await LocalCompute.run(minimumMiB: 1_400) {
+            let separated = try await LocalCompute.run(minimumMiB: selected.minimumMiB, label: "Lydspor · " + selected.title) {
                 self.status = "Skiller vokal og instrumenter ad…"
-                return try await StemSeparator.separate(excerpt, into: directory) { value in
+                return try await StemSeparator.separate(excerpt, into: directory, quality: selected) { value in
                     let percent = value.isFinite ? Int(min(1, max(0, value)) * 100) : 0
                     Task { @MainActor in self.progress(value, title: "Skiller spor ad · \(percent) %", id: id) }
                 }
             }
             try Task.checkCancellation()
-            stems = separated; stemRange = from...(from + seconds); result = nil; mix = SongMixSettings(); accepted = true
-            notice = "Fire spor er klar. Hør dem enkeltvis, eller lav dit eget mix."
+            status = "Gemmer sporene til dine næste mix…"; fraction = nil
+            let saving = Task.detached { try store.commit(separated, for: key) }
+            let saved = try await withTaskCancellationHandler { try await saving.value } onCancel: { saving.cancel() }
+            try Task.checkCancellation()
+            stems = saved; stemKey = key; result = nil; mix = SongMixSettings()
+            // Stems now live in the reusable cache; the working excerpt can be removed.
+            notice = "Fire spor er klar · " + selected.title + ". De er gemt, så næste mix kan bruge dem igen."
         }
     }
     func render() {
         guard let file = sourceURL, mix.valid else { return }
+        guard clipSeconds / mix.effectiveTempo <= 180 else { notice = "Vælg et kortere uddrag, så det langsommere mix højst varer tre minutter."; return }
         let settings = mix, from = start, seconds = clipSeconds, tracks = stemsMatch ? stems : [:]
         begin("Laver dit mix…") { [self] id in
             let directory = try folder(); var accepted = false
@@ -184,10 +232,19 @@ import SwiftUI
             }
             let output = directory.appendingPathComponent("mix.wav")
             try await WorkbenchAudio.mix(files: inputs, gains: settings.gains, bass: Float(settings.bassDB),
-                warmth: Float(settings.warmthDB), reverb: Float(settings.reverb), compress: settings.compression,
+                warmth: Float(settings.warmthDB), reverb: 0, compress: settings.compression,
                 seconds: seconds, to: output) { value in
                     Task { @MainActor in self.progress(value, title: "Laver mix · \(Int(value * 100)) %", id: id) }
                 }
+            if settings.effectiveTempo != 1 {
+                status = "Tilpasser tempo uden at flytte tonehøjden…"; fraction = 0
+                let adjusted = directory.appendingPathComponent("tempo.wav")
+                try await WorkbenchAudio.tempo(output, rate: settings.effectiveTempo, to: adjusted) { value in
+                    Task { @MainActor in self.progress(value, title: "Tilpasser tempo · \(Int(value * 100)) %", id: id) }
+                }
+                try Task.checkCancellation()
+                _ = try FileManager.default.replaceItemAt(output, withItemAt: adjusted)
+            }
             try Task.checkCancellation(); result = output; accepted = true; notice = "Dit mix er klar. Originalen er uændret."
         }
     }
@@ -198,7 +255,7 @@ import SwiftUI
             return
         }
         // The mix already contains the excerpt; do not seek to the original offset again.
-        let from = useMix ? 0 : start, seconds = clipSeconds
+        let from = useMix ? 0 : start, seconds = useMix ? clipSeconds / mix.effectiveTempo : clipSeconds
         let title = (source?.title ?? "YouTube") + (useMix ? " · mit mix" : "")
         begin("Klargør reference til sangstudiet…") { [self] _ in
             let directory = try folder(); var accepted = false
@@ -227,7 +284,7 @@ import SwiftUI
         let title = String((source?.title ?? "Mit mix").prefix(85)) + " · mit mix"
         do {
             let job = SongJob(id: UUID(), title: title, prompt: "AudioKit-mix", lyrics: "", favorite: source?.title ?? "", mode: .remix,
-                seconds: clipSeconds, instrumental: stemsMatch && mix.vocals == 0, state: "completed",
+                seconds: clipSeconds / mix.effectiveTempo, instrumental: stemsMatch && mix.vocals == 0, state: "completed",
                 notice: "Lavet på denne iPhone · lydmix", created: Date().timeIntervalSince1970)
             let track = try SongLibrary().saveFile(result, job: job)
             MusicLibrary.shared.addGenerated(track)

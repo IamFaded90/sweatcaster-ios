@@ -6,10 +6,64 @@ enum SongMode: String, CaseIterable, Codable, Identifiable {
     var title: String { switch self { case .new: "Ny sang"; case .inspiration: "Inspiration"; case .remix: "Remix" } }
 }
 
+enum SongComparison {
+    static func position(current: Double, offset: Double, seconds: Double) -> Double {
+        guard current.isFinite, offset.isFinite, seconds.isFinite, seconds > 0 else { return 0 }
+        return min(max(0, current - offset), max(0, seconds - 0.05))
+    }
+}
+
 enum SongLyricsChoice: String, Codable, CaseIterable, Identifiable {
     case original, new
     var id: Self { self }
     var title: String { self == .original ? "Behold teksten" : "Ny sangtekst" }
+}
+
+/// Song helpers may use a smaller installed model without changing the chat selection.
+enum SongTextPreparation {
+    struct Model: Equatable {
+        let id: String
+        let minimumMiB: UInt64
+    }
+    enum Failure: LocalizedError {
+        case unavailable, memory
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: "Ingen lokal tekstmodel er klar. Skriv selv sangteksten, eller vælg Instrumental. Sangmodellen skal ikke hentes igen."
+            case .memory: "Tekstforslaget kunne ikke laves med den ledige RAM. Skriv selv sangteksten, eller vælg Instrumental, og prøv igen. Sangmotoren er ikke startet."
+            }
+        }
+    }
+
+    static func candidates(_ models: [Model], preferred: String, availableBytes: UInt64) -> [Model] {
+        var seen = Set<String>()
+        let eligible = models.filter {
+            let size = $0.minimumMiB.multipliedReportingOverflow(by: 1_048_576)
+            return seen.insert($0.id).inserted && !size.overflow && size.partialValue <= availableBytes
+        }
+        // A short text does not need to load a 9B chat model. Prefer the selected
+        // model only when it is small; otherwise use the lightest ready option.
+        return Array(eligible.sorted {
+            let lhsPreferred = $0.id == preferred && $0.minimumMiB <= 2_048
+            let rhsPreferred = $1.id == preferred && $1.minimumMiB <= 2_048
+            if lhsPreferred != rhsPreferred { return lhsPreferred }
+            if $0.minimumMiB != $1.minimumMiB { return $0.minimumMiB < $1.minimumMiB }
+            return $0.id < $1.id
+        }.prefix(2))
+    }
+
+    @MainActor static func run(models: [Model], preferred: String, available: () -> UInt64,
+                               generate: (String) async throws -> String) async throws -> String {
+        guard !models.isEmpty else { throw Failure.unavailable }
+        let choices = candidates(models, preferred: preferred, availableBytes: available())
+        for model in choices {
+            try Task.checkCancellation()
+            guard !candidates([model], preferred: preferred, availableBytes: available()).isEmpty else { continue }
+            do { return try await generate(model.id) }
+            catch Failure.memory { continue }
+        }
+        throw Failure.memory
+    }
 }
 
 struct SongDraft: Codable, Equatable {
@@ -28,6 +82,8 @@ struct SongDraft: Codable, Equatable {
     var styleReference: Data?
     var coverStrength: Double?
     var lyricsChoice: SongLyricsChoice?
+    var preserveRecordedVocal: Bool? = true
+    var keepsRecordedVocal: Bool { mode == .remix && !instrumental && lyricsChoice != .new && preserveRecordedVocal == true }
     var effectiveCoverStrength: Double { coverStrength ?? 0.8 }
     var keepsOriginalLyrics: Bool { mode == .remix && lyricsChoice != .new && !instrumental }
     var shouldWriteLyrics: Bool { !instrumental && !keepsOriginalLyrics && lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -65,12 +121,13 @@ struct SongDraft: Codable, Equatable {
         if !seconds.isFinite || !(10...180).contains(seconds) { return "Vælg en længde mellem 10 og 180 sekunder." }
         if mode == .remix && source == nil { return "Vælg selve lydfilen til remix. Favorittens navn er ikke nok." }
         if !effectiveCoverStrength.isFinite || !(0...1).contains(effectiveCoverStrength) { return "Vælg, hvor tæt remixet skal følge originalen." }
-        if keepsOriginalLyrics && lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Tilføj originalens sangtekst, eller vælg Ny sangtekst. Remix skriver ikke automatisk en anden tekst." }
+        if keepsRecordedVocal && voice != nil { return "Fjern stemmereferencen for at beholde originalens indspillede vokal." }
+        if keepsOriginalLyrics && !keepsRecordedVocal && lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Tilføj originalens sangtekst, eller vælg Ny sangtekst. Remix skriver ikke automatisk en anden tekst." }
         if let styleReference {
             if mode != .remix || styleReference.isEmpty || styleReference.count > 12_000_000 { return "Vælg en kort stilreference til dit remix." }
             if voice != nil { return "Brug enten sang B som stilreference eller din egen stemmereference." }
         }
-        if let source, source.isEmpty || source.count > 12_000_000 { return "Vælg en kortere musikreference." }
+        if let source, source.isEmpty || source.count > 36_000_000 { return "Vælg en kortere musikreference." }
         if let voice, voice.isEmpty || voice.count > 12_000_000 { return "Vælg en kortere optagelse af din stemme." }
         if voice != nil && instrumental { return "Slå instrumental fra for at prøve din stemme." }
         if voice != nil && mode == .inspiration && source != nil {
@@ -81,8 +138,16 @@ struct SongDraft: Codable, Equatable {
 }
 
 enum SongAudioFailure {
-    static func message(_ error: Error) -> String {
+    enum Operation { case generation, referenceImport }
+
+    static func message(_ error: Error, operation: Operation = .generation) -> String {
         let native = error as NSError
+        // Core Audio reports invalid/incomplete containers as 'dta?'. This can
+        // occur before ACE has started, including while importing for the PC.
+        if ["com.apple.coreaudio.avfaudio", NSOSStatusErrorDomain].contains(native.domain),
+           [1685348671, 1954115647, 1718449215].contains(native.code) {
+            return "Lydfilens format kunne ikke læses. Hent filen helt ned i Filer, og vælg den igen. Prøv ellers en anden lydfil: MP3, M4A/AAC, WAV, FLAC, AIFF eller CAF."
+        }
         if native.domain == NSCocoaErrorDomain {
             switch native.code {
             case CocoaError.fileReadNoPermission.rawValue, CocoaError.fileReadNoSuchFile.rawValue:
@@ -90,12 +155,15 @@ enum SongAudioFailure {
             case CocoaError.fileWriteOutOfSpace.rawValue:
                 return "Der mangler lagerplads til sangens lydfiler. Frigør plads, og prøv igen."
             case CocoaError.fileReadCorruptFile.rawValue:
-                return "Lydfilen kunne ikke læses. Prøv en anden WAV-, M4A- eller MP3-fil."
+                return "Lydfilen kunne ikke læses. Prøv en anden lydfil: MP3, M4A/AAC, WAV, FLAC, AIFF eller CAF."
             default: break
             }
         }
         if let explanation = (error as? LocalizedError)?.errorDescription, !explanation.isEmpty {
             return explanation
+        }
+        if operation == .referenceImport {
+            return "Lydfilen kunne ikke indlæses som reference. Sangmotoren er ikke startet. Vælg filen igen. Fejlkode: \(native.domain) \(native.code)."
         }
         return "Sangmotoren på iPhone stoppede. Prøv igen, eller vælg lydfilen på ny. Fejlkode: \(native.domain) \(native.code)."
     }
@@ -139,9 +207,9 @@ extension SongJob {
     var progressStep: Int {
         if state == "completed" { return 4 }
         switch progress?.stage ?? state {
-        case "preparing", "submitting": return 1
+        case "preparing", "submitting", "separating": return 1
         case "rendering": return 2
-        case "saving": return 3
+        case "saving", "mixing": return 3
         default: return 0
         }
     }
@@ -156,6 +224,7 @@ struct SongStudioCatalog: Decodable {
     let voiceReference: Bool
     let jobs: [SongJob]
     var remixControls: Bool? = nil
+    var recordedVocalRemix: Bool? = nil
     var hasActiveJobs: Bool { jobs.contains { !$0.finished } }
 }
 

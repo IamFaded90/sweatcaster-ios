@@ -14,6 +14,7 @@ import Foundation
     var fallbackModel: String? = nil
     var onFallback: (@MainActor (String) -> Void)? = nil
     var onModel: (@MainActor (String) -> Void)? = nil
+    var onActivity: (@MainActor (String) -> Void)? = nil
 
     func respond(to prompt: String, original: String, instructions: String, history: [PhoneModels.ChatExchange],
                  previousReplies: [String]? = nil,
@@ -41,7 +42,7 @@ import Foundation
             guard case .computer = provider, let fallbackModel, PhoneModels.isReady(fallbackModel),
                   AgentInternetTools.isConnectionFailure(error) else { throw error }
             onFallback?(fallbackModel)
-            let phone = AgentReplyDriver(provider: .phone, model: fallbackModel, toolRuntime: toolRuntime)
+            let phone = AgentReplyDriver(provider: .phone, model: fallbackModel, toolRuntime: toolRuntime, onActivity: onActivity)
             return try await phone.respond(to: prompt, original: original, instructions: instructions, history: history,
                 previousReplies: previousReplies,
                 usesTools: usesTools, showsPartialText: showsPartialText, readCalendar: readCalendar, update: update)
@@ -68,6 +69,7 @@ import Foundation
         let now = Date.now
         let calendar = Calendar.current
         return try await Self.finishToolRounds(first: first) { request in
+            onActivity?(request.tool == "calendar" ? "Læser kalenderen" : "Arbejder med et værktøj")
             if let result = try await toolRuntime?.execute(request) { return result }
             if request.tool == "calendar", let readCalendar {
                 guard let days = Int(request.input), (-365...365).contains(days),
@@ -78,6 +80,7 @@ import Foundation
             }
             return AgentLocalTool.answer(request, now: now, calendar: calendar)
         } followUp: { results, final in
+            onActivity?("Skriver svaret ud fra resultatet")
             let rule = final ? "Afslut nu med almindelig tekst." : "Bed kun om et nyt opslag, hvis du mangler oplysninger."
             let evidence = AssistantToolEvidence.make(results, question: original)
             let budget = max(0, 2_000 - evidence.unicodeScalars.count)

@@ -93,6 +93,12 @@ import UniformTypeIdentifiers
             reviewingPhoneJob = nil
         }
         .onDisappear { store.leaveDesktop() }
+        .onChange(of: store.status?.taskModels, initial: true) {
+            guard taskModel == nil,
+                  let saved = UserDefaults.standard.string(forKey: PhoneModels.agentPCModelKey(bot.id)),
+                  store.status?.taskModels?.contains(saved) == true else { return }
+            taskModel = saved
+        }
         .fileImporter(isPresented: $importFile, allowedContentTypes: [.plainText], onCompletion: importText)
         .sheet(isPresented: $showPhoneWorkspace, onDismiss: {
             chatDocument = pendingWorkspaceDocument

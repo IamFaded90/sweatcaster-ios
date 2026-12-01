@@ -1,5 +1,48 @@
 import Foundation
 
+/// Ephemeral screen contents. Never saved to shared model memory or another
+/// agent's files. Only snapshots belonging to the current run are accepted.
+struct AgentComputerScreen: Equatable {
+    enum Phase: String {
+        case ready, drafting, starting, running, checking, completed, failed, stopped
+        var title: String {
+            switch self {
+            case .ready: "Klar"
+            case .drafting: "Skriver"
+            case .starting: "Starter Linux"
+            case .running: "Arbejder"
+            case .checking: "Kontrollerer resultatet"
+            case .completed: "Færdig"
+            case .failed: "Kræver et nyt forsøg"
+            case .stopped: "Stoppet"
+            }
+        }
+        var active: Bool { [.drafting, .starting, .running, .checking].contains(self) }
+    }
+    var id = UUID().uuidString
+    var title = "Lokal computer"
+    var phase = Phase.ready
+    var code = ""
+    var text = ""
+    var error = ""
+
+    mutating func receive(_ frame: [String: Any]) {
+        guard phase.active, frame["id"] as? String == id,
+              let raw = frame["phase"] as? String, let phase = Phase(rawValue: raw) else { return }
+        self.phase = phase
+        if let text = frame["text"] as? String { self.text = Self.visibleText(text) }
+        if let error = frame["error"] as? String { self.error = Self.visibleText(String(error.prefix(1_024))) }
+    }
+
+    static func visibleText(_ text: String) -> String {
+        // Guest boot output can contain terminal colour/cursor sequences.
+        let tail = String(text.suffix(16_000))
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: #"\x1B\[[0-?]*[ -/]*[@-~]"#, with: "", options: .regularExpression)
+        return String(String.UnicodeScalarView(tail.unicodeScalars.filter { $0.value >= 32 || $0 == "\n" || $0 == "\t" }))
+    }
+}
+
 enum LocalCode {
     struct Recipe: Codable, Equatable {
         let name, code: String

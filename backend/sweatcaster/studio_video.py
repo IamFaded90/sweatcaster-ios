@@ -11,6 +11,7 @@ import time
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from uuid import UUID
@@ -21,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from sweatcaster.dto import ApiError
 from sweatcaster.lumi_companion import normalize_reference
-from sweatcaster.studio_video_workflows import MODES, WAN_FALLBACKS, workflow
+from sweatcaster.studio_video_workflows import MODES, MODE_FALLBACKS, quality_dimensions, workflow
 
 COMFY = "http://127.0.0.1:8188"
 ANIMATION_COMFY = "http://127.0.0.1:8190"
@@ -117,7 +118,7 @@ def _capabilities(session, *, base=None, modes=MODES):
     available, selected = {}, {}
     for mode in modes:
         missing = requirements(mode)
-        fallback = WAN_FALLBACKS.get(mode.id)
+        fallback = MODE_FALLBACKS.get(mode.id)
         if missing and fallback is not None:
             fallback_missing = requirements(fallback)
             if len(fallback_missing) <= len(missing):
@@ -218,7 +219,7 @@ class StudioVideos:
         job = self._job(job_id)
         with _comfy() as session:
             state, _ = self._result(session, job)
-        return {"id": job_id, "mode": job["mode"], "state": state}
+        return {"id": job_id, "mode": job["mode"], "state": state, "createdAt": job["created"]}
 
     def submit(self, body):
         if not isinstance(body, dict):
@@ -259,7 +260,12 @@ class StudioVideos:
             if mode.id not in available or available[mode.id]:
                 raise _unavailable("Den valgte videomodel eller ComfyUI-udvidelse mangler på PC’en.")
             stills = [self._upload(session, job_id, index, photo, base=base) for index, photo in enumerate(photos)]
-            graph = workflow(mode, prompt.strip(), stills, job_id, UUID(job_id).int % (2**53))
+            dimensions = None
+            if mode.hybrid and photos:
+                from PIL import Image
+                with Image.open(BytesIO(photos[0])) as photo:
+                    dimensions = quality_dimensions(*photo.size)
+            graph = workflow(mode, prompt.strip(), stills, job_id, UUID(job_id).int % (2**53), dimensions=dimensions)
             if not modern_export:
                 output = graph["save"]["inputs"]
                 output["codec"] = output.pop("format.codec")
@@ -274,7 +280,7 @@ class StudioVideos:
                 raise
             provider = _id(result.get("prompt_id"))
             self._set_state(job_id, "submitted", prefix + provider)
-            return {"id": job_id, "mode": mode.id, "state": "working"}
+            return {"id": job_id, "mode": mode.id, "state": "working", "createdAt": time.time()}
 
     def _upload(self, session, job_id, index, photo, *, base=None):
         name = f"{job_id}-{index}.png"

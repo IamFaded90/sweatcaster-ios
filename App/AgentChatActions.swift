@@ -112,12 +112,15 @@ extension AgentPhoneChat {
             .map { Model(id: $0.id, title: $0.name) }
         models = available
         let ids = Set(available.map(\.id))
-        if preferSetting && ids.contains(preferredModel) && preferredModel != rememberedModel {
-            selectedModel = preferredModel
-            rememberedModel = preferredModel
+        let preferred = PhoneModels.selectionID(for: preferredModel)
+        let remembered = PhoneModels.selectionID(for: rememberedModel)
+        selectedModel = PhoneModels.selectionID(for: selectedModel)
+        if preferSetting && ids.contains(preferred) && preferred != remembered {
+            selectedModel = preferred
+            rememberedModel = preferred
         } else if !ids.contains(selectedModel) {
-            selectedModel = if ids.contains(rememberedModel) { rememberedModel }
-            else if ids.contains(preferredModel) { preferredModel }
+            selectedModel = if ids.contains(remembered) { remembered }
+            else if ids.contains(preferred) { preferred }
             else { available.first?.id ?? "" }
         }
     }

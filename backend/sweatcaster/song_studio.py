@@ -13,6 +13,7 @@ import wave
 
 from sweatcaster.song_engine import SongEngine, SongEngineError, SongEngineOffline
 from sweatcaster.song_audio import fit_wave
+from sweatcaster.song_remix import SongRemix
 
 
 class SongStudioError(ValueError):
@@ -64,6 +65,13 @@ def fields(body):
     if body.get("voice") and (body.get("instrumental") or mode == "inspiration" and body.get("source")):
         raise SongStudioError("Prøv egen stemme med en ny sang eller et remix, uden instrumentalvalg.")
     extra = {}
+    preserve = body.get("preserveRecordedVocal", False)
+    if type(preserve) is not bool:
+        raise SongStudioError("Vælg, om originalens indspillede vokal skal bevares.")
+    if preserve:
+        if mode != "remix" or body.get("instrumental") or body.get("voice") or body.get("lyricsChoice") == "new":
+            raise SongStudioError("Bevar originalens vokal i et remix uden ny sangtekst eller stemmereference.")
+        extra["preserveRecordedVocal"] = True
     if body.get("coverStrength") is not None:
         strength = body["coverStrength"]
         if type(strength) not in (int, float) or not math.isfinite(strength) or not 0 <= strength <= 1:
@@ -73,7 +81,7 @@ def fields(body):
         if body["lyricsChoice"] not in ("original", "new"):
             raise SongStudioError("Vælg original eller ny sangtekst.")
         extra["lyricsChoice"] = body["lyricsChoice"]
-        if mode == "remix" and not body.get("instrumental") and body["lyricsChoice"] == "original" and not text("lyrics", 6000):
+        if mode == "remix" and not preserve and not body.get("instrumental") and body["lyricsChoice"] == "original" and not text("lyrics", 6000):
             raise SongStudioError("Tilføj originalens sangtekst før remixet startes.")
     if body.get("styleReference") is not None:
         if mode != "remix" or body.get("voice"):
@@ -84,10 +92,11 @@ def fields(body):
 
 
 class SongStudio:
-    def __init__(self, root, engine=None, idle=None):
+    def __init__(self, root, engine=None, idle=None, remix=None):
         self.root = Path(root) / "song-studio"
         self.root.mkdir(parents=True, exist_ok=True)
         self.engine, self.idle = engine or SongEngine(), idle or (lambda: True)
+        self.remix = remix or SongRemix(root)
         self.lock = threading.RLock()
         self.working = set()
         self.stop_signal, self.thread = threading.Event(), None
@@ -120,19 +129,22 @@ class SongStudio:
     def submit(self, key, body):
         key = identifier(key)
         value = fields(body)
+        if value.get("preserveRecordedVocal") and not self.remix.available():
+            raise SongStudioError("PC’ens vokaladskillelse er ikke klar. Opdatér PC-delen, og prøv igen.")
         incoming = {}
         for name in ("source", "voice", "styleReference"):
             raw = body.get(name)
             if raw is not None:
                 try:
-                    if not isinstance(raw, str) or len(raw) > 16_000_000:
+                    maximum = 36_000_000 if name == "source" else 12_000_000
+                    if not isinstance(raw, str) or len(raw) > maximum * 4 // 3:
                         raise ValueError
                     data = base64.b64decode(raw, validate=True)
-                    if not 44 <= len(data) <= 12_000_000:
+                    if not 44 <= len(data) <= maximum:
                         raise ValueError
                     incoming[name] = data
                 except (ValueError, TypeError):
-                    raise SongStudioError("Vælg en kort lydreference på højst 12 MB.") from None
+                    raise SongStudioError("Vælg højst tre minutters musikreference (36 MB) og korte stemme-/stilreferencer (12 MB).") from None
         digest = sha256(json.dumps(value, sort_keys=True).encode()
                         + sha256(incoming.get("source", b"")).digest()
                         + sha256(incoming.get("voice", b"")).digest()).hexdigest()
@@ -225,7 +237,7 @@ class SongStudio:
             return True
         folder = self.folder(key)
         pending = False
-        for name in ("song.wav", "song.tmp", "source.wav", "source-trimmed.wav", "voice.wav", "styleReference.wav"):
+        for name in ("song.wav", "song.tmp", "mixed.tmp", "source.wav", "source-trimmed.wav", "voice.wav", "styleReference.wav"):
             try:
                 (folder / name).unlink(missing_ok=True)
             except OSError:
@@ -274,6 +286,16 @@ class SongStudio:
                             value.update(notice="Venter på, at ACE-Step svarer på PC’en.", updated=time.time())
                             self.save(value)
                     return False
+                remix_files = None
+                if value.get("preserveRecordedVocal"):
+                    with self.lock:
+                        if self.load(value["id"])["state"] == "removed":
+                            return True
+                        value.update(stage="separating", updated=time.time(), notice="Isolerer originalens vokal og instrumenter i høj kvalitet…")
+                        self.save(value)
+                    # Preparation is retryable; state stays queued until the
+                    # only non-idempotent step, submitting to ACE, begins.
+                    remix_files = self.remix.prepare(self.folder(value["id"]) / "source.wav", value["seconds"])
                 with self.lock:
                     if self.load(value["id"])["state"] == "removed":
                         return True
@@ -285,13 +307,19 @@ class SongStudio:
                 style = self.folder(value["id"]) / "styleReference.wav"
                 trimmed = self.folder(value["id"]) / "source-trimmed.wav"
                 try:
-                    if value["mode"] == "remix" and source.exists():
+                    if remix_files:
+                        source_for_engine = remix_files["backing"]
+                    elif value["mode"] == "remix" and source.exists():
                         trim_reference(source, trimmed, value["seconds"])
                         source_for_engine = trimmed
                     else:
                         source_for_engine = source if source.exists() else None
                     references = {"style": style} if style.exists() else {}
-                    task = self.engine.submit(value, source_for_engine, voice if voice.exists() else None, **references)
+                    project = dict(value)
+                    if remix_files:
+                        project.update(instrumental=True, lyrics="", prompt=value["prompt"][:1250] +
+                            ", instrumental accompaniment only, no vocals, preserve the source tempo, key, chord changes and timing")
+                    task = self.engine.submit(project, source_for_engine, voice if voice.exists() else None, **references)
                 finally:
                     try:
                         trimmed.unlink(missing_ok=True)
@@ -322,6 +350,16 @@ class SongStudio:
                 destination.unlink(missing_ok=True)
                 raise SongEngineError("Musikmotoren leverede ikke den valgte længde. Prøv et nyt kort forsøg.")
             fit_wave(destination, value["seconds"])
+            if value.get("preserveRecordedVocal"):
+                with self.lock:
+                    if self.load(value["id"])["state"] == "removed":
+                        return True
+                    value.update(stage="mixing", updated=time.time(), notice="Lægger originalens vokal over det nye remix uden ekstra rumklang…")
+                    self.save(value)
+                files = self.remix.prepare(self.folder(value["id"]) / "source.wav", value["seconds"])
+                mixed = destination.with_name("mixed.tmp")
+                self.remix.finish(files["vocals"], destination, mixed, value["seconds"])
+                mixed.replace(destination)
             duration = self.checked_wave(destination)
             with self.lock:
                 if self.load(value["id"])["state"] == "removed":

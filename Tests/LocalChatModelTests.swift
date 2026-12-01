@@ -2,6 +2,29 @@ import XCTest
 @testable import SweatCaster
 
 final class LocalChatModelTests: XCTestCase {
+    func testDownloadedQwenDoesNotBypassThePhonesMemoryAllowance() {
+        let needed = PhoneMemoryBudget.ggufRequiredMiB(bytes: Qwen35HauhauCS.bytes)
+        let available: UInt64 = 6_057 * 1_048_576
+        XCTAssertGreaterThan(needed, 6_057)
+        XCTAssertEqual(PhoneMemoryBudget.assess(required: needed * 1_048_576, physical: 12 * 1_073_741_824,
+                                              available: available).fit, .unavailable)
+        let message = PhoneMemoryBudget.insufficientMemoryMessage(model: Qwen35HauhauCS.name,
+                                                                  requiredMiB: needed, availableBytes: available)
+        XCTAssertTrue(message.contains(Qwen35HauhauCS.name))
+        XCTAssertTrue(message.contains("\(needed) MiB"))
+        XCTAssertTrue(message.contains("6057 MiB"))
+        XCTAssertTrue(message.contains("estimat"))
+        XCTAssertTrue(message.contains("stadig hentet"))
+    }
+
+    func testMemoryCanRecoverWithoutRedownloadingOrChangingModel() {
+        let needed = PhoneMemoryBudget.ggufRequiredMiB(bytes: Qwen35HauhauCS.bytes) * 1_048_576
+        XCTAssertEqual(PhoneMemoryBudget.assess(required: needed, physical: 12 * 1_073_741_824,
+                                              available: needed - 1).fit, .unavailable)
+        XCTAssertNotEqual(PhoneMemoryBudget.assess(required: needed, physical: 12 * 1_073_741_824,
+                                                 available: needed).fit, .unavailable)
+    }
+
     func testQwenClosesOnlyTheTrailingAssistantReasoningOpening() {
         let user = "<|im_start|>user\nKeep <think>this</think> exactly.<|im_end|>\n"
         XCTAssertEqual(Qwen35HauhauCS.nonThinkingPrompt(user), user)

@@ -54,6 +54,13 @@ import UniformTypeIdentifiers
                         FadedCard {
                             VStack(alignment: .leading, spacing: 14) {
                                 Label("Dit nye mix", systemImage: "waveform").font(.headline)
+                                if let original = bench.sourceURL {
+                                    HStack {
+                                        Button("A · Original") { bench.compare(original: original, version: result, originalStart: bench.start, seconds: min(bench.clipSeconds, bench.clipSeconds / bench.mix.effectiveTempo), playOriginal: true) }
+                                        Button("B · Mit mix") { bench.compare(original: original, version: result, originalStart: bench.start, seconds: min(bench.clipSeconds, bench.clipSeconds / bench.mix.effectiveTempo), playOriginal: false) }
+                                    }.buttonStyle(.bordered).frame(minHeight: 44)
+                                    Text("Skift ved samme tidspunkt. Et ændret tempo kan flytte musikalske slag.").font(.caption).foregroundStyle(.secondary)
+                                }
                                 Button(bench.playing == result ? "Stop mix" : "Hør mix", systemImage: bench.playing == result ? "stop.fill" : "play.fill") { bench.preview(result) }
                                 Button("Gem i Mit bibliotek", systemImage: "music.note.list") { bench.saveMix() }
                                 Button("Brug mixet som inspiration", systemImage: "lightbulb") {
@@ -69,7 +76,7 @@ import UniformTypeIdentifiers
                     Text("Lydmotor: AudioKit · spor: Demucs. Kvaliteten af de adskilte spor afhænger af indspilningen.")
                         .font(.caption).foregroundStyle(.secondary)
                     if bench.modelReady {
-                        Button("Slet Demucs-modellen", systemImage: "trash", role: .destructive) { bench.removeModel() }.disabled(bench.busy)
+                        Button("Slet modellen · " + bench.quality.title, systemImage: "trash", role: .destructive) { bench.removeModel() }.disabled(bench.busy)
                     }
                 }.padding()
             }.background { MusicBackdrop() }.navigationTitle("Lydværksted").navigationBarTitleDisplayMode(.inline)
@@ -119,10 +126,17 @@ import UniformTypeIdentifiers
         FadedCard {
             VStack(alignment: .leading, spacing: 14) {
                 Label("Vokal og instrumenter", systemImage: "slider.horizontal.3").font(.headline)
+                Picker("Kvalitet", selection: Binding(get: { bench.quality }, set: { bench.selectQuality($0) })) {
+                    ForEach(StemQuality.allCases) { quality in Text(quality.title).tag(quality) }
+                }.pickerStyle(.segmented)
+                Text(bench.quality == .high
+                    ? "Finjusteret adskillelse. Bruger mere tid på hvert spor og gemmer resultatet til næste gang."
+                    : "Hurtigere adskillelse med den mindre model.")
+                    .font(.caption).foregroundStyle(.secondary)
                 if !StemSeparator.supported {
                     Text("Demucs kræver en rigtig iPhone eller en understøttet simulator.").font(.subheadline)
-                } else if !bench.modelReady {
-                    Button("Hent Demucs · ca. 84 MB", systemImage: "arrow.down.circle") { bench.downloadModel() }
+                } else if !bench.stemsMatch && !bench.modelReady {
+                    Button("Hent \(bench.quality.title.lowercased()) · ca. \(bench.quality.downloadMB) MB", systemImage: "arrow.down.circle") { bench.downloadModel() }
                         .frame(minHeight: 44)
                 } else if !bench.stemsMatch {
                     Button("Del uddraget i fire spor", systemImage: "waveform.path") { bench.separate() }
@@ -155,18 +169,36 @@ import UniformTypeIdentifiers
     private var effectsCard: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Giv lyden din stil").font(.headline)
-                Text("Bas · \(Int(bench.mix.bassDB)) dB").font(.subheadline)
-                Slider(value: $bench.mix.bassDB, in: -6...6, step: 1) { Text("Bas") }
-                Text("Varme · \(Int(bench.mix.warmthDB)) dB").font(.subheadline)
-                Slider(value: $bench.mix.warmthDB, in: -4...4, step: 1) { Text("Varme") }
-                Text("Rumklang · \(Int(bench.mix.reverb * 100)) %").font(.subheadline)
-                Slider(value: $bench.mix.reverb, in: 0...0.35) { Text("Rumklang") }
-                Toggle("Jævnere lydstyrke", isOn: $bench.mix.compression)
-                Button("Nulstil justeringer") { bench.mix = SongMixSettings() }.frame(minHeight: 44)
+                Label("Finpuds lyden", systemImage: "waveform").font(.headline)
+                Text("Bevar stemmens naturlige klang. Der tilføjes ingen rumklang.").font(.subheadline).foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack { toneButtons }
+                    VStack(alignment: .leading) { toneButtons }
+                }.buttonStyle(.bordered)
+                DisclosureGroup("Justér selv") {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Bas · \(Int(bench.mix.bassDB)) dB").font(.subheadline)
+                        Slider(value: $bench.mix.bassDB, in: -6...6, step: 1) { Text("Bas") }
+                        Text("Varme · \(Int(bench.mix.warmthDB)) dB").font(.subheadline)
+                        Slider(value: $bench.mix.warmthDB, in: -4...4, step: 1) { Text("Varme") }
+                        Toggle("Jævnere lydstyrke", isOn: $bench.mix.compression)
+                        Text("Tempo · \(Int((bench.mix.effectiveTempo * 100).rounded())) %").font(.subheadline)
+                        Slider(value: Binding(get: { bench.mix.effectiveTempo }, set: { bench.mix.tempoRate = $0 }), in: 0.8...1.4, step: 0.05) { Text("Tempo") }
+                        Text("100 % bevarer timingen. Andre hastigheder ændrer hele mixet samlet med bevaret tonehøjde.").font(.caption).foregroundStyle(.secondary)
+                        Button("Nulstil justeringer") { bench.mix = SongMixSettings() }.frame(minHeight: 44)
+                    }.padding(.top, 12)
+                }
                 FadedPrimaryButton("Lav mit mix", icon: "waveform") { bench.render() }
                 Text("Tryk Lav mit mix for at høre justeringerne. Din original ændres aldrig.").font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+    @ViewBuilder private var toneButtons: some View {
+        Button("Naturlig") { bench.mix.bassDB = 0; bench.mix.warmthDB = 0; bench.mix.compression = false; bench.mix.reverb = 0 }
+            .frame(minHeight: 44)
+        Button("Klarere") { bench.mix.bassDB = 0; bench.mix.warmthDB = -2; bench.mix.compression = false; bench.mix.reverb = 0 }
+            .frame(minHeight: 44)
+        Button("Fyldigere") { bench.mix.bassDB = 2; bench.mix.warmthDB = 1; bench.mix.compression = false; bench.mix.reverb = 0 }
+            .frame(minHeight: 44)
     }
 }

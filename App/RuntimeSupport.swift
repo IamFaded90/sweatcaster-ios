@@ -2,6 +2,7 @@ import CastBrowserFeature
 import Darwin
 import Foundation
 import os
+import OfflineSongRuntime
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -61,6 +62,9 @@ func pcBusyMessage(_ error: Error) -> String? {
     nonisolated static var headroom: UInt64 { UInt64(os_proc_available_memory()) }
     static var isRunning: Bool { busy }
     static var queuedCount: Int { queue.waiting.count }
+    static var activeActivity: LocalComputeQueue.Ticket? { queue.running }
+    static var waitingActivities: [LocalComputeQueue.Ticket] { queue.waiting }
+    private(set) static var lastMemoryFailure: (label: String, requiredMiB: UInt64, availableMiB: UInt64)?
     static func stopAll() { queue.cancelWaiting(); cancelCurrent?() }
 
     static func suspend() {
@@ -95,25 +99,39 @@ func pcBusyMessage(_ error: Error) -> String? {
         }
     }
 
-    static func run<T>(minimumMiB: UInt64, work: @escaping @MainActor () async throws -> T) async throws -> T {
+    static func run<T>(minimumMiB: UInt64,
+                       label: String = "Lokal AI-opgave",
+                       prepare: (@MainActor () async throws -> Void)? = nil,
+                       work: @escaping @MainActor () async throws -> T) async throws -> T {
         guard !suspended else { throw CancellationError() }
         try Task.checkCancellation()
         let ticket: LocalComputeQueue.Ticket
-        do { ticket = try queue.enqueue() } catch { throw LocalComputeError.busy }
+        do { ticket = try queue.enqueue(label: label, minimumMiB: minimumMiB) } catch { throw LocalComputeError.busy }
         defer { queue.finish(ticket) }
         while !queue.canStart(ticket) {
             try await Task.sleep(for: .milliseconds(100))
             guard !suspended, queue.valid(ticket) else { throw CancellationError() }
         }
         try Task.checkCancellation()
-        let available = headroom
-        guard LocalComputeQueue.fits(requiredMiB: minimumMiB, availableBytes: available) else {
-            AppDiagnostics.recordLowMemory(requiredMiB: minimumMiB, availableBytes: available, footprintBytes: footprint())
-            throw LocalComputeError.lowMemory
-        }
         guard queue.start(ticket) else { throw CancellationError() }
         let operation = Task { @MainActor in
             try Task.checkCancellation()
+            // Hold the queue slot while idle caches are released. Otherwise a
+            // second model can start during the await and consume the freed RAM.
+            try await prepare?()
+            try Task.checkCancellation()
+            if prepare != nil {
+                for _ in 0..<10 {
+                    if LocalComputeQueue.fits(requiredMiB: minimumMiB, availableBytes: headroom) { break }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            let available = headroom
+            guard LocalComputeQueue.fits(requiredMiB: minimumMiB, availableBytes: available) else {
+                lastMemoryFailure = (ticket.label, minimumMiB, available / mib)
+                AppDiagnostics.recordLowMemory(requiredMiB: minimumMiB, availableBytes: available, footprintBytes: footprint())
+                throw LocalComputeError.lowMemory
+            }
             return try await work()
         }
         cancelCurrent = { operation.cancel() }
@@ -125,6 +143,14 @@ func pcBusyMessage(_ error: Error) -> String? {
             return result
         } onCancel: {
             operation.cancel()
+        }
+    }
+
+    static func releaseIdleModels() async throws {
+        guard !isRunning, queuedCount == 0 else { throw LocalComputeError.busy }
+        try await run(minimumMiB: 0, label: "Frigiver ledige AI-modeller") {
+            await AgentVoiceDownload.releaseSynthesisResources()
+            try await PhoneSongEngine.shared.prepareMemory()
         }
     }
 
@@ -449,6 +475,57 @@ struct DiagnosticsShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
+@MainActor struct PhoneResourceStatusView: View {
+    var selectedModel: String? = nil
+    @State private var releasing = false
+    @State private var message: String?
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            FadedCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Telefonens kræfter", systemImage: "cpu").font(.headline)
+                    LabeledContent("RAM-råderum lige nu", value: "\(LocalCompute.headroom / 1_048_576) MiB")
+                    if let used = LocalCompute.footprint() { LabeledContent("FadedAI bruger", value: "\(used / 1_048_576) MiB") }
+                    if let active = LocalCompute.activeActivity {
+                        Label(active.label, systemImage: "circle.dotted").font(.subheadline)
+                        Text("Krav før indlæsning · \(active.minimumMiB) MiB (estimat)").font(.caption).foregroundStyle(.secondary)
+                    } else { Label("Ingen lokal AI-opgave kører", systemImage: "checkmark.circle").font(.subheadline) }
+                    ForEach(LocalCompute.waitingActivities, id: \.id) { job in
+                        Label("I kø · " + job.label, systemImage: "clock").font(.caption)
+                    }
+                    if let selectedModel, PhoneModels.isReady(selectedModel) {
+                        let needed = PhoneModels.minimumMemory(for: selectedModel)
+                        Text(PhoneModels.textModelName(selectedModel) + " · kræver anslået \(needed) MiB før indlæsning.").font(.caption)
+                        if !LocalComputeQueue.fits(requiredMiB: needed, availableBytes: LocalCompute.headroom) {
+                            FadedDetailText("Modellen er hentet, men har for lidt RAM lige nu. Stop eller vent på andre AI-opgaver, frigiv ledige modeller, eller vælg en mindre model eller PC.")
+                        }
+                    }
+                    if let last = LocalCompute.lastMemoryFailure {
+                        DisclosureGroup("Seneste RAM-stop") {
+                            Text(last.label + " · krævede \(last.requiredMiB) MiB, havde \(last.availableMiB) MiB ved forsøget.").font(.caption)
+                            FadedDetailText("Hentede modeller og dit modelvalg blev bevaret.")
+                        }
+                    }
+                    if LocalCompute.isRunning || LocalCompute.queuedCount > 0 {
+                        Button("Stop lokale AI-opgaver", systemImage: "stop.circle") { LocalCompute.stopAll() }.frame(minHeight: 44)
+                        FadedDetailText("En igangværende modelberegning kan bruge lidt tid på at stoppe. Vent, til opgaven er væk her.")
+                    }
+                    FadedSecondaryButton(releasing ? "Frigiver ledige modeller…" : "Frigiv ledige AI-modeller", icon: "arrow.down.right.and.arrow.up.left") {
+                        releasing = true; message = nil
+                        Task {
+                            defer { releasing = false }
+                            do { try await LocalCompute.releaseIdleModels(); message = "Ledige stemme- og sangmodeller er frigivet fra RAM. Downloads er bevaret. iOS bestemmer det nye RAM-råderum." }
+                            catch { message = "Vent, til de lokale AI-opgaver er stoppet, og prøv igen." }
+                        }
+                    }.disabled(releasing || LocalCompute.isRunning || LocalCompute.queuedCount > 0)
+                    if let message { FadedDetailText(message) }
+                    FadedDetailText("RAM og lagerplads er forskellige. Tallene er øjebliksbilleder, og en hentet model er ikke en garanti for, at den kan køre.")
+                }
+            }
+        }
+    }
+}
+
 struct ResourceMonitor: View {
     @State private var expanded = false
     @State private var footprint: UInt64?
@@ -459,6 +536,7 @@ struct ResourceMonitor: View {
 
     var body: some View {
         DisclosureGroup("Ressourcer", isExpanded: $expanded) {
+            PhoneResourceStatusView()
             LabeledContent("FadedAIs RAM", value: footprint.map(megabytes) ?? "Ikke målt")
             LabeledContent("Anslået RAM-råderum", value: headroom.map(megabytes) ?? "Ikke målt")
             if let measuredAt {

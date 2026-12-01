@@ -62,7 +62,7 @@ enum AudioJournalNative {
         for range in chunks where range.lowerBound >= (recording.processedThrough ?? 0) - 0.01 {
             try Task.checkCancellation()
             let cancel = LocalWhisperEngine.Cancellation()
-            let segments = try await LocalCompute.run(minimumMiB: model.minimumMemoryMiB) {
+            let segments = try await LocalCompute.run(minimumMiB: model.minimumMemoryMiB, label: "Transskriberer lydnotat") {
                 try await withTaskCancellationHandler {
                     try await Task.detached(priority: .userInitiated) { () -> [AudioTranscript.Segment] in
                         try cancel.checkCancellation()
@@ -98,7 +98,7 @@ enum AudioJournalNative {
     }
     @MainActor static func speakers(_ recording: AudioTranscript.Recording) async throws -> AudioTranscript.Recording {
         await AgentVoiceDownload.releaseSynthesisResources()
-        let spans = try await LocalCompute.run(minimumMiB: 1_200) { try await SpeakerRuntime.shared.separate(audio(recording.id), progress: { _ in }) }
+        let spans = try await LocalCompute.run(minimumMiB: 1_200, label: "Genkender talere i lydnotat") { try await SpeakerRuntime.shared.separate(audio(recording.id), progress: { _ in }) }
         var copy = recording
         copy.segments = AudioTranscript.label(recording.segments, with: spans.map { .init(speaker: $0.speaker, start: $0.start, end: $0.end) })
         return copy

@@ -1,5 +1,67 @@
 import Foundation
 
+/// Per-agent instructions shared by local inference, PC chat and the agent's workspace.
+/// Kept separate from downloaded models: changing a personality never duplicates a model.
+struct AgentBehaviorSettings: Codable, Equatable {
+    enum Tone: String, Codable, CaseIterable {
+        case natural, warm, direct, calm, creative
+        var title: String {
+            switch self {
+            case .natural: "Som agentens personlighed"
+            case .warm: "Varm og personlig"
+            case .direct: "Direkte"
+            case .calm: "Rolig"
+            case .creative: "Kreativ"
+            }
+        }
+    }
+    enum Length: String, Codable, CaseIterable {
+        case balanced, short, detailed
+        var title: String {
+            switch self { case .balanced: "Tilpas til opgaven"; case .short: "Korte svar"; case .detailed: "Grundige svar" }
+        }
+    }
+    enum Initiative: String, Codable, CaseIterable {
+        case focused, suggest
+        var title: String { self == .focused ? "Hold fokus på min opgave" : "Foreslå relevante næste skridt" }
+    }
+    var tone: Tone = .natural
+    var length: Length = .balanced
+    var initiative: Initiative = .focused
+    var checkWork = true
+    var instructions = ""
+
+    static func key(_ bot: UUID) -> String { "agent.behavior.v1." + bot.uuidString.lowercased() }
+    static func load(_ bot: UUID, defaults: UserDefaults = .standard) -> Self {
+        guard let data = defaults.data(forKey: key(bot)), let value = try? JSONDecoder().decode(Self.self, from: data) else { return .init() }
+        return value
+    }
+    func save(_ bot: UUID, defaults: UserDefaults = .standard) throws {
+        var value = self
+        value.instructions = String(instructions.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_200))
+        defaults.set(try JSONEncoder().encode(value), forKey: Self.key(bot))
+    }
+    var prompt: String {
+        let toneCue: String = switch tone {
+        case .natural: ""
+        case .warm: "Brug en varm, personlig og naturlig tone."
+        case .direct: "Svar direkte og undgå fyld."
+        case .calm: "Brug en rolig tone og overskuelige forklaringer."
+        case .creative: "Vær idérig og legende, når opgaven lægger op til det."
+        }
+        let lengthCue: String = switch length {
+        case .balanced: "Tilpas svarets længde til spørgsmålet."
+        case .short: "Hold svar korte, men medtag det nødvendige."
+        case .detailed: "Giv en grundig forklaring med relevante detaljer og eksempler."
+        }
+        return [self == Self() ? "" : "Dette er brugerens aktuelle agentindstillinger. De erstatter modstridende ældre stilønsker i hukommelsen. Følg stadig brugerens konkrete besked.", toneCue, lengthCue,
+                initiative == .suggest ? "Foreslå et relevant næste skridt, når det hjælper. Start ikke nye opgaver uden brugerens ønske." : "Hold dig til brugerens aktuelle opgave.",
+                checkWork ? "Kontrollér dit arbejde og vær tydelig om, hvad der faktisk er udført, og hvad der ikke kunne kontrolleres." : "",
+                instructions.isEmpty ? "" : "Brugerens instruktioner til denne agent: " + String(instructions.prefix(1_200))]
+            .filter { !$0.isEmpty }.joined(separator: " ")
+    }
+}
+
 enum AgentChatPreferences {
     private static let key = "fadedai.agent.chat.preferences.v1"
 

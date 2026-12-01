@@ -1,6 +1,7 @@
 """Fixed ComfyUI graphs for Creative Studio and Lumi."""
 
 from dataclasses import dataclass
+from math import sqrt
 
 
 @dataclass(frozen=True)
@@ -10,20 +11,33 @@ class VideoMode:
     photos: int
     models: tuple
     vace: bool = False
+    distilled: bool = False
+    hybrid: bool = False
 
 
 LTX = (
     ("CheckpointLoaderSimple", "ckpt_name", "ltx-video-2b-v0.9.5.safetensors"),
     ("CLIPLoader", "clip_name", "t5xxl_fp16.safetensors"),
 )
+LTX_DISTILLED = (
+    ("CheckpointLoaderSimple", "ckpt_name", "ltxv-2b-0.9.8-distilled-fp8.safetensors"),
+    ("CLIPLoader", "clip_name", "t5xxl_fp8_e4m3fn_scaled.safetensors"),
+)
 WAN = (
     ("CLIPLoader", "clip_name", "umt5_xxl_fp8_e4m3fn_scaled.safetensors"),
     ("VAELoader", "vae_name", "wan_2.1_vae.safetensors"),
 )
 CLIP_VISION = ("CLIPVisionLoader", "clip_name", "clip_vision_h.safetensors")
+WAN22 = (
+    ("UNETLoader", "unet_name", "wan2.2_ti2v_5B_fp16.safetensors"),
+    ("CLIPLoader", "clip_name", "umt5_xxl_fp8_e4m3fn_scaled.safetensors"),
+    ("VAELoader", "vae_name", "wan2.2_vae.safetensors"),
+)
 MODES = (
-    VideoMode("ltx-text", "Hurtig prøve · LTX", 0, LTX),
-    VideoMode("ltx-image", "Hurtig prøve fra billede · LTX", 1, LTX),
+    VideoMode("ltx-text", "Hurtig video · LTX 0.9.8 · 4 sek.", 0, LTX_DISTILLED, distilled=True),
+    VideoMode("ltx-image", "Fra billede · LTX 0.9.8 · 4 sek.", 1, LTX_DISTILLED, distilled=True),
+    VideoMode("wan22-text", "Detaljer · Wan 2.2 5B · langsommere", 0, WAN22, hybrid=True),
+    VideoMode("wan22-image", "Detaljer fra billede · Wan 2.2 5B", 1, WAN22, hybrid=True),
     VideoMode("wan-text", "Høj kvalitet · Wan", 0,
               WAN + (("UNETLoader", "unet_name", "wan2.1_t2v_14B_fp8_e4m3fn.safetensors"),)),
     VideoMode("wan-image", "Høj kvalitet fra billede · Wan", 1,
@@ -40,6 +54,10 @@ WAN_FALLBACKS = {
     "wan-image": VideoMode("wan-image", "Fra billede · Wan 1,3B", 1, WAN_VACE, vace=True),
     "wan-frames": VideoMode("wan-frames", "Fra start til slutbillede · Wan 1,3B", 2, WAN_VACE, vace=True),
 }
+MODE_FALLBACKS = WAN_FALLBACKS | {
+    "ltx-text": VideoMode("ltx-text", "Ældre hurtig prøve · LTX 0.9.5", 0, LTX),
+    "ltx-image": VideoMode("ltx-image", "Ældre prøve fra billede · LTX 0.9.5", 1, LTX),
+}
 
 LUMI_VIDEO_FPS = 16
 LUMI_VIDEO_FRAMES = 129
@@ -48,6 +66,13 @@ LUMI_VIDEO_FRAMES = 129
 def reference_dimensions(width, height):
     scale = 512 / max(width, height)
     return tuple(max(64, round(side * scale / 16) * 16) for side in (width, height))
+
+
+def quality_dimensions(width, height):
+    # The 5B model produced colored artifacts at 512x320. Keep roughly the
+    # tested 832x480 pixel budget, adapting orientation without a square stretch.
+    scale = min(sqrt(832 * 480 / (width * height)), 832 / max(width, height))
+    return tuple(max(480, min(832, round(side * scale / 32) * 32)) for side in (width, height))
 
 
 def _node(graph, key, kind, **inputs):
@@ -83,7 +108,7 @@ def _wan_vace_control(graph, stills, size):
 def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions=None):
     graph = {}
     ltx = mode.id.startswith("ltx-")
-    wan = mode.id.startswith("wan-")
+    wan = mode.id.startswith(("wan-", "wan22-"))
     for node, field, filename in mode.models:
         extras = {
             "UNETLoader": {"weight_dtype": "default"},
@@ -94,13 +119,21 @@ def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions
     clip = ["CLIPLoader", 0] if ltx or wan else ["CheckpointLoaderSimple", 1]
     vae = ["VAELoader", 0] if wan else ["CheckpointLoaderSimple", 2]
     positive = _node(graph, "positive", "CLIPTextEncode", text=prompt, clip=clip)
-    negative = _node(graph, "negative", "CLIPTextEncode", text="blurry, jitter, watermark", clip=clip)
+    negative = _node(graph, "negative", "CLIPTextEncode", clip=clip,
+        text="low quality, blurry, noisy, glitch, colorful stripes, oversaturated, duplicate objects, jitter, watermark"
+        if mode.hybrid else "blurry, jitter, watermark")
     stills = [_node(graph, f"photo-{index}", "LoadImage", image=filename)
               for index, filename in enumerate(photos)]
     size = dict(width=512, height=320, length=25, batch_size=1)
     fps = 12.0
     if ltx:
         fps = 24.0
+        width, height = dimensions or (512, 320)
+        # LTX temporal compression expects 8n+1 frames. Never discard an explicit duration.
+        length = frame_count if frame_count is not None else (97 if mode.distilled else 49)
+        if length < 9 or length > 193 or (length - 1) % 8:
+            raise ValueError("LTX frame count must be 8n+1, between 9 and 193")
+        size = dict(width=width, height=height, length=length, batch_size=1)
         if stills:
             _node(graph, "reference", "LTXVImgToVideo", positive=positive, negative=negative,
                   vae=vae, image=stills[0], strength=1.0, **size)
@@ -108,15 +141,31 @@ def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions
         else:
             latent = _node(graph, "latent", "EmptyLTXVLatentVideo", **size)
         condition = _node(graph, "frames", "LTXVConditioning", positive=positive, negative=negative, frame_rate=fps)
-        sampler = _node(graph, "sampler", "KSamplerSelect", sampler_name="res_multistep")
-        sigmas = _node(graph, "sigmas", "LTXVScheduler", steps=20, max_shift=2.05,
-                       base_shift=0.95, stretch=True, terminal=0.1, latent=latent)
+        sampler = _node(graph, "sampler", "KSamplerSelect", sampler_name="euler" if mode.distilled else "res_multistep")
+        if mode.distilled:
+            # The manufacturer's distilled 8-step schedule; CFG>1 harms this checkpoint.
+            sigmas = _node(graph, "sigmas", "ManualSigmas",
+                           sigmas="1.0,0.9937,0.9875,0.9812,0.9750,0.9094,0.7250,0.4219,0.0")
+        else:
+            sigmas = _node(graph, "sigmas", "LTXVScheduler", steps=20, max_shift=2.05,
+                           base_shift=0.95, stretch=True, terminal=0.1, latent=latent)
         sample = _node(graph, "sample", "SamplerCustom", model=["CheckpointLoaderSimple", 0],
                        positive=condition, negative=["frames", 1], latent_image=latent,
-                       sampler=sampler, sigmas=sigmas, noise_seed=seed, add_noise=True, cfg=3.0)
+                       sampler=sampler, sigmas=sigmas, noise_seed=seed, add_noise=True, cfg=1.0 if mode.distilled else 3.0)
     elif wan:
         model = _node(graph, "shift", "ModelSamplingSD3", model=["UNETLoader", 0], shift=8.0)
-        if mode.vace:
+        if mode.hybrid:
+            width, height = dimensions or (832, 480)
+            if not all(480 <= side <= 832 and side % 32 == 0 for side in (width, height)):
+                raise ValueError("Wan 2.2 requires the validated 480-832 pixel canvas")
+            length = frame_count if frame_count is not None else 97
+            if not 5 <= length <= 193 or (length - 1) % 4:
+                raise ValueError("Wan 2.2 frame count must be 4n+1, between 5 and 193")
+            fps = 24.0
+            latent = _node(graph, "reference" if stills else "latent", "Wan22ImageToVideoLatent",
+                           vae=vae, width=width, height=height, length=length, batch_size=1,
+                           **({"start_image": stills[0]} if stills else {}))
+        elif mode.vace:
             width, height = dimensions or (512, 288)
             size = dict(width=width, height=height, length=frame_count or 81, batch_size=1)
             fps = 16.0
@@ -138,7 +187,8 @@ def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions
         else:
             latent = _node(graph, "latent", "EmptyHunyuanLatentVideo", **size)
         sample = _node(graph, "sample", "KSampler", model=model, positive=positive, negative=negative,
-                       latent_image=latent, seed=seed, steps=30 if mode.vace else 24, cfg=6.0, sampler_name="uni_pc",
+                       latent_image=latent, seed=seed, steps=20 if mode.hybrid else 30 if mode.vace else 24,
+                       cfg=5.0 if mode.hybrid else 6.0, sampler_name="uni_pc",
                        scheduler="simple", denoise=1.0)
     else:
         fps = 8.0
@@ -149,12 +199,14 @@ def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions
         sample = _node(graph, "sample", "KSampler", model=["ADE_AnimateDiffLoaderGen1", 0],
                        positive=positive, negative=negative, latent_image=latent, seed=seed,
                        steps=20, cfg=6.0, sampler_name="euler", scheduler="normal", denoise=0.58)
-    if wan:
+    if wan or ltx:
         if mode.vace and stills:
             sample = _node(graph, "trim", "TrimVideoLatent", samples=sample, trim_amount=["reference", 3])
         # The untiled Wan decode exceeded the available VRAM on the Windows PC.
         frames = _node(graph, "decode", "VAEDecodeTiled", samples=sample, vae=vae,
-                       tile_size=192, overlap=32, temporal_size=8, temporal_overlap=4)
+                       tile_size=512 if mode.hybrid else 192, overlap=64 if mode.hybrid else 32,
+                       temporal_size=32 if mode.hybrid else 16 if ltx else 8,
+                       temporal_overlap=8 if mode.hybrid or ltx else 4)
     else:
         frames = _node(graph, "decode", "VAEDecode", samples=sample, vae=vae)
     video = _node(graph, "video", "CreateVideo", images=frames, fps=fps)
@@ -171,6 +223,22 @@ def lumi_reference_workflow(prompt, reference_name, output_prefix, seed, *, refe
     del graph["video"], graph["save"]
     _node(graph, "10", "SaveWEBM", images=["decode", 0], filename_prefix=output_prefix,
           codec="vp9", fps=LUMI_VIDEO_FPS, crf=20)
+    return graph, mode.models
+
+
+def lumi_distilled_workflow(mode, prompt, reference_name, output_prefix, seed, *, reference_size=None):
+    dimensions = None
+    if reference_size:
+        if mode.hybrid:
+            dimensions = quality_dimensions(*reference_size)
+        else:
+            scale = 512 / max(reference_size)
+            dimensions = tuple(max(64, round(side * scale / 32) * 32) for side in reference_size)
+    photos = [reference_name + " [temp]"] if reference_name else []
+    graph = workflow(mode, prompt, photos, "lumi", seed, frame_count=193, dimensions=dimensions)
+    del graph["video"], graph["save"]
+    _node(graph, "10", "SaveWEBM", images=["decode", 0], filename_prefix=output_prefix,
+          codec="vp9", fps=24, crf=18)
     return graph, mode.models
 
 

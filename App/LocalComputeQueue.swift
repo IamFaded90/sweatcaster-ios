@@ -2,14 +2,20 @@ import Foundation
 
 /// An active native prediction retains its slot until it actually returns, including after cancellation.
 struct LocalComputeQueue {
-    struct Ticket: Equatable, Sendable { let id: UUID; let revision: UInt64 }
+    struct Ticket: Equatable, Sendable {
+        let id: UUID
+        let revision: UInt64
+        var label = "Lokal AI-opgave"
+        var minimumMiB: UInt64 = 0
+    }
     enum Failure: Error { case full }
     private(set) var running: Ticket?
     private(set) var waiting: [Ticket] = []
     private var revision: UInt64 = 0
-    mutating func enqueue() throws -> Ticket {
+    mutating func enqueue(label: String = "Lokal AI-opgave", minimumMiB: UInt64 = 0) throws -> Ticket {
         guard waiting.count < 4 else { throw Failure.full }
-        let ticket = Ticket(id: UUID(), revision: revision); waiting.append(ticket); return ticket
+        let ticket = Ticket(id: UUID(), revision: revision, label: String(label.prefix(120)), minimumMiB: minimumMiB)
+        waiting.append(ticket); return ticket
     }
     func valid(_ ticket: Ticket) -> Bool { ticket.revision == revision && waiting.contains(ticket) }
     func canStart(_ ticket: Ticket) -> Bool { valid(ticket) && running == nil && waiting.first == ticket }

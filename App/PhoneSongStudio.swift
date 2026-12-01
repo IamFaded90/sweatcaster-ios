@@ -1,6 +1,29 @@
 import Foundation
 import OfflineSongRuntime
 import SwiftUI
+import MusicWorkbenchRuntime
+
+@MainActor enum SongTextAssistant {
+    static var readyModels: [SongTextPreparation.Model] {
+        PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }
+            .map { .init(id: $0.id, minimumMiB: PhoneModels.minimumMemory(for: $0.id)) }
+    }
+
+    static func respond(question: String, rules: String, progress: (String) -> Void) async throws -> String {
+        await AgentVoiceDownload.releaseSynthesisResources()
+        try Task.checkCancellation()
+        let preferred = UserDefaults.standard.string(forKey: AppStorageKeys.phoneModel) ?? "apple"
+        return try await SongTextPreparation.run(models: readyModels, preferred: preferred,
+            available: { LocalCompute.headroom }) { model in
+            progress("Skriver tekstforslag · " + PhoneModels.textModelName(model) + "…")
+            do {
+                let driver = AgentReplyDriver(provider: .phone, model: model)
+                return try await driver.respond(to: question, original: question, instructions: rules,
+                    history: [], usesTools: false, showsPartialText: false) { _ in }
+            } catch LocalComputeError.lowMemory { throw SongTextPreparation.Failure.memory }
+        }
+    }
+}
 
 @MainActor final class PhoneSongStudio: ObservableObject {
     static let shared = PhoneSongStudio()
@@ -166,15 +189,30 @@ import SwiftUI
                 await AgentVoiceDownload.releaseSynthesisResources()
                 try Task.checkCancellation()
                 let style = draft.enhancePrompt ? SongPrompt.expanded(draft.prompt, instrumental: draft.instrumental) : draft.prompt
-                let input = PhoneSongInput(id: draft.id, style: style, lyrics: draft.lyrics,
-                    seconds: draft.seconds, instrumental: draft.instrumental,
+                let remixFolder = FileManager.default.temporaryDirectory.appendingPathComponent("song-remix-" + attempt.uuidString, isDirectory: true)
+                defer { try? FileManager.default.removeItem(at: remixFolder) }
+                var originalVocal: URL?
+                var remixSource = musicReference
+                if draft.keepsRecordedVocal, let musicReference {
+                    let prepared = try await SongVocalRemix.prepare(musicReference, seconds: draft.seconds, in: remixFolder) { self.progress = $0 }
+                    originalVocal = prepared.vocal; remixSource = prepared.backing
+                }
+                let engineStyle = draft.keepsRecordedVocal
+                    ? String(style.prefix(1_250)) + ", instrumental accompaniment only, no vocals, preserve the source tempo, key, chord changes and timing"
+                    : style
+                let input = PhoneSongInput(id: draft.id, style: engineStyle, lyrics: draft.keepsRecordedVocal ? "" : draft.lyrics,
+                    seconds: draft.seconds, instrumental: draft.instrumental || draft.keepsRecordedVocal,
                     enhancePrompt: draft.enhancePrompt, language: draft.language,
                     referenceAudio: draft.mode == .remix ? (styleReference ?? voiceReference) : (voiceReference ?? musicReference),
-                    remixAudio: draft.mode == .remix ? musicReference : nil,
+                    remixAudio: draft.mode == .remix ? remixSource : nil,
                     coverStrength: draft.effectiveCoverStrength)
                 let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("song-" + draft.id.uuidString + ".wav")
                 defer { try? FileManager.default.removeItem(at: scratch) }
-                let duration = try await LocalCompute.run(minimumMiB: 3_800) {
+                let duration = try await LocalCompute.run(minimumMiB: 3_800, label: "Sang · ACE-Step", prepare: {
+                    self.progress = "Frigiver plads til sangmotoren…"
+                    await AgentVoiceDownload.releaseSynthesisResources()
+                    try await PhoneSongEngine.shared.prepareMemory()
+                }) {
                     try await PhoneSongEngine.shared.generate(input, models: Self.root, output: scratch) { value in
                         Task { @MainActor in
                             guard self.generationID == attempt else { return }
@@ -183,6 +221,15 @@ import SwiftUI
                     }
                 }
                 try Task.checkCancellation()
+                if let originalVocal {
+                    progress = "Lægger originalens vokal over det nye remix…"
+                    let mixed = remixFolder.appendingPathComponent("finished.wav")
+                    try await WorkbenchAudio.mix(files: ["vocals": originalVocal, "backing": scratch],
+                        gains: ["vocals": 1, "backing": 0.7], bass: 0, warmth: 0, reverb: 0,
+                        compress: false, seconds: draft.seconds, to: mixed) { _ in }
+                    try Task.checkCancellation()
+                    _ = try FileManager.default.replaceItemAt(scratch, withItemAt: mixed)
+                }
                 progress = "Kontrollerer lydfil og længde…"
                 try await AssistantMediaCheck.media(at: scratch, expectedDuration: draft.seconds)
                 let job = SongJob(id: draft.id, title: draft.title, prompt: style, lyrics: draft.lyrics, favorite: draft.favorite,
@@ -239,5 +286,47 @@ import SwiftUI
     static func changePhase(_ phase: ScenePhase) {
         if phase == .active { PhoneSongEngine.resume() }
         else { PhoneSongEngine.suspend(); shared.cancel() }
+    }
+}
+
+@MainActor private enum SongVocalRemix {
+    static func prepare(_ source: URL, seconds: Double, in folder: URL,
+                        progress: @escaping (String) -> Void) async throws -> (vocal: URL, backing: URL) {
+        let root = URL.applicationSupportDirectory.appending(path: "FadedAI/MusicWorkbench", directoryHint: .isDirectory)
+        StemSeparator.configure(root.appendingPathComponent("Models"))
+        let cache = StemCache(root: root.appendingPathComponent("Remix"))
+        // Only owned immutable imports have reusable identity. Other callers
+        // receive a fresh key, so a replaced external file can never reuse old audio.
+        let name = source.deletingPathExtension().lastPathComponent
+        let owned = source.deletingLastPathComponent().standardizedFileURL == SongReferenceAudio.phoneDirectory.standardizedFileURL
+        let sourceID = owned && name.hasPrefix("ace-reference-") ? UUID(uuidString: String(name.dropFirst(14))) : nil
+        let key = try StemCacheKey(source: sourceID ?? UUID(), start: 0, seconds: seconds, quality: .high)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stems: [String: URL]
+        if let saved = cache.files(for: key) {
+            progress("Genbruger originalens gemte lydspor…"); stems = saved
+        } else {
+            if !StemSeparator.installed(.high) {
+                progress("Henter vokaladskillelse i høj kvalitet · ca. 333 MB…")
+                try await StemSeparator.download(.high) { _ in }
+            }
+            let excerpt = folder.appendingPathComponent("excerpt.wav")
+            _ = try await WorkbenchAudio.excerpt(source, start: 0, seconds: seconds, to: excerpt)
+            let separated = try await LocalCompute.run(minimumMiB: StemQuality.high.minimumMiB, label: "Vokal til remix · Demucs", prepare: {
+                await AgentVoiceDownload.releaseSynthesisResources()
+            }) {
+                progress("Isolerer originalens vokal · høj kvalitet…")
+                return try await StemSeparator.separate(excerpt, into: folder, quality: .high) { _ in }
+            }
+            let saving = Task.detached { try cache.commit(separated, for: key) }
+            stems = try await withTaskCancellationHandler { try await saving.value } onCancel: { saving.cancel() }
+        }
+        try Task.checkCancellation()
+        guard let vocal = stems["vocals"] else { throw WorkbenchError.renderFailed }
+        let backing = folder.appendingPathComponent("backing.wav")
+        progress("Forbereder originalens instrumenter til den nye stil…")
+        try await WorkbenchAudio.mix(files: stems.filter { $0.key != "vocals" }, gains: [:],
+            bass: 0, warmth: 0, reverb: 0, compress: false, seconds: seconds, to: backing) { _ in }
+        return (vocal, backing)
     }
 }

@@ -297,7 +297,8 @@ extension Home {
                 reloadSavedVideos()
                 showSavedVideos = true
             },
-            refresh: refreshDashboard
+            refresh: refreshDashboard,
+            api: studioAPI
         )
     }
 

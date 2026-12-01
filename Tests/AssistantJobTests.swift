@@ -2,6 +2,15 @@ import XCTest
 @testable import SweatCaster
 
 final class AssistantJobTests: XCTestCase {
+    func testUnifiedTasksDeduplicateSongReceiptsWithoutMixingOwners() {
+        let owner = UUID(), other = UUID(), key = UUID(), now = Date()
+        let running = UnifiedTaskItem(id: "song:\(key)", source: .song, key: key, owner: owner, title: "Min sang", detail: "Arbejder", phone: true, state: .working, created: now)
+        let completed = UnifiedTaskItem(id: running.id, source: .song, key: key, owner: owner, title: "Min sang", detail: "Gemt", phone: true, state: .completed, created: now)
+        let otherJob = UnifiedTaskItem(id: "workspace:other", source: .workspace, key: UUID(), owner: other, title: "Anden agent", detail: "", phone: true, state: .waiting, created: now)
+        XCTAssertEqual(UnifiedTaskItem.merged([running, completed, otherJob], owner: owner), [completed])
+        XCTAssertEqual(UnifiedTaskItem.merged([completed, running], owner: owner), [completed])
+        XCTAssertEqual(UnifiedTaskItem.merged([running, completed, otherJob]).map(\.id), [otherJob.id, completed.id])
+    }
     func testInstructionsNotDiscussionAuthorizeSong() {
         XCTAssertTrue(AssistantSongRequest.accepts("Lav et house remix af denne sang og afspil den"))
         XCTAssertFalse(AssistantSongRequest.accepts("Hvordan laver jeg en sang?"))

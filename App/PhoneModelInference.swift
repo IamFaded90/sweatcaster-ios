@@ -4,6 +4,7 @@ import CoreMLLLM
 import Foundation
 import FoundationModels
 import Observation
+import OfflineSongRuntime
 
 extension PhoneModels.ChatExchange {
     /// Keep both the introduction and late corrections when shortening a previous message.
@@ -60,6 +61,21 @@ extension PhoneModels.ChatExchange {
 }
 
 extension PhoneModels {
+    @MainActor static func replyFailureMessage(_ error: Error, modelID: String, hasPartial: Bool = false) -> String {
+        if hasPartial { return "Telefonsvaret blev afbrudt. Dit modelvalg er bevaret." }
+        if case .busy? = error as? LocalComputeError { return "Telefonen arbejder allerede. Prøv igen om lidt." }
+        if case .lowMemory? = error as? LocalComputeError {
+            let name = textOptions.first(where: { $0.id == modelID })?.name ?? "Telefonmodellen"
+            return PhoneMemoryBudget.insufficientMemoryMessage(model: name, requiredMiB: minimumMemory(for: modelID),
+                                                               availableBytes: LocalCompute.headroom)
+        }
+        if case .unavailable? = error as? PhoneModelError { return "Den valgte model er ikke klar. Åbn Lokale modeller, eller vælg PC." }
+        if case .contextLimit? = error as? PhoneModelError { return "Beskeden og instruktionerne er for lange til den valgte model. Forkort dem, eller vælg en model med mere kontekst." }
+        if case .emptyResponse? = error as? PhoneModelError { return "Den valgte model gav et tomt svar. Prøv igen. Dit modelvalg er bevaret." }
+        if error is GGUFPhoneRuntime.Failure { return AppErrorPresentation(error).title }
+        return "Telefonmodellen kunne ikke svare. Prøv igen, eller vælg en anden model."
+    }
+
     @available(iOS 26.0, *)
     static func appleTranscript(instructions: String, history: [ChatExchange]) -> Transcript {
         func segment(_ text: String) -> Transcript.Segment { .text(.init(id: UUID().uuidString, content: text)) }
@@ -74,9 +90,11 @@ extension PhoneModels {
     @MainActor static func reply(modelID: String, prompt: String, instructions: String = "",
                                  history: [ChatExchange] = [], prefixCache: PhonePromptCache.Scope? = nil,
                                  update: @escaping (String) -> Void) async throws {
-        await AgentVoiceDownload.releaseSynthesisResources()
-        try Task.checkCancellation()
-        try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID)) {
+        let modelID = selectionID(for: modelID)
+        try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID), label: "Chat · " + textModelName(modelID), prepare: {
+            await AgentVoiceDownload.releaseSynthesisResources()
+            try await PhoneSongEngine.shared.prepareMemory()
+        }) {
             try await streamReply(modelID: modelID, prompt: prompt, instructions: instructions, history: history,
                                   prefixCache: prefixCache, update: update)
         }
@@ -86,7 +104,11 @@ extension PhoneModels {
                                               history: [ChatExchange], prefixCache: PhonePromptCache.Scope?,
                                               update: @escaping (String) -> Void) async throws {
         var answer = ""
-        if let model = GGUFPhoneModel.installed(id: modelID) {
+        if modelID == DolphinPhoneRuntime.modelID {
+            try await DolphinPhoneRuntime.streamInComputeSlot(prompt: prompt, instructions: instructions,
+                                                              history: history, update: update)
+            return
+        } else if let model = GGUFPhoneModel.installed(id: modelID) {
             _ = try await GGUFPhoneRuntime.generate(model, prompt: prompt, instructions: instructions,
                                                     history: history, maximumTokens: 384, prefixCache: prefixCache, update: update)
             return
@@ -160,11 +182,12 @@ extension PhoneModels {
     }
 
     @MainActor static func benchmark(modelID: String, progress: @escaping (String) -> Void = { _ in }) async throws -> String {
+        let modelID = selectionID(for: modelID)
         let prompt = "In one short English sentence, explain this message: I wud lik to boock a tabel for too on Fryday."
         let limit = 64
         await AgentVoiceDownload.releaseSynthesisResources()
         try Task.checkCancellation()
-        return try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID)) {
+        return try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID), label: "Modelprøve · " + textModelName(modelID)) {
             progress("Indlæser modellen og venter på første tekst…")
             let start = ContinuousClock.now
             var firstText: ContinuousClock.Instant?
@@ -179,7 +202,10 @@ extension PhoneModels {
                     progress("Modellen skriver prøvesvaret…")
                 }
             }
-            if let model = GGUFPhoneModel.installed(id: modelID) {
+            if modelID == DolphinPhoneRuntime.modelID {
+                try await DolphinPhoneRuntime.streamInComputeSlot(prompt: prompt, instructions: "", history: [],
+                                                                  maximumTokens: limit, update: update)
+            } else if let model = GGUFPhoneModel.installed(id: modelID) {
                 let result = try await GGUFPhoneRuntime.generate(model, prompt: prompt, instructions: "",
                     history: [], maximumTokens: Int32(limit), update: update)
                 rate = result.tokensPerSecond

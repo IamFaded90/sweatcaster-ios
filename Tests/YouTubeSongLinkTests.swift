@@ -19,5 +19,9 @@ final class YouTubeSongLinkTests: XCTestCase {
         settings.reverb = .nan; XCTAssertFalse(settings.valid)
         settings.reverb = 0; settings.bassDB = 7; XCTAssertFalse(settings.valid)
         settings.bassDB = 0; settings.drums = 2; XCTAssertFalse(settings.valid)
+        settings.drums = 1; settings.tempoRate = .nan; XCTAssertFalse(settings.valid)
+        settings.tempoRate = 1.5; XCTAssertFalse(settings.valid)
+        settings.tempoRate = 1 + 1e-12; XCTAssertTrue(settings.valid)
+        XCTAssertEqual(settings.effectiveTempo, 1, "100% bypasses time stretching")
     }
 }

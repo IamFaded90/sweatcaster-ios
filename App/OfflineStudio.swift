@@ -139,6 +139,9 @@ struct OfflineStudio: View {
     @State var batchTurnID: UUID?
     @State var upscaleProgress: Double?
     @State var imageCooling = false
+    @State var imagePhase = StudioImagePhase.ready
+    @State var activeImageRequest: StudioImageRequest?
+    @State var imageActualRoute = ""
     @State var temporaryImagesID = UUID()
     @StateObject var conversationSearch = PrivateConversationSearch()
     @State var useLoRA = false
@@ -239,6 +242,16 @@ struct OfflineStudio: View {
     var selectedPrivateBot: VillageBot? {
         if ephemeralOnly || imageOnly { return nil }
         return privateBots.first { $0.id.uuidString == privateBotID } ?? privateBots.first
+    }
+    var configuredPrivateBot: VillageBot? {
+        if ephemeralOnly { return privateBots.first { $0.id == VillageBot.lumiID } ?? .lumi() }
+        return selectedPrivateBot
+    }
+    private func applyAgentModelPreference() {
+        guard privateSession, let bot = configuredPrivateBot,
+              let selected = UserDefaults.standard.string(forKey: PhoneModels.agentModelKey(bot.id)),
+              PhoneModels.isReady(selected) else { return }
+        sessionPreferences.textModel = PhoneModels.selectionID(for: selected)
     }
 
     var usesLumiReplyLanguage: Bool {
@@ -455,7 +468,7 @@ struct OfflineStudio: View {
 
     private var studioSessionLifecycle: some View {
         AnyView(studioPrivacyControls)
-            .onAppear { activateChatIfNeeded(); resetIdleTimer() }
+            .onAppear { applyAgentModelPreference(); activateChatIfNeeded(); resetIdleTimer() }
             .onChange(of: sessionUnlocked) { _, unlocked in
                 if unlocked { activateChatIfNeeded() }
                 else if loaded || authenticating {
@@ -474,7 +487,7 @@ struct OfflineStudio: View {
                 if visible { privateSearchJump = nil }
             }
             .onChange(of: studioPhase) { _, phase in handleStudioPhase(phase) }
-            .onChange(of: privateBotID) { imageRevision = nil; conversationSearch.close(); stopStudioSpeech() }
+            .onChange(of: privateBotID) { applyAgentModelPreference(); imageRevision = nil; conversationSearch.close(); stopStudioSpeech() }
             .onChange(of: studioPCSpeech.notice) { _, message in
                 if let message, canShowStudio { status = message }
             }
@@ -606,7 +619,9 @@ struct OfflineStudio: View {
     }
 
     @ViewBuilder var studioOperationStatus: some View {
-        if (loadingModel && task != nil) || !status.isEmpty {
+        if task != nil && !generatingImages {
+            ChatWorkStatus(title: loadingModel ? "Indlæser modellen" : "Arbejder på svaret", detail: status) { task?.cancel() }
+        } else if !status.isEmpty && !generatingImages {
             VStack(alignment: .leading, spacing: 4) {
                 if loadingModel && task != nil {
                     ProgressView("Indlæser model i hukommelsen…")

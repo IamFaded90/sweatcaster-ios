@@ -354,7 +354,7 @@ struct ChatModelSelectionButton: View {
         }
         .buttonStyle(.plain)
         .disabled(blocked)
-        .accessibilityLabel("Model for næste besked")
+        .accessibilityLabel("Model til samtalen")
         .accessibilityValue(currentAccessibilityValue)
         .sheet(isPresented: $showing, onDismiss: finishSetup) { selectionSheet }
     }
@@ -476,6 +476,10 @@ struct ChatModelSelectionButton: View {
                         FadedBadge(PCModelSelection.adultRoleplayLabel, tone: .info)
                     }
                     FadedDetailText(row.available ? row.source.rawValue : "\(row.source.rawValue) · Ikke klar")
+                    if row.source == .phone, let id = row.modelID, let model = GGUFPhoneModel.installed(id: id),
+                       PhoneMemoryBudget.assess(model).fit == .unavailable {
+                        FadedDetailText("Hentet · for lidt RAM lige nu. Estimat \(model.memoryEstimateMiB) MiB, ledigt \(LocalCompute.headroom / 1_048_576) MiB.")
+                    }
                 }
                 Spacer(minLength: 8)
                 if selected {

@@ -78,28 +78,44 @@ enum SongReferenceAudio {
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             let source = try AVAudioFile(forReading: url)
             let input = source.processingFormat
-            let maximum = AVAudioFramePosition(input.sampleRate * min(180, max(1, seconds)))
-            let count = AVAudioFrameCount(min(source.length, maximum))
-            guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: count),
-                  let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true),
+            guard seconds.isFinite, (1...180).contains(seconds), (8_000...192_000).contains(input.sampleRate),
+                  (1...2).contains(input.channelCount), source.length > 0,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: 4096),
+                  let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 44_100, channels: 2, interleaved: true),
                   let converter = AVAudioConverter(from: input, to: target),
-                  let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(Double(count) / input.sampleRate * 24_000) + 64)
+                  let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 4096)
             else { throw CocoaError(.fileReadCorruptFile) }
-            try source.read(into: buffer, frameCount: count)
-            try Task.checkCancellation()
-            var supplied = false
-            var error: NSError?
-            let result = converter.convert(to: converted, error: &error) { _, status in
-                if supplied { status.pointee = .endOfStream; return nil }
-                supplied = true; status.pointee = .haveData; return buffer
-            }
-            if let error { throw error }
-            guard result != .error, converted.frameLength > 0 else { throw CocoaError(.fileReadCorruptFile) }
+            let end = min(source.length, AVAudioFramePosition(input.sampleRate * seconds))
+            let targetFrames = AVAudioFramePosition(Double(end) / input.sampleRate * 44_100)
             let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
             defer { try? FileManager.default.removeItem(at: file) }
             var output: AVAudioFile? = try AVAudioFile(forWriting: file, settings: target.settings,
                 commonFormat: .pcmFormatInt16, interleaved: true)
-            try output?.write(from: converted)
+            var written: AVAudioFramePosition = 0, stalled = 0
+            while written < targetFrames {
+                try Task.checkCancellation()
+                var conversionError: NSError?
+                var readError: Error?
+                let result = converter.convert(to: converted, error: &conversionError) { requested, status in
+                    guard source.framePosition < end else { status.pointee = .endOfStream; return nil }
+                    do {
+                        let count = AVAudioFrameCount(min(4096, Int64(requested), end - source.framePosition))
+                        try source.read(into: buffer, frameCount: count)
+                        guard buffer.frameLength > 0 else { status.pointee = .endOfStream; return nil }
+                        status.pointee = .haveData; return buffer
+                    } catch { readError = error; status.pointee = .endOfStream; return nil }
+                }
+                if let readError { throw readError }
+                if let conversionError { throw conversionError }
+                guard result != .error else { throw CocoaError(.fileReadCorruptFile) }
+                converted.frameLength = min(converted.frameLength, AVAudioFrameCount(targetFrames - written))
+                if converted.frameLength > 0 {
+                    try output?.write(from: converted); written += Int64(converted.frameLength); stalled = 0
+                } else { stalled += 1 }
+                if result == .endOfStream { break }
+                guard stalled < 8 else { throw CocoaError(.fileReadCorruptFile) }
+            }
+            guard written > 0, targetFrames - written <= 2048 else { throw CocoaError(.fileReadCorruptFile) }
             output = nil
             try Task.checkCancellation()
             return try Data(contentsOf: file)

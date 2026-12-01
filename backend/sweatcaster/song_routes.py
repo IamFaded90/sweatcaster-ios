@@ -25,13 +25,14 @@ def register_song_studio(app, settings, authorize, *, idle=None):
 
     @router.get("")
     def catalog():
-        return {"ready": service.engine.available(), "voiceReference": True, "remixControls": True, **service.list()}
+        return {"ready": service.engine.available(), "voiceReference": True, "remixControls": True,
+                "recordedVocalRemix": service.remix.available(), **service.list()}
 
     @router.put("/jobs/{key}")
     async def create(key: str, request: Request):
         body = bytearray()
         async for chunk in request.stream():
-            if len(body) + len(chunk) > 32_030_000:
+            if len(body) + len(chunk) > 80_030_000:
                 raise ApiError(422, "INVALID_INPUT", "Vælg en kortere lydreference.")
             body.extend(chunk)
         try:

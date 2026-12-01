@@ -46,6 +46,10 @@ enum AppDiagnostics {
         append("Lokal AI · For lidt RAM ved start · krævet \(requiredMiB) MiB · råderum \(availableBytes / mib) MiB · forbrug \(used)")
     }
 
+    static func recordVideoResources(_ memory: PhoneVideoMemory) {
+        append("Lokal video · RAM-målinger · " + memory.summary)
+    }
+
     private static func append(_ label: String) {
         lock.withLock {
             var entries = UserDefaults.standard.stringArray(forKey: key) ?? []

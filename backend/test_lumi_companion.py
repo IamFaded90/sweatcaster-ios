@@ -18,6 +18,44 @@ from sweatcaster.dto import ApiError
 from tests.conftest import make_settings
 
 
+def test_agent_profile_and_explicit_pc_model_reach_the_private_engine():
+    from sweatcaster.local_chat_models import MODELS
+    sent = []
+    tag = MODELS["qwen35-9b-hauhaucs-aggressive"]["tag"]
+    class Model:
+        def get(self, url, **kwargs):
+            assert url.endswith("/api/tags")
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"models": [{"name": tag}]})
+        def post(self, url, *, json, **kwargs):
+            sent.append(json)
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"message": {"content": "Jeg foreslår en blå baggrund."}})
+    reply = lumi_companion.chat("Foreslå en farve til min tegning", client=Model(),
+                               agent_profile="Brug konkrete eksempler og en rolig tone.", model_id="qwen35-9b-hauhaucs-aggressive")
+    assert reply == "Jeg foreslår en blå baggrund."
+    assert sent[0]["model"] == tag
+    assert sent[0]["think"] is False
+    assert "Brug konkrete eksempler" in sent[0]["messages"][0]["content"]
+    assert sent[0]["options"]["num_predict"] == 600
+
+
+def test_an_unavailable_configured_model_does_not_silently_switch_models():
+    class Model:
+        def get(self, *_args, **_kwargs):
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"models": []})
+        def post(self, *_args, **_kwargs):
+            pytest.fail("must not answer with another model")
+    with pytest.raises(ApiError) as error:
+        lumi_companion.chat("Foreslå en farve", client=Model(), model_id="dolphin3-8b")
+    assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize("model", ["https://example.com/model", {}, "missing-model"])
+def test_profile_cannot_select_an_unknown_or_remote_model(model):
+    with pytest.raises(ApiError) as error:
+        lumi_companion.chat("Foreslå en farve", client=object(), model_id=model)
+    assert error.value.status_code == 422
+
+
 def _paired_lumi_client():
     app = FastAPI()
 

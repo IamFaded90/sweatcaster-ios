@@ -34,6 +34,9 @@ import SwiftUI
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     Text("Tilbage til det, du var i gang med.").font(.title2.bold())
+                    NavigationLink { UnifiedTasksView(api: api) } label: {
+                        Label("Alle opgaver og resultater", systemImage: "checklist").frame(minHeight: 44)
+                    }.buttonStyle(FadedButtonStyle(kind: .secondary))
                     SongActivityLink(api: api, includeFinished: true)
                     GamingContinuations()
                     if let villageStory, !villageStory.beat.finished {

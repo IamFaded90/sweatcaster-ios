@@ -34,7 +34,10 @@ import SwiftUI
 
     private var bots: [VillageBot] { VillageBot.list(from: savedBots) }
 
-    private var modelID: String { PhoneModels.effectiveModelID(phoneModel) }
+    private var modelID: String {
+        let selected = UserDefaults.standard.string(forKey: PhoneModels.agentModelKey(botID)) ?? phoneModel
+        return PhoneModels.selectionID(for: selected)
+    }
     private var canTest: Bool {
         PhoneModels.isReady(modelID)
     }
@@ -46,6 +49,19 @@ import SwiftUI
                 if let bot = localBots.first(where: { $0.id == botID }) {
                     hero(bot)
                     profileShortcuts(bot, roster: localBots)
+                    NavigationLink { AgentCustomizationView(bot: bot, api: api) } label: {
+                        FadedCard(accent: palette.cyan) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "slider.horizontal.3").font(.title2)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Tilpas agent").font(FadedTypography.action)
+                                    FadedDetailText("Personlighed, svar, model og iPhone eller PC")
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                            }.frame(minHeight: 52)
+                        }
+                    }.buttonStyle(.plain)
                     roomCard(bot)
                     NavigationLink {
                         BotMailView(api: api, bot: bot)
@@ -134,7 +150,9 @@ import SwiftUI
         HStack(spacing: 10) {
             FadedPrimaryButton("Chat", icon: "bubble.left") {
                 speechBox.stop()
-                if bot.id == VillageBot.lumiID { showPrivateChat = true }
+                if bot.id == VillageBot.lumiID,
+                   UserDefaults.standard.string(forKey: "agent-chat.source." + bot.id.uuidString.lowercased()) == "PC",
+                   api != nil { showPrivateChat = true }
                 else { showPhoneChat = true }
             }
             .accessibilityLabel("Chat med \(bot.name)")
@@ -216,6 +234,7 @@ import SwiftUI
         FadedCard {
             VStack(alignment: .leading, spacing: 10) {
                 FadedSectionLabel("Prøv personligheden")
+                FadedDetailText("iPhone · " + PhoneModels.textModelName(modelID))
                 if canTest {
                     BotLocalMemoryPicker(botID: bot.id, selection: $testMemory).disabled(testTask != nil)
                     testComposer(bot)

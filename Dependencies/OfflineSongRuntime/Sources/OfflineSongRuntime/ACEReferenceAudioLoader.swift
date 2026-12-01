@@ -1,5 +1,5 @@
-// iPhone audio loader for the song-reference pipeline. The existing 24 kHz
-// PC-reference path remains independent; this still needs real-device testing.
+// iPhone audio loader for the song-reference pipeline. PC reference conversion
+// remains independent; this path still needs real-device testing.
 #if canImport(AVFAudio)
 import Foundation
 import AVFAudio
@@ -12,12 +12,13 @@ enum ACEReferenceAudioLoader {
     }
 
     enum Failure: LocalizedError {
-        case unsupportedInput, conversion, outputBuffer
+        case unsupportedInput, conversion, outputBuffer, invalidCopy
         var errorDescription: String? {
             switch self {
             case .unsupportedInput: return "Vælg en læsbar lydfil med én eller to kanaler."
             case .conversion: return "Lydfilen kunne ikke omdannes til 48 kHz stereo."
             case .outputBuffer: return "Der var ikke plads til lydudsnittet."
+            case .invalidCopy: return "Appens lydkopi kunne ikke læses. Vælg lydfilen igen; originalen er ikke ændret."
             }
         }
     }
@@ -28,7 +29,7 @@ enum ACEReferenceAudioLoader {
     static func prepare(_ sourceURL: URL, in scratchDirectory: URL,
                         maxSeconds: Double = 30) async throws -> Prepared {
         let worker = Task.detached(priority: .userInitiated) {
-            try convert(sourceURL, in: scratchDirectory, maxSeconds: maxSeconds)
+            try coordinatedConvert(sourceURL, in: scratchDirectory, maxSeconds: maxSeconds)
         }
         return try await withTaskCancellationHandler {
             let prepared = try await worker.value
@@ -44,12 +45,36 @@ enum ACEReferenceAudioLoader {
         }
     }
 
+    private static func coordinatedConvert(_ sourceURL: URL, in scratchDirectory: URL,
+                                          maxSeconds: Double) throws -> Prepared {
+        try Task.checkCancellation()
+        guard sourceURL.isFileURL else { throw Failure.unsupportedInput }
+        let scoped = sourceURL.startAccessingSecurityScopedResource()
+        defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
+        // A Files picker can return an iCloud/file-provider URL. Keep the read
+        // coordinated until the bounded, owned copy has been finalized.
+        var coordinationError: NSError?
+        var result: Result<Prepared, Error>?
+        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: sourceURL, options: .withoutChanges,
+                                                        error: &coordinationError) { readableURL in
+            result = Result {
+                try ACEReferenceContainer.withReadableURL(readableURL, in: scratchDirectory) { audioURL in
+                    try convert(audioURL, in: scratchDirectory, maxSeconds: maxSeconds)
+                }
+            }
+        }
+        if let coordinationError {
+            if let result, case .success(let prepared) = result { try? FileManager.default.removeItem(at: prepared.url) }
+            throw coordinationError
+        }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        return try result.get()
+    }
+
     private static func convert(_ sourceURL: URL, in scratchDirectory: URL,
                                 maxSeconds: Double) throws -> Prepared {
         try Task.checkCancellation()
         var frames = try ACEReferencePCM(maxSeconds: maxSeconds)
-        let scoped = sourceURL.startAccessingSecurityScopedResource()
-        defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
         let source = try AVAudioFile(forReading: sourceURL)
         let input = source.processingFormat
         guard source.length > 0, input.sampleRate.isFinite, input.sampleRate > 0,
@@ -70,7 +95,10 @@ enum ACEReferenceAudioLoader {
         // planar; AVAudioFile handles the difference between disk and buffers.
         var writer: AVAudioFile? = try AVAudioFile(forWriting: output, settings: diskFormat.settings,
                                                    commonFormat: .pcmFormatFloat32, interleaved: false)
-        defer { writer = nil }
+        defer {
+            if #available(iOS 18, macOS 15, *) { writer?.close() }
+            writer = nil
+        }
         #if os(iOS)
         try manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: output.path)
         #endif
@@ -141,7 +169,22 @@ enum ACEReferenceAudioLoader {
             if emptyOutputs > 2 { throw Failure.conversion }
         }
         let info = try frames.finish(emit: write)
-        writer = nil // Close the WAV and finalize its header before returning it.
+        // Explicitly finalize the header; ARC/autorelease timing must not
+        // decide whether the next reader sees a complete WAV.
+        if #available(iOS 18, macOS 15, *) { writer?.close() }
+        writer = nil
+        do {
+            let check = try AVAudioFile(forReading: output)
+            guard check.length == AVAudioFramePosition(info.alignedFrames),
+                  check.processingFormat.sampleRate == 48_000,
+                  check.processingFormat.channelCount == 2,
+                  let tail = AVAudioPCMBuffer(pcmFormat: check.processingFormat, frameCapacity: 1) else {
+                throw Failure.invalidCopy
+            }
+            check.framePosition = check.length - 1
+            try check.read(into: tail, frameCount: 1)
+            guard tail.frameLength == 1 else { throw Failure.invalidCopy }
+        } catch { throw Failure.invalidCopy }
         try Task.checkCancellation()
         keep = true
         return Prepared(url: output, info: info)

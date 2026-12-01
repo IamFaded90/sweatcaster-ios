@@ -43,6 +43,7 @@ import SwiftUI
     @State private var submitting: Task<Void, Never>?
     @State private var player: AVPlayer?
     @State private var file: URL?
+    @AppStorage("studio.video.source") private var videoSource = "iPhone"
     @FocusState private var editing: Bool
 
     private struct Poll: Equatable {
@@ -66,7 +67,16 @@ import SwiftUI
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                if showsVeoLink {
+                Menu {
+                    Button("iPhone · uden PC", systemImage: "iphone") { videoSource = "iPhone" }
+                    Button("PC · ComfyUI", systemImage: "desktopcomputer") { videoSource = "PC" }
+                } label: {
+                    Label(videoSource == "PC" ? "Video på PC" : "Video på iPhone",
+                          systemImage: videoSource == "PC" ? "desktopcomputer" : "iphone")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }.disabled(locked)
+                if videoSource == "iPhone" { PhoneVideoPanel(prompt: $prompt) }
+                if videoSource == "PC" && showsVeoLink {
                     NavigationLink { VeoCloudVideo(api: api, initialPrompt: prompt) } label: {
                         FadedCard(accent: FadedBrand.pc) {
                             HStack(spacing: 12) {
@@ -81,10 +91,10 @@ import SwiftUI
                         }
                     }.buttonStyle(.plain)
                 }
-                if api == nil {
+                if videoSource == "PC", api == nil {
                     FadedEmptyState(icon: "desktopcomputer", title: "Forbind til din PC",
                                     detail: "Åbn Forbindelser, og par din iPhone med FadedAI på PC’en.")
-                } else {
+                } else if videoSource == "PC" {
                     if let catalog { generationForm(catalog) }
                     if loading { LoadingSkeleton(label: "Tjekker videomodeller på PC’en…") }
                     if let notice { FadedToast(notice, tone: .info) }
@@ -109,7 +119,7 @@ import SwiftUI
             clearFile()
         }
         .onChange(of: selected) { photos = []; prepared = [] }
-        .task(id: refresh) { await reload() }
+        .task(id: "\(videoSource)-\(refresh)") { await reload() }
         .task(id: photos) { await loadPhotos(photos) }
         .task(id: poll) { if let poll { await watch(poll.id) } }
     }
@@ -128,6 +138,7 @@ import SwiftUI
                 }
                 TextField("Hvad skal der ske i videoen?", text: $prompt, axis: .vertical)
                     .lineLimit(3...6).focused($editing)
+                FadedDetailText("Beskriv motiv, én tydelig handling og kamerabevægelsen. Engelsk giver typisk modellen bedre betingelser. Din beskrivelse sendes uændret til motoren.")
                 if idea.count > 1_000 { FadedDetailText("Forkort beskrivelsen til højst 1.000 tegn.") }
                 if let mode, mode.photos > 0 {
                     PhotosPicker(selection: $photos, maxSelectionCount: mode.photos, selectionBehavior: .ordered,
@@ -154,6 +165,9 @@ import SwiftUI
                     switch job.state {
                     case .working:
                         ProgressView("PC’en arbejder på videoen…")
+                        if let created = job.createdAt {
+                            Text(Date(timeIntervalSince1970: created), style: .timer).font(.caption.monospacedDigit())
+                        }
                         FadedDetailText("Du kan gå tilbage og hente resultatet her, når det er klar.")
                     case .failed:
                         FadedDetailText("Videojobbet blev afbrudt eller udløb på PC’en. Tjek ComfyUI, og prøv igen.")
@@ -177,7 +191,7 @@ import SwiftUI
     }
 
     private func reload() async {
-        guard let api else { return }
+        guard videoSource == "PC", let api else { return }
         loading = true
         defer { loading = false }
         do {

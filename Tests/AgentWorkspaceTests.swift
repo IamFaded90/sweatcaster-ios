@@ -3,6 +3,44 @@ import XCTest
 @testable import SweatCaster
 
 final class AgentWorkspaceTests: XCTestCase {
+    func testOpeningWorkspaceKeepsAnExistingLiveBrowserJobButRecoversInterruptedJobs() throws {
+        try withStore { store in
+            let live = try store.enqueue("Søg i browseren", kind: .browser)
+            let interrupted = try store.enqueue("Tidligere browser", kind: .browser)
+            for id in [live.id, interrupted.id] { try store.update(id) { $0.state = .running } }
+            try store.recover(preserving: [live.id])
+            let jobs = try store.load().jobs
+            XCTAssertEqual(jobs.first { $0.id == live.id }?.state, .running)
+            XCTAssertEqual(jobs.first { $0.id == interrupted.id }?.state, .paused)
+            XCTAssertNil(AgentWorkspace.nextComputerJob(jobs, after: nil, connectedPC: nil))
+        }
+    }
+    func testComputerScreenIgnoresAnotherRunAndLateFramesAfterStop() {
+        var screen = AgentComputerScreen(title: "Adam", phase: .running)
+        let currentID = screen.id
+        screen.receive(["id": UUID().uuidString, "phase": "running", "text": "En anden agents tekst"])
+        XCTAssertTrue(screen.text.isEmpty)
+        screen.receive(["id": currentID, "phase": "running", "text": "Mit aktuelle resultat"])
+        XCTAssertEqual(screen.text, "Mit aktuelle resultat")
+        screen.phase = .stopped
+        screen.receive(["id": currentID, "phase": "completed", "text": "For sent"])
+        XCTAssertEqual(screen.text, "Mit aktuelle resultat")
+        XCTAssertEqual(screen.phase, .stopped)
+    }
+
+    func testComputerScreenIsBoundedAndStripsGuestTerminalControlCharacters() {
+        let raw = "\u{001B}[31mRød\u{001B}[0m\r\næble\u{0000}"
+        XCTAssertEqual(AgentComputerScreen.visibleText(raw), "Rød\næble")
+        var screen = AgentComputerScreen(phase: .running)
+        screen.receive(["id": screen.id, "phase": "running", "text": String(repeating: "æ", count: 20_000), "error": String(repeating: "x", count: 2_000)])
+        XCTAssertEqual(screen.text.count, 16_000)
+        XCTAssertEqual(screen.error.count, 1_024)
+        var other = AgentComputerScreen(phase: .running)
+        other.receive(["id": other.id, "phase": "completed", "text": "Anden fil"])
+        XCTAssertEqual(screen.phase, .running)
+        XCTAssertEqual(other.text, "Anden fil")
+    }
+
     func testPendingComputerJobsRotateWithoutBlockingLaterReceipt() {
         var first = AgentWorkspace.Job(id: UUID(), kind: .computer, prompt: "Stadig i gang", created: .now)
         first.state = .checking; first.submitted = true; first.pcID = "min-pc"

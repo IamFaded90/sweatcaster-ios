@@ -26,6 +26,22 @@ struct PrivateChatTurn: Codable, Identifiable {
     var imageParentName: String? = nil
 }
 
+enum StudioImagePhase: String {
+    case ready, queued, preparing, creating, saving, completed, failed, stopped
+    var title: String {
+        switch self {
+        case .ready: "Klar til dit billede"
+        case .queued: "Billedet står i kø"
+        case .preparing: "Klargør billedmotoren"
+        case .creating: "Skaber dit billede"
+        case .saving: "Gør resultatet klar"
+        case .completed: "Billedet er klar"
+        case .failed: "Billedet kunne ikke laves"
+        case .stopped: "Billedopgaven er stoppet"
+        }
+    }
+}
+
 struct StudioPhotoInput: Transferable {
     let data: Data
 

@@ -1,10 +1,15 @@
 import Foundation
 
 extension LiveAPI {
-    func lumiChat(message: String, history: [[String: String]], language: String,
+    @MainActor func lumiChat(message: String, history: [[String: String]], language: String,
                   scene: LumiSceneCard? = nil, initiative: LumiInitiative = .together, opening: Bool = false) async throws -> String {
         struct Reply: Decodable { let reply: String }
         var input: [String: Any] = ["message": message, "history": history, "language": language]
+        let bot = VillageBot.list(from: MigratedAppData.shared.villageBots).first { $0.id == VillageBot.lumiID } ?? .lumi()
+        input["agentProfile"] = OfflineStudio.companionInstructions(for: bot)
+        if let model = UserDefaults.standard.string(forKey: PhoneModels.agentPCModelKey(bot.id)), !model.isEmpty {
+            input["modelID"] = model
+        }
         let hasSceneSettings = scene != nil || initiative != .together || opening
         if hasSceneSettings {
             if let scene { input["scene"] = scene.wire }
@@ -65,6 +70,7 @@ extension LiveAPI {
 
     func lumiStartVideo(prompt: String, reference: Data? = nil, privateSession: Bool = false) async throws -> LumiVideoJob {
         var input = ["prompt": prompt]
+        input["engine"] = UserDefaults.standard.string(forKey: "lumi.videoEngine") == "quality" ? "quality" : "fast"
         if let reference {
             guard (1...1_000_000).contains(reference.count) else { throw APIError.input }
             input["reference"] = reference.base64EncodedString()

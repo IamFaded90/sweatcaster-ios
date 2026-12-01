@@ -43,9 +43,11 @@ def reply_request(message):
     return None, message
 
 
-def model_reply(client, url, model, turns, *, read_timeout, field, language):
-    options = {"num_ctx": 4096, "num_predict": 220, "temperature": 0.3, "repeat_penalty": 1.05}
+def model_reply(client, url, model, turns, *, read_timeout, field, language, thinking=None, max_tokens=220):
+    options = {"num_ctx": 4096, "num_predict": min(600, max_tokens), "temperature": 0.3, "repeat_penalty": 1.05}
     payload = {"model": model, "messages": turns, "stream": False, "options": options}
+    if thinking is not None:
+        payload["think"] = thinking
     if field:
         english = language == "en-US"
         properties = {}

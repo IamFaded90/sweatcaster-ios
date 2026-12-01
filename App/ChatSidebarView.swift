@@ -241,7 +241,6 @@ extension ChatView {
         removedTurns = []
         chatNotice = nil
         busyPCTurn = nil
-        manualRoute = nil
         inFlightAutoRoute = nil
         refreshHistorySessions()
         reloadOutbox()

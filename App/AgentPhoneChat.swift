@@ -45,6 +45,8 @@ import UIKit
     @FocusState var composerFocused: Bool
     @State var notice: String?
     @State var running: Task<Void, Never>?
+    @State var activity = "Klargør svaret"
+    @State var activityRoute = ""
     @State var pendingPrompt: String?
     @State var showModels = false
     @State var showOfflineSetup = false
@@ -399,8 +401,22 @@ import UIKit
     private var loadedConversation: some View {
         conversationTools
             .onChange(of: source) { if source == .composio { nextDocument = nil } }
+            .onChange(of: rememberedModel) {
+                guard running == nil else { return }
+                let model = PhoneModels.selectionID(for: rememberedModel)
+                if PhoneModels.isReady(model) { selectedModel = model }
+            }
+            .onChange(of: rememberedPCModel) {
+                if running == nil, !rememberedPCModel.isEmpty { selectedPCModel = rememberedPCModel }
+            }
+            .onChange(of: rememberedSource) {
+                guard running == nil else { return }
+                if rememberedSource == Source.phone.rawValue { source = .phone }
+                else { restoreConfiguredRoute() }
+            }
             .task {
                 loadModels()
+                restoreConfiguredRoute()
                 if !loaded && keepHistory {
                     turns = MigratedAppData.shared.regularStudioTurns().filter { $0.botID == bot.id }
                     draft = MigratedAppData.shared.chatDraft(draftKey)
@@ -501,11 +517,22 @@ import UIKit
             try Task.checkCancellation()
             pcModels = PCModelSelection.installed(in: catalog).filter(PCModelSelection.usable)
                 .map { Model(id: $0.id, title: $0.label) }
-            selectedPCModel = pcModels.contains { $0.id == rememberedPCModel } ? rememberedPCModel : (pcModels.first?.id ?? "")
+            selectedPCModel = rememberedPCModel.isEmpty ? (pcModels.first?.id ?? "") : rememberedPCModel
+            if !rememberedPCModel.isEmpty, !pcModels.contains(where: { $0.id == rememberedPCModel }) {
+                notice = "Din valgte PC-model er ikke tilgængelig. Vælg en anden model, eller brug iPhone. Dit valg er bevaret."
+            }
             if !startsOnPhone, !pcModels.isEmpty, rememberedSource == Source.pc.rawValue { source = .pc }
         } catch {
             if !Task.isCancelled { pcModels = []; if source == .pc { source = .phone } }
         }
+    }
+
+    private func restoreConfiguredRoute() {
+        guard !startsOnPhone, running == nil else { return }
+        if rememberedSource == Source.composio.rawValue, !cloudModels.isEmpty {
+            source = .composio
+            if !cloudModels.contains(where: { $0.id == selectedComposioModel }) { selectedComposioModel = cloudModels.first?.id ?? "" }
+        } else if rememberedSource == Source.pc.rawValue, !pcModels.isEmpty { source = .pc }
     }
 
     func edit(_ turn: PrivateChatTurn) {

@@ -93,6 +93,11 @@ struct PhoneScreenFrameStatus: Decodable {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    ScreenHelpHeader(title: configuration == nil && screenshot != nil ? "Dit valgte skærmbillede" : "Din iPhone-skærm",
+                        picture: connecting ? "Forbinder…" : connectionFailed ? "Forbindelsen er afbrudt" : status?.frozen == true ? "Seneste billede · fastfrosset" : status?.canRead == true ? "Nyt skærmbillede modtaget" : "Venter på et billede",
+                        control: "Du styrer telefonen · \(bot.name) hjælper med det viste billede",
+                        audio: false, microphone: dictation.active,
+                        detail: status?.age.map { "Seneste billede er \(max(0, Int($0))) sekunder gammelt." } ?? "Start deling, eller vælg et skærmbillede. Mikrofonen tændes kun via Tal med agenten.")
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             Label("Del din iPhone med " + bot.name, systemImage: "iphone").font(.title2.bold())

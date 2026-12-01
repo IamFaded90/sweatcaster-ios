@@ -23,6 +23,7 @@ import UIKit
     @State var imageDraft = ""
     @State var useImageTaste = true
     @State var videoDraft = ""
+    @AppStorage("lumi.videoEngine") private var videoEngine = "fast"
     @State var language = "da-DK"
     @AppStorage(AppStorageKeys.lumiReplyLanguage) private var defaultReplyLanguage = "da-DK"
     @State var dictation = ChatDictation()
@@ -69,6 +70,7 @@ import UIKit
     @State var pcImageCatalog = StudioPCImageCatalog.checking
     @State private var pcImageRefresh = 0
     @State private var showPhoneImageStudio = false
+    @State private var showPhoneVideoStudio = false
     @State private var showPhoneChat = false
     @State var videoPlayer: AVPlayer?
     @State var videoFile: URL?
@@ -322,6 +324,20 @@ import UIKit
                         .disabled(busy)
                 }
             } else {
+                Picker("Videomotor på PC", selection: $videoEngine) {
+                    Text("Hurtig · LTX 0.9.8").tag("fast")
+                    Text("Detaljer · Wan 2.2 5B · langsommere").tag("quality")
+                }.disabled(busy)
+                Button("Lav AI-video på iPhone · uden PC", systemImage: "iphone") { showPhoneVideoStudio = true }
+                    .frame(minHeight: 44)
+                    .sheet(isPresented: $showPhoneVideoStudio) {
+                        NavigationStack {
+                            ScrollView { PhoneVideoPanel(prompt: $videoDraft, privateSession: true).padding(20) }
+                                .background { FadedBackground() }
+                                .navigationTitle("Video på iPhone").navigationBarTitleDisplayMode(.inline)
+                                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { showPhoneVideoStudio = false } } }
+                        }
+                    }
                 videoReferenceControls
                 if let videoPlayer, let videoFile {
                     VideoPlayer(player: videoPlayer).frame(height: 300)

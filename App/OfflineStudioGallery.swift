@@ -504,6 +504,9 @@ extension OfflineStudio {
 
     func removeTemporaryStudioImages() {
         imageRevision = nil
+        activeImageRequest = nil
+        imageActualRoute = ""
+        imagePhase = .ready
         let identifiers = Set(privateImages.keys)
         photoAuthentication?.invalidate()
         photoAuthentication = nil

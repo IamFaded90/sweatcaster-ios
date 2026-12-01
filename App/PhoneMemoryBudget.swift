@@ -3,6 +3,16 @@ import Foundation
 /// Cold-start heuristic adapted from PocketPal's useMemoryCheck.ts (MIT).
 /// Keep the OS's current process allowance as a hard upper bound, even after a successful run.
 enum PhoneMemoryBudget {
+    static func ggufRequiredMiB(bytes: Int64) -> UInt64 {
+        guard bytes > 0 else { return 0 }
+        return UInt64((Double(bytes) * 1.25 / 1_048_576).rounded(.up)) + 420
+    }
+
+    static func insufficientMemoryMessage(model: String, requiredMiB: UInt64, availableBytes: UInt64) -> String {
+        "\(model) kunne ikke starte. Appens RAM-estimat er \(requiredMiB) MiB; iPhone giver lige nu \(availableBytes / 1_048_576) MiB ledigt råderum. "
+            + "Stop andre lokale AI-opgaver, eller vælg en mindre model eller PC. Modellen er stadig hentet, og dit modelvalg er bevaret."
+    }
+
     enum Fit: Equatable { case comfortable, tight, unavailable }
 
     struct Assessment {

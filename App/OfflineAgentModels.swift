@@ -17,7 +17,7 @@ extension PhoneModels {
     @MainActor static func readyTextModel(for agentID: UUID) -> String {
         let defaults = UserDefaults.standard
         for key in [agentModelKey(agentID), selectionKey] {
-            if let id = defaults.string(forKey: key), !id.isEmpty, isReady(id) { return id }
+            if let id = defaults.string(forKey: key), !id.isEmpty, isReady(id) { return selectionID(for: id) }
         }
         return textOptions.first { isReady($0.id) }?.id ?? ""
     }

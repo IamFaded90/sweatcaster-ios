@@ -7,11 +7,21 @@ import UniformTypeIdentifiers
     let model: String
     var initialKind: AgentWorkspace.Kind?
     var initialPrompt = ""
-    var useFile: (AgentDocument) -> Void
+    var useFile: ((AgentDocument) -> Void)?
     @StateObject private var runner: AgentWorkspaceRunner
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var promptFocused: Bool
+    @State private var page = Page.work
+    @State private var selectedModel: String
+    @State private var availableModels: [PhoneModels.TextOption] = []
+    @State private var showingModels = false
+    @State private var addingShortcut = false
+    @State private var showingAllJobs = false
+    @State private var showingComputer = false
     @State private var prompt = ""
     @State private var kind = AgentWorkspace.Kind.document
     @State private var inputFileID: UUID?
@@ -22,78 +32,75 @@ import UniformTypeIdentifiers
     @State private var pendingShortcut: AgentWorkspace.Shortcut?
     @State private var started = false
 
+    private enum Page: String, CaseIterable {
+        case work = "Opgaver", files = "Filer", tools = "Værktøjer"
+    }
+
     init(bot: VillageBot, api: LiveAPI?, model: String, initialKind: AgentWorkspace.Kind? = nil,
-         initialPrompt: String = "", useFile: @escaping (AgentDocument) -> Void) {
+         initialPrompt: String = "", useFile: ((AgentDocument) -> Void)? = nil) {
         self.bot = bot; self.api = api; self.model = model
         self.initialKind = initialKind; self.initialPrompt = initialPrompt; self.useFile = useFile
         _runner = StateObject(wrappedValue: AgentWorkspaceRunner(botID: bot.id))
+        _selectedModel = State(initialValue: model.isEmpty ? PhoneModels.readyTextModel(for: bot.id) : PhoneModels.selectionID(for: model))
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Label("\(bot.name)s arbejdsrum", systemImage: "laptopcomputer.and.iphone").font(.title3.bold())
-                    Text("Egne filer, genveje og opgaver på din iPhone. Dokumenter kan laves offline med din hentede chatmodel. Web og mail bruger internet.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                if let notice = runner.notice { Section { Text(notice).foregroundStyle(.orange) } }
-                Section("Ny opgave") {
-                    NavigationLink { AgentLocalCodeView(bot: bot, model: model, onResult: openFileInChat) } label: { Label("Lav eller kør et lokalt værktøj", systemImage: "curlybraces") }
-                    NavigationLink { AgentLocalCodeView(bot: bot, model: model, linux: true, onResult: openFileInChat) } label: { Label("Arbejd i Linux på iPhone", systemImage: "terminal") }
-                    Picker("Arbejd med", selection: $kind) {
-                        Text("Skriv dokument · iPhone").tag(AgentWorkspace.Kind.document)
-                        Text("Undersøg og gem · internet").tag(AgentWorkspace.Kind.research)
-                        Text("Udfør på PC").tag(AgentWorkspace.Kind.computer)
-                    }
-                    if kind != .research && !runner.snapshot.files.isEmpty {
-                        Picker("Brug fil", selection: $inputFileID) {
-                            Text("Ingen fil").tag(Optional<UUID>.none)
-                            ForEach(runner.snapshot.files) { file in Text(file.name).tag(Optional(file.id)) }
-                        }
-                        if kind == .computer && inputFileID != nil {
-                            Text("Den valgte fils tekst sendes til din parrede PC sammen med opgaven.").font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    introduction
+                    if typeSize.isAccessibilitySize { pagePicker.pickerStyle(.menu) }
+                    else { pagePicker.pickerStyle(.segmented) }
+                    if let notice = runner.notice {
+                        FadedCard(size: .compact) {
+                            Label(notice, systemImage: "info.circle").font(.subheadline)
+                                .foregroundStyle(palette.text).accessibilityAddTraits(.updatesFrequently)
                         }
                     }
-                    TextField("Hvad skal \(bot.name) lave?", text: $prompt, axis: .vertical).lineLimit(2...6)
-                    if prompt.count > 1_200 {
-                        Text("Forkort opgaven til 1.200 tegn. Den fylder \(prompt.count) tegn.").font(.caption)
-                    }
-                    Button("Start opgaven", systemImage: "play.fill") { start() }
-                        .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || prompt.count > 1_200 || runner.active != nil)
-                    Text("Du kan også skrive ‘lav et dokument: …’ eller ‘undersøg og gem: …’ i chatten.").font(.caption).foregroundStyle(.secondary)
-                }
-                jobs
-                Section("Filer · \(runner.snapshot.files.count)") {
-                    Button("Importér dokument", systemImage: "square.and.arrow.down") { importing = true }
-                    Button("Ny tom note", systemImage: "square.and.pencil") {
-                        runner.change { _ = try runner.storage.addFile(name: "Ny note", text: "") }
-                    }
-                    ForEach(runner.snapshot.files.reversed()) { file in
-                        NavigationLink {
-                            AgentWorkspaceFileView(file: file, storage: runner.storage, use: openFileInChat)
-                        } label: { Label(file.name, systemImage: "doc.text") }
-                        .swipeActions { Button("Slet", role: .destructive) {
-                            runner.change { try runner.storage.edit { $0.files.removeAll { $0.id == file.id } } }
-                        } }
+                    switch page {
+                    case .work:
+                        if !runner.snapshot.jobs.isEmpty { jobs }
+                        if prompt.isEmpty && runner.snapshot.jobs.isEmpty { suggestions }
+                        composer
+                    case .files: files
+                    case .tools: tools
                     }
                 }
-                shortcuts
+                .padding(20).frame(maxWidth: 680).frame(maxWidth: .infinity)
             }
-            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .background { FadedBackground() }
-            .tint(.mint)
+            .foregroundStyle(palette.text)
+            .tint(palette.lime)
             .navigationTitle("Arbejdsrum")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
+            .sheet(isPresented: $showingModels, onDismiss: refreshModels) {
+                PhoneModelsView(allowsImageDownloads: false) { id in
+                    selectedModel = id
+                    showingModels = false
+                }
+            }
+            .sheet(isPresented: $showingComputer) {
+                NavigationStack {
+                    AgentComputerScreenView(bot: bot, screen: runner.screen, files: runner.snapshot.files,
+                        onStop: runner.active != nil ? runner.pause : nil, useFile: fileAction)
+                        .toolbar { Button("Tilbage til opgaver") { showingComputer = false } }
+                }.presentationDetents([.large]).presentationDragIndicator(.visible)
+            }
             .fileImporter(isPresented: $importing, allowedContentTypes: AgentDocumentIndex.localTypes) { result in
                 do {
                     let url = try result.get()
                     let access = url.startAccessingSecurityScopedResource()
                     defer { if access { url.stopAccessingSecurityScopedResource() } }
                     let document = try AgentDocumentIndex.ingest(url)
-                    runner.change { _ = try runner.storage.addFile(name: document.name,
-                        text: document.passages.map(\.text).joined(separator: "\n\n")) }
-                } catch { runner.notice = error.localizedDescription }
+                    runner.change {
+                        let file = try runner.storage.addFile(name: document.name,
+                            text: document.passages.map(\.text).joined(separator: "\n\n"))
+                        if page == .work { inputFileID = file.id }
+                    }
+                } catch let error as CocoaError where error.code == .userCancelled { }
+                catch { runner.notice = error.localizedDescription }
             }
             .task {
                 if !started {
@@ -104,6 +111,7 @@ import UniformTypeIdentifiers
                         if !prompt.isEmpty { start() }
                     }
                     if initialKind == .shortcut {
+                        page = .tools
                         let pieces = initialPrompt.components(separatedBy: " | ")
                         shortcutInput = pieces.dropFirst().joined(separator: " | ")
                         pendingShortcut = runner.snapshot.shortcuts.first { $0.name.localizedCaseInsensitiveCompare(pieces[0]) == .orderedSame }
@@ -112,10 +120,14 @@ import UniformTypeIdentifiers
                     }
                 }
             }
-            .task(id: phase) { if phase == .active { await runner.poll(bot: bot, api: api, model: model) } }
+            .task(id: phase) { if phase == .active { await runner.poll(bot: bot, api: api, model: selectedModel) } }
             .onChange(of: phase) { _, value in if value != .active { runner.pause() } }
             .onReceive(NotificationCenter.default.publisher(for: AgentShortcutBridge.changed)) { _ in runner.refresh() }
-            .onAppear { runner.refresh() }
+            .onAppear { runner.refresh(); refreshModels() }
+            .onChange(of: selectedModel) { _, value in
+                if PhoneModels.isReady(value) { UserDefaults.standard.set(value, forKey: PhoneModels.agentModelKey(bot.id)) }
+            }
+            .onChange(of: page) { _, _ in promptFocused = false }
             .onDisappear { runner.pause() }
             .confirmationDialog("Kør genvejen?", isPresented: Binding(get: { pendingShortcut != nil }, set: { if !$0 { pendingShortcut = nil } }), titleVisibility: .visible) {
                 if let shortcut = pendingShortcut {
@@ -128,80 +140,307 @@ import UniformTypeIdentifiers
         }
     }
 
-    private var jobs: some View {
-        Section("Opgaver") {
-            if runner.snapshot.jobs.isEmpty { Text("Dine opgaver og resultater bliver samlet her.").foregroundStyle(.secondary) }
-            ForEach(runner.snapshot.jobs.reversed()) { job in
-                DisclosureGroup {
-                    NavigationLink("Gennemgå kilder, status og resultat") {
-                        AgentWorkReviewView(bot: bot, model: model, storage: runner.storage, jobID: job.id, resume: { id in runner.run(id, bot: bot, api: api, model: model) }, useFile: openFileInChat)
-                    }
-                    Text(job.result.isEmpty ? "Opgaven er gemt." : job.result).textSelection(.enabled)
-                    if runner.active == job.id { Button("Pause", systemImage: "pause") { runner.pause() } }
-                    else if job.kind != .shortcut, job.kind != .localCode, job.state != .completed, job.state != .cancelled {
-                        Button(job.submitted ? "Kontrollér på PC" : "Fortsæt", systemImage: "arrow.clockwise") {
-                            runner.run(job.id, bot: bot, api: api, model: model)
-                        }.disabled(runner.active != nil)
-                    }
-                    if job.kind == .shortcut && job.state == .checking {
-                        Text("Intet svar fra Genveje endnu. Kontrollér appen, før du starter genvejen igen.").font(.caption)
-                    }
-                    if job.kind == .localCode, let code = job.localCode {
-                        NavigationLink("Åbn det lokale værktøj") {
-                            AgentLocalCodeView(bot: bot, model: model, initialRecipe: .init(name: String(job.prompt.dropFirst("Lokal kode: ".count)), code: code), initialInput: job.localInput, initialJob: job.id, linux: job.runsLinux == true, initialFiles: job.localFiles ?? [], onResult: openFileInChat)
-                        }
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(job.prompt).lineLimit(2)
-                        Text(job.state.title).font(.caption).foregroundStyle(job.state == .completed ? .green : .secondary)
-                    }.padding(.vertical, 4)
-                }
-                .swipeActions { if runner.active != job.id && job.state != .checking {
-                    Button("Slet", role: .destructive) { runner.change { try runner.storage.edit { $0.jobs.removeAll { $0.id == job.id } } } }
-                } }
+    private var pagePicker: some View {
+        Picker("Arbejdsrummets sektion", selection: $page) {
+            ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+    }
+
+    private var introduction: some View {
+        HStack(alignment: .top, spacing: 16) {
+            VillageBotAvatar(bot: bot, size: 64, radius: 20).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(bot.name)s arbejdsrum").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text("Fra en idé til noget, du kan bruge.").font(.subheadline).foregroundStyle(palette.secondary)
+                Label("Egne filer på din iPhone", systemImage: "iphone").font(.caption.weight(.medium))
+                    .foregroundStyle(palette.isDark ? palette.lime : palette.text)
+            }
+        }.padding(.vertical, 8)
+    }
+
+    private var suggestions: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            FadedSectionLabel("Prøv en idé")
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 280 : 145), spacing: 12)], spacing: 12) {
+                suggestion("Planlæg en filmaften", detail: "En hyggelig plan", icon: "popcorn", kind: .document,
+                           prompt: "Lav en kort plan til en hyggelig filmaften derhjemme, med snacks og et godt setup.")
+                suggestion("Gør en idé konkret", detail: "Trin for trin", icon: "lightbulb", kind: .document,
+                           prompt: "Hjælp mig med at gøre denne idé til en enkel plan: ")
+                suggestion("Find noget på nettet", detail: "Med kilder · internet", icon: "globe", kind: .research,
+                           prompt: "Find tre gratis værktøjer til at redigere gamingklip, og gem kilderne.")
+                suggestion("Få overblik over en fil", detail: "Vælg et dokument", icon: "doc.text.magnifyingglass", kind: .document,
+                           prompt: "Opsummér den vedhæftede fil kort, og fremhæv det vigtigste.", importFile: true)
             }
         }
     }
 
-    private var shortcuts: some View {
-        Section("Mine Apple-genveje") {
-            Text("Tilføj genveje, du allerede har i Apples Genveje. De kan bruge de apps og tilladelser, du har sat op dér.").font(.caption).foregroundStyle(.secondary)
-            TextField("Genvejens præcise navn", text: $shortcutName)
-            TextField("Hvad gør den?", text: $shortcutPurpose)
-            Button("Tilføj genvej", systemImage: "plus") {
-                runner.change {
-                    let name = shortcutName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    try runner.storage.edit {
-                        guard !$0.shortcuts.contains(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else { throw AgentWorkspace.Failure.invalid }
-                        $0.shortcuts.append(.init(id: UUID(), name: name, purpose: String(shortcutPurpose.prefix(240))))
-                    }
-                    shortcutName = ""; shortcutPurpose = ""
+    private func suggestion(_ title: String, detail: String, icon: String, kind: AgentWorkspace.Kind,
+                            prompt: String, importFile: Bool = false) -> some View {
+        Button {
+            self.kind = kind; self.prompt = prompt
+            if importFile { importing = true }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: icon).font(.title3).foregroundStyle(palette.isDark ? palette.lime : palette.text).accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(palette.text)
+                Text(detail).font(.caption).foregroundStyle(palette.secondary)
+            }.frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading).padding(14)
+                .fadedGlassSurface(radius: 20)
+        }.buttonStyle(.plain).accessibilityHint("Indsætter et forslag. Du kan rette det, før opgaven starter.")
+    }
+
+    private var composer: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 16) {
+                FadedSectionLabel("Hvad skal \(bot.name) lave?")
+                Picker("Opgavetype", selection: $kind) {
+                    Text("Skriv og planlæg · iPhone").tag(AgentWorkspace.Kind.document)
+                    Text("Undersøg på nettet").tag(AgentWorkspace.Kind.research)
+                    Text("Arbejd på min PC").tag(AgentWorkspace.Kind.computer)
+                }.pickerStyle(.menu).frame(minHeight: 44)
+                TextField("Beskriv det med dine egne ord…", text: $prompt, axis: .vertical)
+                    .lineLimit(3...8).textFieldStyle(.fadedTask).focused($promptFocused)
+                    .accessibilityLabel("Opgave til \(bot.name)")
+                if kind != .research { inputPicker }
+                if kind == .document { modelPicker }
+                if kind == .research { FadedDetailText("Søger via internettet og gemmer et overblik med kilder her. Kræver internet.") }
+                if kind == .computer {
+                    FadedDetailText(api == nil ? "Opgaven gemmes, indtil du forbinder din PC og åbner arbejdsrummet igen." : "Din PC udfører opgaven. Du følger status og resultat her.")
                 }
-            }.disabled(shortcutName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || shortcutName.count > 120)
-            TextField("Tekst til genvejen (valgfrit)", text: $shortcutInput, axis: .vertical).lineLimit(1...4)
-            ForEach(runner.snapshot.shortcuts) { shortcut in
-                Button { pendingShortcut = shortcut } label: {
-                    VStack(alignment: .leading) { Label(shortcut.name, systemImage: "square.stack.3d.up"); Text(shortcut.purpose).font(.caption).foregroundStyle(.secondary) }
-                }.disabled(shortcutInput.count > 4_000)
-                .swipeActions { Button("Slet", role: .destructive) {
-                    runner.change { try runner.storage.edit { $0.shortcuts.removeAll { $0.id == shortcut.id } } }
+                if prompt.count > 1_200 { Text("Forkort opgaven til 1.200 tegn. Den fylder \(prompt.count) tegn.").font(.caption).foregroundStyle(palette.coralText) }
+                if runner.active != nil {
+                    Label("En opgave er allerede i gang nedenfor.", systemImage: "hourglass").font(.subheadline)
+                }
+                FadedPrimaryButton(kind == .computer && api == nil ? "Gem til min PC" : "Lad \(bot.name) gå i gang", icon: "arrow.up") { start() }
+                    .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || prompt.count > 1_200 || runner.active != nil || (kind == .document && !PhoneModels.isReady(selectedModel)))
+            }
+        }
+    }
+
+    private var inputPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !runner.snapshot.files.isEmpty {
+                Picker("Vedhæftet fil", selection: $inputFileID) {
+                    Text("Ingen fil").tag(Optional<UUID>.none)
+                    ForEach(runner.snapshot.files) { Text($0.name).tag(Optional($0.id)) }
+                }.pickerStyle(.menu).frame(minHeight: 44)
+            }
+            Button("Tilføj et dokument", systemImage: "paperclip") { importing = true }
+                .frame(minHeight: 44)
+            if kind == .computer && inputFileID != nil {
+                FadedDetailText("Den valgte fils tekst sendes til din parrede PC sammen med opgaven.")
+            }
+        }
+    }
+
+    private var modelPicker: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !availableModels.isEmpty {
+                Picker("Telefonmodel", selection: $selectedModel) {
+                    if !availableModels.contains(where: { $0.id == selectedModel }) {
+                        Text(selectedModel.isEmpty ? "Vælg model" : PhoneModels.textModelName(selectedModel) + " · ikke klar").tag(selectedModel)
+                    }
+                    ForEach(availableModels) { Text($0.name).tag($0.id) }
+                }.pickerStyle(.menu).frame(minHeight: 44).disabled(runner.active != nil)
+            }
+            FadedDetailText(PhoneModels.isReady(selectedModel) ? "Genbruger den fælles download. Dokumenter kan laves uden PC og internet." : "Vælg eller hent en telefonmodel for at skrive og planlægge offline.")
+            Button("Vælg eller hent modeller", systemImage: "cpu") { showingModels = true }
+                .font(.subheadline).frame(minHeight: 44).disabled(runner.active != nil)
+        }
+    }
+
+    private var files: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            FadedSectionHeader("Mine filer · \(runner.snapshot.files.count)", detail: "Dokumenter og resultater, som \(bot.name) kan arbejde videre med.")
+            FadedPrimaryButton("Importér dokument", icon: "square.and.arrow.down") { importing = true }
+            FadedSecondaryButton("Skriv en note", icon: "square.and.pencil") {
+                runner.change { _ = try runner.storage.addFile(name: "Ny note", text: "") }
+            }
+            if runner.snapshot.files.isEmpty {
+                FadedCard { FadedDetailText("Giv \(bot.name) en fil, eller start en opgave. Resultatet gemmes her, så du kan åbne, rette og dele det.") }
+            }
+            ForEach(runner.snapshot.files.reversed()) { file in
+                NavigationLink {
+                    AgentWorkspaceFileView(file: file, storage: runner.storage, use: fileAction)
+                } label: {
+                    FadedCard(size: .compact) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "doc.text").foregroundStyle(palette.isDark ? palette.lime : palette.text)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(file.name).font(.headline).foregroundStyle(palette.text).lineLimit(2)
+                                Text(file.updated, style: .date).font(.caption).foregroundStyle(palette.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(palette.secondary)
+                        }
+                    }
+                }.buttonStyle(.plain)
+                    .contextMenu { Button("Slet fil", role: .destructive) { deleteFile(file.id) } }
+                    .accessibilityAction(named: Text("Slet fil")) { deleteFile(file.id) }
+            }
+        }
+    }
+
+    private var tools: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            FadedSectionHeader("Giv \(bot.name) flere muligheder", detail: "Lav små værktøjer, arbejd med lokale filer, eller brug dine Apple-genveje.")
+            FadedCard { modelPicker }
+            DisclosureGroup("Telefonens kræfter og igangværende AI") { PhoneResourceStatusView(selectedModel: selectedModel) }
+            NavigationLink("Alle opgaver og resultater", systemImage: "checklist") { UnifiedTasksView(api: api, owner: bot.id) }
+            NavigationLink { AgentBrowserView(bot: bot, model: selectedModel) } label: {
+                toolLabel("Agentens browser", detail: "Se siden live, tag over, og vend tilbage til samme opgave. Resultatet gemmes i arbejdsrummet.", icon: "globe")
+            }.buttonStyle(.plain)
+            NavigationLink { AgentLocalCodeView(bot: bot, model: selectedModel, embeddedInNavigation: true, onResult: fileAction) } label: {
+                toolLabel("Lav et lille værktøj", detail: "Beskriv fx en beregner. Se koden, prøv den, og gem den til næste gang.", icon: "curlybraces")
+            }.buttonStyle(.plain)
+            NavigationLink { AgentLocalCodeView(bot: bot, model: selectedModel, linux: true, embeddedInNavigation: true, onResult: fileAction) } label: {
+                toolLabel("Lokal computer", detail: "Linux på din iPhone. Følg terminalen live, se koden, og åbn agentens filer. Kan bruges offline efter hentning.", icon: "terminal")
+            }.buttonStyle(.plain)
+            shortcuts
+        }
+    }
+
+    private func toolLabel(_ title: String, detail: String, icon: String) -> some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(title, systemImage: icon).font(.headline).foregroundStyle(palette.text)
+                FadedDetailText(detail)
+                Label("Åbn", systemImage: "arrow.right").font(.subheadline.weight(.semibold)).foregroundStyle(palette.isDark ? palette.lime : palette.text)
+            }
+        }
+    }
+
+    private func refreshModels() {
+        availableModels = PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }
+        // Keep an explicit choice, including an unavailable one; never switch a
+        // running agent behind the user's back. An empty first visit can inherit.
+        if selectedModel.isEmpty { selectedModel = PhoneModels.readyTextModel(for: bot.id) }
+    }
+
+    private func deleteFile(_ id: UUID) {
+        runner.change { try runner.storage.edit { $0.files.removeAll { $0.id == id } } }
+        if inputFileID == id { inputFileID = nil }
+    }
+
+    private var jobs: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            FadedSectionLabel("Dine opgaver")
+            if runner.snapshot.jobs.isEmpty {
+                FadedCard(size: .compact) { FadedDetailText("Når du starter, kan du følge arbejdet her. Færdige resultater ligger også under Filer.") }
+            }
+            ForEach(visibleJobs) { job in
+                FadedCard(size: .compact) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if runner.screenJobID == job.id && job.kind != .computer {
+                            FadedSecondaryButton("Se \(bot.name)s computer", icon: "desktopcomputer") { showingComputer = true }
+                        }
+                        DisclosureGroup {
+                            NavigationLink("Gennemgå kilder, status og resultat") {
+                                AgentWorkReviewView(bot: bot, model: selectedModel, storage: runner.storage, jobID: job.id, resume: { id in runner.run(id, bot: bot, api: api, model: selectedModel) }, useFile: fileAction)
+                            }
+                            Text(job.result.isEmpty ? "Opgaven er gemt." : job.result).textSelection(.enabled)
+                            if runner.active != job.id, job.kind != .shortcut, job.kind != .localCode, job.kind != .browser, job.state != .completed, job.state != .cancelled {
+                                Button(job.submitted ? "Kontrollér på PC" : "Fortsæt", systemImage: "arrow.clockwise") {
+                                    runner.run(job.id, bot: bot, api: api, model: selectedModel)
+                                }.disabled(runner.active != nil)
+                            }
+                            if job.kind == .shortcut && job.state == .checking {
+                                Text("Intet svar fra Genveje endnu. Kontrollér appen, før du starter genvejen igen.").font(.caption)
+                            }
+                            if job.kind == .browser {
+                                NavigationLink("Åbn agentens browser") { AgentBrowserView(bot: bot, model: selectedModel, initialTask: job.prompt) }
+                            }
+                            if job.kind == .localCode, let code = job.localCode {
+                                NavigationLink("Åbn det lokale værktøj") {
+                                    AgentLocalCodeView(bot: bot, model: selectedModel, initialRecipe: .init(name: String(job.prompt.dropFirst("Lokal kode: ".count)), code: code), initialInput: job.localInput, initialJob: job.id, linux: job.runsLinux == true, initialFiles: job.localFiles ?? [], embeddedInNavigation: true, onResult: fileAction)
+                                }
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(job.prompt).font(.headline).lineLimit(2)
+                                Label(job.state.title, systemImage: job.state == .completed ? "checkmark.circle" : "clock")
+                                    .font(.caption).foregroundStyle(palette.secondary)
+                            }.padding(.vertical, 4)
+                        }
+                        if runner.active == job.id {
+                            HStack {
+                                ProgressView().accessibilityLabel("Arbejder på opgaven")
+                                Text("\(bot.name) arbejder…").font(.subheadline)
+                                Spacer()
+                                Button("Pause", systemImage: "pause") { runner.pause() }.frame(minHeight: 44)
+                            }.accessibilityAddTraits(.updatesFrequently)
+                        }
+                    }
+                }
+                .contextMenu { if runner.active != job.id && job.state != .checking {
+                    Button("Slet", role: .destructive) { runner.change { try runner.storage.edit { $0.jobs.removeAll { $0.id == job.id } } } }
                 } }
             }
-            Text("Fra chatten: ‘kør genvej: Navn | tekst’. Du ser handlingen, før den starter.").font(.caption).foregroundStyle(.secondary)
+            if runner.snapshot.jobs.count > 3 {
+                Button(showingAllJobs ? "Vis færre opgaver" : "Vis alle \(runner.snapshot.jobs.count) opgaver") {
+                    showingAllJobs.toggle()
+                }.frame(minHeight: 44)
+            }
+        }
+    }
+
+    private var visibleJobs: [AgentWorkspace.Job] {
+        // A resumed older job must stay visible while it is running.
+        let all = runner.snapshot.jobs.filter { $0.id == runner.active }
+            + runner.snapshot.jobs.reversed().filter { $0.id != runner.active }
+        return showingAllJobs ? all : Array(all.prefix(3))
+    }
+
+    private var shortcuts: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 14) {
+                FadedSectionLabel("Mine Apple-genveje")
+                Text("Tilføj genveje, du allerede har i Apples Genveje. De kan bruge de apps og tilladelser, du har sat op dér.").font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup("Tilføj en Apple-genvej", isExpanded: $addingShortcut) {
+                    TextField("Genvejens præcise navn", text: $shortcutName).textFieldStyle(.fadedTask)
+                    TextField("Hvad gør den?", text: $shortcutPurpose).textFieldStyle(.fadedTask)
+                    Button("Tilføj genvej", systemImage: "plus") {
+                        runner.change {
+                            let name = shortcutName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            try runner.storage.edit {
+                                guard !$0.shortcuts.contains(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else { throw AgentWorkspace.Failure.invalid }
+                                $0.shortcuts.append(.init(id: UUID(), name: name, purpose: String(shortcutPurpose.prefix(240))))
+                            }
+                            shortcutName = ""; shortcutPurpose = ""; addingShortcut = false
+                        }
+                    }.disabled(shortcutName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || shortcutName.count > 120)
+                      .frame(minHeight: 44)
+                }.frame(minHeight: 44)
+                if !runner.snapshot.shortcuts.isEmpty {
+                    TextField("Tekst til genvejen (valgfrit)", text: $shortcutInput, axis: .vertical).lineLimit(1...4).textFieldStyle(.fadedTask)
+                }
+                ForEach(runner.snapshot.shortcuts) { shortcut in
+                    Button { pendingShortcut = shortcut } label: {
+                        VStack(alignment: .leading) { Label(shortcut.name, systemImage: "square.stack.3d.up"); Text(shortcut.purpose).font(.caption).foregroundStyle(.secondary) }
+                    }.frame(minHeight: 44).disabled(shortcutInput.count > 4_000)
+                    .contextMenu { Button("Slet", role: .destructive) {
+                        runner.change { try runner.storage.edit { $0.shortcuts.removeAll { $0.id == shortcut.id } } }
+                    } }
+                }
+                Text("Fra chatten: ‘kør genvej: Navn | tekst’. Du ser handlingen, før den starter.").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
     private func openFileInChat(_ file: AgentWorkspace.File) {
+        guard let useFile else { return }
         useFile(AgentDocument(id: file.id, name: file.name, model: nil,
                               passages: [.init(page: nil, text: file.text, vector: nil)]))
         dismiss()
     }
+    private var fileAction: ((AgentWorkspace.File) -> Void)? { useFile == nil ? nil : openFileInChat }
     private func start() {
+        promptFocused = false
+        page = .work
         runner.change {
             let job = try runner.storage.enqueue(prompt, kind: kind, pcID: kind == .computer ? api?.queueTargetID : nil,
                 inputFileID: kind == .research ? nil : inputFileID)
             runner.refresh()
-            runner.run(job.id, bot: bot, api: api, model: model)
+            runner.run(job.id, bot: bot, api: api, model: selectedModel)
             prompt = ""
             inputFileID = nil
         }

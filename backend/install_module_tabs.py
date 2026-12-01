@@ -12,7 +12,7 @@ def collect_modules(source: Path) -> dict[str, str]:
                  "composio_routes.py", "instagram_publishing.py", "instagram_photo.py", "instagram_scheduling.py",
                  "tradera_watch.py", "tradera_api.py", "tradera_mail.py", "public_price.py", "price_render.py", "agent_owner_notice.py",
                  "agentmail_inboxes.py", "agent_email.py", "addons.py", "github_addons.py", "grok_templates.py", "mail_appointments.py", "mail_evidence.py",
-                 "mail_reschedule.py", "gmail_cleanup.py", "gmail_cleanup_provider.py", "pc_repair.py", "pc_image_engine.py", "pc_repair_images.py",
+                 "mail_reschedule.py", "gmail_cleanup.py", "gmail_cleanup_provider.py", "pc_repair.py", "pc_image_engine.py", "pc_repair_images.py", "comfy.py",
                  "microsoft_voice.py", "roest_worker.py", "kokoro_voice.py", "pc_metrics.py", "video_review.py", "video_quality.py",
                  "studio_video.py", "studio_video_workflows.py", "studio_meshes.py", "cast_relay.py",
                  "lumi_video_files.py", "lumi_media_inputs.py", "lumi_continuation.py", "lumi_dialogue.py", "lumi_units.py", "lumi_recall.py", "window_capture.py", "window_help.py", "window_automation.py", "window_operator.py",
@@ -20,7 +20,7 @@ def collect_modules(source: Path) -> dict[str, str]:
                  "phone_screen.py", "film_companion.py", "film_media.py", "film_reasoning.py", "film_speech_install.py", "agent_recording.py", "agent_tool_builder.py", "agent_tool_runtime.py",
                  "sales_models.py", "sales_provider.py", "sales_service.py", "sales_mail.py", "sales_draft.py", "village_surprises.py",
                  "agent_rooms.py", "agent_room_scene.py", "agent_room_art.py", "agent_conversation.py", "assistant_watches.py", "music_analysis.py",
-                 "song_routes.py", "song_studio.py", "song_engine.py", "song_audio.py",
+                 "song_routes.py", "song_studio.py", "song_engine.py", "song_audio.py", "song_remix.py", "song_stem_worker.py",
                  "agent_repair.py", "agent_repair_store.py", "agent_repair_runner.py", "agent_repair_evidence.py",
                  "agent_cases.py", "agent_case_gmail.py", "agent_case_models.py", "github_build_report.py", "docs_gateway.py",
                  "searxng_search.py", "web_research.py", "google_desktop.py", "youtube_connection.py", "google_drive.py"):

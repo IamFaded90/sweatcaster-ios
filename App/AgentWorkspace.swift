@@ -10,7 +10,7 @@ struct AgentWorkspace {
         var previous: [String] = []
         var parentID: UUID? = nil
     }
-    enum Kind: String, Codable, CaseIterable { case document, research, computer, shortcut, localCode }
+    enum Kind: String, Codable, CaseIterable { case document, research, computer, shortcut, localCode, browser }
     struct CodeFile: Codable, Equatable, Identifiable {
         let id: UUID
         let name: String
@@ -210,9 +210,9 @@ struct AgentWorkspace {
         return file
     }
 
-    func recover() throws {
+    func recover(preserving activeJobs: Set<UUID> = []) throws {
         try edit { snapshot in
-            for i in snapshot.jobs.indices where snapshot.jobs[i].state == .running {
+            for i in snapshot.jobs.indices where snapshot.jobs[i].state == .running && !activeJobs.contains(snapshot.jobs[i].id) {
                 snapshot.jobs[i].state = snapshot.jobs[i].submitted ? .checking : .paused
             }
         }

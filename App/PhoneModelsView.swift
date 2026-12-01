@@ -7,8 +7,10 @@ import UniformTypeIdentifiers
 
 struct PhoneModelsView: View {
     let allowsImageDownloads: Bool
-    init(allowsImageDownloads: Bool = true, initialImages: Bool = false) {
+    let onSelection: ((String) -> Void)?
+    init(allowsImageDownloads: Bool = true, initialImages: Bool = false, onSelection: ((String) -> Void)? = nil) {
         self.allowsImageDownloads = allowsImageDownloads
+        self.onSelection = onSelection
         _page = State(initialValue: allowsImageDownloads && initialImages ? .images : .models)
     }
     @Environment(\.dismiss) private var dismiss
@@ -147,6 +149,9 @@ struct PhoneModelsView: View {
             if allowsImageDownloads, let image = StudioImageDownloads.shared.activeModel {
                 FadedSecondaryButton("Vis billedhentning · \(image.title)", icon: "photo") { page = .images }
             }
+            FadedDetailText("Hent én gang. De samme modelfiler bruges i chat, af agenterne og i deres arbejdsrum. Hver agent beholder sine egne instruktioner og filer.")
+            DisclosureGroup("Kan den valgte model køre lige nu?") { PhoneResourceStatusView(selectedModel: selected) }
+            sharedDolphinCard
             catalogSection
             extraModelsLink
             NavigationLink("Del iPhone-modellen på Wi-Fi") { PhoneModelServerScreen() }
@@ -178,6 +183,21 @@ struct PhoneModelsView: View {
         }
         .buttonStyle(FadedButtonStyle(kind: .secondary))
         .disabled(working)
+    }
+
+    @ViewBuilder private var sharedDolphinCard: some View {
+        if DolphinPhoneRuntime.isInstalled {
+            FadedCard(accent: selected == DolphinPhoneRuntime.modelID ? palette.lime : nil) {
+                VStack(alignment: .leading, spacing: 10) {
+                    FadedSectionLabel(DolphinPhoneRuntime.modelName)
+                    FadedBadge("Allerede hentet · klar på tværs af appen", tone: .success)
+                    FadedDetailText("Din eksisterende Dolphin-download kan også bruges til almindelig chat og agentopgaver. Den fylder kun én gang på telefonen.")
+                    if selected != DolphinPhoneRuntime.modelID {
+                        FadedSecondaryButton("Brug modellen", icon: "checkmark") { select(DolphinPhoneRuntime.modelID) }
+                    }
+                }
+            }
+        }
     }
     private var pagePicker: some View {
         Picker("Sektion", selection: $page) {
@@ -486,11 +506,8 @@ struct PhoneModelsView: View {
     }
 
     private var benchmarkModels: [BenchmarkModel] {
-        var models = [BenchmarkModel(id: "apple", name: "Apple Foundation Models")]
-        models += orderedCatalog.map { .init(id: $0.selectionID, name: $0.name) }
-        models += GGUFPhoneModel.installed.filter { $0.id != GGUFPhoneModel.miniCPMID }.map { .init(id: $0.id, name: $0.name) }
-        models.append(.init(id: "imported", name: "Importeret model"))
-        return models.filter { PhoneModels.isReady($0.id) }
+        PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }
+            .map { BenchmarkModel(id: $0.id, name: $0.name) }
     }
 
     private var benchmarkModelID: String? {
@@ -504,7 +521,8 @@ struct PhoneModelsView: View {
     }
     private func select(_ id: String) {
         guard PhoneModels.isReady(id) else { return }
-        selected = id
+        selected = PhoneModels.selectionID(for: id)
+        onSelection?(selected)
     }
 
     private func favoriteButton(_ id: String) -> some View {
@@ -549,6 +567,7 @@ struct PhoneModelsView: View {
                     try await Task.detached(priority: .userInitiated) { try PhoneModels.importFolder(url) }.value
                 }
                 selected = "imported"
+                onSelection?(selected)
                 notice = "Modellen er importeret og valgt."
             } catch let error as CocoaError where error.code == .fileWriteOutOfSpace {
                 AppDiagnostics.record(error)

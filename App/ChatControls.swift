@@ -67,8 +67,7 @@ extension ChatView {
                                  modelID: automaticSelection.candidate.id.isEmpty ? nil : automaticSelection.candidate.id,
                                  automatic: automaticSelection)
         }
-        let requestedSource = manualRoute?.source ?? replySource ?? (pcReadyForText ? .pc : .phone)
-        let source = requestedSource == .grok && !cloudKeyAvailable ? ReplySource.phone : requestedSource
+        let source = manualRoute?.source ?? replySource ?? (pcReadyForText ? .pc : .phone)
         let modelID: String?
         switch source {
         case .phone:
@@ -116,22 +115,21 @@ extension ChatView {
     func chooseSource(_ source: ReplySource, modelID: String? = nil) {
         guard task == nil, source != .grok || cloudKeyAvailable else { return }
         if source == .phone { clearPCFallbackAction() }
-        if automaticRoutingAvailable {
-            manualRoute = ManualRoute(source: source, modelID: modelID)
-        } else {
-            manualRoute = nil
-            replySource = source
-            if source == .pc, let modelID, let live = api as? LiveAPI {
-                selectedModel = modelID
-                PCModelSelection.set(modelID, for: live)
-            }
-        }
+        chooseChatModel(source, modelID: modelID)
     }
 
-    func chooseModelForNextMessage(_ source: ReplySource, modelID: String? = nil) {
+    func chooseChatModel(_ source: ReplySource, modelID: String? = nil) {
         guard task == nil, source != .grok || cloudKeyAvailable else { return }
         if source == .phone { clearPCFallbackAction() }
-        manualRoute = ManualRoute(source: source, modelID: modelID)
+        // A manual selection stays selected after success, failure and queueing.
+        // Only the user's Auto/reset action may release it.
+        let pinned = modelID ?? (source == .phone ? phoneModel : source == .pc ? selectedModel : nil)
+        manualRoute = ManualRoute(source: source, modelID: pinned?.isEmpty == false ? pinned : nil)
+        replySource = source
+        if source == .pc, let pinned, !pinned.isEmpty, let live = api as? LiveAPI {
+            selectedModel = pinned
+            PCModelSelection.set(pinned, for: live)
+        }
     }
 
     func clearPCFallbackAction() {
@@ -355,7 +353,7 @@ extension ChatView {
         if let automaticSelection {
             return "Auto-valgt: \(automaticSelection.candidate.name) - \(automaticSelection.reason)"
         }
-        if manualRoute != nil { return "Modelvalget gælder denne besked." }
+        if manualRoute != nil { return "Dit modelvalg beholdes, indtil du vælger en anden model eller Auto." }
         guard usesAutomaticRouting else { return nil }
         if ModelRouter.intent(for: draft) == .cardCollection { return "Kortsamlingen kræver en klar PC-forbindelse." }
         return "Auto fandt ingen klar model. Vælg en model i menuen ovenfor."

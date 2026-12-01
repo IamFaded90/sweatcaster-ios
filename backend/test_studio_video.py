@@ -215,6 +215,80 @@ def test_video_modes_use_only_their_supported_input():
             assert graph["reference"]["inputs"]["end_image"] == ["photo-1", 0]
 
 
+def test_distilled_video_is_selected_only_when_all_new_files_are_installed():
+    from sweatcaster.studio_video_workflows import LTX_DISTILLED
+    comfy = ComfyFixture()
+    _, _, selected = studio_video._capabilities(comfy)
+    assert not selected["ltx-text"].distilled
+    for node, field, name in LTX_DISTILLED:
+        comfy.models.setdefault((node, field), []).append(name)
+    available, _, selected = studio_video._capabilities(comfy)
+    assert available["ltx-text"] == []
+    assert selected["ltx-text"].distilled
+    assert "0.9.8" in selected["ltx-text"].title
+
+
+def test_distilled_graph_keeps_the_request_and_uses_its_own_sampling_schedule():
+    mode = next(mode for mode in MODES if mode.id == "ltx-image")
+    prompt = "The blue toy boat turns slowly. Locked camera."
+    graph = workflow(mode, prompt, ["boat.png"], "output-id", 7)
+    assert graph["positive"]["inputs"]["text"] == prompt
+    assert graph["sample"]["inputs"]["cfg"] == 1
+    assert graph["sampler"]["inputs"]["sampler_name"] == "euler"
+    assert graph["sigmas"]["class_type"] == "ManualSigmas"
+    assert graph["reference"]["inputs"]["length"] == 97
+    assert graph["decode"]["class_type"] == "VAEDecodeTiled"
+    assert graph["CLIPLoader"]["inputs"]["device"] == "default"
+
+
+def test_lumi_distilled_reference_preserves_format_and_eight_second_duration():
+    from sweatcaster.studio_video_workflows import lumi_distilled_workflow
+    mode = next(mode for mode in MODES if mode.id == "ltx-image")
+    graph, _ = lumi_distilled_workflow(mode, "The boat turns", "boat.png", "video/example", 7, reference_size=(540, 960))
+    assert graph["reference"]["inputs"]["length"] == 193
+    assert (graph["reference"]["inputs"]["width"], graph["reference"]["inputs"]["height"]) == (288, 512)
+    assert graph["photo-0"]["inputs"]["image"] == "boat.png [temp]"
+    assert graph["10"]["inputs"]["fps"] == 24
+    assert "save" not in graph
+
+
+@pytest.mark.parametrize("mode_id,photos", [("wan22-text", []), ("wan22-image", ["boat.png"])])
+def test_wan22_uses_its_own_vae_and_latent_with_the_optional_image(mode_id, photos):
+    mode = next(mode for mode in MODES if mode.id == mode_id)
+    graph = workflow(mode, "The boat turns", photos, "output-id", 7)
+    latent = graph["reference" if photos else "latent"]
+    assert latent["class_type"] == "Wan22ImageToVideoLatent"
+    assert ("start_image" in latent["inputs"]) == bool(photos)
+    assert latent["inputs"]["length"] == 97
+    assert graph["VAELoader"]["inputs"]["vae_name"] == "wan2.2_vae.safetensors"
+    assert graph["sample"]["inputs"]["steps"] == 20
+    assert graph["sample"]["inputs"]["cfg"] == 5
+    assert graph["decode"]["inputs"]["tile_size"] == 512
+    assert graph["decode"]["inputs"]["temporal_size"] == 32
+    assert graph["video"]["inputs"]["fps"] == 24
+    assert (latent["inputs"]["width"], latent["inputs"]["height"]) == (832, 480)
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920), (1024, 1024), (800, 600)])
+def test_quality_canvas_stays_out_of_the_low_resolution_artifact_range(size):
+    from sweatcaster.studio_video_workflows import quality_dimensions
+    width, height = quality_dimensions(*size)
+    assert all(480 <= side <= 832 and side % 32 == 0 for side in (width, height))
+    assert (width >= height) == (size[0] >= size[1])
+
+
+def test_quality_model_refuses_the_artifact_prone_preview_canvas():
+    mode = next(mode for mode in MODES if mode.id == "wan22-text")
+    with pytest.raises(ValueError):
+        workflow(mode, "boat", [], "output-id", 7, dimensions=(512, 320))
+
+
+@pytest.mark.parametrize("frames", [0, 25 + 1, 200])
+def test_ltx_rejects_an_invalid_temporal_shape(frames):
+    with pytest.raises(ValueError):
+        workflow(MODES[0], "boat", [], "output-id", 7, frame_count=frames)
+
+
 @pytest.mark.parametrize("source,expected", [
     ((960, 540), (512, 288)),
     ((540, 960), (288, 512)),

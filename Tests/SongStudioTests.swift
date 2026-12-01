@@ -2,6 +2,70 @@ import XCTest
 @testable import SweatCaster
 
 final class SongStudioTests: XCTestCase {
+    func testComparisonKeepsPositionWithinTheExcerptAndRejectsInvalidTimes() {
+        XCTAssertEqual(SongComparison.position(current: 47, offset: 30, seconds: 30), 17)
+        XCTAssertEqual(SongComparison.position(current: 0, offset: 30, seconds: 30), 0)
+        XCTAssertLessThan(SongComparison.position(current: 100, offset: 0, seconds: 30), 30)
+        XCTAssertEqual(SongComparison.position(current: .infinity, offset: 0, seconds: 30), 0)
+        XCTAssertEqual(SongComparison.position(current: 10, offset: .nan, seconds: 30), 0)
+    }
+    func testSongTextSkipsOversizedChatModelAndOnlyUsesReadyChoices() {
+        let models: [SongTextPreparation.Model] = [.init(id: "9b", minimumMiB: 6_000),
+            .init(id: "small", minimumMiB: 1_536), .init(id: "apple", minimumMiB: 256),
+            .init(id: "overflow", minimumMiB: .max)]
+        let choices = SongTextPreparation.candidates(models, preferred: "9b", availableBytes: 3_000 * 1_048_576)
+        XCTAssertEqual(choices.map(\.id), ["apple", "small"])
+        XCTAssertTrue(SongTextPreparation.candidates(models, preferred: "9b", availableBytes: 0).isEmpty)
+        XCTAssertEqual(SongTextPreparation.candidates(models, preferred: "small", availableBytes: 8_000 * 1_048_576).first?.id, "small")
+    }
+
+    @MainActor func testLyricsRetriesOnlyMemoryFailureAndDoesNotMaskCancellation() async throws {
+        let models: [SongTextPreparation.Model] = [.init(id: "small", minimumMiB: 1_536), .init(id: "apple", minimumMiB: 256)]
+        var calls: [String] = []
+        let result = try await SongTextPreparation.run(models: models, preferred: "small", available: { 3_000 * 1_048_576 }) { id in
+            calls.append(id)
+            if id == "small" { throw SongTextPreparation.Failure.memory }
+            return "[Verse]\nMin helt nye tekst"
+        }
+        XCTAssertEqual(calls, ["small", "apple"])
+        XCTAssertTrue(result.hasPrefix("[Verse]"))
+        calls = []
+        do {
+            _ = try await SongTextPreparation.run(models: models, preferred: "small", available: { 3_000 * 1_048_576 }) { id in
+                calls.append(id); throw CancellationError()
+            }
+            XCTFail("Cancellation must not trigger another model")
+        } catch is CancellationError { }
+        XCTAssertEqual(calls, ["small"])
+    }
+
+    @MainActor func testLyricsWithNoMemoryNeverStartsAndExplainsTheActualStage() async {
+        do {
+            _ = try await SongTextPreparation.run(models: [.init(id: "small", minimumMiB: 1_536)], preferred: "small", available: { 0 }) { _ in
+                XCTFail("No model may load without its RAM budget"); return ""
+            }
+            XCTFail("Expected memory failure")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Tekstforslaget"))
+            XCTAssertTrue(error.localizedDescription.contains("Sangmotoren er ikke startet"))
+        }
+    }
+    func testInvalidAudioImportDoesNotBlameSongEngine() {
+        for domain in ["com.apple.coreaudio.avfaudio", NSOSStatusErrorDomain] {
+            let message = SongAudioFailure.message(NSError(domain: domain, code: 1685348671), operation: .referenceImport)
+            XCTAssertTrue(message.contains("format kunne ikke læses"))
+            XCTAssertFalse(message.contains("Sangmotoren på iPhone stoppede"))
+            XCTAssertFalse(message.contains("job kan allerede"))
+        }
+        let unknown = NSError(domain: "AudioTest", code: -50)
+        let importing = SongAudioFailure.message(unknown, operation: .referenceImport)
+        XCTAssertTrue(importing.contains("Sangmotoren er ikke startet"))
+        XCTAssertTrue(importing.contains("AudioTest -50"))
+        XCTAssertTrue(SongAudioFailure.message(unknown).contains("Sangmotoren på iPhone stoppede"))
+        let unrelated = SongAudioFailure.message(NSError(domain: "OtherSubsystem", code: 1685348671))
+        XCTAssertTrue(unrelated.contains("OtherSubsystem"), "Only Core Audio errors should be classified as audio formats")
+    }
+
     func testExplicitPCRetryStartsFreshOnlyAfterAcknowledgementOrChangedDraft() {
         var draft = SongDraft()
         draft.prompt = "Rolig hiphop"
@@ -102,6 +166,7 @@ final class SongStudioTests: XCTestCase {
         draft.source = Data([1]); draft.voice = Data([2])
         XCTAssertNotNil(draft.problem)
         draft.mode = .remix
+        draft.preserveRecordedVocal = false
         draft.lyrics = "Min originaltekst"
         XCTAssertNil(draft.problem)
         draft.instrumental = true
@@ -112,7 +177,7 @@ final class SongStudioTests: XCTestCase {
         draft.title = "Sang"; draft.prompt = "Jazz"; draft.seconds = .nan
         XCTAssertNotNil(draft.problem)
         draft.seconds = 60
-        draft.source = Data(repeating: 0, count: 12_000_001)
+        draft.source = Data(repeating: 0, count: 36_000_001)
         XCTAssertNotNil(draft.problem)
     }
     func testGeneratedAudioHasOwnIDAndRejectsPathTraversal() throws {
@@ -138,6 +203,9 @@ final class SongStudioTests: XCTestCase {
         var draft = SongDraft()
         draft.prompt = "Rock"; draft.mode = .remix; draft.source = Data([1])
         XCTAssertFalse(draft.shouldWriteLyrics)
+        XCTAssertTrue(draft.keepsRecordedVocal)
+        XCTAssertNil(draft.problem, "Recorded vocals do not require typing their lyrics")
+        draft.preserveRecordedVocal = false
         XCTAssertNotNil(draft.problem)
         draft.lyrics = "[Chorus]\nMin sang"
         XCTAssertNil(draft.problem)

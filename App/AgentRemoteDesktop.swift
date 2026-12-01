@@ -216,6 +216,13 @@ import AVFAudio
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
+                if controlsVisible {
+                    ScreenHelpHeader(title: session.capabilities?.displays.first(where: { $0.id == session.display })?.title ?? "Din PC",
+                        picture: session.hasFrame && session.connected ? "Livevideo fra PC’en" : session.connecting ? "Forbinder til livevideo…" : "Ingen aktiv skærmdeling",
+                        control: session.connected ? "Du styrer PC’en fra iPhone" : "Du vælger, hvornår forbindelsen starter",
+                        audio: session.actualAudio && !session.muted, microphone: false,
+                        detail: "Stop eller Luk afslutter forbindelsen. Denne visning bruger ikke din mikrofon.")
+                }
                 if !session.connected && !session.connecting {
                     VStack(alignment: .leading, spacing: 12) {
                         Label("Din PC, direkte på iPhone", systemImage: "desktopcomputer").font(.title2.bold())

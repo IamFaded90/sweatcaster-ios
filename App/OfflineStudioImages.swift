@@ -2,6 +2,7 @@
 // Viser billedfanen og styrer modeller, prompts og billedkø.
 
 import MediaGenerationKit
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -22,6 +23,7 @@ extension OfflineStudio {
     private var studioImageScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                imageProjectCard
                 if privateSession {
                     studioOperationStatus
                     privateImageControls
@@ -51,6 +53,53 @@ extension OfflineStudio {
         }
         .scrollDismissesKeyboard(.interactively)
         .onScrollPhaseChange { _, phase in if phase == .interacting { resetIdleTimer() } }
+    }
+
+    private var imageProjectCard: some View {
+        let showsAttempt = generatingImages || imagePhase == .failed || imagePhase == .stopped
+        let request = showsAttempt ? activeImageRequest ?? studioImageRequest : studioImageRequest
+        let usesPC = showsAttempt && !imageActualRoute.isEmpty ? imageActualRoute == "PC" : request.route == .pc
+        return FadedCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(imagePhase.title, systemImage: generatingImages ? "circle.dotted" : "photo").font(.headline)
+                    .accessibilityAddTraits(.updatesFrequently)
+                Text((showsAttempt && !imageActualRoute.isEmpty ? imageActualRoute : request.route.title) + " · " + (usesPC ? request.pcModel.title : StudioImageModel(rawValue: request.model)?.title ?? request.model))
+                    .font(.caption).foregroundStyle(palette.secondary)
+                if !request.prompt.isEmpty { Text(request.prompt).font(.subheadline).lineLimit(3) }
+                HStack(spacing: 12) {
+                    ForEach(Array([request.sourceImage, request.secondReference].enumerated()), id: \.offset) { index, data in
+                        if let data, let image = imageProjectThumbnail(data) {
+                            VStack(spacing: 4) {
+                                Image(uiImage: image).resizable().scaledToFill().frame(width: 56, height: 56).clipShape(.rect(cornerRadius: 12))
+                                Text("Foto \(index + 1)").font(.caption)
+                            }.accessibilityLabel("Referencebillede \(index + 1)")
+                        }
+                    }
+                }
+                if generatingImages {
+                    Text(status).font(.subheadline).foregroundStyle(palette.secondary)
+                    if !pendingImages.isEmpty { Text("Yderligere \(pendingImages.count) i kø").font(.caption) }
+                    FadedSecondaryButton("Stop billedopgaven", icon: "stop.circle") { stopStudioImageQueue() }
+                } else if imagePhase == .failed || imagePhase == .stopped {
+                    Text(status).font(.subheadline).foregroundStyle(palette.secondary)
+                    if let activeImageRequest {
+                        FadedSecondaryButton("Prøv igen med samme valg", icon: "arrow.clockwise") { generateImage(activeImageRequest) }
+                            .disabled(task != nil || imageBlocker(for: activeImageRequest) != nil)
+                    }
+                    FadedDetailText("Beskrivelse, model og referencebilleder er bevaret. Du kan også rette dem nedenfor og starte et nyt billede.")
+                }
+            }
+        }
+    }
+
+    private func imageProjectThumbnail(_ data: Data) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 168
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 
     private var studioImageComposer: some View {
@@ -516,6 +565,7 @@ extension OfflineStudio {
         if privateSession { imagePromptFocused = false }
         pendingImages.append(request)
         guard !generatingImages else { return }
+        imagePhase = .queued
         generatingImages = true
         run("Starter billedopgaven…") {
             defer {
@@ -526,6 +576,9 @@ extension OfflineStudio {
             while !pendingImages.isEmpty {
                 try Task.checkCancellation()
                 let next = pendingImages.removeFirst()
+                activeImageRequest = next
+                imagePhase = .preparing
+                imageActualRoute = ""
                 let previousResults = batchImageURLs
                 do {
                     try await generateQueuedImages(next)
@@ -534,15 +587,18 @@ extension OfflineStudio {
                 catch StudioImageInterruption.battery {
                     AppDiagnostics.record(StudioImageInterruption.battery)
                     status = "Batteriet er lavt. Sæt telefonen til opladning for at fortsætte."
+                    imagePhase = .stopped
                     return
-                } catch is CancellationError { throw CancellationError() }
+                } catch is CancellationError { imagePhase = .stopped; throw CancellationError() }
                 catch LocalComputeError.lowMemory {
+                    imagePhase = .failed
                     AppDiagnostics.record(LocalComputeError.lowMemory)
                     status = next.model == StudioImageModel.fluxKlein.id
                         ? "Telefonen har for lidt ledig hukommelse. Prøv Stable Diffusion 1.5 under Billedindstillinger."
                         : "Telefonen har for lidt ledig hukommelse. Luk andre tunge opgaver, og prøv igen."
                 }
                 catch {
+                    imagePhase = .failed
                     AppDiagnostics.record(error)
                     status = studioImageErrorMessage(error, model: next.model)
                 }

@@ -97,7 +97,7 @@ struct V0CreativeStudioView: View {
                     NavigationLink {
                         PCVideoGenerationView(api: api, initialPrompt: idea)
                     } label: {
-                        Label("Generér video på PC", systemImage: "wand.and.stars")
+                        Label("AI-video · iPhone eller PC", systemImage: "film")
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     }
                     .buttonStyle(FadedButtonStyle(kind: .secondary))

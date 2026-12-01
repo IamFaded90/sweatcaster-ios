@@ -1,9 +1,47 @@
 import AVFAudio
+import AudioToolbox
 import XCTest
 import OfflineSongRuntime
+import MusicWorkbenchRuntime
 @testable import SweatCaster
 
 final class SongRevisionAudioTests: XCTestCase {
+    func testPCReferenceAndTempoKeepStereoAndPitch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("stereo.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44_100 * 4))
+        buffer.frameLength = 44_100 * 4
+        let channels = try XCTUnwrap(buffer.floatChannelData)
+        for frame in 0..<Int(buffer.frameLength) {
+            channels[0][frame] = Float(sin(Double(frame) * 2 * .pi * 440 / 44_100)) * 0.2
+            channels[1][frame] = -channels[0][frame]
+        }
+        var writer: AVAudioFile? = try AVAudioFile(forWriting: source, settings: format.settings)
+        try writer?.write(from: buffer); writer = nil
+        let copy = directory.appendingPathComponent("pc.wav")
+        let prepared = try await SongReferenceAudio.prepare(source, seconds: 4)
+        try prepared.write(to: copy)
+        let pc = try AVAudioFile(forReading: copy)
+        XCTAssertEqual(pc.processingFormat.sampleRate, 44_100)
+        XCTAssertEqual(pc.processingFormat.channelCount, 2)
+        let read = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: pc.processingFormat, frameCapacity: 44_100))
+        try pc.read(into: read)
+        let stereo = try XCTUnwrap(read.floatChannelData)
+        XCTAssertGreaterThan(abs(stereo[0][100]), 0.001, "Opposite-phase stereo must not collapse to mono silence")
+        XCTAssertEqual(stereo[0][100], -stereo[1][100], accuracy: 0.0001)
+        let output = directory.appendingPathComponent("faster.wav")
+        try await WorkbenchAudio.tempo(source, rate: 1.25, to: output) { _ in }
+        let seconds = try await WorkbenchAudio.duration(output)
+        XCTAssertEqual(seconds, 3.2, accuracy: 0.005)
+        let signal = try await WorkbenchAudio.channels(output)
+        let range = 22_050..<66_150
+        let crossings = range.filter { signal.0[$0 - 1] <= 0 && signal.0[$0] > 0 }.count
+        XCTAssertEqual(Double(crossings), 440, accuracy: 4, "Tempo must not pitch the vocal up")
+        XCTAssertLessThan(range.reduce(0.0) { $0 + Double(abs(signal.0[$1] + signal.1[$1])) } / Double(range.count), 0.005)
+    }
     @MainActor func testReferenceFollowsPhoneToPCAndRemovalClearsBothRoutes() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -111,6 +149,70 @@ final class SongRevisionAudioTests: XCTestCase {
             _ = try await PhoneSongEngine.importReference(directory.appendingPathComponent("missing.wav"), into: directory)
             XCTFail("A missing reference must fail during selection, before the music model is started")
         } catch { XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path)) }
+    }
+
+    func testStereoWAVAndAACCanBeImportedThenReusedAsReferences() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for compressed in [false, true] {
+            let rate = compressed ? 44_100.0 : 48_000.0
+            let source = directory.appendingPathComponent(compressed ? "source.m4a" : "source.wav")
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+            let samples = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate)))
+            samples.frameLength = samples.frameCapacity
+            let channels = try XCTUnwrap(samples.floatChannelData)
+            for index in 0..<Int(samples.frameLength) {
+                channels[0][index] = Float(sin(Double(index) * 2 * .pi * 440 / rate)) * 0.2
+                channels[1][index] = Float(sin(Double(index) * 2 * .pi * 900 / rate)) * 0.3
+            }
+            let disk = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 2, interleaved: true))
+            let settings: [String: Any] = compressed
+                ? [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 128_000]
+                : disk.settings
+            var writer: AVAudioFile? = try AVAudioFile(forWriting: source, settings: settings,
+                commonFormat: .pcmFormatFloat32, interleaved: false)
+            try writer?.write(from: samples)
+            if #available(iOS 18, macOS 15, *) { writer?.close() }
+            writer = nil
+            let original = try Data(contentsOf: source)
+            // Reproduce an AAC/MP4 download incorrectly named .mp3, as reported
+            // by the user. Both the original and the mislabeled copy must survive.
+            let selected = compressed ? directory.appendingPathComponent("download.mp3") : source
+            if selected != source { try FileManager.default.copyItem(at: source, to: selected) }
+            let first = try await PhoneSongEngine.importReference(selected, into: directory, maximumSeconds: 0.48)
+            let second = try await PhoneSongEngine.importReference(first.url, into: directory, maximumSeconds: 0.48)
+            XCTAssertNotEqual(first.url, second.url)
+            XCTAssertEqual(first.seconds, second.seconds, accuracy: 0.001)
+            XCTAssertEqual(try Data(contentsOf: source), original, "Reference preparation never changes the source")
+            XCTAssertEqual(try Data(contentsOf: selected), original, "A misleading filename never causes source mutation")
+            XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: directory.path).contains { $0.hasPrefix("ace-container-") })
+            let read = try AVAudioFile(forReading: second.url)
+            XCTAssertEqual(read.length, 23_040)
+            let output = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: read.processingFormat, frameCapacity: 23_040))
+            try read.read(into: output)
+            let data = try XCTUnwrap(output.floatChannelData)
+            XCTAssertEqual(output.frameLength, 23_040)
+            XCTAssertGreaterThan((0..<23_040).reduce(Float(0)) { $0 + abs(data[0][$1] - data[1][$1]) }, 100)
+        }
+    }
+
+    func testCorruptReferenceIsRejectedWithoutReplacingAnExistingCopy() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("broken.wav")
+        let bytes = Data("RIFF incomplete audio".utf8)
+        try bytes.write(to: source)
+        let existing = directory.appendingPathComponent("existing.wav")
+        try Data([1, 2, 3]).write(to: existing)
+        do {
+            _ = try await PhoneSongEngine.importReference(source, into: directory)
+            XCTFail("An invalid file must not become an accepted reference")
+        } catch { }
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        XCTAssertEqual(try Data(contentsOf: existing), Data([1, 2, 3]))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: directory.path)), ["broken.wav", "existing.wav"])
     }
 
     func testEditKeepsOriginalFileDurationAndStereo() async throws {

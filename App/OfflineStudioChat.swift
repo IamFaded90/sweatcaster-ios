@@ -22,7 +22,7 @@ extension OfflineStudio {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if privateSession { studioOperationStatus }
+                    studioOperationStatus
                     if !privateSession { privateHeader }
                     if currentBotTurns.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
@@ -417,11 +417,7 @@ extension OfflineStudio {
             output = ""
             let rules = attempt == 0 ? instructions : AgentReplyQuality.repairInstructions(original: instructions)
             let receive: (String) -> Void = { value in output = value; update(value) }
-            if model == DolphinPhoneRuntime.modelID {
-                try await DolphinPhoneRuntime.stream(prompt: prompt, instructions: rules, history: context, update: receive)
-            } else {
-                try await PhoneModels.reply(modelID: model, prompt: prompt, instructions: rules, history: context, update: receive)
-            }
+            try await PhoneModels.reply(modelID: model, prompt: prompt, instructions: rules, history: context, update: receive)
             try Task.checkCancellation()
             if AgentReplyQuality.requestsRepeat(prompt) || !AgentReplyQuality.repeats(output, previous: prior) { return }
             if attempt == 0 { update("Jeg retter et gentaget svar…") }
@@ -505,7 +501,7 @@ extension OfflineStudio {
                     ? "Always write your entire reply in English, including when the user or earlier replies use Danish."
                     : "Du er Lumi. Hele dit svar skal være på naturligt dansk, også når brugeren skriver på engelsk eller tidligere svar var på engelsk."
             } else { languageRule = "Svar på samme sprog som brugeren." }
-            return languageRule + " Svar direkte på brugerens seneste besked. Skriv naturligt. Ved rollespil mellem voksne følger du scenen med en konkret replik. Brug lun, fræk humor eller drilsk flirt, når brugeren lægger op til det. Hold et almindeligt spørgsmål almindeligt. Brug kun relevante fakta fra samtalen."
+            return Self.companionInstructions(for: configuredPrivateBot, preset: personalityPreset) + " " + languageRule
         }
         return Self.companionInstructions(for: selectedPrivateBot, preset: personalityPreset)
     }
@@ -515,9 +511,9 @@ extension OfflineStudio {
         return PhoneModels.textModelName(id)
     }
 
-    static func companionInstructions(for profile: VillageBot?, preset choice: String = "bot") -> String {
+    static func companionInstructions(for profile: VillageBot?, preset choice: String = "bot", includeSettings: Bool = true) -> String {
         let custom = profile?.prompt.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let base = "Svar først på brugerens seneste spørgsmål. Svar kort og konkret på samme sprog. Brug kun relevante fakta fra samtalen. Opfind ikke detaljer. Respekter brugerens grænser."
+        let base = "Svar først på brugerens seneste spørgsmål. Svar konkret på samme sprog. Brug kun relevante fakta fra samtalen. Opfind ikke detaljer. Respekter brugerens grænser."
         let tone = profile.map { "Dit navn er \($0.name)." } ?? "Tilpas tonen efter brugerens besked."
         let preset: String = switch choice {
         case "calm": "Svar kort, roligt og med enkle sætninger."
@@ -528,7 +524,8 @@ extension OfflineStudio {
         let role = profile.map { "Dit speciale er \($0.specialtyTitle)." } ?? ""
         let responsibility = profile?.responsibility?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return [base, tone, role, responsibility.isEmpty ? "" : "Ansvar og grænser: " + String(responsibility.prefix(400)),
-                custom.isEmpty ? "" : "Din personlighed: " + String(custom.prefix(600)), preset]
+                custom.isEmpty ? "" : "Din personlighed: " + String(custom.prefix(600)), preset,
+                includeSettings ? profile.map { AgentBehaviorSettings.load($0.id).prompt } ?? "" : ""]
             .filter { !$0.isEmpty }.joined(separator: " ")
     }
 

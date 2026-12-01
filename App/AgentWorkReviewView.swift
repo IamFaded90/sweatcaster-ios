@@ -77,8 +77,10 @@ import SwiftUI
                 }
                 if job.state != .completed && job.state != .cancelled {
                     Section("Fortsæt arbejdet") {
-                        if job.kind == .localCode, let code = job.localCode {
-                            NavigationLink("Åbn script og input igen") { AgentLocalCodeView(bot: bot, model: model, initial: job.prompt, initialRecipe: .init(name: String(job.prompt.dropFirst("Lokal kode: ".count)), code: code), initialInput: job.localInput, initialJob: job.id, linux: job.runsLinux == true, initialFiles: job.localFiles ?? [], onResult: useFile) }
+                        if job.kind == .browser {
+                            NavigationLink("Åbn agentens browser") { AgentBrowserView(bot: bot, model: model, initialTask: job.prompt) }
+                        } else if job.kind == .localCode, let code = job.localCode {
+                            NavigationLink("Åbn script og input igen") { AgentLocalCodeView(bot: bot, model: model, initial: job.prompt, initialRecipe: .init(name: String(job.prompt.dropFirst("Lokal kode: ".count)), code: code), initialInput: job.localInput, initialJob: job.id, linux: job.runsLinux == true, initialFiles: job.localFiles ?? [], embeddedInNavigation: true, onResult: useFile) }
                         } else if job.kind != .shortcut, let resume {
                             Button(job.submitted ? "Kontrollér den eksisterende PC-opgave" : "Fortsæt den gemte opgave", systemImage: "arrow.clockwise") { resume(job.id); dismiss() }.frame(minHeight: 44).disabled(working)
                         } else { Text("Genveje genstartes fra arbejdsrummet efter gennemgang af deres kvittering.").font(.caption) }

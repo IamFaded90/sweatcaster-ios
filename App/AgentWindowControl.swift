@@ -61,6 +61,10 @@ import UIKit
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let observation = result?.observation {
+                    ScreenHelpHeader(title: observation.title,
+                        picture: livePreview ? "Løbende billeder fra det valgte PC-vindue" : "Et øjebliksbillede af PC-vinduet",
+                        control: directTouch ? "Direkte betjening fra din iPhone er til" : "Direkte berøring er fra",
+                        detail: "Vinduets billeder deles uden lyd. Slå direkte betjening til for at klikke i billedet.")
                     Text(observation.title).font(.headline)
                     if let data = liveFrame?.jpeg ?? observation.jpeg, let image = UIImage(data: data) {
                         GeometryReader { geometry in

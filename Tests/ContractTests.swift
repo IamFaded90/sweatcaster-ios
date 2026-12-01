@@ -78,8 +78,30 @@ extension ContractTests {
         XCTAssertEqual(Set(PhoneModels.catalog.map(\.name)),
                        Set(["MiniCPM5 1B", "Gemma 4 E2B", "Qwen3.5 0.8B", "Qwen3-VL 2B", "LFM2.5 350M",
                             Qwen35HauhauCS.name, Dolphin8B.name]))
-        XCTAssertEqual(Set(PhoneModels.catalog.filter { PhoneModels.supportsLocalInference($0.id) }.map(\.name)),
+        XCTAssertEqual(Set(PhoneModels.catalog.filter { $0.model != nil && PhoneModels.supportsLocalInference($0.id) }.map(\.name)),
                        Set(["LFM2.5 350M", "Qwen3.5 0.8B", "Qwen3-VL 2B", "Gemma 4 E2B"]))
+    }
+
+    func testSharedDolphinUsesExistingInstallationAndIsListedOnce() {
+        let id = DolphinPhoneRuntime.modelID
+        XCTAssertEqual(PhoneModels.textOptions.filter { $0.id == id }.count, 1)
+        XCTAssertEqual(PhoneModels.isReady(id), DolphinPhoneRuntime.isInstalled)
+        XCTAssertTrue(PhoneModels.supportsLocalInference(id))
+        XCTAssertEqual(PhoneModels.minimumMemory(for: id), DolphinPhoneRuntime.minimumMemoryMiB)
+        XCTAssertEqual(DolphinPhoneRuntime.modelFolder, DolphinPhoneRuntime.storageRoot.appending(path: "Dolphin-v2", directoryHint: .isDirectory))
+        if DolphinPhoneRuntime.hasLocalFiles {
+            XCTAssertEqual(PhoneModels.modelFoldersOnDisk()[id], DolphinPhoneRuntime.modelFolder)
+        }
+    }
+
+    func testCatalogAndRuntimeIDsShareTheSameReadinessAndMemoryBudget() {
+        for entry in PhoneModels.catalog {
+            XCTAssertEqual(PhoneModels.selectionID(for: entry.id), entry.selectionID)
+            XCTAssertEqual(PhoneModels.selectionID(for: entry.selectionID), entry.selectionID)
+            XCTAssertEqual(PhoneModels.isReady(entry.id), PhoneModels.isReady(entry.selectionID))
+            XCTAssertEqual(PhoneModels.minimumMemory(for: entry.id), PhoneModels.minimumMemory(for: entry.selectionID))
+            XCTAssertEqual(PhoneModels.textOptions.filter { $0.id == entry.selectionID }.count, 1)
+        }
     }
 
     func testPinnedGGUFChoicesUseTheSameSelectionIDAfterDownload() throws {

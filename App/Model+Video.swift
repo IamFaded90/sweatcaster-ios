@@ -16,6 +16,7 @@ struct PCStudioVideoJob: Decodable {
     enum State: String, Decodable { case working, ready, failed }
     let id, mode: String
     let state: State
+    let createdAt: Double?
 }
 
 struct PCStudioVideoInput: Encodable {

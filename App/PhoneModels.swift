@@ -32,17 +32,25 @@ enum PhoneModels {
     static var textOptions: [TextOption] {
         [.init(id: "apple", name: "Apple Foundation Models")] +
             catalog.map { TextOption(id: $0.selectionID, name: $0.name) } +
+            [.init(id: DolphinPhoneRuntime.modelID, name: DolphinPhoneRuntime.modelName)] +
             [.init(id: "imported", name: "Importeret model")] +
             GGUFPhoneModel.installed.filter { model in !catalog.contains { $0.selectionID == model.id } }
                 .map { TextOption(id: $0.id, name: $0.name) }
     }
 
     static func textModelName(_ id: String) -> String {
-        switch id {
+        switch selectionID(for: id) {
         case "apple": "Apple Foundation Models"
         case "imported": "Importeret model"
+        case DolphinPhoneRuntime.modelID: DolphinPhoneRuntime.modelName
         default: GGUFPhoneModel.installed(id: id)?.name ?? catalog.first(where: { $0.id == id || $0.selectionID == id })?.name ?? id
         }
+    }
+
+    /// Settings, agents and chat may store a catalog ID or the runtime ID.
+    /// Both refer to the same installed files; never create a per-feature copy.
+    static func selectionID(for id: String) -> String {
+        catalog.first(where: { $0.id == id })?.selectionID ?? id
     }
 
     static func agentModelKey(_ id: UUID) -> String { "agent-phone.model." + id.uuidString.lowercased() }
@@ -111,6 +119,7 @@ enum PhoneModels {
             folders[entry.id] = folder
         }
         if FileManager.default.fileExists(atPath: importedFolder.path) { folders["imported"] = importedFolder }
+        if DolphinPhoneRuntime.hasLocalFiles { folders[DolphinPhoneRuntime.modelID] = DolphinPhoneRuntime.modelFolder }
         for model in GGUFPhoneModel.installed { folders[model.id] = model.url.deletingLastPathComponent() }
         return folders
     }
@@ -168,13 +177,17 @@ enum PhoneModels {
     }
 
     static func supportsLocalInference(_ id: String) -> Bool {
+        let id = selectionID(for: id)
         if id == "apple" || id == "imported" { return true }
+        if id == DolphinPhoneRuntime.modelID { return true }
         if id.hasPrefix(GGUFPhoneModel.prefix) { return GGUFPhoneModel.installed(id: id) != nil }
         return catalog.contains { $0.id == id && $0.model != nil && $0.unavailableReason == nil }
     }
 
     static func isReady(_ id: String) -> Bool {
+        let id = selectionID(for: id)
         if id == "apple" { return appleAvailable }
+        if id == DolphinPhoneRuntime.modelID { return DolphinPhoneRuntime.isInstalled }
         if id.hasPrefix(GGUFPhoneModel.prefix) { return GGUFPhoneModel.installed(id: id) != nil }
         return installedDirectory(id) != nil
     }
@@ -252,7 +265,7 @@ enum PhoneModels {
     }
 
     @MainActor static func effectiveModelID(_ selected: String) -> String {
-        liteModeActive(for: selected) ? ModelDownloader.ModelInfo.lfm2_5_350m.id : selected
+        liteModeActive(for: selected) ? ModelDownloader.ModelInfo.lfm2_5_350m.id : selectionID(for: selected)
     }
 
     @MainActor static func liteModeActive(for selected: String) -> Bool {
@@ -274,6 +287,8 @@ enum PhoneModels {
     }
 
     static func minimumMemory(for modelID: String) -> UInt64 {
+        let modelID = selectionID(for: modelID)
+        if modelID == DolphinPhoneRuntime.modelID { return DolphinPhoneRuntime.minimumMemoryMiB }
         if let model = GGUFPhoneModel.installed(id: modelID) { return model.memoryEstimateMiB }
         return switch modelID {
         case "apple": 256
@@ -311,7 +326,7 @@ enum PhoneModels {
         guard readyVisionModelIDs.contains(modelID) else { throw PhoneModelError.unavailable }
         await AgentVoiceDownload.releaseSynthesisResources()
         try Task.checkCancellation()
-        return try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID)) {
+        return try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID), label: "Billedanalyse · " + textModelName(modelID)) {
             guard let folder = installedDirectory(modelID) else { throw PhoneModelError.unavailable }
             if let variant = QwenPhoneRuntime.Variant(modelID: modelID) {
                 return try await QwenPhoneRuntime.generate(variant, folder: folder, prompt: prompt, instructions: "",

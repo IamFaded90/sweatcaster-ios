@@ -2,6 +2,37 @@ import XCTest
 @testable import SweatCaster
 
 final class AssistantPreferenceTests: XCTestCase {
+    func testAgentConfigurationSurvivesReopeningAndDoesNotChangeOtherAgents() throws {
+        let suite = "agent-settings-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let lumi = UUID(), adam = UUID()
+        var settings = AgentBehaviorSettings()
+        settings.tone = .warm; settings.length = .detailed; settings.instructions = "Brug eksempler fra mine spil."
+        try settings.save(lumi, defaults: defaults)
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
+        XCTAssertEqual(AgentBehaviorSettings.load(lumi, defaults: reopened), settings)
+        XCTAssertEqual(AgentBehaviorSettings.load(adam, defaults: reopened), .init())
+        XCTAssertTrue(settings.prompt.contains("grundig"))
+        XCTAssertTrue(settings.prompt.contains(settings.instructions))
+        XCTAssertFalse(settings.prompt.contains("Hold svar korte"))
+    }
+    func testDamagedAgentSettingsRecoverWithoutChangingTheStoredData() throws {
+        let suite = "agent-settings-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite)); defer { defaults.removePersistentDomain(forName: suite) }
+        let bot = UUID(); let damaged = Data("incomplete".utf8)
+        defaults.set(damaged, forKey: AgentBehaviorSettings.key(bot))
+        XCTAssertEqual(AgentBehaviorSettings.load(bot, defaults: defaults), .init())
+        XCTAssertEqual(defaults.data(forKey: AgentBehaviorSettings.key(bot)), damaged)
+    }
+    func testAgentInstructionsAreBoundedBeforePersistence() throws {
+        let suite = "agent-settings-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite)); defer { defaults.removePersistentDomain(forName: suite) }
+        let bot = UUID(); var settings = AgentBehaviorSettings()
+        settings.instructions = String(repeating: "ø", count: 2_000)
+        try settings.save(bot, defaults: defaults)
+        XCTAssertEqual(AgentBehaviorSettings.load(bot, defaults: defaults).instructions.count, 1_200)
+    }
     func testLaterLengthCorrectionKeepsTheLanguageFromACompoundWish() {
         let values = AssistantPreferenceSemantics.replacing(["Svar kort og på dansk"], with: "Svar udførligt")
         XCTAssertTrue(values.contains("Svar på dansk")); XCTAssertTrue(values.contains("Svar udførligt"))

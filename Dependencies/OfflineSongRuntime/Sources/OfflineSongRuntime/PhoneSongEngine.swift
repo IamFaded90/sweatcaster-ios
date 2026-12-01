@@ -81,6 +81,13 @@ public actor PhoneSongEngine {
         guard root.lastPathComponent == "OfflineSongs" else { throw PhoneSongFailure.input }
         if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
     }
+    /// Call inside the application's exclusive compute slot, before measuring
+    /// headroom. This releases unused MLX buffers, never downloaded weights.
+    public func prepareMemory() throws {
+        guard !busy else { throw PhoneSongFailure.busy }
+        try Task.checkCancellation()
+        StageMemory.release()
+    }
     public func generate(_ input: PhoneSongInput, models: URL, output: URL,
                          progress: @Sendable @escaping (String) -> Void) async throws -> Double {
         #if targetEnvironment(simulator) || !arch(arm64)

@@ -121,7 +121,6 @@ extension ChatView {
             defer {
                 status = nil
                 task = nil
-                manualRoute = nil
                 inFlightAutoRoute = nil
                 save()
             }
@@ -182,7 +181,8 @@ extension ChatView {
                 if let index = turnIndex(turnID) {
                     if source == .phone && !demo {
                         let hasPartial = !turns[index].reply.isEmpty
-                        turns[index].notice = phoneError(error, hasPartial: hasPartial)
+                        turns[index].notice = PhoneModels.replyFailureMessage(error, modelID: route.modelID ?? phoneModel,
+                                                                             hasPartial: hasPartial)
                         if !hasPartial, draft.isEmpty, attachedNote == nil, attachedQuote == nil {
                             draft = originalDraft
                             savedDraft = originalDraft
@@ -262,7 +262,7 @@ extension ChatView {
                     try Task.checkCancellation()
                     try LocalFileStore.writeBytes(data, to: file, within: directory)
                 } else if let model {
-                    try await LocalCompute.run(minimumMiB: model.minimumWorkingMemoryMiB) {
+                    try await LocalCompute.run(minimumMiB: model.minimumWorkingMemoryMiB, label: "Billede i chatten") {
                         let thermal = ProcessInfo.processInfo.thermalState
                         guard thermal != .serious, thermal != .critical else { throw StudioImageInterruption.heat }
                         _ = try await StudioImageGeneration.render(model: model, prompt: prompt,
@@ -307,7 +307,6 @@ extension ChatView {
             let entry = try PCChatOutbox().enqueue(address: address, targetID: pcQueueTargetID, prompt: prompt,
                                                    message: outgoing, sessionID: sessionID, modelID: modelID)
             turns.append(ChatTurn(id: entry.id, prompt: entry.prompt, notice: "Venter på PC", source: "PC", createdAt: entry.createdAt))
-            manualRoute = nil
             attachedNote = nil
             attachedQuote = nil
             draft = ""
@@ -443,18 +442,11 @@ extension ChatView {
             else { streamedText = "Jeg sidder fast i et gentaget svar. Prøv en anden model, eller begynd en ny samtale." }
         }
         try Task.checkCancellation()
+        let completed = safeText(streamedText, complete: true)
+        guard !completed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PhoneModelError.emptyResponse }
         if let index = turnIndex(turnID) {
-            turns[index].reply = safeText(streamedText, complete: true)
+            turns[index].reply = completed
         }
-    }
-
-    private func phoneError(_ error: Error, hasPartial: Bool) -> String {
-        if hasPartial { return "Telefonsvaret blev afbrudt." }
-        if case .busy? = error as? LocalComputeError { return "Telefonen arbejder allerede. Prøv igen om lidt." }
-        if case .lowMemory? = error as? LocalComputeError { return "Telefonen har for lidt ledig hukommelse til modellen." }
-        if case .unavailable? = error as? PhoneModelError { return "Vælg en klar model under Lokale modeller, eller skift til PC." }
-        if case .contextLimit? = error as? PhoneModelError { return "Beskeden er for lang til telefonmodellen. Forkort den, eller vælg en anden model." }
-        return "Telefonmodellen kunne ikke svare. Prøv igen, eller vælg en anden kilde."
     }
 
     private func answerOnPC(_ input: ChatRequest, modelID: String?, turnID: UUID) async throws {

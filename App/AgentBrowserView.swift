@@ -23,46 +23,176 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
     }
 }
 
+/// Owns the live browser independently of the sheet displaying it. Closing a
+/// sheet never cancels a submitted task or discards the agent's page.
+@MainActor final class AgentBrowserSession: ObservableObject {
+    private static var sessions: [UUID: AgentBrowserSession] = [:]
+    static var activeJobIDs: Set<UUID> { Set(sessions.values.filter(\.busy).compactMap(\.jobID)) }
+    static func session(for id: UUID, model: String) -> AgentBrowserSession {
+        if let existing = sessions[id] { return existing }
+        // Keep active sessions; idle browser caches can be released without
+        // deleting the receipts stored in each agent's workspace.
+        if sessions.count >= 3 {
+            let idle = sessions.filter { !$0.value.busy }
+            for (key, value) in idle { value.agent.shutdown(); sessions[key] = nil }
+        }
+        let value = AgentBrowserSession(id: id, model: model)
+        sessions[id] = value
+        return value
+    }
+    let agent: BrowserAgent
+    let botID: UUID
+    @Published var taskText = ""
+    @Published var humanNote = ""
+    @Published var chosenModel: String
+    @Published var record = BrowserWork.Record()
+    @Published private(set) var busy = false
+    @Published var consentNeedsChoice = false
+    @Published private(set) var status = BrowserWork.SessionState.ready
+    private var operation: Task<Void, Never>?
+    private var monitor: Task<Void, Never>?
+    private var jobID: UUID?
+    private var storedStatus: BrowserWork.SessionState?
+    private var storage: AgentWorkspace { AgentWorkspace(botID: botID) }
+    private init(id: UUID, model: String) {
+        botID = id
+        chosenModel = PhoneModels.selectionID(for: model)
+        var options = ObservationOptions(); options.maxElements = 14; options.maxTextChars = 750
+        var configuration = BrowserAgentConfiguration(maxIterations: 18, visualPaceMs: 350, observation: options, historyWindow: 3)
+        configuration.accentCSSColor = "#5B9DFF"; configuration.autoDismissConsent = false
+        configuration.useScriptedFlowForMultiURLTasks = false
+        agent = BrowserAgent(configuration: configuration)
+    }
+    func stop() {
+        guard busy else { return }
+        status = .stopped
+        agent.stop(); operation?.cancel(); monitor?.cancel()
+    }
+    func start() {
+        guard !busy, PhoneModels.isReady(chosenModel) else { return }
+        let request = taskText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !request.isEmpty else { return }
+        do {
+            let job = try storage.enqueue(String(request.prefix(1_200)), kind: .browser)
+            jobID = job.id
+            try storage.update(job.id) { $0.state = .running }
+        } catch { record.failure = error.localizedDescription; status = .failed; return }
+        busy = true; record = .init(); consentNeedsChoice = false; status = .working
+        let selected = chosenModel
+        agent.start()
+        monitor = Task {
+            while !Task.isCancelled, busy {
+                if UIApplication.shared.applicationState != .active { agent.pause() }
+                switch agent.controlState {
+                case .waitingForUser: status = .needsUser
+                case .paused: status = .paused
+                case .running:
+                    status = .working
+                    if let browser = agent.executor?.engine,
+                       (try? await browser.evaluateJavaScript(BrowserWork.consentProbe)) as? Bool == true {
+                        consentNeedsChoice = true; status = .needsUser; agent.takeOver()
+                    }
+                default: break
+                }
+                if storedStatus != status, let jobID, [.working, .paused, .needsUser, .checking].contains(status) {
+                    let state = status
+                    do {
+                        try storage.update(jobID) {
+                            $0.state = state == .working ? .running : state == .checking ? .checking : .paused
+                            $0.result = state.title
+                        }
+                        storedStatus = state
+                    } catch { record.failure = "Status kunne ikke gemmes i arbejdsrummet." }
+                }
+                do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            }
+        }
+        operation = Task {
+            defer { monitor?.cancel(); monitor = nil; operation = nil; busy = false }
+            await agent.run(task: request, engine: FadedBrowserEngine(modelID: selected)) { event in
+                switch event {
+                case .complete(let answer): self.record.answer = String(answer.prefix(8_000))
+                case .failed(let reason, let partial): self.record.failure = reason; self.record.answer = String(partial.prefix(8_000))
+                default: break
+                }
+            }
+            if Task.isCancelled {
+                status = .stopped
+                if let jobID { try? storage.update(jobID) { $0.state = .cancelled; $0.result = "Browseropgaven blev stoppet. En allerede udført handling på en hjemmeside bliver ikke automatisk gentaget eller fortrudt." } }
+                return
+            }
+            if record.failure == nil, !record.answer.isEmpty {
+                status = .checking
+                do {
+                    guard let browser = agent.executor?.engine else { throw BrowserWork.Failure.proof }
+                    let text = try await browser.extractText(); try Task.checkCancellation()
+                    record.observed = String(text.prefix(4_500)); record.source = BrowserWork.sourceURL(agent.currentURL)
+                    guard record.source != nil else { throw BrowserWork.Failure.proof }
+                    var proof = ""
+                    try await PhoneModels.reply(modelID: selected, prompt: BrowserWork.verification(task: request, answer: record.answer, observed: record.observed), instructions: "Svar kun med JSON. Kontroller resultatet; udfør intet.") { proof = $0 }
+                    try Task.checkCancellation()
+                    record.proof = try BrowserWork.Proof.decode(proof, observed: record.observed)
+                } catch { record.failure = Task.isCancelled ? "Kontrollen blev stoppet. Tjek siden før et nyt forsøg." : error.localizedDescription }
+            }
+            do {
+                guard let jobID else { throw AgentWorkspace.Failure.missing }
+                if Task.isCancelled {
+                    try storage.update(jobID) { $0.state = .cancelled; $0.result = record.receipt }
+                    status = .stopped
+                } else if record.failure == nil, !record.answer.isEmpty {
+                    _ = try storage.complete(jobID, text: record.receipt, name: "Browser · " + String(request.prefix(80)) + ".md")
+                    status = .completed
+                } else {
+                    try storage.update(jobID) { $0.state = .failed; $0.result = record.receipt }
+                    status = .failed
+                }
+            } catch { record.failure = "Resultatet kunne ikke gemmes: " + error.localizedDescription; status = .failed }
+            NotificationCenter.default.post(name: AgentShortcutBridge.changed, object: nil)
+        }
+    }
+}
+
 @MainActor struct AgentBrowserView: View {
     let bot: VillageBot
     let model: String
     var initialTask = ""
     var onResult: (String) -> Void = { _ in }
-    @StateObject private var agent: BrowserAgent
-    @State private var taskText = ""
-    @State private var humanNote = ""
-    @State private var chosenModel = "apple"
-    @State private var record = BrowserWork.Record()
-    @State private var busy = false
+    @StateObject private var session: AgentBrowserSession
+    @ObservedObject private var agent: BrowserAgent
     @State private var saved = false
     @State private var showModels = false
-    @State private var operation: Task<Void, Never>?
-    @State private var consentNeedsChoice = false
     @State private var largerBrowser = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     init(bot: VillageBot, model: String, initialTask: String = "", onResult: @escaping (String) -> Void = { _ in }) {
         self.bot = bot; self.model = model; self.initialTask = initialTask; self.onResult = onResult
-        var options = ObservationOptions(); options.maxElements = 14; options.maxTextChars = 750
-        var configuration = BrowserAgentConfiguration(maxIterations: 18, visualPaceMs: 350, observation: options, historyWindow: 3)
-        configuration.accentCSSColor = "#5B9DFF"; configuration.autoDismissConsent = false
-        configuration.useScriptedFlowForMultiURLTasks = false
-        _agent = StateObject(wrappedValue: BrowserAgent(configuration: configuration))
+        let session = AgentBrowserSession.session(for: bot.id, model: model)
+        _session = StateObject(wrappedValue: session)
+        _agent = ObservedObject(wrappedValue: session.agent)
     }
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("\(bot.name) arbejder på nettet").font(.title2.bold())
-                    Text("Browseren bruger telefonens internet. Modellen og arbejdet kører på din iPhone. Du kan tage over på siden undervejs.").font(.subheadline).foregroundStyle(.secondary)
+                    Text("Arbejdet og siden bevares, når du skifter side i FadedAI. Hold appen åben; du kan altid tage over eller stoppe.").font(.subheadline).foregroundStyle(.secondary)
+                    FadedCard(size: .compact) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(session.status.title, systemImage: session.busy ? "globe" : "checkmark.circle")
+                                .font(.headline).accessibilityAddTraits(.updatesFrequently)
+                            Text("På iPhone · " + PhoneModels.textModelName(session.chosenModel)).font(.caption).foregroundStyle(.secondary)
+                            if session.consentNeedsChoice { Text("Vælg cookies på siden for at fortsætte.").font(.subheadline) }
+                            if session.busy { Text("Du kan minimere browseren og komme tilbage til samme opgave.").font(.caption) }
+                        }
+                    }
                     FadedCard {
                         VStack(alignment: .leading, spacing: 10) {
-                            TextField("Fx: Brug browseren til at finde åbningstider på…", text: $taskText, axis: .vertical).lineLimit(2...5).disabled(busy)
+                            TextField("Fx: Brug browseren til at finde åbningstider på…", text: $session.taskText, axis: .vertical).lineLimit(2...5).disabled(session.busy)
                                 .textFieldStyle(.plain).padding(14).fadedGlassSurface(radius: 16)
-                                .onChange(of: taskText) { _, text in if text.count > 2_000 { taskText = String(text.prefix(2_000)) } }
-                            Button(PhoneModels.textModelName(chosenModel), systemImage: "iphone") { showModels = true }.frame(minHeight: 44).disabled(busy)
-                            FadedPrimaryButton("Start opgaven", icon: "globe") { start() }.disabled(busy || taskText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !PhoneModels.isReady(chosenModel))
-                            if !PhoneModels.isReady(chosenModel) { Text("Vælg eller hent en telefonmodel for at starte.").font(.caption) }
+                                .onChange(of: session.taskText) { _, text in if text.count > 2_000 { session.taskText = String(text.prefix(2_000)) } }
+                            Button(PhoneModels.textModelName(session.chosenModel), systemImage: "iphone") { showModels = true }.frame(minHeight: 44).disabled(session.busy)
+                            FadedPrimaryButton("Start opgaven", icon: "globe") { session.start() }.disabled(session.busy || session.taskText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !PhoneModels.isReady(session.chosenModel))
+                            if !PhoneModels.isReady(session.chosenModel) { Text("Vælg eller hent en telefonmodel for at starte.").font(.caption) }
                         }
                     }
                     if let engine = agent.executor?.engine {
@@ -84,12 +214,12 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                             }
                         }
                     }
-                    if !record.answer.isEmpty || record.failure != nil {
+                    if !session.record.answer.isEmpty || session.record.failure != nil {
                         FadedCard {
                             VStack(alignment: .leading, spacing: 12) {
-                                Text(record.receipt).textSelection(.enabled)
-                                if !record.answer.isEmpty {
-                                    Button(saved ? "Gemt i chatten" : "Gem resultat i chatten", systemImage: "checkmark.bubble") { onResult(record.receipt); saved = true }.frame(minHeight: 44).disabled(busy || saved)
+                                Text(session.record.receipt).textSelection(.enabled)
+                                if !session.record.answer.isEmpty {
+                                    Button(saved ? "Gemt i chatten" : "Gem resultat i chatten", systemImage: "checkmark.bubble") { onResult(session.record.receipt); saved = true }.frame(minHeight: 44).disabled(session.busy || saved)
                                 }
                             }
                         }
@@ -99,80 +229,51 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                 .scrollDismissesKeyboard(.interactively)
                 .safeAreaInset(edge: .bottom) {
                     VStack(alignment: .leading, spacing: 8) {
-                        if consentNeedsChoice {
+                        if session.consentNeedsChoice {
                             Text("Siden venter på dit valg om cookies. Vælg på siden, og giv derefter opgaven tilbage til agenten.").font(.footnote)
                         }
                         controls
                     }.padding(12).frame(maxWidth: .infinity).background(.regularMaterial)
                 }
-                .toolbar { Button("Luk") { stop(); agent.shutdown(); dismiss() } }
-                .onAppear { if taskText.isEmpty { taskText = initialTask; chosenModel = model }; agent.start() }
-                .sheet(isPresented: $showModels, onDismiss: { chosenModel = UserDefaults.standard.string(forKey: PhoneModels.selectionKey) ?? chosenModel }) { PhoneModelsView() }
-                .onChange(of: phase) { _, next in if next != .active { agent.pause() } }
-                .onDisappear { stop(); agent.shutdown() }
-                .task(id: busy) {
-                    while busy, !Task.isCancelled {
-                        if phase == .active, agent.controlState == .running, let browser = agent.executor?.engine,
-                           (try? await browser.evaluateJavaScript(BrowserWork.consentProbe)) as? Bool == true {
-                            consentNeedsChoice = true
-                            agent.takeOver()
-                        }
-                        do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
-                    }
+                .toolbar { Button(session.busy ? "Minimér" : "Luk") { dismiss() } }
+                .onAppear {
+                    if session.taskText.isEmpty { session.taskText = initialTask }
+                    agent.start()
                 }
+                .sheet(isPresented: $showModels) {
+                    PhoneModelsView(allowsImageDownloads: false) { id in session.chosenModel = id; showModels = false }
+                }
+                .onChange(of: phase) { _, next in if next != .active { agent.pause() } }
+                .onChange(of: session.busy) { _, busy in if busy { saved = false } }
+
         }
     }
     @ViewBuilder private var controls: some View {
         switch agent.controlState {
         case .running:
-            HStack { Button("Pause", systemImage: "pause") { agent.pause() }; Button("Jeg tager over", systemImage: "hand.raised") { agent.takeOver() }; Button("Stop", systemImage: "stop") { stop() } }.frame(minHeight: 44)
+            HStack { Button("Pause", systemImage: "pause") { agent.pause() }; Button("Jeg tager over", systemImage: "hand.raised") { agent.takeOver() }; Button("Stop", systemImage: "stop") { session.stop() } }.frame(minHeight: 44)
         case .paused:
-            HStack { Button("Fortsæt", systemImage: "play") { agent.resume() }; Button("Jeg tager over") { agent.takeOver() }; Button("Stop") { stop() } }.frame(minHeight: 44)
+            HStack { Button("Fortsæt", systemImage: "play") { agent.resume() }; Button("Jeg tager over") { agent.takeOver() }; Button("Stop") { session.stop() } }.frame(minHeight: 44)
         case .waitingForUser(let request):
             FadedCard {
                 VStack(alignment: .leading, spacing: 12) {
                     switch request {
                     case .takeover:
                         Text("Du styrer siden nu. Log ind eller gør det nødvendige, og giv derefter opgaven tilbage.")
-                        TextField("En besked til agenten (valgfri)", text: $humanNote)
+                        TextField("En besked til agenten (valgfri)", text: $session.humanNote)
                         Button("Fortsæt med \(bot.name)") {
-                            agent.handBack(note: String(humanNote.prefix(500))); humanNote = ""; consentNeedsChoice = false
+                            agent.handBack(note: String(session.humanNote.prefix(500))); session.humanNote = ""; session.consentNeedsChoice = false
                         }.frame(minHeight: 44)
                     case .confirm(_, let summary, _):
                         Text(summary); HStack { Button("Udfør handlingen") { agent.respond(allow: true) }; Button("Afvis") { agent.respond(allow: false) } }.frame(minHeight: 44)
                     case .question(let question):
-                        Text(question); TextField("Dit svar", text: $humanNote)
-                        Button("Svar") { agent.answer(String(humanNote.prefix(1_000))); humanNote = "" }.frame(minHeight: 44).disabled(humanNote.isEmpty)
+                        Text(question); TextField("Dit svar", text: $session.humanNote)
+                        Button("Svar") { agent.answer(String(session.humanNote.prefix(1_000))); session.humanNote = "" }.frame(minHeight: 44).disabled(session.humanNote.isEmpty)
                     }
-                    Button("Stop opgaven") { stop() }.frame(minHeight: 44)
+                    Button("Stop opgaven") { session.stop() }.frame(minHeight: 44)
                 }
             }
-        default: if busy { ProgressView("Kontrollerer resultatet på siden…") }
-        }
-    }
-    private func stop() { agent.stop(); operation?.cancel() }
-    private func start() {
-        guard !busy else { return }; busy = true; saved = false; record = .init(); consentNeedsChoice = false
-        let request = taskText, selected = chosenModel
-        operation = Task {
-            defer { busy = false }
-            await agent.run(task: request, engine: FadedBrowserEngine(modelID: selected)) { event in
-                switch event {
-                case .complete(let answer): record.answer = String(answer.prefix(8_000))
-                case .failed(let reason, let partial): record.failure = reason; record.answer = String(partial.prefix(8_000))
-                default: break
-                }
-            }
-            guard !Task.isCancelled, record.failure == nil, !record.answer.isEmpty else { return }
-            do {
-                guard let browser = agent.executor?.engine else { throw BrowserWork.Failure.proof }
-                let text = try await browser.extractText(); try Task.checkCancellation()
-                record.observed = String(text.prefix(4_500)); record.source = BrowserWork.sourceURL(agent.currentURL)
-                guard record.source != nil else { throw BrowserWork.Failure.proof }
-                var proof = ""
-                try await PhoneModels.reply(modelID: selected, prompt: BrowserWork.verification(task: request, answer: record.answer, observed: record.observed), instructions: "Svar kun med JSON. Kontroller resultatet; udfør intet.") { proof = $0 }
-                try Task.checkCancellation(); record.proof = try BrowserWork.Proof.decode(proof, observed: record.observed)
-            } catch { if !Task.isCancelled { record.failure = error.localizedDescription } }
+        default: if session.busy { ProgressView("Kontrollerer resultatet på siden…") }
         }
     }
 }

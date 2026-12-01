@@ -11,4 +11,5 @@ let package = Package(name: "MusicWorkbenchRuntime", platforms: [.iOS(.v18), .ma
     targets: [.target(name: "MusicWorkbenchRuntime", dependencies:
         [.product(name: "AudioKit", package: "AudioKit")] +
         (intelSimulator ? [] : [.product(name: "Demucs", package: "demucs-swift")]),
-        resources: [.copy("Licenses")])], swiftLanguageModes: [.v5])
+        resources: [.copy("Licenses")]),
+        .testTarget(name: "MusicWorkbenchRuntimeTests", dependencies: ["MusicWorkbenchRuntime"], path: "Tests")], swiftLanguageModes: [.v5])

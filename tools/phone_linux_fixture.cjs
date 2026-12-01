@@ -41,9 +41,23 @@ async function checks(run) {
     const recovered = await run("cat input.txt file-1.txt; cat files.json", "$(touch nope)\næøå",
         [{name:"Frugt $(test).txt", text:" pærer\n"}]);
     if (recovered.text !== '$(touch nope)\næøå pærer\n[{"path":"file-1.txt","name":"Frugt $(test).txt"}]') throw Error(JSON.stringify(recovered));
-    return {passed:6, seconds:(Date.now()-started)/1000};
+    // Observe real stdout before the command completes; a replay cannot pass.
+    const frames = [];
+    let completed = false, observedWhileRunning = false;
+    window.onLinuxScreen = frame => {
+        frames.push(frame);
+        if (!completed && frame.phase === 'running' && frame.text?.includes('første æble') && !frame.text.includes('anden pære')) observedWhileRunning = true;
+    };
+    const live = await run("printf 'første æble\\n'; sleep 2; printf 'anden pære\\n'; printf 'diagnose\\n' >&2; sleep 1", "");
+    completed = true;
+    if (!live.ok || !observedWhileRunning || !frames.some(f => f.error?.includes('diagnose'))) throw Error('Missing live output: ' + JSON.stringify({live,frames}));
+    if (live.text !== 'første æble\nanden pære\n') throw Error(JSON.stringify(live));
+    const marker = await run("printf '\\nFADED-DONE-42\\n'; sleep 1; printf 'færdig\\n'", "");
+    if (marker.text !== '\nFADED-DONE-42\nfærdig\n') throw Error('Output completed the guest early');
+    window.onLinuxScreen = null;
+    return {passed:8, liveFrames:frames.length, seconds:(Date.now()-started)/1000};
 }
 const script = "const assets=" + json(assets) + ";const guest=" + json(swiftString("worker")) + ";"
-    + "async function run(code,input,sources=[]){" + swiftString("bridge") + "}\n"
+    + "async function run(code,input,sources=[]){const runID=crypto.randomUUID();" + swiftString("bridge") + "}\n"
     + "window.tests=(" + checks + ")(run);window.tests.then(v=>document.body.textContent=JSON.stringify(v),e=>document.body.textContent=e.message);";
 fs.writeFileSync(output, "<!doctype html><meta charset=utf-8>" + csp + "<body>Testing…<script>" + script + "</script></body>");

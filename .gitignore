@@ -15,3 +15,6 @@ AI-Sweat-Caster-iOS.zip
 
 # Pinned native emulator sources; tools/prepare_arcade.py restores this checkout.
 /Dependencies/Delta/
+
+# Reproducible native video binary, generated before Swift package resolution.
+/Dependencies/OfflineVideoRuntime/Frameworks/

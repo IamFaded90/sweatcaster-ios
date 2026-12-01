@@ -229,7 +229,7 @@ extension ChatView {
     @ViewBuilder private var pcRecoveryAction: some View {
         if effectiveReplySource == .pc, !modelsLoading, task == nil {
             if (api == nil || pcEngineOffline), PhoneModels.isReady(PhoneModels.effectiveModelID(phoneModel)) {
-                FadedSecondaryButton("Brug Telefon imens", icon: "iphone") { chooseModelForNextMessage(.phone) }
+                FadedSecondaryButton("Brug Telefon imens", icon: "iphone") { chooseChatModel(.phone) }
             } else if !canSendToSource, api is LiveAPI, !legacyChat {
                 FadedSecondaryButton("Åbn PC-modeller", icon: "desktopcomputer") {
                     composerFocused = false

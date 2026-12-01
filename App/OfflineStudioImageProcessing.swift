@@ -28,7 +28,7 @@ import UIKit
                                  generate: @escaping @MainActor @Sendable () async throws -> Data?) async throws -> Data? {
         await AgentVoiceDownload.releaseSynthesisResources()
         try Task.checkCancellation()
-        return try await LocalCompute.run(minimumMiB: model.minimumWorkingMemoryMiB) {
+        return try await LocalCompute.run(minimumMiB: model.minimumWorkingMemoryMiB, label: "Billede · " + model.title) {
             try checkBattery(protect: protectBattery)
             guard !isHot else { throw StudioImageInterruption.heat }
             return try await withThrowingTaskGroup(of: Optional<Data>.self) { group in
@@ -176,6 +176,7 @@ enum StudioImageFiles {
 extension OfflineStudio {
     func stopStudioImageQueue() {
         pendingImages.removeAll()
+        if generatingImages { imagePhase = .stopped }
         if generatingImages { task?.cancel() }
     }
 
@@ -290,10 +291,12 @@ extension OfflineStudio {
             let metadata: StudioImageDetails
             let pcProgress = request.count > 1 ? "Forslag \(index + 1) af \(request.count) · " : ""
             if request.isPrivate && request.route == .pc {
+                imagePhase = .creating; imageActualRoute = "PC"
                 status = pcProgress + "\(request.pcModel.title) laver billede på PC’en…"
                 metadata = try await renderPrivateStudioImageOnPC(request, seed: seed, sessionID: sessionID, destination: destination)
                 source = "PC"
             } else if request.route == .pc {
+                imagePhase = .creating; imageActualRoute = "PC"
                 status = pcProgress + "PC’en laver billede…"
                 metadata = try await renderStudioImageOnPC(request, to: destination, in: folder)
                 source = "PC"
@@ -313,12 +316,14 @@ extension OfflineStudio {
                     guard canFallBack else { throw error }
                     AppDiagnostics.record(error)
                     status = pcProgress + "PC’en overtager billedet…"
+                    imagePhase = .creating; imageActualRoute = "PC"
                     metadata = try await renderStudioImageOnPC(request, to: destination, in: folder)
                     source = "PC"
                 }
             }
             try Task.checkCancellation()
             storeImageDetails(metadata, for: destination)
+            imagePhase = .saving
             created.append(destination)
             if request.isPrivate { created.removeAll { privateImages[$0] == nil } }
             if index == 0 {
@@ -353,6 +358,7 @@ extension OfflineStudio {
         else { status = "\(created.count) af \(request.count) forslag tilbage i den private session." }
         if photosDenied { status += " Billedet er gemt i studiet. Tjek tilladelsen til Fotos." }
         offlineSuccessHaptic()
+        imagePhase = .completed
     }
 
     private func renderStudioImageOnPhone(_ request: StudioImageRequest, model: StudioImageModel, seed: UInt32,
@@ -412,6 +418,7 @@ extension OfflineStudio {
             if status == 401 { return "PC’en afviste forbindelsen. Forbind til PC’en igen fra Hjem." }
             if status == 404 { return "Denne PC-installation mangler billedgenerering. Vælg Telefon, eller opdatér FadedAI på PC’en." }
             if code == "DEPENDENCY_MISSING" {
+            if message.localizedCaseInsensitiveContains("GPU-hukommelse") { return message }
                 if message?.contains("Stable Diffusion") == true {
                     return "PC’en mangler sin Stable Diffusion-billedmodel. Tjek modellen i ComfyUI."
                 }
@@ -456,6 +463,7 @@ extension OfflineStudio {
                 let data = try await StudioImageGeneration.whileDeviceReady(model: model, protectBattery: imageBatteryProtection) {
                     try Task.checkCancellation()
                     status = "Indlæser \(model.title) på telefonen…"
+                    imagePhase = .preparing; imageActualRoute = "iPhone"
                     let input: Data?
                     let isVariation: Bool
                     if let variation, let bytes = privateImages[variation] {
@@ -474,6 +482,7 @@ extension OfflineStudio {
                                                                   referenceMode: referenceMode, referenceMask: referenceMask,
                                                                   secondReference: secondReference) {
                         status = label
+                        imagePhase = .creating
                     }
                 }
                 try Task.checkCancellation()

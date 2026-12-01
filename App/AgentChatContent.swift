@@ -27,7 +27,11 @@ extension AgentPhoneChat {
                     Picker("PC-model", selection: Binding(get: { selectedPCModel }, set: { id in
                         selectedPCModel = id
                         rememberedPCModel = id
+                        notice = nil
                     })) {
+                        if !selectedPCModel.isEmpty, !pcModels.contains(where: { $0.id == selectedPCModel }) {
+                            Text(selectedPCModel + " · ikke tilgængelig").tag(selectedPCModel)
+                        }
                         ForEach(pcModels) { model in Text(model.title).tag(model.id) }
                     }
                     .disabled(running != nil)
@@ -160,7 +164,9 @@ extension AgentPhoneChat {
             if keepHistory { AssistantJobsView(owner: bot.id, api: api) }
             if keepHistory, nextDocument == nil, attachedPhoto == nil, imageRevision == nil, !web { AssistantContextBadge() }
             if let notice { FadedDetailText(notice) }
-            if running != nil { FadedThinkingIndicator(title: "\(bot.name) svarer…") }
+            if running != nil {
+                ChatWorkStatus(title: activity, detail: activityRoute) { running?.cancel() }
+            }
             if running == nil || handsFree {
                 voiceActions
                 handsFreeStatus

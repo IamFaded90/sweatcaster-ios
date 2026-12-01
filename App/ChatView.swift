@@ -248,7 +248,7 @@ struct ChatView: View {
                     models.removeAll { $0.id == model.id }
                     models.append(model)
                     selectedModel = model.id
-                    chooseModelForNextMessage(.pc, modelID: model.id)
+                    chooseChatModel(.pc, modelID: model.id)
                     showPCModelSetup = false
                 }
                 .toolbar {

@@ -23,14 +23,26 @@ jobs:
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      FADEDAI_REQUIRE_FASTWAN_NATIVE: '1'
       # Demucs publishes arm64 device/Apple Silicon simulator slices, not x86_64.
       FADEDAI_INTEL_SIMULATOR_TESTS: '1'
     steps:
       - uses: actions/checkout@v4
       - name: Fetch pinned Arkade engines
         run: python3 tools/prepare_arcade.py
+      - name: Restore native FastWan framework
+        uses: actions/cache@v4
+        with:
+          path: Dependencies/OfflineVideoRuntime/Frameworks
+          key: fastwan-native-v1-intel-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py') }}
+      - name: Prepare pinned native FastWan runtime
+        run: python3 tools/prepare_fastwan_native.py
       - name: Verify project wiring before compiling
         run: python3 verify_project.py
+      - name: Verify native FastWan kernels against original reference
+        run: swift test --package-path Dependencies/FastWanKernels
+      - name: Verify offline video assets and export contract
+        run: swift test --package-path Dependencies/OfflineVideoRuntime
       - name: Run Release XCTest on an iPhone simulator
         run: |
           set -o pipefail
@@ -70,10 +82,18 @@ jobs:
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      FADEDAI_REQUIRE_FASTWAN_NATIVE: '1'
     steps:
       - uses: actions/checkout@v4
       - name: Fetch pinned Arkade engines
         run: python3 tools/prepare_arcade.py
+      - name: Restore native FastWan framework
+        uses: actions/cache@v4
+        with:
+          path: Dependencies/OfflineVideoRuntime/Frameworks
+          key: fastwan-native-v1-intel-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py') }}
+      - name: Prepare pinned native FastWan runtime
+        run: python3 tools/prepare_fastwan_native.py
       - name: Verify project wiring before compiling
         run: python3 verify_project.py
       - name: Verify unchanged source for the packaging-only retry

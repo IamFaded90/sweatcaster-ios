@@ -112,7 +112,8 @@ def scene_instructions(card, initiative, opening):
 
 
 def chat(message: str, history: list[dict] | None = None, *, language: str = "da-DK",
-         scene=None, initiative="together", opening=False, scene_chat=False, client: requests.Session | None = None) -> str:
+         scene=None, initiative="together", opening=False, scene_chat=False, client: requests.Session | None = None,
+         agent_profile=None, model_id=None) -> str:
     message = _message(message)
     if history is None:
         history = []
@@ -121,6 +122,10 @@ def chat(message: str, history: list[dict] | None = None, *, language: str = "da
     if language not in ("da-DK", "en-US"):
         raise ApiError(422, "INVALID_INPUT", "Vælg dansk eller engelsk.")
     instructions = DANISH_INSTRUCTIONS if language == "da-DK" else INSTRUCTIONS
+    if agent_profile is not None:
+        if not isinstance(agent_profile, str) or not 1 <= len(agent_profile.strip()) <= 3_200:
+            raise ApiError(422, "INVALID_INPUT", "Forkort agentens instruktioner i Tilpas agent.")
+        instructions += "\n" + agent_profile.strip()
     if scene_chat:
         instructions += " " + scene_instructions(scene, initiative, opening)
     previous = []
@@ -140,12 +145,33 @@ def chat(message: str, history: list[dict] | None = None, *, language: str = "da
     has_previous = any(item["role"] == "assistant" for item in previous)
 
     def generate(turns):
-        return model_reply(client, OLLAMA + "/api/chat", TEXT_MODEL, turns,
-                           read_timeout=85 if has_previous else 180, field=field, language=language)
+        return model_reply(client, OLLAMA + "/api/chat", selected_model, turns,
+                           read_timeout=85 if has_previous else 180, field=field, language=language,
+                           thinking=thinking, max_tokens=600 if agent_profile else 220)
 
+    selected_model = TEXT_MODEL
+    thinking = None
+    problem = ("Lumi couldn't answer your last message. Try sending it again."
+               if language == "en-US" else "Lumi fik ikke svaret på din sidste besked. Prøv at sende den igen.")
     try:
-        problem = ("Lumi couldn't answer your last message. Try sending it again."
-                   if language == "en-US" else "Lumi fik ikke svaret på din sidste besked. Prøv at sende den igen.")
+        if model_id is not None:
+            from sweatcaster.model_ids import MODEL_TAGS, TEXT_MODEL_TAGS
+            from sweatcaster.local_chat_models import MODELS as LOCAL_MODELS
+            tag = MODEL_TAGS.get(model_id) if isinstance(model_id, str) else None
+            if isinstance(model_id, str) and model_id in LOCAL_MODELS:
+                spec = LOCAL_MODELS[model_id]
+                tag = spec["tag"]
+                thinking = spec.get("thinking")
+            elif tag not in TEXT_MODEL_TAGS:
+                raise ApiError(422, "INVALID_INPUT", "Vælg en lokal tekstmodel i agentens profil.")
+            try:
+                installed = client.get(OLLAMA + "/api/tags", timeout=(3, 10), allow_redirects=False)
+                installed.raise_for_status()
+                if not any(item.get("name") == tag or item.get("model") == tag for item in installed.json().get("models", [])):
+                    raise ApiError(503, "NOT_READY", "Agentens valgte PC-model er ikke installeret. Dit valg er bevaret.")
+            except requests.RequestException as exc:
+                raise ApiError(503, "NOT_READY", "PC’ens modelkatalog svarede ikke. Dit valg er bevaret.") from exc
+            selected_model = tag
         practical_retry = (
             "Use the names and details from the conversation that fit the question. Give the user a concrete first "
             "step they can take. If you need more information, ask specifically for it. Leave small talk for later."
@@ -333,11 +359,15 @@ def image(prompt: str, *, reference=None, client: requests.Session | None = None
 
 
 def video(prompt: str, *, client: requests.Session | None = None, timeout: float = 1200,
-          output_id: str | None = None, reference: bytes | None = None, private: bool = False) -> bytes:
+          output_id: str | None = None, reference: bytes | None = None, private: bool = False, engine=None) -> bytes:
     """Render a Wan 2.1 clip, then convert ComfyUI's WebM for iPhone playback."""
-    from sweatcaster.studio_video_workflows import lumi_reference_workflow, lumi_text_workflow
+    from sweatcaster.studio_video_workflows import (
+        MODES, LTX_DISTILLED, lumi_distilled_workflow, lumi_reference_workflow, lumi_text_workflow,
+    )
 
     prompt = _message(prompt, limit=1000)
+    if engine not in (None, "fast", "quality"):
+        raise ApiError(422, "INVALID_INPUT", "Vælg hurtig video eller detaljer.")
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise ApiError(503, "NOT_READY", "PC'en mangler FFmpeg til iPhone-video.")
@@ -351,7 +381,25 @@ def video(prompt: str, *, client: requests.Session | None = None, timeout: float
     finished = False
     try:
         seed = time.time_ns() % (2**53)
-        if reference_name is not None:
+        fast = engine != "quality"
+        for node, field, filename in LTX_DISTILLED if fast else ():
+            info = client.get(COMFY + "/object_info/" + node, timeout=(3, 15), allow_redirects=False)
+            info.raise_for_status()
+            choices = info.json().get(node, {}).get("input", {}).get("required", {}).get(field, [[]])[0]
+            if not isinstance(choices, list) or filename not in choices:
+                fast = False
+                break
+        if fast or engine == "quality":
+            size = None
+            if reference is not None:
+                from PIL import Image
+                with Image.open(BytesIO(reference)) as photo:
+                    size = photo.size
+            family = "wan22" if engine == "quality" else "ltx"
+            mode = next(mode for mode in MODES if mode.id == family + ("-image" if reference_name else "-text"))
+            prefix = f"{VIDEO_OUTPUT_FOLDER}/{output_id}" if output_id else VIDEO_OUTPUT_FOLDER
+            graph, models = lumi_distilled_workflow(mode, prompt, reference_name, prefix, seed, reference_size=size)
+        elif reference_name is not None:
             from PIL import Image
             with Image.open(BytesIO(reference)) as photo:
                 graph, models = lumi_reference_workflow(prompt, reference_name, f"{VIDEO_OUTPUT_FOLDER}/{output_id}", seed,
@@ -364,7 +412,8 @@ def video(prompt: str, *, client: requests.Session | None = None, timeout: float
             info.raise_for_status()
             choices = info.json()[node]["input"]["required"][field][0]
             if filename not in choices:
-                message = ("Wan VACE 1,3B eller en af dens modelfiler mangler på PC’en."
+                message = ("Wan 2.2 5B eller dens VAE mangler på PC’en. Vælg Hurtig, eller hent kvalitetsmodellen."
+                           if engine == "quality" else "Wan VACE 1,3B eller en af dens modelfiler mangler på PC’en."
                            if reference_name else "Lumis videomodel mangler i ComfyUI på PC'en.")
                 raise ApiError(503, "NOT_READY", message)
         if reference_name is not None:
@@ -429,14 +478,17 @@ def _expire_private_video(job_id: str) -> None:
         _video_jobs.pop(job_id, None)
 
 
-def _render_video(job_id: str, prompt: str, reference: bytes | None = None, private: bool = False, previous=None) -> None:
+def _render_video(job_id: str, prompt: str, reference: bytes | None = None, private: bool = False, previous=None, engine=None) -> None:
     try:
         options = {"reference": reference, "private": private} if reference is not None or private else {}
+        if engine is not None:
+            options["engine"] = engine
         if previous is None:
             payload = video(prompt, output_id=job_id, **options)
         else:
             from sweatcaster.lumi_continuation import continue_clip
-            payload = continue_clip(previous, lambda frame: video(prompt, output_id=job_id, reference=frame, private=True))
+            payload = continue_clip(previous, lambda frame: video(prompt, output_id=job_id, reference=frame, private=True,
+                **({"engine": engine} if engine is not None else {})))
         result = {"status": "ready", "data": payload, "removable": True}
     except Exception as exc:
         message = str(exc) if isinstance(exc, ApiError) else "Videoen fejlede på PC'en."
@@ -445,14 +497,16 @@ def _render_video(job_id: str, prompt: str, reference: bytes | None = None, priv
         if _video_jobs.get(job_id, {}).get("discard"):
             _video_jobs.pop(job_id, None)
             return
-        _video_jobs[job_id] = result | {"private": private}
+        _video_jobs[job_id] = result | {"private": private} | ({"engine": engine} if engine is not None else {})
     if private:
         expiry = Timer(300, _expire_private_video, args=(job_id,))
         expiry.daemon = True
         expiry.start()
 
 
-def _start_video(prompt: str, reference: bytes | None = None, *, private: bool = False, continue_id=None):
+def _start_video(prompt: str, reference: bytes | None = None, *, private: bool = False, continue_id=None, engine=None):
+    if engine not in (None, "fast", "quality"):
+        raise ApiError(422, "INVALID_INPUT", "Vælg hurtig video eller detaljer.")
     with _video_lock:
         if any(job["status"] == "working" for job in _video_jobs.values()):
             raise ApiError(409, "CONFLICT", "Lumi laver allerede en video.")
@@ -462,12 +516,14 @@ def _start_video(prompt: str, reference: bytes | None = None, *, private: bool =
             if not private or not parent or not parent.get("private") or parent.get("status") != "ready":
                 raise ApiError(404, "NOT_FOUND", "Den private video er udløbet. Start en ny fra billedet.")
             source = parent["data"]
+            if engine is None:
+                engine = parent.get("engine")
         for previous_id, job in tuple(_video_jobs.items()):
             if job.get("private", False) == private and previous_id != continue_id:
                 del _video_jobs[previous_id]
         job_id = str(uuid4())
         _video_jobs[job_id] = {"status": "working", "private": private}
-    _video_executor.submit(_render_video, job_id, prompt, reference, private, source)
+    _video_executor.submit(_render_video, job_id, prompt, reference, private, source, **({"engine": engine} if engine is not None else {}))
     return {"id": job_id, "status": "working"}
 
 
@@ -480,7 +536,7 @@ def _start_reference_video(raw, private):
         raise ApiError(422, "INVALID_INPUT", "Videoopgaven kunne ikke læses.")
     prompt = _message(body.get("prompt"), limit=1000)
     reference = normalize_reference(body.get("reference")) if not private or "reference" in body else None
-    return _start_video(prompt, reference, private=private)
+    return _start_video(prompt, reference, private=private, engine=body.get("engine"))
 
 
 def register_lumi(app: FastAPI, settings, authorize) -> None:
@@ -494,14 +550,16 @@ def register_lumi(app: FastAPI, settings, authorize) -> None:
     @router.post("/chat")
     def chat_route(bot_id: str, body: dict = Body(...)):
         _bot(bot_id)
-        return {"reply": chat(body.get("message"), body.get("history"), language=body.get("language", "da-DK"))}
+        overrides = {target: body[key] for key, target in (("agentProfile", "agent_profile"), ("modelID", "model_id")) if key in body}
+        return {"reply": chat(body.get("message"), body.get("history"), language=body.get("language", "da-DK"), **overrides)}
 
     @router.post("/scene-chat")
     def scene_chat_route(bot_id: str, body: dict = Body(...)):
         _bot(bot_id)
+        overrides = {target: body[key] for key, target in (("agentProfile", "agent_profile"), ("modelID", "model_id")) if key in body}
         return {"reply": chat(body.get("message"), body.get("history"), language=body.get("language", "da-DK"),
                               scene=body.get("scene"), initiative=body.get("initiative", "together"),
-                              opening=body.get("opening", False), scene_chat=True)}
+                              opening=body.get("opening", False), scene_chat=True, **overrides)}
 
     @router.post("/image")
     def image_route(bot_id: str, body: dict = Body(...)):
@@ -534,7 +592,7 @@ def register_lumi(app: FastAPI, settings, authorize) -> None:
     @router.post("/video")
     def video_route(bot_id: str, body: dict = Body(...)):
         _bot(bot_id)
-        return _start_video(_message(body.get("prompt"), limit=1000))
+        return _start_video(_message(body.get("prompt"), limit=1000), engine=body.get("engine"))
 
     @router.post("/video-from-image")
     @router.post("/private-video")
@@ -554,7 +612,7 @@ def register_lumi(app: FastAPI, settings, authorize) -> None:
             parent = str(UUID(str(body.get("previous"))))
         except ValueError as exc:
             raise ApiError(422, "INVALID_INPUT", "Vælg den private video, der skal fortsætte.") from exc
-        return _start_video(_message(body.get("prompt"), limit=1000), private=True, continue_id=parent)
+        return _start_video(_message(body.get("prompt"), limit=1000), private=True, continue_id=parent, engine=body.get("engine"))
 
     @router.get("/video/{job_id}")
     def video_status(bot_id: str, job_id: str):

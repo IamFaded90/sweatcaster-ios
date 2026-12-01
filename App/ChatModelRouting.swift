@@ -39,7 +39,7 @@ extension ChatView {
                 showCurrentModel: showCurrentModel,
                 pcSetupTitle: hasPCCatalog ? "Se hele PC-kataloget" : "Forbind til PC",
                 onOpen: { composerFocused = false },
-                onChoose: { chooseModelForNextMessage($0.source, modelID: $0.modelID) },
+                onChoose: { chooseChatModel($0.source, modelID: $0.modelID) },
                 onReset: { manualRoute = nil },
                 onSmart: { autoRouterEnabled = true; manualRoute = nil },
                 onPhoneSetup: { showPhoneModelSetup = true }, onPCSetup: pcSetup

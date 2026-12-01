@@ -1,6 +1,21 @@
 import Foundation
 
 enum BrowserWork {
+    enum SessionState: String {
+        case ready, working, paused, needsUser, checking, completed, failed, stopped
+        var title: String {
+            switch self {
+            case .ready: "Klar til en opgave"
+            case .working: "Arbejder på nettet"
+            case .paused: "Sat på pause"
+            case .needsUser: "Venter på dig"
+            case .checking: "Kontrollerer resultatet"
+            case .completed: "Resultatet er gemt"
+            case .failed: "Kræver et nyt forsøg"
+            case .stopped: "Stoppet"
+            }
+        }
+    }
     // Observation only. Consent choices are left visible for the owner.
     static let consentProbe = #"""
     (() => {

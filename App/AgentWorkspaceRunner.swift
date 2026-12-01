@@ -4,13 +4,15 @@ import SwiftUI
     @Published private(set) var snapshot = AgentWorkspace.Snapshot()
     @Published var notice: String?
     @Published private(set) var active: UUID?
+    @Published private(set) var screen = AgentComputerScreen()
+    @Published private(set) var screenJobID: UUID?
     let storage: AgentWorkspace
     private var task: Task<Void, Never>?
     private var lastPolledComputer: UUID?
 
     init(botID: UUID, root: URL = AgentWorkspace.root) {
         storage = AgentWorkspace(botID: botID, root: root)
-        do { try storage.recover(); snapshot = try storage.load() }
+        do { try storage.recover(preserving: AgentBrowserSession.activeJobIDs); snapshot = try storage.load() }
         catch { notice = error.localizedDescription }
     }
     func refresh() {
@@ -21,11 +23,14 @@ import SwiftUI
     }
     func pause() {
         task?.cancel()
+        if screen.phase.active { screen.phase = .stopped }
     }
     func run(_ id: UUID, bot: VillageBot, api: LiveAPI?, model: String) {
         guard task == nil, let job = snapshot.jobs.first(where: { $0.id == id }),
-              job.state != .completed, job.state != .cancelled, job.kind != .shortcut, job.kind != .localCode else { return }
+              job.state != .completed, job.state != .cancelled, job.kind != .shortcut, job.kind != .localCode, job.kind != .browser else { return }
         active = id
+        screenJobID = id
+        screen = AgentComputerScreen(title: String(job.prompt.prefix(100)), phase: job.kind == .document ? .drafting : .running)
         task = Task {
             defer { task = nil; active = nil; refresh() }
             do {
@@ -34,6 +39,7 @@ import SwiftUI
                 refresh()
                 let result: String
                 if job.kind == .research {
+                    screen.text = "Søger på nettet efter: " + job.prompt
                     let research = try await AgentInternetTools.research(query: job.prompt, api: api)
                     result = research.context + "\n\nKilder:\n" + research.sources.map { "\($0.title) — \($0.url.absoluteString)" }.joined(separator: "\n")
                 } else {
@@ -43,20 +49,29 @@ import SwiftUI
                     try storage.update(id) { $0.inputSnapshot = input; $0.review = nil }
                     let checked = try await AssistantResultCheck.checkedText(instruction: job.prompt) { correction in
                         if correction != nil { self.notice = "Retter dokumentet efter resultatkontrollen…" }
+                        self.screen.phase = .drafting
+                        self.screen.text = ""
                         return try await driver.respond(to: job.prompt + input, original: job.prompt,
                             instructions: "Lav det ønskede dokument som tekst på dansk. Du kan ikke udføre eksterne handlinger i denne opgave.\n"
                                 + OfflineStudio.companionInstructions(for: bot)
                                 + AgentChatPreferences.instructions(for: bot.id, question: job.prompt)
                                 + (correction.map { "\nRet de målte fejl: " + $0 } ?? ""),
-                            history: [], usesTools: false, showsPartialText: false) { _ in }
+                            history: [], usesTools: false, showsPartialText: true) { partial in
+                                self.screen.text = AgentComputerScreen.visibleText(partial)
+                            }
                     }
                     result = checked.text
                 }
                 try Task.checkCancellation()
                 guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PhoneModelError.emptyResponse }
+                screen.phase = .checking
                 try storage.complete(id, text: result, name: String(job.prompt.prefix(65)) + ".md")
+                screen.text = AgentComputerScreen.visibleText(result)
+                screen.phase = .completed
             } catch {
                 let cancelled = Task.isCancelled || error is CancellationError
+                screen.phase = cancelled ? .stopped : .failed
+                screen.error = cancelled ? "Opgaven er sat på pause. Du kan fortsætte fra arbejdsrummet." : error.localizedDescription
                 do {
                     try storage.update(id) {
                         $0.state = $0.submitted ? .checking : cancelled ? .paused : .failed

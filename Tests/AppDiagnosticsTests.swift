@@ -3,6 +3,21 @@ import XCTest
 @testable import SweatCaster
 
 final class AppDiagnosticsTests: XCTestCase {
+    @MainActor func testVideoPhasePeakSurvivesExportAfterModelsAreReleased() throws {
+        let restore = isolateDiagnostics()
+        defer { restore() }
+        let mib: UInt64 = 1_048_576
+        var memory = PhoneVideoMemory()
+        memory.record(phase: .sampling, availableBytes: 900 * mib, footprintBytes: 5_000 * mib, elapsed: 20)
+        memory.record(phase: .exporting, availableBytes: 4_000 * mib, footprintBytes: 1_500 * mib, elapsed: 25)
+        AppDiagnostics.recordVideoResources(memory)
+        let exported = try exportText()
+        XCTAssertTrue(exported.contains("Lokal video · RAM-målinger · 25 sek."))
+        XCTAssertTrue(exported.contains("Videomodel: top 5000 MiB, mindste råderum 900 MiB"))
+        XCTAssertTrue(exported.contains("Gemning: top 1500 MiB"))
+        XCTAssertEqual(entries.count, 1)
+    }
+
     @MainActor func testLocalErrorsHaveDifferentReasonsAndCancellationAddsNothing() async throws {
         let restore = isolateDiagnostics()
         defer { restore() }
@@ -93,6 +108,59 @@ final class AppDiagnosticsTests: XCTestCase {
 
     private var entries: [String] {
         UserDefaults.standard.stringArray(forKey: AppStorageKeys.diagnosticsApiV1) ?? []
+    }
+
+    @MainActor func testSongPreparationHoldsSlotAndRunsBeforeMemoryGuard() async throws {
+        LocalCompute.resume()
+        var prepared = false, started = false
+        do {
+            try await LocalCompute.run(minimumMiB: 1_000_000, prepare: {
+                XCTAssertTrue(LocalCompute.isRunning)
+                prepared = true
+            }) { started = true }
+            XCTFail("Impossible memory budget must still be rejected")
+        } catch LocalComputeError.lowMemory { }
+        XCTAssertTrue(prepared)
+        XCTAssertFalse(started)
+        XCTAssertFalse(LocalCompute.isRunning)
+        try await LocalCompute.run(minimumMiB: 0) { started = true }
+        XCTAssertTrue(started, "A rejected song must release its queue slot")
+    }
+
+    @MainActor func testCancelledPreparationReleasesSlotWithoutStartingInference() async throws {
+        LocalCompute.resume()
+        let preparing = expectation(description: "Preparing inside the compute slot")
+        var inferred = false
+        let attempt = Task { @MainActor in
+            try await LocalCompute.run(minimumMiB: 0, prepare: {
+                XCTAssertTrue(LocalCompute.isRunning)
+                preparing.fulfill()
+                try await Task.sleep(for: .seconds(60))
+            }) { inferred = true }
+        }
+        await fulfillment(of: [preparing], timeout: 2)
+        attempt.cancel()
+        do { try await attempt.value; XCTFail("Cancelled preparation must not start a model") }
+        catch is CancellationError { }
+        XCTAssertFalse(inferred)
+        XCTAssertFalse(LocalCompute.isRunning)
+        try await LocalCompute.run(minimumMiB: 0) { inferred = true }
+        XCTAssertTrue(inferred)
+    }
+
+    @MainActor func testResourceStatusReportsTheModelAndRejectsClearingAnActiveJob() async throws {
+        LocalCompute.resume()
+        try await LocalCompute.run(minimumMiB: 0, label: "Fixture · aktiv model") {
+            XCTAssertEqual(LocalCompute.activeActivity?.label, "Fixture · aktiv model")
+            do { try await LocalCompute.releaseIdleModels(); XCTFail("An active model must keep its resources") }
+            catch LocalComputeError.busy { }
+        }
+        XCTAssertNil(LocalCompute.activeActivity)
+        do { try await LocalCompute.run(minimumMiB: .max, label: "Fixture · stor model") { XCTFail("Insufficient memory must stop before loading") } }
+        catch LocalComputeError.lowMemory { }
+        XCTAssertEqual(LocalCompute.lastMemoryFailure?.label, "Fixture · stor model")
+        XCTAssertEqual(LocalCompute.lastMemoryFailure?.requiredMiB, .max)
+        XCTAssertNil(LocalCompute.activeActivity)
     }
 
     private func isolateDiagnostics() -> () -> Void {

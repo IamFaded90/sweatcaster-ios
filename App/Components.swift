@@ -138,6 +138,52 @@ struct FadedSectionHeader: View {
     }
 }
 
+struct ChatWorkStatus: View {
+    let title: String
+    let detail: String
+    let stop: () -> Void
+    var body: some View {
+        FadedCard(size: .compact) {
+            HStack(alignment: .top, spacing: 12) {
+                ProgressView().accessibilityLabel(title)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.updatesFrequently)
+                    if !detail.isEmpty { FadedDetailText(detail) }
+                }
+                Spacer(minLength: 0)
+                Button("Stop", systemImage: "stop.fill", action: stop).frame(minWidth: 44, minHeight: 44)
+            }
+        }
+    }
+}
+
+struct ScreenHelpHeader: View {
+    let title: String
+    let picture: String
+    let control: String
+    var audio = false
+    var microphone = false
+    var detail = ""
+    var body: some View {
+        FadedCard(size: .compact) {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(title, systemImage: "rectangle.on.rectangle").font(.headline).lineLimit(2)
+                Label(picture, systemImage: "video").font(.subheadline).accessibilityAddTraits(.updatesFrequently)
+                Label(control, systemImage: "hand.point.up.left").font(.subheadline)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { soundLabels }
+                    VStack(alignment: .leading, spacing: 8) { soundLabels }
+                }.font(.caption)
+                if !detail.isEmpty { FadedDetailText(detail) }
+            }
+        }
+    }
+    @ViewBuilder private var soundLabels: some View {
+        Label(audio ? "Skærmlyd til" : "Skærmlyd fra", systemImage: audio ? "speaker.wave.2" : "speaker.slash")
+        Label(microphone ? "Mikrofon lytter" : "Mikrofon slukket", systemImage: microphone ? "mic.fill" : "mic.slash")
+    }
+}
+
 struct FadedButtonStyle: ButtonStyle {
     enum Kind: Equatable { case primary, secondary, destructive }
 

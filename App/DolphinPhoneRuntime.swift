@@ -1,4 +1,4 @@
-// Downloads a pinned Core ML conversion and runs Dolphin privately on this device.
+// One pinned Core ML installation, shared by every on-device chat and agent.
 import CoreML
 import CryptoKit
 import Foundation
@@ -8,6 +8,7 @@ enum DolphinPhoneRuntime {
     static let modelID = "dolphin-private-3b"
     static let modelName = "Dolphin 3.0 3B"
     static let contextLimit = 2_048
+    static let minimumMemoryMiB: UInt64 = 2_700
     static let minimumFreeBytes: Int64 = 5_000_000_000
     static let modelCardURL = URL(string: "https://huggingface.co/ales27pm/Dolphin3.0-CoreML")!
 
@@ -42,6 +43,7 @@ enum DolphinPhoneRuntime {
 
     static let storageRoot = URL.applicationSupportDirectory.appending(path: "PrivateStudioModels", directoryHint: .isDirectory)
     private static let folder = storageRoot.appending(path: "Dolphin-v2", directoryHint: .isDirectory)
+    static var modelFolder: URL { folder }
     private static let compiledName = "Dolphin.mlmodelc"
     private static let compiled = folder.appending(path: compiledName, directoryHint: .isDirectory)
     private static let maxQuery = 512
@@ -118,42 +120,50 @@ enum DolphinPhoneRuntime {
 
     @MainActor static func stream(prompt: String, instructions: String, history: [PhoneModels.ChatExchange],
                                   update: @escaping (String) -> Void) async throws {
+        try await PhoneModels.reply(modelID: modelID, prompt: prompt, instructions: instructions,
+                                    history: history, update: update)
+    }
+
+    /// The common PhoneModels entry point owns the compute slot. Do not enqueue
+    /// another LocalCompute.run here: a nested queue would wait on itself forever.
+    @MainActor static func streamInComputeSlot(prompt: String, instructions: String, history: [PhoneModels.ChatExchange],
+                                               maximumTokens: Int = 384, update: @escaping (String) -> Void) async throws {
         guard isInstalled else { throw PhoneModelError.unavailable }
-        try await LocalCompute.run(minimumMiB: 2_700) {
-            LocalCompute.beginModelLoad()
-            let tokenizer = try await AutoTokenizer.from(modelFolder: folder)
-            let tokens = try inputTokens(prompt: prompt, instructions: instructions, history: history, tokenizer: tokenizer)
-            let configuration = MLModelConfiguration()
-            // This stateful conversion is published for CPU + GPU inference.
-            configuration.computeUnits = .cpuAndGPU
-            let model = try await MLModel.load(contentsOf: compiled, configuration: configuration)
-            try Task.checkCancellation()
-            LocalCompute.didLoadModel()
-            let state = model.makeState()
-            var next: Int?
-            for offset in stride(from: 0, to: tokens.count, by: maxQuery) {
-                let end = min(tokens.count, offset + maxQuery)
-                next = try await predict(model, state: state, tokens: Array(tokens[offset..<end]), end: end,
-                                         sample: end == tokens.count)
-            }
-            var generated: [Int] = []
-            for index in 0..<maxReply {
-                try Task.checkCancellation()
-                guard let token = next, !stopTokens.contains(token), token != tokenizer.eosTokenId else { break }
-                generated.append(token)
-                if generated.count == 1 || generated.count.isMultiple(of: 4) {
-                    update(tokenizer.decode(tokens: generated, skipSpecialTokens: true))
-                }
-                if index + 1 < maxReply {
-                    next = try await predict(model, state: state, tokens: [token], end: tokens.count + generated.count,
-                                             sample: true)
-                }
-            }
-            try Task.checkCancellation()
-            let answer = tokenizer.decode(tokens: generated, skipSpecialTokens: true)
-            guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PhoneModelError.emptyResponse }
-            update(answer)
+        guard LocalCompute.isRunning else { throw LocalComputeError.busy }
+        let replyLimit = min(maxReply, max(1, maximumTokens))
+        LocalCompute.beginModelLoad()
+        let tokenizer = try await AutoTokenizer.from(modelFolder: folder)
+        let tokens = try inputTokens(prompt: prompt, instructions: instructions, history: history, tokenizer: tokenizer)
+        let configuration = MLModelConfiguration()
+        // This stateful conversion is published for CPU + GPU inference.
+        configuration.computeUnits = .cpuAndGPU
+        let model = try await MLModel.load(contentsOf: compiled, configuration: configuration)
+        try Task.checkCancellation()
+        LocalCompute.didLoadModel()
+        let state = model.makeState()
+        var next: Int?
+        for offset in stride(from: 0, to: tokens.count, by: maxQuery) {
+            let end = min(tokens.count, offset + maxQuery)
+            next = try await predict(model, state: state, tokens: Array(tokens[offset..<end]), end: end,
+                                     sample: end == tokens.count)
         }
+        var generated: [Int] = []
+        for index in 0..<replyLimit {
+            try Task.checkCancellation()
+            guard let token = next, !stopTokens.contains(token), token != tokenizer.eosTokenId else { break }
+            generated.append(token)
+            if generated.count == 1 || generated.count.isMultiple(of: 4) {
+                update(tokenizer.decode(tokens: generated, skipSpecialTokens: true))
+            }
+            if index + 1 < replyLimit {
+                next = try await predict(model, state: state, tokens: [token], end: tokens.count + generated.count,
+                                         sample: true)
+            }
+        }
+        try Task.checkCancellation()
+        let answer = tokenizer.decode(tokens: generated, skipSpecialTokens: true)
+        guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PhoneModelError.emptyResponse }
+        update(answer)
     }
 
     private static func inputTokens(prompt: String, instructions: String, history: [PhoneModels.ChatExchange],

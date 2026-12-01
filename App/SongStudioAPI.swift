@@ -11,6 +11,7 @@ extension LiveAPI {
     func createSong(_ draft: SongDraft) async throws -> SongJob {
         guard draft.problem == nil else { throw APIError.input }
         var outgoing = draft
+        outgoing.preserveRecordedVocal = draft.keepsRecordedVocal
         if outgoing.mode == .remix {
             outgoing.coverStrength = draft.effectiveCoverStrength
             outgoing.lyricsChoice = draft.lyricsChoice ?? .original

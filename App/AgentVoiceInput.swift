@@ -294,7 +294,7 @@ enum AgentWhisper {
             try cancellation.checkCancellation()
             let hasFallback = index + 1 < models.count
             do {
-                return try await LocalCompute.run(minimumMiB: model.minimumMemoryMiB) {
+                return try await LocalCompute.run(minimumMiB: model.minimumMemoryMiB, label: "Tale til tekst") {
                     try await withTaskCancellationHandler {
                         try await Task.detached(priority: .userInitiated) {
                             try AgentWhisper.transcribeSegments(file, language: language, model: model,
