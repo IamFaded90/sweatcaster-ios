@@ -288,6 +288,10 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --depth=1 origin 65e772a0c609c1e55b83f368a718ffe0a1e09989
           git diff --exit-code FETCH_HEAD HEAD -- . ':(exclude).github/workflows/build.yml'
+      - name: Use the verified app catalog from the device asset preflight
+        run: |
+          python3 tools/check_asset_compiler.py --platform iphoneos --directory "$RUNNER_TEMP/FadedAI-Assets" \
+            --exclude-from-project SweatCaster.xcodeproj/project.pbxproj
       - name: Build for iPhone without signing
         id: compile
         timeout-minutes: 155
@@ -308,6 +312,8 @@ jobs:
           test -x "$app/FadedAI"
           xcrun lipo "$app/FadedAI" -verify_arch arm64
           test ! -e "$app/_CodeSignature"
+          python3 tools/check_asset_compiler.py --platform iphoneos --directory "$RUNNER_TEMP/FadedAI-Assets" \
+            --install-in-app "$app"
           for bundle in "$app" "$app"/PlugIns/*.appex; do
             test -d "$bundle" || continue
             /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" "$bundle/Info.plist"

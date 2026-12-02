@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import signal
 import subprocess
 import sys
@@ -11,9 +12,51 @@ import time
 import unittest
 from unittest.mock import patch
 
-from check_asset_compiler import asset_command
+from check_asset_compiler import CATALOG_FILES, ICON_FILES, asset_command, exclude_app_catalog, install_app_catalog
 from run_xcode import available_budget, cpu_seconds, main, process_snapshot, run, stalled
 from xcode_cache import cache_key, restore, snapshot, tracked_inputs
+
+
+class DeviceAssetPackagingTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.catalog = self.root / "compiled"
+        self.catalog.mkdir()
+        for name, signature in CATALOG_FILES.items():
+            (self.catalog / name).write_bytes(signature + b"fixture")
+        self.icons = {key: {"CFBundlePrimaryIcon": {"CFBundleIconFiles": files, "CFBundleIconName": "AppIcon"}}
+                      for key, files in ICON_FILES.items()}
+        (self.catalog / "partial.plist").write_bytes(plistlib.dumps(dict(self.icons, UnrelatedKey="ignore")))
+
+    def test_device_project_omits_only_the_app_asset_catalog(self):
+        checked_in = Path(__file__).resolve().parents[1] / "SweatCaster.xcodeproj/project.pbxproj"
+        baseline = checked_in.read_bytes()
+        scratch_project = self.root / "project.pbxproj"
+        scratch_project.write_bytes(baseline)
+        exclude_app_catalog(scratch_project, self.catalog)
+        self.assertEqual(scratch_project.read_bytes(), baseline.replace(b"00000000000000000000002B, ", b"", 1))
+
+    def test_packaging_uses_the_compiled_catalog_and_preserves_existing_bundle_metadata(self):
+        app = self.root / "FadedAI.app"
+        app.mkdir()
+        bundle_info = {"CFBundleIdentifier": "dk.sweatcaster.ios", "CFBundleVersion": "123", "Keep": ["yes"]}
+        (app / "Info.plist").write_bytes(plistlib.dumps(bundle_info, fmt=plistlib.FMT_BINARY))
+        install_app_catalog(app, self.catalog)
+        result = (app / "Info.plist").read_bytes()
+        self.assertTrue(result.startswith(b"bplist"))
+        self.assertEqual(plistlib.loads(result), dict(bundle_info, **self.icons))
+        for name in CATALOG_FILES:
+            self.assertEqual((app / name).read_bytes(), (self.catalog / name).read_bytes())
+
+    def test_corrupt_catalog_aborts_before_modifying_the_project(self):
+        project = self.root / "project.pbxproj"
+        project.write_bytes(b"untouched")
+        (self.catalog / "Assets.car").write_bytes(b"invalid")
+        with self.assertRaisesRegex(ValueError, "Invalid precompiled asset"):
+            exclude_app_catalog(project, self.catalog)
+        self.assertEqual(project.read_bytes(), b"untouched")
 
 
 class BuildProcessTests(unittest.TestCase):
