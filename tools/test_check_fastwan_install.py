@@ -74,6 +74,23 @@ class SimulatorProbeTests(unittest.TestCase):
         self.assertEqual([call.args[0][2] for call in run.call_args_list], ["bootstatus", "install", "launch"])
         cleanup.assert_called_once()
 
+    def test_uninstall_timeout_keeps_successful_framework_load(self):
+        timeout = subprocess.TimeoutExpired("uninstall", 30)
+        with patch.object(probe, "run", side_effect=["", "", probe.MARKER]) as run, \
+             patch.object(probe.subprocess, "run", side_effect=timeout), patch("builtins.print") as report:
+            probe.install_and_load(dict(self.device, state="Booted"), self.app)
+        self.assertEqual([call.args[0][2] for call in run.call_args_list], ["bootstatus", "install", "launch"])
+        self.assertIn("Timed out uninstalling", report.call_args.args[0])
+
+    def test_uninstall_timeout_preserves_failed_launch(self):
+        failure = subprocess.CalledProcessError(3, "launch")
+        timeout = subprocess.TimeoutExpired("uninstall", 30)
+        with patch.object(probe, "run", side_effect=["", "", failure]), \
+             patch.object(probe.subprocess, "run", side_effect=timeout), patch("builtins.print"):
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                probe.install_and_load(dict(self.device, state="Booted"), self.app)
+        self.assertIs(raised.exception, failure)
+
     def test_probe_allows_cold_compilers_beyond_build121s_timeout(self):
         compile_commands = []
 

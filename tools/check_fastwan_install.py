@@ -95,8 +95,11 @@ def install_and_load(device, app):
             raise RuntimeError("Native framework probe did not confirm successful loading")
     finally:
         # Only the probe's bundle is removed, never FadedAI or another app.
-        subprocess.run(["xcrun", "simctl", "uninstall", udid, IDENTIFIER],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        try:
+            subprocess.run(["xcrun", "simctl", "uninstall", udid, IDENTIFIER],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except subprocess.TimeoutExpired:
+            print("Warning: Timed out uninstalling the temporary native install probe.", flush=True)
 
 
 def main(argv=None):
