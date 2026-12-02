@@ -44,12 +44,14 @@ final class SongProgressTests: XCTestCase {
 
         session.acceptPCCatalog(.init(ready: true, voiceReference: true, jobs: []), from: api)
         XCTAssertEqual(session.pendingPCSubmission?.draft, draft)
-        XCTAssertEqual(session.pendingPCSubmission?.checked, true)
+        // An empty catalog does not establish that the PC never received this job.
+        XCTAssertEqual(session.pendingPCSubmission?.checked, false)
+        XCTAssertTrue(session.needsPCStatus)
         session.connectCatalog(otherPC)
         XCTAssertNil(session.pendingPCSubmission)
         XCTAssertTrue(session.hasPendingPCJob(draft.id))
         session.connectCatalog(api)
-        XCTAssertEqual(session.pendingPCSubmission?.draft.id, draft.id)
+        XCTAssertEqual(session.pendingPCSubmission?.draft, draft)
 
         let data = Data(legacy.replacingOccurrences(of: "12345678-1234-1234-1234-123456789abc",
                                                      with: draft.id.uuidString).utf8)
