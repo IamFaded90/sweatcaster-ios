@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 from check_asset_compiler import CATALOG_FILES, ICON_FILES, asset_command, exclude_app_catalog, install_app_catalog
 from run_xcode import available_budget, cpu_seconds, main, process_snapshot, run, stalled
@@ -29,6 +30,23 @@ class DeviceAssetPackagingTests(unittest.TestCase):
         self.icons = {key: {"CFBundlePrimaryIcon": {"CFBundleIconFiles": files, "CFBundleIconName": "AppIcon"}}
                       for key, files in ICON_FILES.items()}
         (self.catalog / "partial.plist").write_bytes(plistlib.dumps(dict(self.icons, UnrelatedKey="ignore")))
+
+    def test_asset_catalog_does_not_send_filtered_svg_to_coreimage(self):
+        catalog = Path(__file__).resolve().parents[1] / "App/Assets.xcassets"
+        image_sets = sorted(catalog.rglob("*.imageset/Contents.json"))
+        self.assertTrue(image_sets)
+        for manifest in image_sets:
+            for entry in json.loads(manifest.read_bytes())["images"]:
+                filename = entry.get("filename")
+                if not filename:
+                    continue
+                artwork = manifest.with_name(filename)
+                with self.subTest(asset=artwork.relative_to(catalog)):
+                    self.assertTrue(artwork.is_file())
+                    if artwork.suffix.lower() == ".svg":
+                        # The Intel simulator has hung in CoreSVG's filter renderer.
+                        svg = ElementTree.parse(artwork)
+                        self.assertIsNone(svg.find(".//{*}filter"), "Use a transparent PNG for filtered artwork")
 
     def test_device_project_omits_only_the_app_asset_catalog(self):
         checked_in = Path(__file__).resolve().parents[1] / "SweatCaster.xcodeproj/project.pbxproj"
