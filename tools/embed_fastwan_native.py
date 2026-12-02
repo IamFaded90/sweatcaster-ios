@@ -6,6 +6,8 @@ import plistlib
 import shutil
 import subprocess
 
+from fastwan_framework_metadata import validate_framework
+
 
 def select(framework: Path, platform: str, architecture: str) -> Path:
     metadata = plistlib.loads((framework / "Info.plist").read_bytes())
@@ -35,10 +37,12 @@ def main():
     if not args.app.is_dir() or args.app.suffix != ".app":
         raise SystemExit("Expected the built app bundle, not another directory.")
     source = select(framework, args.platform, args.arch)
+    validate_framework(source, args.platform)
     target = args.app / "Frameworks/FastWanNative.framework"
     if not target.resolve().is_relative_to(args.app.resolve()):
         raise ValueError("Framework destination escaped the app")
     shutil.copytree(source, target, dirs_exist_ok=True)
+    validate_framework(target, args.platform)
     identity = os.environ.get("EXPANDED_CODE_SIGN_IDENTITY")
     if os.environ.get("CODE_SIGNING_ALLOWED") != "NO" and identity:
         subprocess.run(["codesign", "--force", "--sign", identity, "--preserve-metadata=identifier,flags", str(target)], check=True)

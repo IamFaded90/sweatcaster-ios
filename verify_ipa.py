@@ -8,6 +8,8 @@ import struct
 import sys
 import zipfile
 
+from tools.fastwan_framework_metadata import validate_metadata as validate_fastwan_metadata
+
 ROOT = "Payload/FadedAI.app/"
 VILLAGE = Path(__file__).resolve().parent / "App" / "Assets" / "Village"
 VILLAGE_FOLDERS = ("cubism", "final", "vrm")
@@ -129,6 +131,15 @@ def verify(archive):
         pending.append((extension_executable, extension_root.rstrip("/"), []))
     files = set(archive.namelist())
     verify_resources(archive, files)
+    # Check the final embedded plist, not just the loadable Mach-O. Build 116
+    # linked successfully but could not install because this metadata was absent.
+    native_root = root + "Frameworks/FastWanNative.framework/"
+    if any(path.startswith(native_root) for path in files):
+        if native_root + "Info.plist" not in files:
+            raise ValueError("Missing FastWanNative Info.plist")
+        validate_fastwan_metadata(plistlib.loads(archive.read(native_root + "Info.plist")), "iphoneos")
+        if native_root + "FastWanNative" not in files or not archive.getinfo(native_root + "FastWanNative").file_size:
+            raise ValueError("FastWanNative framework executable is missing or empty")
     app_paths, _, _ = load_commands(archive.read(executable))
     if "@executable_path/Frameworks" not in app_paths:
         raise ValueError("App cannot find embedded frameworks: missing @executable_path/Frameworks")

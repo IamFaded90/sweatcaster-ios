@@ -28,6 +28,12 @@ jobs:
       FADEDAI_INTEL_SIMULATOR_TESTS: '1'
     steps:
       - uses: actions/checkout@v4
+      - name: Check native framework packaging regressions
+        run: |
+          python3 -m unittest discover -s tools -p 'test_fastwan_framework_metadata.py' -v
+          python3 -m unittest discover -s tools -p 'test_embed_fastwan_native.py' -v
+          python3 -m unittest discover -s tools -p 'test_verify_ipa.py' -v
+          python3 -m unittest discover -s tools -p 'test_report_xcode_errors.py' -v
       - name: Fetch pinned Arkade engines
         run: python3 tools/prepare_arcade.py
       - name: Restore native FastWan framework
@@ -35,7 +41,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: Dependencies/OfflineVideoRuntime/Frameworks
-          key: fastwan-native-v1-intel-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py') }}
+          key: fastwan-native-v1-intel-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py', 'tools/fastwan_framework_metadata.py') }}
       - name: Prepare pinned native FastWan runtime
         timeout-minutes: 45
         run: python3 tools/prepare_fastwan_native.py
@@ -123,6 +129,12 @@ jobs:
       FADEDAI_REQUIRE_FASTWAN_NATIVE: '1'
     steps:
       - uses: actions/checkout@v4
+      - name: Check native framework packaging regressions
+        run: |
+          python3 -m unittest discover -s tools -p 'test_fastwan_framework_metadata.py' -v
+          python3 -m unittest discover -s tools -p 'test_embed_fastwan_native.py' -v
+          python3 -m unittest discover -s tools -p 'test_verify_ipa.py' -v
+          python3 -m unittest discover -s tools -p 'test_report_xcode_errors.py' -v
       - name: Fetch pinned Arkade engines
         run: python3 tools/prepare_arcade.py
       - name: Restore native FastWan framework
@@ -130,7 +142,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: Dependencies/OfflineVideoRuntime/Frameworks
-          key: fastwan-native-v1-intel-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py') }}
+          key: fastwan-native-v1-intel-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py', 'tools/fastwan_framework_metadata.py') }}
       - name: Prepare pinned native FastWan runtime
         timeout-minutes: 45
         run: python3 tools/prepare_fastwan_native.py

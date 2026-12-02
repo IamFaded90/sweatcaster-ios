@@ -16,6 +16,7 @@ import urllib.request
 import zipfile
 
 from patch_fastwan_native import patch
+from fastwan_framework_metadata import framework_metadata, validate_framework, validate_xcframework
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = "9caad4d6c59f46615c21962fc349d67877c9213d"
@@ -25,7 +26,8 @@ OUTPUT = ROOT / "Dependencies/OfflineVideoRuntime/Frameworks/FastWanNative.xcfra
 
 def signature():
     digest = hashlib.sha256((PIN + GGML_PIN + platform.machine()).encode())
-    paths = [Path(__file__), ROOT / "tools/patch_fastwan_native.py"]
+    paths = [Path(__file__), ROOT / "tools/patch_fastwan_native.py",
+             ROOT / "tools/fastwan_framework_metadata.py"]
     paths += sorted((ROOT / "Dependencies/FastWanNative").glob("*"))
     paths += sorted((ROOT / "Dependencies/FastWanKernels/Sources/CFastWan").rglob("*"))
     for file in paths:
@@ -68,6 +70,7 @@ def main():
     stamp = signature()
     receipt = OUTPUT.parent / "fastwan-native.json"
     if OUTPUT.exists() and receipt.exists() and json.loads(receipt.read_text()).get("signature") == stamp:
+        validate_xcframework(OUTPUT)
         print("Pinned FastWan native framework already prepared.")
         return
     work = ROOT / ".build/native-fastwan" / stamp[:16]
@@ -95,6 +98,7 @@ def main():
                                         ("iphonesimulator", platform.machine(), "simulator")]:
         build = work / variant
         sysroot = subprocess.check_output(["xcrun", "--sdk", sdk, "--show-sdk-path"], text=True).strip()
+        sdk_version = subprocess.check_output(["xcrun", "--sdk", sdk, "--show-sdk-version"], text=True).strip()
         run([cmake, "-S", source, "-B", build, "-G", generator,
              "-DCMAKE_SYSTEM_NAME=iOS", f"-DCMAKE_OSX_SYSROOT={sysroot}",
              f"-DCMAKE_OSX_ARCHITECTURES={architecture}", "-DCMAKE_OSX_DEPLOYMENT_TARGET=18.0",
@@ -122,10 +126,10 @@ def main():
                 raise RuntimeError(f"Native video entry point missing: {symbol}")
         shutil.copyfile(ROOT / "Dependencies/FastWanNative/fastwan_engine.h", framework / "Headers/fastwan_engine.h")
         (framework / "Modules/module.modulemap").write_text('framework module FastWanNative {\n umbrella header "fastwan_engine.h"\n export *\n}\n')
-        metadata = dict(CFBundleExecutable="FastWanNative", CFBundleIdentifier="dk.fadedai.fastwan.native",
-                        CFBundleName="FastWanNative", CFBundlePackageType="FMWK", CFBundleVersion="1",
-                        CFBundleShortVersionString="1.0", MinimumOSVersion="18.0")
+        # The installer requires platform metadata even when linking succeeded.
+        metadata = framework_metadata(sdk, sdk_version)
         (framework / "Info.plist").write_bytes(plistlib.dumps(metadata))
+        validate_framework(framework, sdk)
         # Preserve upstream notices in every binary distribution.
         notices = framework / "Resources"; notices.mkdir(exist_ok=True)
         for name, file in [("sd-cpp-LICENSE", source / "LICENSE"), ("ggml-LICENSE", source / "ggml/LICENSE"),
@@ -140,6 +144,7 @@ def main():
         assert temporary.resolve().is_relative_to(work.resolve())
         shutil.rmtree(temporary)
     run(["xcodebuild", "-create-xcframework", *packages, "-output", temporary])
+    validate_xcframework(temporary)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     if OUTPUT.exists():
         assert OUTPUT.resolve().is_relative_to((ROOT / "Dependencies/OfflineVideoRuntime/Frameworks").resolve())

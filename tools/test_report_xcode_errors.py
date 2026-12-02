@@ -6,6 +6,18 @@ from report_xcode_errors import annotations
 
 
 class XcodeAnnotationsTests(unittest.TestCase):
+    def test_simulator_install_failure_and_recovery_reason_are_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "test.log"
+            log.write_text("Testing failed:\n\tApp installation failed: Unable to Install FadedAI\n"
+                           "Recovery Suggestion: FastWanNative.framework Info.plist had none of the keys that we expect\n",
+                           encoding="utf-8")
+            self.assertEqual(list(annotations([log], root)), [
+                "::error::App installation failed: Unable to Install FadedAI",
+                "::error::Recovery Suggestion: FastWanNative.framework Info.plist had none of the keys that we expect",
+            ])
+
     def test_swift_locations_and_duplicate_diagnostics(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

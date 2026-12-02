@@ -7,7 +7,8 @@ import re
 def annotations(logs, workspace, limit=12):
     workspace = Path(workspace).resolve()
     diagnostics = re.compile(r"^(.+?\.swift):(\d+)(?::\d+)?:\s+(?:fatal )?error:\s+(.*)$")
-    summary = re.compile(r"^(?:(?:xcodebuild|clang(?:\+\+)?): )?(?:fatal )?error:|^Undefined symbols for architecture|^ld: ")
+    summary = re.compile(r"^(?:(?:xcodebuild|clang(?:\+\+)?): )?(?:fatal )?error:|^Undefined symbols for architecture|^ld: "
+                         r"|^App installation failed:|^Recovery Suggestion:")
     credentials = re.compile(r"https?://[^/\s@]+@|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+")
     seen = set()
     for log in logs:

@@ -8,6 +8,8 @@ from unittest.mock import patch
 import zipfile
 
 import verify_ipa
+from fastwan_framework_metadata import framework_metadata
+from test_fastwan_framework_metadata import LEGACY_METADATA
 
 
 def macho(rpaths=(), dependencies=()):
@@ -21,7 +23,7 @@ def macho(rpaths=(), dependencies=()):
     return struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, len(commands), sum(map(len, commands)), 0, 0) + b"".join(commands)
 
 
-def fixture(dependency, rpaths=("/usr/lib/swift",), minimum_os="18.0"):
+def fixture(dependency, rpaths=("/usr/lib/swift",), minimum_os="18.0", native_info=None):
     buffer = io.BytesIO()
     root = verify_ipa.ROOT
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -31,6 +33,10 @@ def fixture(dependency, rpaths=("/usr/lib/swift",), minimum_os="18.0"):
         }))
         archive.writestr(root + "FadedAI", macho(["@executable_path/Frameworks"], ["@rpath/Test.framework/Test"]))
         archive.writestr(root + "Frameworks/Test.framework/Test", macho(rpaths, [dependency]))
+        if native_info is not None:
+            native = root + "Frameworks/FastWanNative.framework/"
+            archive.writestr(native + "Info.plist", plistlib.dumps(native_info))
+            archive.writestr(native + "FastWanNative", macho())
         for product, point in [("FadedAIWidgets", "com.apple.widgetkit-extension"),
                                ("FadedAIShare", "com.apple.share-services"),
                                ("FadedAIBroadcast", "com.apple.broadcast-services-upload")]:
@@ -76,6 +82,12 @@ class VerifyIPADependencyTests(unittest.TestCase):
         for minimum in ["", "unknown"]:
             with self.subTest(minimum=minimum), self.assertRaisesRegex(ValueError, "cannot load"):
                 self.verify(dependency="@rpath/libswiftCore.dylib", minimum_os=minimum)
+
+    def test_installable_native_framework_plist_is_required_in_final_ipa(self):
+        self.verify(dependency="@rpath/libswiftCore.dylib", native_info=framework_metadata("iphoneos", "26.2"))
+        for metadata in [LEGACY_METADATA, framework_metadata("iphonesimulator", "26.2")]:
+            with self.subTest(metadata=metadata), self.assertRaisesRegex(ValueError, "FastWanNative Info.plist"):
+                self.verify(dependency="@rpath/libswiftCore.dylib", native_info=metadata)
 
 
 if __name__ == "__main__":
