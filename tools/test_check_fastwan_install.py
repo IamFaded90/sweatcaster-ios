@@ -1,6 +1,7 @@
 """Exercise simulator lifecycle failures without requiring Apple's SDK."""
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -72,6 +73,32 @@ class SimulatorProbeTests(unittest.TestCase):
                 probe.install_and_load(dict(self.device, state="Booted"), self.app)
         self.assertEqual([call.args[0][2] for call in run.call_args_list], ["bootstatus", "install", "launch"])
         cleanup.assert_called_once()
+
+    def test_probe_allows_cold_compilers_beyond_build121s_timeout(self):
+        compile_commands = []
+
+        def commands(command, timeout=90, **kwargs):
+            if command[0] == "swiftc" or command[:4] == ["xcrun", "--sdk", "iphonesimulator", "clang"]:
+                if timeout <= 120:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                compile_commands.append((command, timeout))
+            return "/mock/iphonesimulator.sdk"
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "FastWanNative.framework"
+            source.mkdir()
+            with patch.object(probe, "ROOT", root), \
+                 patch.object(probe.platform, "system", return_value="Darwin"), \
+                 patch.object(probe, "simulator", return_value=self.device), \
+                 patch.object(probe, "validate_xcframework"), \
+                 patch.object(probe, "select", return_value=source), \
+                 patch.object(probe, "run", side_effect=commands), \
+                 patch.object(probe, "install_and_load") as install:
+                probe.main([])
+        self.assertEqual(len(compile_commands), 2)
+        self.assertTrue(all(timeout == probe.COMPILE_TIMEOUT for _, timeout in compile_commands))
+        install.assert_called_once()
 
 
 if __name__ == "__main__":

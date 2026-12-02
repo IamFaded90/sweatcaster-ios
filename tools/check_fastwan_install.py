@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 IDENTIFIER = "dk.fadedai.native-install-probe"
 MARKER = "FADEDAI_NATIVE_INSTALL_OK"
 BOOT_TIMEOUT = 600
+COMPILE_TIMEOUT = 300
 SOURCE = r'''
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
@@ -118,7 +119,7 @@ def main(argv=None):
         # Foundation's real bundle lookup detects a misplaced Resources folder
         # even though directly decoding root/Info.plist succeeds.
         checker = work / "BundleChecks"
-        run(["swiftc", ROOT / "tools/fastwan_bundle_checks.swift", "-o", checker])
+        run(["swiftc", ROOT / "tools/fastwan_bundle_checks.swift", "-o", checker], timeout=COMPILE_TIMEOUT)
         run([checker, *sorted(native.glob("*/*.framework"))])
         app = work / "NativeInstallProbe.app"
         embedded = app / "Frameworks/FastWanNative.framework"
@@ -135,7 +136,8 @@ def main(argv=None):
         sdk = run(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], quiet=True)
         run(["xcrun", "--sdk", "iphonesimulator", "clang", "-target", f"{architecture}-apple-ios18.0-simulator",
              "-isysroot", sdk, "-fobjc-arc", "-framework", "UIKit", "-framework", "Foundation",
-             code, "-Wl,-rpath,@executable_path/Frameworks", "-o", app / "NativeInstallProbe"])
+             code, "-Wl,-rpath,@executable_path/Frameworks", "-o", app / "NativeInstallProbe"],
+            timeout=COMPILE_TIMEOUT)
         run(["codesign", "--force", "--sign", "-", embedded])
         run(["codesign", "--force", "--sign", "-", app])
         install_and_load(device, app)
