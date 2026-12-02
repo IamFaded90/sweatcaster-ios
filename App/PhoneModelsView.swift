@@ -367,9 +367,14 @@ import UniformTypeIdentifiers
         TimelineView(.periodic(from: .now, by: 4)) { _ in readinessBadge(id: id, installed: installed) }
     }
 
+    private var ggufSelection: (@MainActor (String) -> Void)? {
+        guard onSelection != nil else { return nil }
+        return { id in self.select(id) }
+    }
+
     private var extraModelsLink: some View {
         NavigationLink {
-            GGUFModelsView(privateSessionModel: privateSessionModel, onSelection: onSelection == nil ? nil : select)
+            GGUFModelsView(privateSessionModel: privateSessionModel, onSelection: ggufSelection)
         } label: {
             Label("Find eller importér flere modeller", systemImage: "magnifyingglass")
                 .frame(maxWidth: .infinity)
@@ -473,26 +478,32 @@ import UniformTypeIdentifiers
     }
 
     private var catalogSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let entries = orderedCatalog
+        let showEmpty = catalogFilter != .all && entries.isEmpty
+            && !(PhoneModels.isReady("imported") && showSpecial("imported", ready: true))
+            && !(privateSessionModel == nil && showSpecial("apple", ready: PhoneModels.appleAvailable))
+            && !(DolphinPhoneRuntime.isInstalled && showSpecial(DolphinPhoneRuntime.modelID, ready: true))
+            && !GGUFPhoneModel.installed.contains(where: { showSpecial($0.id, ready: true) })
+        return VStack(alignment: .leading, spacing: 10) {
             if catalogFilter == .all {
                 FadedSectionHeader("Tekstmodeller", detail: "Hent en model én gang og brug den på tværs af chat og agenter.")
-            } else if orderedCatalog.isEmpty && !(PhoneModels.isReady("imported") && showSpecial("imported", ready: true))
-                        && !(privateSessionModel == nil && showSpecial("apple", ready: PhoneModels.appleAvailable))
-                        && !(DolphinPhoneRuntime.isInstalled && showSpecial(DolphinPhoneRuntime.modelID, ready: true))
-                        && !GGUFPhoneModel.installed.contains(where: { showSpecial($0.id, ready: true) }) {
+            } else if showEmpty {
                 FadedEmptyState(icon: catalogFilter == .favorites ? "star" : "arrow.down.circle",
                     title: catalogFilter == .favorites ? "Ingen favoritter" : "Ingen hentede tekstmodeller",
                     detail: catalogFilter == .favorites ? "Brug stjernen ved en model for at finde den hurtigt." : "Hent en model til offline chat.",
                     actionTitle: "Se alle modeller") { catalogFilter = .all }
             }
             if let restored = PhoneModelDownloads.shared.restorationNotice { FadedDetailText(restored) }
-            ForEach(orderedCatalog) { entry in
-                if entry.packageFormat == .gguf {
-                    GGUFModelsView(featured: entry, canStart: !mutationBusy, showsModelLink: allowsImageDownloads,
-                                   showsTransfer: false, privateSessionModel: privateSessionModel,
-                                   onSelection: onSelection == nil ? nil : select)
-                } else { modelCard(entry) }
-            }
+            ForEach(entries) { entry in catalogRow(entry) }
+        }
+    }
+
+    @ViewBuilder private func catalogRow(_ entry: PhoneModels.Entry) -> some View {
+        if entry.packageFormat == .gguf {
+            GGUFModelsView(featured: entry, canStart: !mutationBusy, showsModelLink: allowsImageDownloads,
+                           showsTransfer: false, privateSessionModel: privateSessionModel, onSelection: ggufSelection)
+        } else {
+            modelCard(entry)
         }
     }
 

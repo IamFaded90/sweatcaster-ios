@@ -8,9 +8,10 @@ import UniformTypeIdentifiers
     private let showsModelLink: Bool
     private let showsTransfer: Bool
     private let privateSessionModel: String?
-    private let onSelection: ((String) -> Void)?
+    private let onSelection: (@MainActor (String) -> Void)?
     init(featured: PhoneModels.Entry? = nil, canStart: Bool = true, showsModelLink: Bool = true,
-         showsTransfer: Bool = true, privateSessionModel: String? = nil, onSelection: ((String) -> Void)? = nil) {
+         showsTransfer: Bool = true, privateSessionModel: String? = nil,
+         onSelection: (@MainActor (String) -> Void)? = nil) {
         self.featured = featured
         self.canStart = canStart
         self.showsModelLink = showsModelLink

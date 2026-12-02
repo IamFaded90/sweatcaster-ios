@@ -29,7 +29,7 @@ struct OfflineStudio: View {
     @State var studioImageRoute: StudioImageRoute
     @State var pendingBotID: UUID?
     @FocusState var imagePromptFocused: Bool
-    @State private var loadingModel = false
+    @State private(set) var loadingModel = false
     @State var showPromptEditor = false
     @State var editingImagePrompt = false
     @State var importPromptFile = false

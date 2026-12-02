@@ -142,7 +142,7 @@ enum OfficeDocumentLoader {
         private var remaining = 16_000_000
 
         init(_ bytes: Data) throws {
-            let archive = try Archive(data: bytes, accessMode: .read)
+            let archive = try Archive(data: bytes, accessMode: .read, pathEncoding: nil)
             var files: [String: Entry] = [:]
             for (index, entry) in archive.enumerated() {
                 try Task.checkCancellation()

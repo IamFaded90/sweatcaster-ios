@@ -82,7 +82,7 @@ final class StructuredDocumentLoaderTests: XCTestCase {
     }
 
     private func archive(_ files: [String: String]) throws -> Data {
-        let zip = try Archive(accessMode: .create)
+        let zip = try Archive(accessMode: .create, pathEncoding: nil)
         for (path, text) in files.sorted(by: { $0.key < $1.key }) {
             let data = Data(text.utf8)
             try zip.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count), compressionMethod: .deflate) { position, size in

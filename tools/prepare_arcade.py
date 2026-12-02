@@ -29,6 +29,9 @@ def patch_compatibility(root=DEST):
                    'PRODUCT_MODULE_NAME = ArcadeZIPFoundation;', count=2)
     replace_pinned(zip_project, 'PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";',
                    'PRODUCT_NAME = ArcadeZIPFoundation;', count=2)
+    # ZIPFoundation exposes its in-memory Archive initializer in Swift 5 mode.
+    # Office document imports use it to avoid staging their contents on disk.
+    replace_pinned(zip_project, 'SWIFT_VERSION = 4.0;', 'SWIFT_VERSION = 5.0;', count=2)
     replace_pinned(zip_project, 'path = ZIPFoundation.framework;', 'path = ArcadeZIPFoundation.framework;')
     replace_pinned(root / "Cores/DeltaCore/DeltaCore.xcodeproj/project.pbxproj",
                    'path = ZIPFoundation.framework;', 'path = ArcadeZIPFoundation.framework;')

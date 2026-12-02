@@ -21,7 +21,8 @@ class ArcadeCompatibilityTests(unittest.TestCase):
             skin.write_text("import ZIPFoundation\nlet archive = try Archive(url: fileURL, accessMode: .read)\n")
             project.write_text('\t\t\t\tPRODUCT_NAME = MelonDS;\n' * 2)
             zip_project.write_text(('PRODUCT_MODULE_NAME = "$(TARGET_NAME:c99extidentifier)";\n'
-                                    'PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";\n') * 2 + 'path = ZIPFoundation.framework;\n')
+                                    'PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";\n'
+                                    'SWIFT_VERSION = 4.0;\n') * 2 + 'path = ZIPFoundation.framework;\n')
             delta_project.write_text('path = ZIPFoundation.framework;\n')
             patch_compatibility(root)
             files = [skin, project, zip_project, delta_project]
@@ -32,6 +33,8 @@ class ArcadeCompatibilityTests(unittest.TestCase):
             self.assertIn("import ArcadeZIPFoundation", skin.read_text())
             self.assertEqual(zip_project.read_text().count('PRODUCT_MODULE_NAME = ArcadeZIPFoundation;'), 2)
             self.assertEqual(zip_project.read_text().count('PRODUCT_NAME = ArcadeZIPFoundation;'), 2)
+            self.assertEqual(zip_project.read_text().count('SWIFT_VERSION = 5.0;'), 2)
+            self.assertNotIn('SWIFT_VERSION = 4.0;', zip_project.read_text())
             self.assertIn('path = ArcadeZIPFoundation.framework;', delta_project.read_text())
             self.assertEqual(project.read_text().count("[sdk=iphonesimulator*][arch=x86_64]"), 2)
             self.assertNotIn("[sdk=iphoneos", project.read_text())
