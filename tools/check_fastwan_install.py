@@ -1,4 +1,5 @@
 """Install and load the native framework in a tiny simulator app before the full build."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from fastwan_framework_metadata import validate_xcframework
 ROOT = Path(__file__).resolve().parents[1]
 IDENTIFIER = "dk.fadedai.native-install-probe"
 MARKER = "FADEDAI_NATIVE_INSTALL_OK"
+BOOT_TIMEOUT = 600
 SOURCE = r'''
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
@@ -60,19 +62,57 @@ def run(command, timeout=90, quiet=False):
     return result.stdout.strip()
 
 
-def main():
-    if platform.system() != "Darwin":
-        raise SystemExit("The installation probe requires Apple's SDK and simulator.")
-    native = ROOT / "Dependencies/OfflineVideoRuntime/Frameworks/FastWanNative.xcframework"
-    validate_xcframework(native)
-    architecture = platform.machine()
-    source = select(native, "iphonesimulator", architecture)
+def simulator():
     devices = json.loads(run(["xcrun", "simctl", "list", "devices", "available", "-j"], quiet=True))
     candidates = devices["devices"].get("com.apple.CoreSimulator.SimRuntime.iOS-26-2", [])
     device = next((item for item in candidates if item["name"] == "iPhone 17 Pro Max" and item.get("isAvailable")), None)
     if device is None:
         raise RuntimeError("iPhone 17 Pro Max with iOS 26.2 is missing from the runner")
+    return device
+
+
+def start_simulator(device):
+    # Booted can still mean first-boot migration is running. bootstatus below is
+    # the readiness barrier; do not restart a simulator that is already booting.
+    if device.get("state") not in ("Booted", "Booting"):
+        run(["xcrun", "simctl", "boot", device["udid"]])
+
+
+def install_and_load(device, app):
     udid = device["udid"]
+    start_simulator(device)
+    try:
+        run(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout=BOOT_TIMEOUT)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(
+            "Simulator startup did not finish within 10 minutes; native installation has not run."
+        ) from error
+    try:
+        run(["xcrun", "simctl", "install", udid, app])
+        output = run(["xcrun", "simctl", "launch", "--console", "--terminate-running-process", udid, IDENTIFIER], timeout=60)
+        if MARKER not in output:
+            raise RuntimeError("Native framework probe did not confirm successful loading")
+    finally:
+        # Only the probe's bundle is removed, never FadedAI or another app.
+        subprocess.run(["xcrun", "simctl", "uninstall", udid, IDENTIFIER],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--boot-only", action="store_true", help="Start first-boot migration while native dependencies compile")
+    args = parser.parse_args(argv)
+    if platform.system() != "Darwin":
+        raise SystemExit("The installation probe requires Apple's SDK and simulator.")
+    device = simulator()
+    if args.boot_only:
+        start_simulator(device)
+        print("Simulator startup requested; readiness will be checked before native installation.", flush=True)
+        return
+    native = ROOT / "Dependencies/OfflineVideoRuntime/Frameworks/FastWanNative.xcframework"
+    validate_xcframework(native)
+    architecture = platform.machine()
+    source = select(native, "iphonesimulator", architecture)
     with tempfile.TemporaryDirectory(prefix="FadedAI-NativeInstall-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
         work = Path(temporary)
         # Foundation's real bundle lookup detects a misplaced Resources folder
@@ -98,18 +138,7 @@ def main():
              code, "-Wl,-rpath,@executable_path/Frameworks", "-o", app / "NativeInstallProbe"])
         run(["codesign", "--force", "--sign", "-", embedded])
         run(["codesign", "--force", "--sign", "-", app])
-        if device.get("state") != "Booted":
-            run(["xcrun", "simctl", "boot", udid])
-        run(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout=180)
-        try:
-            run(["xcrun", "simctl", "install", udid, app])
-            output = run(["xcrun", "simctl", "launch", "--console", "--terminate-running-process", udid, IDENTIFIER], timeout=60)
-            if MARKER not in output:
-                raise RuntimeError("Native framework probe did not confirm successful loading")
-        finally:
-            # Only the probe's bundle is removed, never FadedAI or another app.
-            subprocess.run(["xcrun", "simctl", "uninstall", udid, IDENTIFIER],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        install_and_load(device, app)
     print("Native framework installed and loaded successfully; full app compilation may proceed.")
 
 

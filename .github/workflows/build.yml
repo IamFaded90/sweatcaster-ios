@@ -34,6 +34,12 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_embed_fastwan_native.py' -v
           python3 -m unittest discover -s tools -p 'test_verify_ipa.py' -v
           python3 -m unittest discover -s tools -p 'test_report_xcode_errors.py' -v
+          python3 -m unittest discover -s tools -p 'test_check_fastwan_install.py' -v
+      - name: Start simulator while native dependencies compile
+        timeout-minutes: 3
+        run: |
+          set -o pipefail
+          python3 tools/check_fastwan_install.py --boot-only 2>&1 | tee "$RUNNER_TEMP/FadedAI-SimulatorBoot.log"
       - name: Fetch pinned Arkade engines
         run: python3 tools/prepare_arcade.py
       - name: Restore native FastWan framework
@@ -46,7 +52,7 @@ jobs:
         timeout-minutes: 45
         run: python3 tools/prepare_fastwan_native.py
       - name: Install native framework in a small simulator probe
-        timeout-minutes: 8
+        timeout-minutes: 18
         run: |
           set -o pipefail
           python3 tools/check_fastwan_install.py 2>&1 | tee "$RUNNER_TEMP/FadedAI-NativeInstall.log"
@@ -112,7 +118,7 @@ jobs:
             2>&1 | tee "$RUNNER_TEMP/FadedAI-XCTest.log"
       - name: Show actionable Xcode errors
         if: ${{ failure() }}
-        run: python3 tools/report_xcode_errors.py --workspace "$GITHUB_WORKSPACE" "$RUNNER_TEMP/FadedAI-Packages.log" "$RUNNER_TEMP/FadedAI-XCTest.log" "$RUNNER_TEMP/FadedAI-Device.log"
+        run: python3 tools/report_xcode_errors.py --workspace "$GITHUB_WORKSPACE" "$RUNNER_TEMP/FadedAI-Packages.log" "$RUNNER_TEMP/FadedAI-XCTest.log" "$RUNNER_TEMP/FadedAI-Device.log" "$RUNNER_TEMP/FadedAI-SimulatorBoot.log" "$RUNNER_TEMP/FadedAI-NativeInstall.log"
       - name: Preserve simulator and package diagnostics
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
@@ -122,6 +128,7 @@ jobs:
             ${{ runner.temp }}/FadedAI-Packages.log
             ${{ runner.temp }}/FadedAI-XCTest.log
             ${{ runner.temp }}/FadedAI-NativeInstall.log
+            ${{ runner.temp }}/FadedAI-SimulatorBoot.log
           if-no-files-found: ignore
           retention-days: 3
 
