@@ -65,7 +65,8 @@ jobs:
           path: Dependencies/OfflineVideoRuntime/Frameworks
           key: fastwan-native-v1-intel-${{ env.FADEDAI_WITH_VACE_PROBE }}-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py', 'tools/fastwan_framework_metadata.py', 'tools/wan_vace_preprocess/apply_sd_cpp_experiment.py', 'tools/wan_vace_preprocess/anchor_guide.hpp', 'tools/wan_vace_preprocess/sd_cpp_conditioning.hpp') }}
       - name: Prepare pinned native FastWan runtime
-        timeout-minutes: 45
+        # A cold Intel runner compiles both the iPhone and simulator slices.
+        timeout-minutes: 90
         run: python3 tools/prepare_fastwan_native.py
       - name: Install native framework in a small simulator probe
         timeout-minutes: 18
@@ -233,7 +234,7 @@ jobs:
           path: Dependencies/OfflineVideoRuntime/Frameworks
           key: fastwan-native-v1-intel-${{ env.FADEDAI_WITH_VACE_PROBE }}-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py', 'tools/fastwan_framework_metadata.py', 'tools/wan_vace_preprocess/apply_sd_cpp_experiment.py', 'tools/wan_vace_preprocess/anchor_guide.hpp', 'tools/wan_vace_preprocess/sd_cpp_conditioning.hpp') }}
       - name: Prepare pinned native FastWan runtime
-        timeout-minutes: 45
+        timeout-minutes: 90
         run: python3 tools/prepare_fastwan_native.py
       - name: Save prepared native framework before later tests
         if: steps.native-cache.outputs.cache-hit != 'true'
