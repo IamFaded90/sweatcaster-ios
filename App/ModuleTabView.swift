@@ -385,7 +385,11 @@ struct CodeAddOnDetail: View {
     }
 
     @ViewBuilder private func action(_ action: CodeAddOn.Action) -> some View {
-        if preview {
+        if preview, action.type == .tool, let tool = V0LocalTool.all.first(where: { $0.id == action.value }) {
+            Button(action.label, systemImage: "play.circle") { selectedTool = tool }
+                .frame(minHeight: 44)
+                .accessibilityHint("Prøv værktøjet på iPhone")
+        } else if preview {
             LabeledContent(action.label, value: action.type == .webApp ? "Lokal webpakke" : action.value)
         } else {
             switch action.type {

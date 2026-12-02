@@ -1,6 +1,13 @@
 import Foundation
 
 enum BrowserWork {
+    static let maximumRequestLength = 1_200
+
+    static func requestText(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(trimmed.prefix(maximumRequestLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     enum SessionState: String {
         case ready, working, paused, needsUser, checking, completed, failed, stopped
         var title: String {
@@ -21,10 +28,12 @@ enum BrowserWork {
     (() => {
       const visible = e => {
         const r = e.getBoundingClientRect(), s = getComputedStyle(e);
-        return r.width > 180 && r.height > 100 && r.bottom > 0 && r.top < innerHeight && s.display !== 'none' && s.visibility !== 'hidden';
+        return r.width >= Math.min(160, innerWidth / 2) && r.height >= 44 &&
+          r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight &&
+          s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0';
       };
       const words = /cookies?|samtykke|consent|gdpr|personoplysninger/i;
-      for (const e of document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], [id*="qc-cmp"], [class*="qc-cmp"], [id*="onetrust-banner"]')) {
+      for (const e of document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [id*="qc-cmp" i], [class*="qc-cmp" i], [id*="onetrust-banner" i], [id*="cookie-banner" i], [class*="cookie-banner" i]')) {
         if (visible(e) && words.test((e.innerText || '').slice(0, 5000))) return true;
       }
       for (const e of document.querySelectorAll('iframe')) {

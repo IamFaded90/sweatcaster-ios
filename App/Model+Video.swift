@@ -7,6 +7,7 @@ struct PCStudioVideoCatalog: Decodable {
         let photos: Int
         let ready: Bool
         let missing: [String]
+        let quickPreview: Bool?
     }
     let modes: [Mode]
     let lastJob, message: String?
@@ -17,11 +18,131 @@ struct PCStudioVideoJob: Decodable {
     let id, mode: String
     let state: State
     let createdAt: Double?
+    let phase, message: String?
+    let seconds: Double?
+    let stage: String?
+    let step, steps: Int?
+
+    var statusTitle: String {
+        switch state {
+        case .working:
+            if phase == "rendering" {
+                switch stage {
+                case "loading": return "Indlæser videomodeller"
+                case "conditioning": return "Forbereder tekst og billeder"
+                case "sampling":
+                    if let progress = samplingProgress { return "Genererer video · trin \(progress.step) af \(progress.total)" }
+                    return "Genererer videobilleder"
+                case "decoding": return "Fremkalder videobilleder"
+                case "encoding": return "Gemmer videoen"
+                default: break
+                }
+            }
+            switch phase {
+            case "queued": return "Venter på PC’en"
+            case "preparing": return "Klargør videomodellen"
+            case "rendering": return "Genererer video"
+            case "validating": return "Kontrollerer videofilen"
+            default: return "PC’en arbejder på videoen"
+            }
+        case .ready: return "Din video er klar"
+        case .failed: return "Videoen blev afbrudt"
+        }
+    }
+
+    var samplingProgress: (step: Int, total: Int)? {
+        guard state == .working, phase == "rendering", stage == "sampling",
+              let step, let steps, (1...1_000).contains(steps), (0...steps).contains(step) else { return nil }
+        return (step, steps)
+    }
+
+    var verifiedSeconds: Double? {
+        seconds.flatMap { $0.isFinite && (0.25...60).contains($0) ? $0 : nil }
+    }
 }
 
 struct PCStudioVideoInput: Encodable {
     let id, mode, prompt: String
     let photos: [Data]
+    let preview: Bool?
+}
+
+enum PCVideoPromptDraft {
+    static let instructions = """
+    Rewrite a short video brief for a text-to-video model. Return only JSON with a single "description" string.
+    Write a clear English shot description, up to 700 characters. Preserve the subject, identity, object count,
+    action, environment, style, text, camera constraints and exclusions the user actually gave. Do not invent
+    names, objects, locations, actions, dialogue or camera moves. One continuous shot, when the user describes
+    one action. If two photos are supplied, describe the requested motion between the references without
+    inventing the contents of either photo. Keep explicit cuts if the user requests them. Do not include an
+    explanation, headings, links, markdown, file paths or generation settings.
+    """
+
+    static func refinement(_ response: String) -> String? {
+        guard response.utf8.count <= 4_096,
+              let value = try? JSONSerialization.jsonObject(with: ModelJSON.payload(response)) as? [String: String],
+              value.count == 1, let text = value["description"] else { return nil }
+        let draft = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (8...1_000).contains(draft.count), !draft.contains("://"), !draft.utf8.contains(0) else { return nil }
+        return draft
+    }
+}
+
+struct PCStudioVideoReceipt: Codable, Equatable {
+    let id: UUID
+    let prompt: String
+    let started: Date
+    var preview: Bool? = nil
+    var accepted = false
+
+    var wireID: String { id.uuidString.lowercased() }
+
+    struct Store {
+        var root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("FadedAI/StudioVideoReceipts", isDirectory: true)
+
+        func read(for target: String) throws -> PCStudioVideoReceipt? {
+            do {
+                let result = try storage.read(PCStudioVideoReceipt.self, from: location(target))
+                guard (1...1_000).contains(result.prompt.count), result.started.timeIntervalSince1970.isFinite else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                return result
+            } catch let error where LocalFileStore.isMissing(error) { return nil }
+        }
+
+        func begin(_ receipt: PCStudioVideoReceipt, for target: String) throws {
+            if let prior = try read(for: target) {
+                if prior.id == receipt.id {
+                    guard prior.prompt == receipt.prompt, prior.started == receipt.started, prior.preview == receipt.preview else {
+                        throw APIError.storage
+                    }
+                    return
+                }
+                guard prior.accepted else { throw APIError.storage }
+            }
+            try storage.write(receipt, to: location(target))
+        }
+
+        func confirm(_ receipt: PCStudioVideoReceipt, for target: String) throws {
+            guard var updated = try read(for: target), updated.id == receipt.id else { return }
+            updated.accepted = true
+            try storage.write(updated, to: location(target))
+        }
+
+        func remove(_ receipt: PCStudioVideoReceipt, for target: String) throws {
+            guard try read(for: target)?.id == receipt.id else { return }
+            try storage.delete(location(target))
+        }
+
+        private var storage: LocalFileStore { .init(root: root, maximumBytes: 16_384) }
+        private func location(_ target: String) throws -> URL {
+            guard target.utf8.count == 64, target.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                throw CocoaError(.fileWriteInvalidFileName)
+            }
+            return root.appending(path: target + ".json", directoryHint: .notDirectory)
+        }
+    }
 }
 
 struct SavedVideoClip: Codable, Sendable {

@@ -1,71 +1,173 @@
 import SwiftUI
 
 struct SettingsOverview<Destination: View>: View {
+    private enum PhoneShortcut: String, CaseIterable, Identifiable {
+        case storage, models, voices, connections
+
+        var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .storage: "internaldrive"
+            case .models: "cpu"
+            case .voices: "waveform"
+            case .connections: "globe"
+            }
+        }
+        var detail: String {
+            switch self {
+            case .storage: "Filer, noter og agenthukommelse"
+            case .models: "Hent eller fjern lokale modeller"
+            case .voices: "Vælg eller opret en stemme"
+            case .connections: "Brug nettet og dine konti uden PC"
+            }
+        }
+        var keywords: String {
+            switch self {
+            case .storage: "lagring plads hukommelse gemte kilder data"
+            case .models: "lokale modeller download offline AI GGUF Core ML Dolphin FLUX lagerplads"
+            case .voices: "lyd tale dansk oplæsning stemmeoptagelse download egne stemmer"
+            case .connections: "forbindelse netværk mobil data web mail kalender"
+            }
+        }
+    }
+
     let category: (Home.SettingsCategory) -> Destination
     let api: LiveAPI?
     @Environment(\.fadedPalette) private var palette
     @FocusState private var searchFocused: Bool
     @State private var query = ""
-    @State private var showModels = false
-    @State private var showPhoneStorage = false
-    @State private var showVoices = false
-    @State private var showConnections = false
+    @State private var presentedShortcut: PhoneShortcut?
     @ObservedObject private var voice = AgentVoiceDownload.shared
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Gør FadedAI til din").font(.title2.bold())
-            Text("Start med det, du vil ændre. Telefonen kan bruges selvstændigt, og din PC kan tilføjes, når du har brug for den.")
-                .font(.subheadline).foregroundStyle(.secondary)
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary).accessibilityHidden(true)
-                TextField("Søg i indstillinger", text: $query,
-                          prompt: Text("Stemmer, tema, modeller…").foregroundStyle(palette.secondary))
-                    .textFieldStyle(.plain).foregroundStyle(palette.text)
-                    .focused($searchFocused).submitLabel(.search)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .onSubmit { searchFocused = false }
-                    .accessibilityLabel("Søg i indstillinger")
-                if !query.isEmpty {
-                    Button("Ryd søgning", systemImage: "xmark.circle.fill") { query = ""; searchFocused = true }
-                        .labelStyle(.iconOnly).buttonStyle(.plain)
-                        .foregroundStyle(palette.secondary).frame(width: 44, height: 44)
+        let matchingShortcuts = PhoneShortcut.allCases.filter { matchesText(shortcutSearchText($0)) }
+        let matchingCategories = Home.SettingsCategory.allCases.filter(matches)
+        let resultCount = matchingShortcuts.count + matchingCategories.count
+        let searching = !searchWords.isEmpty
+
+        VStack(alignment: .leading, spacing: FadedSpacing.section) {
+            searchField
+            if !searching {
+                Text("Tilpas din iPhone, dine modeller og forbindelsen til din PC.")
+                    .font(.subheadline).foregroundStyle(palette.secondary)
+            }
+            if resultCount == 0 {
+                FadedEmptyState(icon: "magnifyingglass", title: "Ingen indstillinger fundet",
+                                detail: "Prøv et andet ord, fx stemmer, modeller eller tema.",
+                                actionTitle: "Ryd søgning", action: clearSearch)
+            } else if searching {
+                FadedSectionLabel(resultCount == 1 ? "1 resultat" : "\(resultCount) resultater")
+            }
+            if !matchingShortcuts.isEmpty { phoneShortcuts(matchingShortcuts, showTitle: !searching) }
+            if !matchingCategories.isEmpty {
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    if !searching { FadedSectionLabel("Alle indstillinger") }
+                    ForEach(matchingCategories, id: \.self) { category($0) }
                 }
             }
-            .padding(.leading, 14).padding(.trailing, query.isEmpty ? 14 : 4)
-            .frame(minHeight: 52)
-            .fadedGlassSurface(radius: FadedRadius.small)
-            if showsPhoneControls {
-                FadedCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Label("Din iPhone", systemImage: "iphone").font(.headline)
-                        Button("Lagerplads og agenthukommelse") { showPhoneStorage = true }.frame(minHeight: 44)
-                        Button("Modeller og lagerplads") { showModels = true }.frame(minHeight: 44)
-                        Button(voice.installed ? "Dine ti hentede stemmer" : "Hent danske stemmer") { showVoices = true }.frame(minHeight: 44)
-                        Button("Netværktøjer uden PC") { showConnections = true }.frame(minHeight: 44)
+        }
+        .sheet(item: $presentedShortcut) { shortcut in
+            switch shortcut {
+            case .storage: PhoneStorageView()
+            case .models: PhoneModelsView()
+            case .voices:
+                NavigationStack {
+                    SettingsDownloadedVoices()
+                        .toolbar { Button("Færdig") { presentedShortcut = nil } }
+                }
+            case .connections: AgentPhoneConnections(api: api)
+            }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(palette.secondary).accessibilityHidden(true)
+            TextField("Søg i indstillinger", text: $query,
+                      prompt: Text("Søg i indstillinger").foregroundStyle(palette.secondary))
+                .textFieldStyle(.plain).foregroundStyle(palette.text)
+                .focused($searchFocused).submitLabel(.search)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .onSubmit { searchFocused = false }
+                .accessibilityLabel("Søg i indstillinger")
+            if !query.isEmpty {
+                Button("Ryd søgning", systemImage: "xmark.circle.fill", action: clearSearch)
+                    .labelStyle(.iconOnly).buttonStyle(.plain)
+                    .foregroundStyle(palette.secondary)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+        }
+        .padding(.leading, 16).padding(.trailing, query.isEmpty ? 16 : 4)
+        .frame(minHeight: 54)
+        .fadedGlassSurface(radius: FadedRadius.card, border: searchFocused ? palette.cyan : palette.border)
+    }
+
+    private func phoneShortcuts(_ shortcuts: [PhoneShortcut], showTitle: Bool) -> some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+            if showTitle { FadedSectionLabel("På din iPhone") }
+            FadedCard {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(shortcuts) { shortcut in
+                        if shortcut != shortcuts.first { Divider().overlay(palette.border).accessibilityHidden(true) }
+                        Button {
+                            searchFocused = false
+                            presentedShortcut = shortcut
+                        } label: {
+                            HStack(spacing: FadedSpacing.m) {
+                                Image(systemName: shortcut.icon)
+                                    .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
+                                    .frame(width: 32, height: 32)
+                                    .background(palette.raised, in: .rect(cornerRadius: 10))
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(shortcutTitle(shortcut)).font(FadedTypography.action).foregroundStyle(palette.text)
+                                    Text(shortcut.detail).font(.footnote).foregroundStyle(palette.secondary)
+                                }
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.secondary).accessibilityHidden(true)
+                            }
+                            .frame(minHeight: 44)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
-            ForEach(Home.SettingsCategory.allCases.filter(matches), id: \.self) { category($0) }
-            if !showsPhoneControls && !Home.SettingsCategory.allCases.contains(where: matches) {
-                ContentUnavailableView.search(text: query)
-            }
         }
-        .sheet(isPresented: $showModels) { PhoneModelsView() }
-        .sheet(isPresented: $showPhoneStorage) { PhoneStorageView() }
-        .sheet(isPresented: $showVoices) { NavigationStack { SettingsDownloadedVoices().toolbar { Button("Færdig") { showVoices = false } } } }
-        .sheet(isPresented: $showConnections) { AgentPhoneConnections(api: api) }
     }
-    private var showsPhoneControls: Bool {
-        matchesText("Din iPhone lagerplads lagring agenthukommelse hukommelse noter gemte kilder modeller downloads stemmer netværktøjer uden PC")
+
+    private func shortcutTitle(_ shortcut: PhoneShortcut) -> String {
+        switch shortcut {
+        case .storage: "Lagerplads"
+        case .models: "iPhone AI"
+        case .voices: voice.installed ? "Dine stemmer" : "Hent danske stemmer"
+        case .connections: "Netværktøjer"
+        }
     }
+
+    private func shortcutSearchText(_ shortcut: PhoneShortcut) -> String {
+        "iPhone telefon " + shortcutTitle(shortcut) + " " + shortcut.detail + " " + shortcut.keywords
+    }
+
+    private func clearSearch() {
+        query = ""
+        searchFocused = true
+    }
+
+    private var searchWords: [Substring] {
+        query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "da"))
+            .split(whereSeparator: \.isWhitespace)
+    }
+
     private func matches(_ item: Home.SettingsCategory) -> Bool {
         matchesText(item.rawValue + " " + item.detail + " " + item.searchKeywords)
     }
     private func matchesText(_ source: String) -> Bool {
-        let words = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "da"))
-            .split(whereSeparator: \.isWhitespace)
         let text = source.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "da"))
-        return words.allSatisfy { text.contains($0) }
+        return searchWords.allSatisfy { text.contains($0) }
     }
 }
 

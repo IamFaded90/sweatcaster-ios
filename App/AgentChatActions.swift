@@ -530,6 +530,7 @@ extension AgentPhoneChat {
 
     func send() {
         guard !loadingPhoto else { return }
+        defer { if usePhoneOnce && (running != nil || cleanDraft.isEmpty) { usePhoneOnce = false } }
         if imageRevision != nil { reviseSelectedImage(); return }
         if let attachedPhoto {
             sendPhoto(attachedPhoto)

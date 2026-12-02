@@ -106,6 +106,44 @@ final class ModelSubmitTests: XCTestCase {
         XCTAssertNil(fixture.defaults.object(forKey: AppStorageKeys.pendingVideo(model.address)))
     }
 
+    @MainActor func testOfflineVideoSendsWhenTheSavedClipMovesToTheNextPage() async throws {
+        let fixture = try await makeModel(host: "192.168.10.46")
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        let clip = try XCTUnwrap(model.clips.first)
+        model.includeFolderClips([clip], folderID: "2")
+        model.connected = false
+        XCTAssertTrue(model.queueVideoOffline(.hype))
+        let reopened = Model(api: model.api, defaults: fixture.defaults, videoStateDirectory: fixture.directory)
+        XCTAssertEqual(reopened.videoOutbox.first?.state, .waiting)
+        let before = SubmitURLProtocol.posts.count(for: reopened.address)
+
+        await reopened.refresh()
+        await reopened.deliverQueuedVideos()
+
+        XCTAssertEqual(SubmitURLProtocol.posts.count(for: reopened.address), before + 1)
+        XCTAssertEqual(reopened.jobs.map(\.clip_id), [clip.id])
+        XCTAssertTrue(reopened.videoOutbox.isEmpty)
+    }
+
+    @MainActor func testOfflineVideoKeepsTheDraftWhenTheFolderCursorRepeats() async throws {
+        let fixture = try await makeModel(host: "192.168.10.47")
+        defer { fixture.cleanup() }
+        let model = fixture.model
+        let clip = try XCTUnwrap(model.clips.first)
+        model.includeFolderClips([clip], folderID: "2")
+        model.connected = false
+        XCTAssertTrue(model.queueVideoOffline(.hype))
+        let before = SubmitURLProtocol.posts.count(for: model.address)
+
+        await model.refresh()
+        await model.deliverQueuedVideos()
+
+        XCTAssertEqual(SubmitURLProtocol.posts.count(for: model.address), before)
+        XCTAssertEqual(model.videoOutbox.first?.state, .waiting)
+        XCTAssertNotNil(model.videoOutboxNotice)
+    }
+
     private struct Fixture {
         let model: Model
         let defaults: UserDefaults
@@ -162,10 +200,17 @@ final class ModelSubmitTests: XCTestCase {
                 result = (200, #"{"moods":["hype"],"max_batch_size":10,"features":{"upload":false,"cancel":true,"range_preview":false},"dependencies":[]}"#)
             case ("GET", "/api/v1/jobs"):
                 result = (200, #"{"jobs":[]}"#)
+            case ("GET", "/api/v2/clips") where url.host == "192.168.10.46" || url.host == "192.168.10.47":
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                if url.host == "192.168.10.46", query?.contains(URLQueryItem(name: "cursor", value: "next-page")) == true {
+                    result = (200, #"{"root_id":"2","label":"Klip","clips":[{"id":"clip-example","name":"test.mp4","duration_seconds":3,"width":1920,"height":1080}],"ready":true,"indexing":false}"#)
+                } else {
+                    result = (200, #"{"root_id":"2","label":"Klip","clips":[],"next_cursor":"next-page","ready":true,"indexing":false}"#)
+                }
             case ("POST", "/api/v1/jobs") where url.host == "192.168.10.42":
                 client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
                 return
-            case ("POST", "/api/v1/jobs") where url.host == "192.168.10.44":
+            case ("POST", "/api/v1/jobs") where url.host == "192.168.10.44" || url.host == "192.168.10.46":
                 result = (202, """
                     {"jobs":[{"id":"job-example","clip_id":"clip-example","mood":"hype","status":"queued",
                     "progress":0,"message":"Waiting","warnings":[],"created_at":"2026-11-06T16:00:00Z",

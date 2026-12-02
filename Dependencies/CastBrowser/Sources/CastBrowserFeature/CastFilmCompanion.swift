@@ -106,8 +106,10 @@ extension CastAppModel {
         return (url, nil)
     }
 
-    func readFilmDialogue(question: String?, scene: Bool = false) async throws -> (FilmReceiverFrame, String, [FilmCue], String?) {
-        let frame = try await confirmedFilmFrame()
+    func readFilmDialogue(question: String?, scene: Bool = false, allowComputer: Bool = true,
+                          through position: Double? = nil) async throws -> (FilmReceiverFrame, String, [FilmCue], String?) {
+        let confirmed = try await confirmedFilmFrame()
+        guard let frame = confirmed.bounded(through: position) else { throw FilmCompanionError.noPosition }
         let topic = question.flatMap { FilmDialogue.isRecap($0) ? nil : $0 }
         let wantsScene = scene || question.map(FilmDialogue.isSceneQuestion) == true
         if let topic, !wantsScene, FilmDialogue.keywords(topic).isEmpty { throw FilmCompanionError.needsName }
@@ -120,7 +122,7 @@ extension CastAppModel {
             cues = await browser.pastFilmCues(source: media.0, through: frame.position)
         }
         var detail = "Filmens undertekster"
-        if let media, let filmAnalysis {
+        if allowComputer, let media, let filmAnalysis {
             guard frame.stillApplies(to: try await confirmedFilmFrame()) else { throw FilmCompanionError.filmChanged }
             let response: CastFilmResult
             let prompt = String((question ?? (wantsScene ? "Hvad sker der i denne scene?" : "Hvad blev der lige sagt?")).prefix(300))

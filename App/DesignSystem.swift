@@ -12,10 +12,10 @@ enum FadedTheme: String, CaseIterable, Identifiable {
     static func migrateIfNeeded(_ defaults: UserDefaults = .standard, domain: String? = Bundle.main.bundleIdentifier) {
         guard let domain,
               let saved = defaults.persistentDomain(forName: domain) else { return }
+        let mode = saved[AppStorageKeys.appearanceMode] as? String
         // Day used to be both a palette and an appearance override. Keep the look,
         // but let the explicit light/dark control be the only appearance override.
         if saved[AppStorageKeys.appearanceTheme] as? String == day.rawValue {
-            let mode = saved[AppStorageKeys.appearanceMode] as? String
             if mode == nil || mode == FadedAppearance.system.rawValue {
                 defaults.set(FadedAppearance.light.rawValue, forKey: AppStorageKeys.appearanceMode)
             }
@@ -23,12 +23,19 @@ enum FadedTheme: String, CaseIterable, Identifiable {
             return
         }
         guard saved[AppStorageKeys.appearanceTheme] == nil else { return }
+        let legacyOLED = saved[AppStorageKeys.spacesTheme] as? String == oled.rawValue
+        let legacyMode: FadedAppearance?
         if saved[AppStorageKeys.appFollowSystemAppearance] as? Bool == false,
-           saved[AppStorageKeys.appManualDarkMode] as? Bool == false {
-            defaults.set(faded.rawValue, forKey: AppStorageKeys.appearanceTheme)
-            defaults.set(FadedAppearance.light.rawValue, forKey: AppStorageKeys.appearanceMode)
-        } else if saved[AppStorageKeys.spacesTheme] as? String == oled.rawValue {
-            defaults.set(oled.rawValue, forKey: AppStorageKeys.appearanceTheme)
+           let legacyDark = saved[AppStorageKeys.appManualDarkMode] as? Bool {
+            legacyMode = legacyDark ? .dark : .light
+        } else {
+            legacyMode = nil
+        }
+        if legacyOLED || legacyMode != nil {
+            defaults.set((legacyOLED ? oled : faded).rawValue, forKey: AppStorageKeys.appearanceTheme)
+        }
+        if mode == nil, let legacyMode {
+            defaults.set(legacyMode.rawValue, forKey: AppStorageKeys.appearanceMode)
         }
     }
 }
@@ -67,10 +74,18 @@ enum FadedColors {
     static let purple = Color(red: 183 / 255, green: 140 / 255, blue: 255 / 255)
     static let green = Color(red: 74 / 255, green: 222 / 255, blue: 128 / 255)
     static let coral = Color(red: 255 / 255, green: 107 / 255, blue: 74 / 255)
-    static let dayCard = Color.white
-    static let dayRaised = Color(red: 232 / 255, green: 233 / 255, blue: 226 / 255)
-    static let dayBorder = Color(red: 217 / 255, green: 217 / 255, blue: 210 / 255)
-    static let daySecondary = Color(red: 70 / 255, green: 72 / 255, blue: 84 / 255)
+    static let dayCanvas = Color(red: 243 / 255, green: 235 / 255, blue: 222 / 255)
+    static let dayCard = Color(red: 248 / 255, green: 243 / 255, blue: 234 / 255)
+    static let dayRaised = Color(red: 234 / 255, green: 224 / 255, blue: 210 / 255)
+    static let dayBorder = Color(red: 205 / 255, green: 191 / 255, blue: 171 / 255)
+    static let dayText = Color(red: 20 / 255, green: 38 / 255, blue: 66 / 255)
+    static let daySecondary = Color(red: 63 / 255, green: 83 / 255, blue: 113 / 255)
+    static let dayBlue = Color(red: 27 / 255, green: 72 / 255, blue: 147 / 255)
+    static let dayTeal = Color(red: 8 / 255, green: 96 / 255, blue: 115 / 255)
+    static let dayViolet = Color(red: 97 / 255, green: 57 / 255, blue: 152 / 255)
+    static let dayGreen = Color(red: 21 / 255, green: 106 / 255, blue: 65 / 255)
+    static let dayAmber = Color(red: 133 / 255, green: 83 / 255, blue: 19 / 255)
+    static let dayAction = Color(red: 184 / 255, green: 216 / 255, blue: 254 / 255)
     static let dayCoralText = Color(red: 154 / 255, green: 44 / 255, blue: 23 / 255)
     static let privateGlow = Color(red: 23 / 255, green: 18 / 255, blue: 31 / 255)
     static let sunset = Color(red: 26 / 255, green: 20 / 255, blue: 16 / 255)
@@ -97,21 +112,23 @@ struct FadedPalette {
         switch theme {
         case .faded: FadedBrand.canvas
         case .oled: .black
-        case .day: FadedColors.text
+        case .day: FadedColors.dayCanvas
         }
     }
     var card: Color { theme == .faded ? FadedBrand.panel : isDark ? FadedColors.card : FadedColors.dayCard }
     var raised: Color { theme == .faded ? FadedBrand.raised : isDark ? FadedColors.raised : FadedColors.dayRaised }
     var border: Color { theme == .faded ? FadedBrand.border : isDark ? FadedColors.border : FadedColors.dayBorder }
-    var text: Color { theme == .faded ? FadedBrand.text : isDark ? FadedColors.text : FadedColors.deep }
+    var text: Color { theme == .faded ? FadedBrand.text : isDark ? FadedColors.text : FadedColors.dayText }
     var secondary: Color { theme == .faded ? FadedBrand.secondary : isDark ? FadedColors.secondary : FadedColors.daySecondary }
     var muted: Color { theme == .faded ? FadedBrand.secondary : theme == .day ? FadedColors.daySecondary : FadedColors.secondary }
-    var lime: Color { theme == .faded ? FadedBrand.mint : FadedColors.lime }
-    var cyan: Color { theme == .faded ? FadedBrand.pc : FadedColors.cyan }
-    var purple: Color { FadedColors.purple }
-    var green: Color { theme == .faded ? FadedBrand.phone : FadedColors.green }
-    var coral: Color { theme == .faded ? FadedBrand.destructive : FadedColors.coral }
-    var coralText: Color { isDark ? coral : FadedColors.dayCoralText }
+    var lime: Color { theme == .faded ? FadedBrand.mint : isDark ? FadedColors.lime : FadedColors.dayBlue }
+    var cyan: Color { theme == .faded ? FadedBrand.pc : isDark ? FadedColors.cyan : FadedColors.dayTeal }
+    var purple: Color { isDark ? FadedColors.purple : FadedColors.dayViolet }
+    var green: Color { theme == .faded ? FadedBrand.phone : isDark ? FadedColors.green : FadedColors.dayGreen }
+    var coral: Color { theme == .faded ? FadedBrand.destructive : isDark ? FadedColors.coral : FadedColors.dayCoralText }
+    var coralText: Color { coral }
+    var warning: Color { isDark ? .yellow : FadedColors.dayAmber }
+    var actionFill: Color { isDark ? lime : FadedColors.dayAction }
 }
 
 enum FadedBrand {
@@ -169,18 +186,18 @@ enum FadedSpacing {
 }
 
 enum FadedRadius {
-    static let small: CGFloat = 8
-    static let medium: CGFloat = 12
-    static let card: CGFloat = 18
-    static let hero: CGFloat = 22
+    static let small: CGFloat = 11
+    static let medium: CGFloat = 14
+    static let card: CGFloat = 20
+    static let hero: CGFloat = 26
     static let media = hero
     static let primary: CGFloat = 14
 }
 
 enum FadedTypography {
     static let title = Font.system(.title2).bold()
-    static let section = Font.system(.headline).weight(.semibold)
-    static let action = Font.system(.headline).weight(.semibold)
+    static let section = Font.system(.title3).weight(.semibold)
+    static let action = Font.system(.subheadline).weight(.semibold)
     static let body = Font.system(.body)
     static let code = Font.system(.footnote, design: .monospaced)
     static let number = Font.system(.body, design: .monospaced).monospacedDigit()
@@ -196,9 +213,10 @@ struct FadedBackground: View {
     private var surface: Color {
         switch (palette.theme, variant) {
         case (.oled, _): .black
-        case (.day, .village): Color(red: 0.97, green: 0.93, blue: 0.85)
-        case (.day, .privateChat): Color(red: 0.95, green: 0.92, blue: 0.96)
-        case (.day, _): Color(red: 0.93, green: 0.96, blue: 1)
+        case (.day, .village): Color(red: 0.92, green: 0.93, blue: 0.88)
+        case (.day, .privateChat): Color(red: 0.95, green: 0.91, blue: 0.92)
+        case (.day, .terminal): Color(red: 0.91, green: 0.91, blue: 0.92)
+        case (.day, .standard): palette.background
         case (.faded, .standard): palette.background
         case (.faded, .privateChat): Color(red: 0.17, green: 0.16, blue: 0.21)
         case (.faded, .village): Color(red: 0.12, green: 0.17, blue: 0.25)
@@ -223,6 +241,12 @@ struct FadedBackground: View {
             .overlay {
                 // Presets keep their pattern, but must not swallow the motion setting.
                 if palette.theme != .oled { FadedBlueWallpaper() }
+            }
+            .overlay {
+                if !palette.isDark {
+                    RadialGradient(colors: [FadedBrand.blue.opacity(0.12), .clear], center: .bottomTrailing,
+                                   startRadius: 14, endRadius: 420)
+                }
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)

@@ -21,6 +21,58 @@ final class AgentChatActionTests: XCTestCase {
         XCTAssertNil(AgentPhoneLanguage.action(.alarm, prompt: "Sæt en alarm kl. 25:75", now: now).localDate)
     }
 
+    func testPhoneAppointmentUsesExplicitDatesFromTheCurrentMail() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Europe/Copenhagen"))
+        let iso = ISO8601DateFormatter()
+        let now = try XCTUnwrap(iso.date(from: "2026-12-02T10:00:00Z"))
+        let mail = """
+        Din aftale er flyttet fra 03/12/2026 kl. 12:05 til 4. december 2026 klokken 14.30.
+        On Monday, Clinic wrote:
+        > Ny tid: 09/12/2026 kl. 17:00.
+        """
+        let result = try XCTUnwrap(PhoneAppointmentEvidence.times(in: mail, now: now, zone: zone))
+        XCTAssertEqual(result.new, iso.date(from: "2026-12-04T13:30:00Z"))
+        XCTAssertEqual(result.old, iso.date(from: "2026-12-03T11:05:00Z"))
+        XCTAssertFalse(result.quote.contains("17:00"))
+        XCTAssertNotNil(PhoneAppointmentEvidence.times(in: "Your appointment has been rescheduled for 2026-12-04 at 14:30.", now: now, zone: zone))
+    }
+
+    func testPhoneAppointmentRefusesAmbiguousUnconfirmedAndQuotedEvidence() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Europe/Copenhagen"))
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-03-04T10:00:00Z"))
+        for mail in [
+            "Kan din aftale blive flyttet til 2026-04-04 kl. 14:30?",
+            "Aftalen er flyttet.\nNy tid: 2026-04-04 kl. 14:30 eller 2026-04-06 kl. 13.00.",
+            "Aftalen er flyttet til 2026-04-04 kl. 14:30 UTC.",
+            "Aftalen er flyttet til 2026-10-25 kl. 02:30.",
+            "Aftalen er flyttet til 2026-03-29 kl. 02:30.",
+            "Aftalen er flyttet til 31/04/2026 kl. 14:30.",
+            "Aftalen er aflyst.\n> Aftalen er flyttet til 2026-04-04 kl. 14:30.",
+            "Kort uddrag fra mailen:\nAftalen er flyttet til 2026-04-04 kl. 14:30."
+        ] {
+            XCTAssertNil(PhoneAppointmentEvidence.times(in: mail, now: now, zone: zone), mail)
+        }
+    }
+
+    func testPhoneAppointmentUsesOnlyNewestInboundMailInConfirmedThread() throws {
+        let base: [String: Any] = ["threadId": "thread1", "labelIds": ["INBOX"], "internalDate": "1796206000000"]
+        func row(_ id: String, _ stamp: String, labels: [String] = ["INBOX"]) -> [String: Any] {
+            base.merging(["id": id, "labelIds": labels, "internalDate": stamp]) { _, new in new }
+        }
+        let before = row("before", "1796206000000")
+        let newest = row("newest", "1796207000000")
+        let sent = row("sent", "1796208000000", labels: ["SENT"])
+        XCTAssertEqual(try PhoneAppointmentEvidence.latestInbound(
+            ["id": "thread1", "messages": [before, sent, newest]], thread: "thread1"), "newest")
+        XCTAssertNil(try PhoneAppointmentEvidence.latestInbound(
+            ["id": "thread1", "messages": [newest, row("tie", "1796207000000")]], thread: "thread1"))
+        XCTAssertThrowsError(try PhoneAppointmentEvidence.latestInbound(
+            ["id": "other", "messages": [newest]], thread: "thread1"))
+        XCTAssertThrowsError(try PhoneAppointmentEvidence.latestInbound(
+            ["id": "thread1", "messages": [newest], "nextPageToken": "more"], thread: "thread1"))
+        XCTAssertTrue(PhoneAppointmentEvidence.query("in:trash Lægen/ A").hasSuffix(" in trash Lægen A"))
+    }
+
     func testSharedContainerUsesOnlyFadedAIGroupForOriginalAndResignedApps() {
         let base = FadedSharedContainer.identifier
         let signed = base + ".ABCDE12345"
@@ -51,6 +103,13 @@ final class AgentChatActionTests: XCTestCase {
         let handoff = AgentScreenIntent.draftForScreenshot(question, current: existing)
         XCTAssertEqual(handoff, existing + "\n" + question)
         XCTAssertEqual(AgentScreenIntent.draftForScreenshot(question, current: handoff), handoff)
+    }
+
+    func testScreenVoiceKeepsFinalWordsAndRecognizesPunctuationInStopCommand() {
+        XCTAssertNil(PhoneScreenVoiceInput("  \n"))
+        XCTAssertEqual(PhoneScreenVoiceInput(" Stop skærmdeling. "), .stop)
+        XCTAssertEqual(PhoneScreenVoiceInput("  Hvor står fejlen? "), .question("Hvor står fejlen?"))
+        XCTAssertEqual(PhoneScreenVoiceInput("Skal jeg stoppe deling?"), .question("Skal jeg stoppe deling?"))
     }
 
     func testAgentChatDisplaysToolFailuresInPlainDanish() {

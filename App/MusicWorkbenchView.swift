@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
     @Environment(\.fadedPalette) private var palette
     @FocusState private var linkFocused: Bool
     @State private var importAudio = false
+    @State private var previewID: UUID?
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -56,12 +57,12 @@ import UniformTypeIdentifiers
                                 Label("Dit nye mix", systemImage: "waveform").font(.headline)
                                 if let original = bench.sourceURL {
                                     HStack {
-                                        Button("A · Original") { bench.compare(original: original, version: result, originalStart: bench.start, seconds: min(bench.clipSeconds, bench.clipSeconds / bench.mix.effectiveTempo), playOriginal: true) }
-                                        Button("B · Mit mix") { bench.compare(original: original, version: result, originalStart: bench.start, seconds: min(bench.clipSeconds, bench.clipSeconds / bench.mix.effectiveTempo), playOriginal: false) }
+                                        Button("A · Original") { compare(original: original, mix: result, playOriginal: true) }
+                                        Button("B · Mit mix") { compare(original: original, mix: result, playOriginal: false) }
                                     }.buttonStyle(.bordered).frame(minHeight: 44)
                                     Text("Skift ved samme tidspunkt. Et ændret tempo kan flytte musikalske slag.").font(.caption).foregroundStyle(.secondary)
                                 }
-                                Button(bench.playing == result ? "Stop mix" : "Hør mix", systemImage: bench.playing == result ? "stop.fill" : "play.fill") { bench.preview(result) }
+                                Button(bench.playing == result ? "Stop mix" : "Hør mix", systemImage: bench.playing == result ? "stop.fill" : "play.fill") { preview(result) }
                                 Button("Gem i Mit bibliotek", systemImage: "music.note.list") { bench.saveMix() }
                                 Button("Brug mixet som inspiration", systemImage: "lightbulb") {
                                     bench.reference(.inspiration, onPhone: onPhone, useMix: true) { dismiss() }
@@ -87,10 +88,22 @@ import UniformTypeIdentifiers
                 .onChange(of: bench.start) { bench.invalidateMix() }
                 .onChange(of: bench.length) { bench.invalidateMix() }
                 .onChange(of: bench.mix) { bench.invalidateMix() }
-                .onDisappear { bench.stopPlayback() }
+                .onDisappear { if let previewID { bench.stopPlayback(ifCurrent: previewID) } }
         }
         .fileImporter(isPresented: $importAudio, allowedContentTypes: [.audio]) { result in
             bench.importAudio(result)
+        }
+    }
+
+    private func preview(_ file: URL, excerpt: Bool = false) {
+        if let id = bench.preview(file, excerpt: excerpt) { previewID = id }
+        else if bench.playbackID == nil { previewID = nil }
+    }
+
+    private func compare(original: URL, mix: URL, playOriginal: Bool) {
+        let seconds = min(bench.clipSeconds, bench.clipSeconds / bench.mix.effectiveTempo)
+        if let id = bench.compare(original: original, version: mix, originalStart: bench.start, seconds: seconds, playOriginal: playOriginal) {
+            previewID = id
         }
     }
     private func sourceCard(_ source: MusicWorkbench.Source, file: URL) -> some View {
@@ -113,7 +126,7 @@ import UniformTypeIdentifiers
                     Slider(value: $bench.start, in: 0...max(1, source.seconds - 10), step: 1) { Text("Start på uddrag") }
                     Slider(value: $bench.length, in: 10...max(11, min(180, source.seconds)), step: 1) { Text("Uddragets længde") }
                 }
-                Button(bench.playing == file ? "Stop original" : "Hør valgt uddrag", systemImage: bench.playing == file ? "stop.fill" : "play.fill") { bench.preview(file, excerpt: true) }
+                Button(bench.playing == file ? "Stop original" : "Hør valgt uddrag", systemImage: bench.playing == file ? "stop.fill" : "play.fill") { preview(file, excerpt: true) }
                     .frame(minHeight: 44)
                 HStack {
                     Button("Brug som inspiration") { bench.reference(.inspiration, onPhone: onPhone) { dismiss() } }
@@ -158,7 +171,7 @@ import UniformTypeIdentifiers
             HStack {
                 Text(name); Spacer()
                 if let file = bench.stems[key] {
-                    Button { bench.preview(file) } label: { Image(systemName: bench.playing == file ? "stop.fill" : "play.fill").frame(width: 44, height: 44) }
+                    Button { preview(file) } label: { Image(systemName: bench.playing == file ? "stop.fill" : "play.fill").frame(width: 44, height: 44) }
                         .accessibilityLabel("Hør " + name)
                     ShareLink(item: file) { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) }.accessibilityLabel("Del " + name)
                 }

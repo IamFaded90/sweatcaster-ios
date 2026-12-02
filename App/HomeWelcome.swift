@@ -17,23 +17,17 @@ struct FadedDashboardHero: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Label(Date.now.formatted(.dateTime.weekday(.wide).day().month()), systemImage: "sparkles")
-                    .font(.caption.weight(.semibold)).foregroundStyle(palette.secondary)
-                Spacer()
-                Text("FADED").font(.caption2.monospaced().bold()).tracking(3).foregroundStyle(FadedBrand.mint)
-            }
+            Text(Date.now.formatted(.dateTime.weekday(.wide).day().month()))
+                .font(.subheadline.weight(.medium)).foregroundStyle(palette.secondary)
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(greeting).font(.largeTitle.bold())
-                    Text("Dit sted.\nDine muligheder.").font(.title2.weight(.semibold)).foregroundStyle(FadedBrand.gradient)
+                    Text(greeting).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Text("Dit lille univers").font(.title2.weight(.medium)).foregroundStyle(palette.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 if !typeSize.isAccessibilitySize { FadedWorldArtwork().frame(width: 132, height: 150).accessibilityHidden(true) }
             }
-            Text("En god film, din næste idé eller hjælp til det praktiske. Hvad har du lyst til?")
-                .font(.subheadline).foregroundStyle(palette.secondary)
-            FadedPrimaryButton("Gør min aften god", icon: "moon.stars", action: openEvening)
-            FadedSecondaryButton("Spørg eller få noget gjort", icon: "sparkle.magnifyingglass", action: openAssistant)
+            FadedPrimaryButton("Assistent og opgaver", icon: "sparkles", action: openAssistant)
+            FadedSecondaryButton("Planlæg min aften", icon: "moon.stars", action: openEvening)
             ViewThatFits(in: .horizontal) {
                 HStack { small("Fortsæt", icon: "play.circle", action: openContinue); small("Besøg landsbyen", icon: "house.lodge", action: openVillage) }
                 VStack { small("Fortsæt", icon: "play.circle", action: openContinue); small("Besøg landsbyen", icon: "house.lodge", action: openVillage) }
@@ -50,5 +44,60 @@ struct FadedDashboardHero: View {
     private func small(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Label(title, systemImage: icon).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 48) }
             .buttonStyle(.bordered)
+    }
+}
+
+@MainActor
+struct PhoneAIHomeCard: View {
+    let openChat: () -> Void
+    let openModels: () -> Void
+    let openPrivate: () -> Void
+    @AppStorage(AppStorageKeys.phoneModel) private var modelID = "apple"
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let ready = PhoneModels.isReady(modelID)
+        FadedCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "iphone")
+                        .font(.title3.weight(.medium))
+                        .frame(width: 42, height: 42)
+                        .background(palette.raised, in: RoundedRectangle(cornerRadius: 13))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        FadedSectionLabel("iPhone AI")
+                        FadedDetailText(ready ? PhoneModels.textModelName(modelID) : "Vælg en model til brug uden PC.")
+                    }
+                }
+                if ready {
+                    chatActions
+                } else {
+                    FadedPrimaryButton("Vælg model", icon: "square.stack", action: openModels)
+                }
+                Divider()
+                Button(action: openPrivate) {
+                    HStack(spacing: 10) {
+                        Label("Privat chat", systemImage: "lock")
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(palette.text)
+            }
+        }
+    }
+
+    private var chatActions: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            FadedPrimaryButton("Chat på iPhone", icon: "bubble.left", action: openChat)
+            FadedSecondaryButton("Modeller", icon: "square.stack", action: openModels)
+        }
     }
 }

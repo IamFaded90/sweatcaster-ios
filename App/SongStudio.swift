@@ -226,11 +226,52 @@ struct SongStudioCatalog: Decodable {
     var remixControls: Bool? = nil
     var recordedVocalRemix: Bool? = nil
     var hasActiveJobs: Bool { jobs.contains { !$0.finished } }
+
+    func including(_ job: SongJob) -> Self {
+        .init(ready: ready, voiceReference: voiceReference, jobs: [job] + jobs.filter { $0.id != job.id },
+              remixControls: remixControls, recordedVocalRemix: recordedVocalRemix)
+    }
+}
+
+struct SongPCSubmissionReceipt: Codable, Equatable {
+    let id: UUID
+    let title: String
+
+    struct Store {
+        var root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("FadedAI/SongReceipts", isDirectory: true)
+
+        func read(for target: String) -> SongPCSubmissionReceipt? {
+            guard let file = try? location(target),
+                  let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 4_096,
+                  let data = try? Data(contentsOf: file) else { return nil }
+            return try? JSONDecoder().decode(SongPCSubmissionReceipt.self, from: data)
+        }
+
+        func save(_ receipt: SongPCSubmissionReceipt?, for target: String) throws {
+            let file = try location(target)
+            if let receipt {
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                try JSONEncoder().encode(receipt).write(to: file, options: [.atomic, .completeFileProtection])
+            } else {
+                do { try FileManager.default.removeItem(at: file) }
+                catch CocoaError.fileNoSuchFile { }
+            }
+        }
+
+        private func location(_ target: String) throws -> URL {
+            guard target.utf8.count == 64, target.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { throw CocoaError(.fileWriteInvalidFileName) }
+            return root.appendingPathComponent(target + ".json", isDirectory: false)
+        }
+    }
 }
 
 struct SongLibrary {
     var root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("FadedAI/Songs", isDirectory: true)
+    private static let remixOriginalSuffix = "original.wav"
+    private static let remixOriginalSize = 45...70_000_000
     static func trackID(_ id: UUID) -> String { "faded-song-" + id.uuidString.lowercased() }
     func storedJob(_ trackID: String) -> SongJob? {
         guard let audio = localURL(trackID) else { return nil }
@@ -246,6 +287,73 @@ struct SongLibrary {
         let file = root.appendingPathComponent(key.uuidString.lowercased() + ".wav")
         return FileManager.default.fileExists(atPath: file.path) ? file : nil
     }
+
+    /// Keep a private copy of the input used for this particular remix. The
+    /// draft's reference may be replaced as soon as the user begins another song.
+    func remixOriginalURL(for id: UUID) -> URL? {
+        let file = storedFile(id, suffix: Self.remixOriginalSuffix)
+        return Self.isRemixOriginal(file) ? file : nil
+    }
+
+    func preserveRemixOriginal(for id: UUID, from source: URL) async throws {
+        try await preserveRemixOriginal(for: id) { file in
+            guard Self.isRemixOriginal(source) else { throw CocoaError(.fileReadCorruptFile) }
+            try FileManager.default.copyItem(at: source, to: file)
+        }
+    }
+
+    func preserveRemixOriginal(for id: UUID, bytes: Data) async throws {
+        try await preserveRemixOriginal(for: id) { file in
+            guard Self.remixOriginalSize.contains(bytes.count), Self.isWAVHeader(bytes) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            try bytes.write(to: file, options: [.atomic, .completeFileProtection])
+        }
+    }
+
+    private func preserveRemixOriginal(for id: UUID, write: @escaping @Sendable (URL) throws -> Void) async throws {
+        let destination = storedFile(id, suffix: Self.remixOriginalSuffix)
+        let work = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            if Self.isRemixOriginal(destination) { return }
+            let manager = FileManager.default
+            let directory = destination.deletingLastPathComponent()
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            let staged = directory.appendingPathComponent(".original-" + UUID().uuidString + ".wav")
+            defer { try? manager.removeItem(at: staged) }
+            try write(staged)
+            guard Self.isRemixOriginal(staged) else { throw CocoaError(.fileReadCorruptFile) }
+            #if canImport(UIKit)
+            try manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: staged.path)
+            #endif
+            try Task.checkCancellation()
+            do { try manager.moveItem(at: staged, to: destination) }
+            catch {
+                // A concurrent retry may have already saved this UUID's reference.
+                guard Self.isRemixOriginal(destination) else { throw error }
+            }
+        }
+        try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
+    private static func isRemixOriginal(_ file: URL) -> Bool {
+        guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true,
+              let size = values.fileSize, remixOriginalSize.contains(size),
+              let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 12) else { return false }
+        return isWAVHeader(header)
+    }
+
+    private static func isWAVHeader(_ bytes: Data) -> Bool {
+        bytes.count >= 12 && bytes.prefix(4) == Data("RIFF".utf8) && bytes.dropFirst(8).prefix(4) == Data("WAVE".utf8)
+    }
+
+    private func storedFile(_ id: UUID, suffix: String) -> URL {
+        root.appendingPathComponent(id.uuidString.lowercased() + "." + suffix)
+    }
+
     func save(_ audio: Data, job: SongJob) throws -> MusicTrack {
         guard job.state == "completed", audio.count > 44, audio.count <= 70_000_000,
               audio.prefix(4) == Data("RIFF".utf8), audio[8..<12] == Data("WAVE".utf8) else { throw CocoaError(.fileReadCorruptFile) }
@@ -296,13 +404,13 @@ struct SongLibrary {
         }.sorted { $0.created > $1.created }
     }
     func containsStoredFiles(_ id: UUID) -> Bool {
-        ["wav", "json", "png"].contains { ext in
-            FileManager.default.fileExists(atPath: root.appendingPathComponent(id.uuidString.lowercased() + "." + ext).path)
+        ["wav", "json", "png", Self.remixOriginalSuffix].contains { ext in
+            FileManager.default.fileExists(atPath: storedFile(id, suffix: ext).path)
         }
     }
     func remove(_ id: UUID) throws {
-        for ext in ["wav", "json", "png"] {
-            let file = root.appendingPathComponent(id.uuidString.lowercased() + "." + ext)
+        for ext in ["wav", "json", "png", Self.remixOriginalSuffix] {
+            let file = storedFile(id, suffix: ext)
             if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
         }
     }

@@ -96,13 +96,18 @@ extension AgentPhoneChat {
             List {
                 Section {
                     FadedDetailText(answersOnPC ? "Din PC modtager de relevante uddrag, når du spørger \(bot.name)." : "Når du spørger \(bot.name), søger din iPhone i dine valgte dokumenter.")
-                    Button("Tilføj PDF, tekst, CSV eller JSON", systemImage: "doc.badge.plus") { officeImport = false; picker = true }
+                    Button("Tilføj dokument på iPhone", systemImage: "doc.badge.plus") { officeImport = false; picker = true }
                         .frame(minHeight: 44)
                         .disabled(importTask != nil || documents.count >= AgentDocumentLibrary.limit)
-                    Button("Vedhæft Office-fil via PC", systemImage: "desktopcomputer") { officeImport = true; picker = true }
-                        .frame(minHeight: 44)
-                        .disabled(api == nil || importTask != nil || documents.count >= AgentDocumentLibrary.limit)
-                    FadedDetailText(api == nil ? "Forbind din PC for at læse Word, Excel og PowerPoint." : "Office-filen sendes til din parrede PC. Uddragene gemmes på iPhone.")
+                    FadedDetailText("Læs Word, Excel, PowerPoint, PDF, tekst, CSV og JSON direkte på iPhone. Ved Excel læses gemte celleværdier.")
+                    if api != nil {
+                        DisclosureGroup("Læs Office-fil via PC") {
+                            FadedDetailText("Office-filen sendes til din parrede PC. Uddragene gemmes på iPhone.")
+                            Button("Vælg Office-fil til PC", systemImage: "desktopcomputer") { officeImport = true; picker = true }
+                                .frame(minHeight: 44)
+                                .disabled(importTask != nil || documents.count >= AgentDocumentLibrary.limit)
+                        }
+                    }
                     if importTask != nil { ProgressView("Læser dokumentet…") }
                     if let failure { FadedDetailText(failure) }
                 }
@@ -198,6 +203,8 @@ extension AgentPhoneChat {
             } catch let error as AgentDocumentIndex.Failure {
                 failure = error.errorDescription
             } catch let error as StructuredDocumentLoader.Failure {
+                failure = error.errorDescription
+            } catch let error as OfficeDocumentLoader.Failure {
                 failure = error.errorDescription
             } catch LocalFileStore.Failure.tooLarge {
                 failure = "Filen er for stor, eller agenten har allerede otte dokumenter."

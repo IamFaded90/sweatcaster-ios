@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
     var body: some View {
         Form {
             Section("Sikkerhedskopi") {
-                FadedDetailText("Gem almindelige chats, noter, bots, indstillinger, videojob i kø og dit modelvalg.")
+                FadedDetailText("Gem almindelige chats, noter, bots, gemte Code Bot-faner, indstillinger, videojob i kø og dit modelvalg.")
                 FadedDetailText("ZIP-filen indeholder personligt indhold. Gem den et sted, du stoler på. Privat Studio, adgangsnøgler og downloadede modeller følger ikke med.")
                 FadedDetailText("En kopi med videojob indeholder deres lokale PC-adresser, så de kan vises det rigtige sted.")
                 FadedPrimaryButton(creatingBackup ? "Opretter backup…" : "Opret backup", icon: "square.and.arrow.up") {
@@ -111,8 +111,8 @@ private struct ArchiveSelection: Identifiable {
 
         var detail: String {
             switch self {
-            case .merge: "Tilføjer data fra kopien. Hvis en samtale, bot eller et job allerede findes, beholdes udgaven på telefonen."
-            case .replace: "Kopiens chats, noter, bots, indstillinger, videojob i kø og modelvalg erstatter de tilsvarende data på telefonen."
+            case .merge: "Tilføjer data fra kopien. Hvis en samtale, bot, fane eller et job allerede findes, beholdes udgaven på telefonen."
+            case .replace: "Kopiens chats, noter, bots, gemte faner, indstillinger, videojob i kø og modelvalg erstatter de tilsvarende data på telefonen."
             }
         }
     }

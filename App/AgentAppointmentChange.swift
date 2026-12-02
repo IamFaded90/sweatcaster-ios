@@ -1,4 +1,5 @@
 import EventKit
+import Foundation
 import SwiftUI
 
 enum AgentAppointmentChangeIntent {
@@ -34,10 +35,192 @@ struct MailAppointmentChange: Decodable, Equatable, Identifiable {
     }
 }
 
+enum PhoneAppointmentEvidence {
+    private static let revision = #"(?i)\b(?:(?:aftale(?:n)?|tid(?:en)?|booking|møde(?:t)?|appointment)\s+(?:(?:er|blev|bliver|is|was|has been|nu|blevet)\s+)*(?:flyttet|rykket|ombooket|ændret|rescheduled)|vi har (?:flyttet|rykket|ombooket|ændret) (?:din|dit) (?:aftale|tid|booking|møde)|we rescheduled (?:your|the) (?:appointment|booking))\b"#
+    private static let uncertain = #"(?i)\b(?:hvis|såfremt|kan|kunne|måske|forslag|ikke|if|unless|could|may|might|not|propos\w*)\b|\?"#
+    private static let cancellation = #"(?i)\b(?:aflyst|aflyser|annulleret|cancelled|canceled)\b"#
+    private static let quotation = #"(?i)^(?:>|-+\s*(?:original message|oprindelig meddelelse|forwarded message)|on .{1,240} wrote:|den .{1,240} skrev:)"#
+    private static let previousTime = #"(?i)\b(?:fra|from|tidligere|oprindelig(?:e)?(?: tid)?|gammel tid|original(?: time)?|previously)\s*[:–-]?\s*$"#
+    private static let newTime = #"(?i)\b(?:ny(?:e)? (?:tid|tidspunkt|dato)|new (?:time|date))\s*[:–-]?\s*$"#
+    private static let nonAppointmentTime = #"(?i)\b(?:svarfrist|betalingsfrist|afbudsfrist|deadline|senest|reply by|pay by|check[- ]?in)\b"#
+    private static let months = [
+        ["januar", "january", "jan"], ["februar", "february", "feb"], ["marts", "march", "mar"], ["april", "apr"],
+        ["maj", "may"], ["juni", "june", "jun"], ["juli", "july", "jul"], ["august", "aug"], ["september", "sep"],
+        ["oktober", "october", "okt", "oct"], ["november", "nov"], ["december", "dec"]
+    ]
+    private static let slot = try! NSRegularExpression(
+        pattern: #"(?i)(?<!\w)(?:(\d{4})-(\d{2})-(\d{2})|(\d{1,2})[./-](\d{1,2})[./-](\d{4})|(\d{1,2})\.?\s+("#
+            + months.flatMap { $0 }.joined(separator: "|")
+            + #")\.?\s+(\d{4}))(?:T|\s*,\s*|\s+)(?:(?:klokken|kl\.?|at)\s*)?(\d{1,2})[:.]([0-5]\d)(?!\w|[:.]\d)"#)
+    private static let externalZone = #"(?i)^\s*(?:UTC|GMT|CET|CEST|[ECMP][DS]T\b|Z\b|[+-]\d{2}:?\d{2}|[ap]\.?m\b)"#
+
+    static func query(_ term: String) -> String {
+        let safe = term.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).prefix(8)
+            .map { String($0.prefix(32)) }.joined(separator: " ")
+        return "newer_than:60d -in:sent -in:trash -in:spam {\"flyttet\" \"rykket\" \"ombooket\" \"ændret\" \"rescheduled\"}"
+            + (safe.isEmpty ? "" : " " + safe)
+    }
+
+    static func times(in body: String, now: Date, zone: TimeZone) -> (new: Date, old: Date?, quote: String)? {
+        guard body.count <= 12_000, !body.hasPrefix("Kort uddrag fra mailen:"),
+              !body.hasSuffix("Resten kan læses i Gmail.") else { return nil }
+        let lines = body.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .prefix { !matches(quotation, $0) }
+        let active = lines.joined(separator: "\n")
+        guard !matches(cancellation, active),
+              let revisionLine = lines.first(where: { matches(revision, $0) && !matches(uncertain, $0) }) else { return nil }
+        var current: [Date: String] = [:]
+        var previous = Set<Date>()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        for line in lines {
+            for match in slot.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
+                guard let range = Range(match.range, in: line) else { continue }
+                let before = String(line[..<range.lowerBound])
+                if matches(nonAppointmentTime, before) { continue }
+                guard !matches(uncertain, line), !matches(externalZone, String(line[range.upperBound...])),
+                      let value = date(from: match, in: line, calendar: calendar) else { return nil }
+                if matches(previousTime, before) { previous.insert(value) }
+                else if matches(revision, before) || matches(newTime, before) { current[value] = line }
+                else { return nil }
+            }
+        }
+        guard current.count == 1, previous.count <= 1, let (value, line) = current.first, value > now,
+              let horizon = calendar.date(byAdding: .day, value: 540, to: now), value <= horizon else { return nil }
+        let evidence = revisionLine == line ? line : revisionLine + "\n" + line
+        return (value, previous.first, String(evidence.prefix(560)))
+    }
+
+    private static func matches(_ pattern: String, _ text: String) -> Bool {
+        text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func date(from match: NSTextCheckingResult, in text: String, calendar: Calendar) -> Date? {
+        func part(_ group: Int) -> String? {
+            Range(match.range(at: group), in: text).map { String(text[$0]) }
+        }
+        func number(_ group: Int) -> Int? { part(group).flatMap(Int.init) }
+        let wordMonth = part(8).flatMap { word in months.firstIndex { $0.contains(word.lowercased()) } }.map { $0 + 1 }
+        guard let year = number(1) ?? number(6) ?? number(9), let month = number(2) ?? number(5) ?? wordMonth,
+              let day = number(3) ?? number(4) ?? number(7), let hour = number(10), let minute = number(11),
+              (1...12).contains(month), (1...31).contains(day), (0...23).contains(hour) else { return nil }
+        let components = DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: 0)
+        guard let value = calendar.date(from: components),
+              calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: value) == components,
+              let start = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: value)),
+              let first = calendar.nextDate(after: start, matching: components, matchingPolicy: .strict, repeatedTimePolicy: .first),
+              let last = calendar.nextDate(after: start, matching: components, matchingPolicy: .strict, repeatedTimePolicy: .last),
+              first == last else { return nil }
+        return value
+    }
+
+    static func received(_ row: [String: Any]) -> Date? {
+        func number(_ entry: Any?) -> Double? {
+            (entry as? NSNumber)?.doubleValue ?? (entry as? String).flatMap(Double.init)
+        }
+        if let value = number(row["internalDate"]) ?? number(row["messageTimestamp"]), value.isFinite {
+            let seconds = value >= 1_000_000_000_000 ? value / 1_000 : value
+            return (1_000_000_000..<5_000_000_000).contains(seconds) ? Date(timeIntervalSince1970: seconds) : nil
+        }
+        guard let value = row["messageTimestamp"] as? String else { return nil }
+        let formatter = ISO8601DateFormatter()
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        return formatter.date(from: value)
+    }
+
+    static func latestInbound(_ response: [String: Any], thread identifier: String) throws -> String? {
+        let value = AgentInternetPayload.object(response)
+        let thread = (value["thread"] as? [String: Any]) ?? value
+        guard (thread["id"] == nil && thread["threadId"] == nil ||
+               AgentInternetPayload.identifier(thread["id"] ?? thread["threadId"]) == identifier),
+              thread["nextPageToken"] == nil, value["nextPageToken"] == nil,
+              let rows = thread["messages"] as? [[String: Any]], rows.count <= 50 else {
+            throw AgentInternetPayload.Failure.malformed
+        }
+        var messages: [(String, Date)] = []
+        for row in rows {
+            guard (row["threadId"] == nil || AgentInternetPayload.identifier(row["threadId"]) == identifier),
+                  let labels = row["labelIds"] as? [String],
+                  let id = AgentInternetPayload.identifier(row["messageId"] ?? row["id"]) else {
+                throw AgentInternetPayload.Failure.malformed
+            }
+            if !Set(labels).isDisjoint(with: ["SENT", "DRAFT", "SPAM", "TRASH"]) { continue }
+            guard let stamp = received(row) else { throw AgentInternetPayload.Failure.malformed }
+            messages.append((id, stamp))
+        }
+        let sorted = messages.sorted { $0.1 > $1.1 }
+        guard let first = sorted.first else { return nil }
+        return sorted.dropFirst().first?.1 == first.1 ? nil : first.0
+    }
+}
+
+@MainActor private enum PhoneAppointmentMail {
+    static func lookup(_ client: AgentPhoneMailClient, query: String, zone: TimeZone) async throws -> [MailAppointmentChange] {
+        let value = try await client.call("GMAIL_FETCH_EMAILS", [
+            "user_id": "me", "query": PhoneAppointmentEvidence.query(query), "max_results": 8, "verbose": false,
+            "include_payload": false, "include_spam_trash": false
+        ], pinAccount: true)
+        let mails = try AgentInternetPayload.mails(value)
+        var seen = Set<String>()
+        var changes: [MailAppointmentChange] = []
+        for mail in mails {
+            try Task.checkCancellation()
+            let thread: String?
+            if let id = mail.threadID { thread = id }
+            else {
+                let message = try await read(client, id: mail.id)
+                guard AgentInternetPayload.identifier(message["messageId"] ?? message["id"]) == mail.id else {
+                    throw AgentInternetPayload.Failure.missingMessage
+                }
+                thread = AgentInternetPayload.identifier(message["threadId"])
+            }
+            guard let thread, seen.insert(thread).inserted else { continue }
+            if let change = try await latest(client, thread: thread, zone: zone) { changes.append(change) }
+            if seen.count == 5 { break }
+        }
+        return changes
+    }
+
+    static func latest(_ client: AgentPhoneMailClient, thread: String, zone: TimeZone) async throws -> MailAppointmentChange? {
+        let result = try await client.call("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", [
+            "user_id": "me", "thread_id": thread
+        ], pinAccount: true)
+        guard let id = try PhoneAppointmentEvidence.latestInbound(result, thread: thread) else { return nil }
+        let row = try await read(client, id: id)
+        let mail = try AgentInternetPayload.message(row, expectedID: id)
+        guard mail.threadID == thread else { throw AgentInternetPayload.Failure.missingMessage }
+        if let labels = row["labelIds"] as? [String], !Set(labels).isDisjoint(with: ["SENT", "DRAFT", "SPAM", "TRASH"]) {
+            return nil
+        }
+        guard let times = PhoneAppointmentEvidence.times(in: mail.text, now: .now, zone: zone) else { return nil }
+        let headers = AgentPhoneMail.headers(row)
+        return .init(id: id, thread: thread, sender: String((headers["from"] ?? row["sender"] as? String ?? "").prefix(120)),
+                     subject: String((headers["subject"] ?? row["subject"] as? String ?? "").prefix(180)),
+                     quote: times.quote, start: times.new.timeIntervalSince1970, oldStart: times.old?.timeIntervalSince1970, end: nil)
+    }
+
+    private static func read(_ client: AgentPhoneMailClient, id: String) async throws -> [String: Any] {
+        AgentInternetPayload.object(try await client.call("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", [
+            "user_id": "me", "message_id": id, "format": "full"
+        ], pinAccount: true))
+    }
+}
+
 @MainActor struct AgentAppointmentChange: View {
+    private enum Source: Equatable {
+        case phone(account: String, zone: TimeZone)
+        case computer(String)
+    }
+
     let api: LiveAPI?
     let onResult: (String, URL?) -> Void
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var phoneConnection = ComposioCloudAccount.shared
+    @State private var usePhone = false
+    @State private var phoneSetup = false
+    @State private var searchSource: Source?
     @State private var query: String
     @State private var changes: [MailAppointmentChange] = []
     @State private var selected: MailAppointmentChange?
@@ -60,10 +243,17 @@ struct MailAppointmentChange: Decodable, Equatable, Identifiable {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if api == nil {
-                        Text("Forbind FadedAI med PC’en for at finde ændringen i Gmail.")
-                    } else if let receipt {
+                    if api != nil && receipt == nil {
+                        Picker("Gmail-forbindelse", selection: $usePhone) {
+                            Label("PC", systemImage: "desktopcomputer").tag(false)
+                            Label("iPhone", systemImage: "iphone").tag(true)
+                        }.pickerStyle(.segmented).disabled(busy)
+                    }
+                    if let receipt {
                         FadedCard { Label(receipt, systemImage: "checkmark.circle").textSelection(.enabled) }
+                    } else if onPhone && !phoneConnection.enabled {
+                        Text("Find den nyeste mail på iPhone, og gennemgå ændringen, før du flytter aftalen.")
+                        FadedPrimaryButton("Forbind Gmail på iPhone", icon: "link") { phoneSetup = true }
                     } else if let change = selected {
                         source(change)
                         if let snapshot { targets(snapshot, change: change) }
@@ -87,13 +277,22 @@ struct MailAppointmentChange: Decodable, Equatable, Identifiable {
                 Button("Gem ændringer") { apply() }
                 Button("Annuller", role: .cancel) {}
             }
+            .sheet(isPresented: $phoneSetup) { AgentPhoneConnections(api: api) }
         }
         .privacySensitive()
-        .task(id: api?.queueTargetID) { await search() }
+        .task(id: searchRoute) { await search() }
+    }
+
+    private var onPhone: Bool { api == nil || usePhone }
+
+    private var searchRoute: String {
+        if onPhone { return phoneConnection.enabled ? "phone:connected" : "phone" }
+        return "pc:" + (api?.queueTargetID ?? "")
     }
 
     private var searchControls: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if onPhone { FadedDetailText("Søger i din tilsluttede Gmail via iPhones internet.") }
             TextField("Søg efter afsender eller aftale", text: $query)
                 .submitLabel(.search).onSubmit { Task { await search() } }
                 .padding(12).fadedGlassSurface().disabled(busy)
@@ -209,18 +408,35 @@ struct MailAppointmentChange: Decodable, Equatable, Identifiable {
     }
 
     private func search() async {
-        guard let api, !busy else { return }
-        busy = true
-        defer { busy = false }
+        guard !busy, receipt == nil else { return }
+        searchSource = nil
         clearTargets()
         selected = nil
         changes = []
+        guard !onPhone || phoneConnection.enabled else { return }
+        busy = true
+        defer { busy = false }
         do {
-            let result = try await lookup(api, query: query)
+            let result: [MailAppointmentChange]
+            let source: Source
+            if onPhone {
+                let client = try await AgentPhoneMailClient.connect()
+                let zone = TimeZone.current
+                result = try await PhoneAppointmentMail.lookup(client, query: query, zone: zone)
+                source = .phone(account: client.accountID, zone: zone)
+            } else if let api {
+                result = try await lookup(api, query: query)
+                source = .computer(api.queueTargetID)
+            } else { return }
             try Task.checkCancellation()
+            searchSource = source
             changes = result
             if changes.count == 1 { selected = changes.first }
-            if changes.isEmpty { notice = "Jeg fandt ingen nyere mail med én klar ny dato og et klokkeslæt. Prøv et andet navn." }
+            if changes.isEmpty {
+                notice = onPhone
+                    ? "Ingen nyere mail havde én bekræftet ny tid med fuld dato og klokkeslæt. Prøv afsenderens navn."
+                    : "Jeg fandt ingen nyere mail med én klar ny dato og et klokkeslæt. Prøv et andet navn."
+            }
         } catch is CancellationError {} catch { show(error) }
     }
 
@@ -244,7 +460,7 @@ struct MailAppointmentChange: Decodable, Equatable, Identifiable {
     }
 
     private func apply() {
-        guard let api, let change = selected, let snapshot, let eventID, reminderChosen, !busy,
+        guard let source = searchSource, let change = selected, let snapshot, let eventID, reminderChosen, !busy,
               let event = snapshot.events.first(where: { $0.id == eventID }) else { return }
         let reminder = snapshot.reminders(for: event, change: change).first(where: { $0.id == reminderID })
         busy = true
@@ -252,13 +468,29 @@ struct MailAppointmentChange: Decodable, Equatable, Identifiable {
         Task {
             defer { busy = false }
             do {
-                guard try await lookup(api, thread: change.thread).first == change else {
+                let latest: MailAppointmentChange?
+                switch source {
+                case .computer(let pc):
+                    if !onPhone, let api, api.queueTargetID == pc {
+                        latest = try await lookup(api, thread: change.thread).first
+                    } else { latest = nil }
+                case .phone(let account, let zone):
+                    if onPhone, TimeZone.current == zone {
+                        let client = try await AgentPhoneMailClient.connect()
+                        if client.accountID == account {
+                            latest = try await PhoneAppointmentMail.latest(client, thread: change.thread, zone: zone)
+                        } else { latest = nil }
+                    } else { latest = nil }
+                }
+                guard latest == change else {
                     clearTargets()
                     selected = nil
+                    searchSource = nil
                     changes = []
-                    notice = "Gmail-tråden har ændret sig. Find den nyeste mail igen."
+                    notice = "Mailen, forbindelsen eller tidszonen har ændret sig. Find den nyeste mail igen."
                     return
                 }
+                try Task.checkCancellation()
                 let result = try await AppointmentPhoneChange.apply(change, event: event, reminder: reminder)
                 receipt = result
                 onResult(result, change.link)

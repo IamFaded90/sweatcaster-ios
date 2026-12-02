@@ -98,22 +98,34 @@ extension Model {
     private func verifyQueuedClips(_ item: VideoOutboxItem, using live: LiveAPI) async throws -> Bool {
         guard item.batch.clip_ids == item.clips.map({ $0.clip.id }) else { return false }
         for (folder, clips) in Dictionary(grouping: item.clips, by: \.folderID) {
-            try Task.checkCancellation()
             guard let folder else { return false }
-            let current: [Clip]
-            if folder == "legacy" {
-                current = try await live.clips().clips
-            } else {
-                let page = try await live.v2ClipPage(rootID: folder, limit: 100)
-                guard page.root_id == folder, page.ready else { return false }
-                current = page.clips
-            }
-            guard clips.allSatisfy({ saved in
-                current.contains {
-                    $0.id == saved.clip.id && $0.name == saved.clip.name && $0.width == saved.clip.width &&
-                        $0.height == saved.clip.height && abs($0.duration_seconds - saved.clip.duration_seconds) < 0.001
+            var unmatched = clips
+            var cursor: String?
+            var seenCursors = Set<String>()
+            // A clip picked from the first page can move as new clips are indexed.
+            for _ in 0..<10 {
+                try Task.checkCancellation()
+                let current: [Clip]
+                let next: String?
+                if folder == "legacy" {
+                    current = try await live.clips().clips
+                    next = nil
+                } else {
+                    let page = try await live.v2ClipPage(rootID: folder, cursor: cursor, limit: 100)
+                    guard page.root_id == folder, page.ready else { return false }
+                    current = page.clips
+                    next = page.next_cursor
                 }
-            }) else { return false }
+                unmatched.removeAll { saved in
+                    current.contains {
+                        $0.id == saved.clip.id && $0.name == saved.clip.name && $0.width == saved.clip.width &&
+                            $0.height == saved.clip.height && abs($0.duration_seconds - saved.clip.duration_seconds) < 0.001
+                    }
+                }
+                guard !unmatched.isEmpty, let next, seenCursors.insert(next).inserted else { break }
+                cursor = next
+            }
+            guard unmatched.isEmpty else { return false }
         }
         return true
     }

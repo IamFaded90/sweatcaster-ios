@@ -69,4 +69,12 @@ final class NavigationWheelLoopTests: XCTestCase {
         XCTAssertEqual(NavigationWheelLoop.nearest("home", to: removed, in: remaining),
                        NavigationWheelLoop.center("home", in: remaining))
     }
+
+    func testPinnedRoutesAppearBesideHomeWithoutRemovingOtherRoutes() {
+        let pinned = NavigationWheelLoop.order(ids, pinned: ["music", "private", "music", "offline-module", "home"], after: "home")
+        XCTAssertEqual(pinned, ["chat", "home", "music", "private", "village", "film"])
+        let home = NavigationWheelLoop.center("home", in: pinned)
+        XCTAssertEqual(NavigationWheelLoop.step(from: home, by: 1, in: pinned)?.itemID, "music")
+        XCTAssertEqual(NavigationWheelLoop.order(ids, pinned: [], after: "home"), ids)
+    }
 }

@@ -3,6 +3,36 @@ import XCTest
 @testable import SweatCaster
 
 final class AgentWorkspaceTests: XCTestCase {
+    func testBrowserRetryKeepsSavedJobIdentityAndLeavesOtherJobsAlone() throws {
+        try withStore { store in
+            let original = try store.beginBrowser("Se åbningstiderne")
+            let other = try store.beginBrowser("Læs programmet")
+            XCTAssertEqual(original.state, .running)
+            XCTAssertThrowsError(try store.beginBrowser(original.prompt, retrying: original.id))
+            try store.update(original.id) { $0.state = .paused }
+            XCTAssertThrowsError(try store.beginBrowser("Forkert opgave", retrying: original.id))
+            let retry = try store.beginBrowser(original.prompt, retrying: original.id)
+            XCTAssertEqual(retry.id, original.id)
+            XCTAssertEqual(retry.created.timeIntervalSinceReferenceDate, original.created.timeIntervalSinceReferenceDate, accuracy: 0.001)
+            XCTAssertEqual(retry.state, .running)
+            XCTAssertEqual(try store.load().jobs.map(\.id), [original.id, other.id])
+        }
+    }
+
+    func testBrowserRetryDoesNotOverwriteACompletedOrCancelledJob() throws {
+        try withStore { store in
+            let complete = try store.beginBrowser("Se siden")
+            try store.complete(complete.id, text: "Resultat", name: "Browser.md")
+            let cancelled = try store.beginBrowser("Åbn siden")
+            try store.update(cancelled.id) { $0.state = .cancelled }
+            let before = try store.load()
+            XCTAssertThrowsError(try store.beginBrowser(complete.prompt, retrying: complete.id))
+            XCTAssertThrowsError(try store.beginBrowser(cancelled.prompt, retrying: cancelled.id))
+            XCTAssertThrowsError(try store.beginBrowser("En anden opgave", retrying: UUID()))
+            XCTAssertEqual(try store.load(), before)
+        }
+    }
+
     func testOpeningWorkspaceKeepsAnExistingLiveBrowserJobButRecoversInterruptedJobs() throws {
         try withStore { store in
             let live = try store.enqueue("Søg i browseren", kind: .browser)
@@ -66,7 +96,26 @@ final class AgentWorkspaceTests: XCTestCase {
         let jobs = [wrongPC, finished, selected]
         XCTAssertEqual(AgentWorkspace.nextComputerJob(jobs, after: nil, connectedPC: "min-pc")?.id, selected.id)
         XCTAssertNil(AgentWorkspace.nextComputerJob(jobs, after: selected.id, connectedPC: "ukendt"))
+        XCTAssertNil(AgentWorkspace.nextComputerJob(jobs, after: nil, connectedPC: nil))
         XCTAssertEqual(AgentWorkspace.nextComputerJob(jobs, after: UUID(), connectedPC: "min-pc")?.id, selected.id)
+    }
+    func testDocumentRetryKeepsOriginalInputAfterFileIsEditedAndRemoved() throws {
+        try withStore { store in
+            let file = try store.addFile(name: "Noter.md", text: "Første udgave")
+            let job = try store.enqueue("Opsummér noterne", kind: .document, inputFileID: file.id)
+            let original = try store.inputText(for: job)
+            XCTAssertTrue(original.contains("Første udgave"))
+            try store.update(job.id) { $0.inputSnapshot = original; $0.state = .paused }
+
+            try store.revise(file.id, text: "Ændret udgave")
+            let resumed = try XCTUnwrap(try store.load().jobs.first)
+            XCTAssertEqual(try store.inputText(for: resumed), original)
+            XCTAssertTrue(try store.inputText(for: job).contains("Ændret udgave"))
+
+            try store.edit { $0.files.removeAll { $0.id == file.id } }
+            XCTAssertEqual(try store.inputText(for: resumed), original)
+            XCTAssertThrowsError(try store.inputText(for: job))
+        }
     }
     private func withStore(_ test: (AgentWorkspace) throws -> Void) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -163,6 +212,45 @@ final class AgentWorkspaceTests: XCTestCase {
         XCTAssertNotNil(AgentWorkspace.command("vis dine filer"))
         XCTAssertNil(AgentWorkspace.command("Hvad er et dokument?"))
         XCTAssertNil(AgentWorkspace.command("lav et dokument: "))
+        XCTAssertEqual(AgentWorkspace.directTask("Lav et dokument om min ferie")?.input, "min ferie")
+        XCTAssertEqual(AgentWorkspace.directTask("Undersøg og gem danske cykelruter")?.kind, .research)
+        XCTAssertNil(AgentWorkspace.directTask("Hvad kan du skrive om min ferie?"))
+        XCTAssertNil(AgentWorkspace.directTask("arbejd på pc: skriv en rapport"))
+    }
+
+    func testComparisonRequiresTwoFilesOwnedByThisAgent() throws {
+        try withStore { store in
+            let first = try store.addFile(name: "A", text: "Før")
+            let other = AgentWorkspace(botID: UUID(), root: store.root)
+            let foreign = try other.addFile(name: "B", text: "Privat")
+            XCTAssertThrowsError(try store.enqueue("Sammenlign", kind: .document, inputFileID: first.id,
+                                                   recipe: .compare, secondFileID: first.id))
+            XCTAssertThrowsError(try store.enqueue("Sammenlign", kind: .document, inputFileID: first.id,
+                                                   recipe: .compare, secondFileID: foreign.id))
+            XCTAssertTrue(try store.load().jobs.isEmpty)
+            let second = try store.addFile(name: "B", text: "Efter")
+            let job = try store.enqueue("Sammenlign", kind: .document, inputFileID: first.id,
+                                        recipe: .compare, secondFileID: second.id)
+            XCTAssertEqual(try store.load().jobs.first, job)
+        }
+    }
+
+    func testDeadlineDraftAndItsEvidenceSurviveAfterOriginalFileChanges() throws {
+        try withStore { store in
+            let draft = AgentWorkspace.Deadline(id: UUID(), citation: "Brev, side 3", quote: "Frist 20.12.2026",
+                                                day: "2026-12-20", time: nil)
+            let file = AgentWorkspace.File(id: UUID(), name: "Brev", text: draft.quote, updated: .now, deadlines: [draft])
+            let job = try store.enqueue("Find frist", kind: .document, inputFileID: file.id,
+                                        recipe: .deadlines, importedFile: file)
+            XCTAssertEqual(try store.load().files, [file])
+            try store.update(job.id) { $0.inputSnapshot = draft.citation + ": " + draft.quote }
+            _ = try store.complete(job.id, text: draft.quote, name: "Frist.md", reminders: [draft])
+            try store.revise(file.id, text: "Ny tekst")
+            let updated = try store.load()
+            XCTAssertNil(updated.files.first { $0.id == file.id }?.deadlines)
+            XCTAssertEqual(updated.jobs.first?.reminders, [draft])
+            XCTAssertTrue(updated.jobs.first?.inputSnapshot?.contains("side 3") == true)
+        }
     }
     func testLinuxSourcesSurviveRestartAndRetryAndKeepCompletedFile() throws {
         try withStore { store in

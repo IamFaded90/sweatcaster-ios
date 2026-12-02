@@ -7,28 +7,36 @@ import AVFoundation
 
 let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48")!
 
+public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybackRequest) -> Void) -> AnyView
+
 @MainActor public struct CastBrowserScreen: View {
     @StateObject private var model: CastAppModel
     @State private var browserOpened = false
     @State private var showSettings = false
+    @State private var showAdvisor = false
+    @State private var advisedPlayback: FilmPlaybackRequest?
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var hostColorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(FilmAppearance.storageKey) private var appearance = FilmAppearance.followApp.rawValue
+    @AppStorage(FilmAppearance.hostThemeKey) private var appTheme = "Faded"
     private let onBack: (() -> Void)?
     private let isVisible: Bool
+    private let filmAdvisor: CastFilmAdvisor?
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     public init() {
         onBack = nil
         isVisible = true
+        filmAdvisor = nil
         _ = Self.castContext
         _model = StateObject(wrappedValue: CastAppModel())
     }
 
-    init(model: CastAppModel, onBack: (() -> Void)? = nil, isVisible: Bool = true) {
+    init(model: CastAppModel, onBack: (() -> Void)? = nil, isVisible: Bool = true, filmAdvisor: CastFilmAdvisor? = nil) {
         self.onBack = onBack
         self.isVisible = isVisible
+        self.filmAdvisor = filmAdvisor
         _ = Self.castContext
         _model = StateObject(wrappedValue: model)
     }
@@ -50,6 +58,7 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
     }()
 
     public var body: some View {
+        let palette = FilmAppearance(storedValue: appearance).palette(appIsDark: hostColorScheme == .dark, hostTheme: appTheme)
         NavigationStack {
             VStack(spacing: 0) {
                 Group {
@@ -57,11 +66,13 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
                     else { sections.pickerStyle(.segmented) }
                 }
                 .frame(minHeight: 44)
+                .padding(Style.small)
+                .filmSurface(radius: 18)
                 .padding(.horizontal, Style.space).padding(.vertical, Style.small)
                 FilmLaunchPanel(launch: model.filmLaunch)
                 selectedPage
             }
-            .background { FilmBackground() }
+            .background { if isVisible { FilmBackground() } }
             .navigationTitle("Film").navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -77,9 +88,16 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
                     CastButton().frame(width: 44, height: 44).accessibilityLabel("Vælg Chromecast")
                 }
             }
-            .sheet(isPresented: $showSettings) { SettingsSheet(model: model) }
+            .sheet(isPresented: $showSettings) { SettingsSheet(model: model).filmPresentation() }
+            .sheet(isPresented: $showAdvisor, onDismiss: takeAdvisedPlayback) {
+                if let filmAdvisor {
+                    filmAdvisor { request in
+                        advisedPlayback = request
+                        showAdvisor = false
+                    }.filmPresentation()
+                }
+            }
         }
-        .background { FilmBackground() }
         .onAppear { model.observeCastSession() }
         .onChange(of: model.selectedTab, initial: true) {
             if model.selectedTab == .browser { browserOpened = true }
@@ -90,8 +108,6 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
         .onChange(of: phase) { _, value in
             if value == .active { model.refreshAfterReconnect() }
         }
-        .tint(Style.accent)
-        .environment(\.colorScheme, FilmAppearance(storedValue: appearance).colorScheme(following: hostColorScheme))
         .alert("Fortsæt afspilning?", isPresented: Binding(
             get: { model.resumePromptVideo != nil },
             set: { if !$0 { model.cancelResumePrompt() } }
@@ -102,6 +118,11 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
         } message: {
             Text("Vil du fortsætte \(model.resumePromptVideo?.title ?? "videoen") fra \(model.resumePromptPosition.clockString)?")
         }
+        .foregroundStyle(Style.ink)
+        .tint(Style.accent.color(in: palette.colorScheme))
+        .environment(\.colorScheme, palette.colorScheme)
+        .environment(\.filmPalette, palette)
+        .environment(\.filmHostScheme, hostColorScheme)
     }
 
     private var sections: some View {
@@ -111,6 +132,12 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
             Text("Videoer").tag(AppTab.videos)
             Text("TV").tag(AppTab.remote)
         }
+    }
+
+    private func takeAdvisedPlayback() {
+        guard let request = advisedPlayback else { return }
+        advisedPlayback = nil
+        model.filmLaunch.begin(request)
     }
 
     private var selectedPage: some View {
@@ -124,14 +151,13 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
             if !browserSelected {
                 Group {
                     switch model.selectedTab {
-                    case .home: HomeScreen(model: model)
+                    case .home: HomeScreen(model: model, openFilmAdvisor: filmAdvisor == nil ? nil : { showAdvisor = true })
                     case .browser: Color.clear
                     case .videos: VideosScreen(model: model)
                     case .remote: RemoteScreen(model: model)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background { FilmBackground() }
             }
         }
     }
@@ -151,6 +177,8 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
     private let filmAnalysis: CastFilmAnalysis?
     private let filmSpeech: CastFilmSpeech?
     private let phoneFilmHelp: (@MainActor () -> AnyView)?
+    private let phoneFilmPrompt: (@MainActor (CastFilmCompanionPrompt) -> AnyView)?
+    private let filmAdvisor: CastFilmAdvisor?
     private let content: () -> Content
     @Environment(\.scenePhase) private var phase
     @State private var model: CastAppModel?
@@ -163,6 +191,8 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
                 filmAnalysis: CastFilmAnalysis? = nil,
                 filmSpeech: CastFilmSpeech? = nil,
                 phoneFilmHelp: (@MainActor () -> AnyView)? = nil,
+                phoneFilmPrompt: (@MainActor (CastFilmCompanionPrompt) -> AnyView)? = nil,
+                filmAdvisor: CastFilmAdvisor? = nil,
                 @ViewBuilder content: @escaping () -> Content) {
         self.isSelected = isSelected
         self.background = background
@@ -176,13 +206,15 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
         self.filmAnalysis = filmAnalysis
         self.filmSpeech = filmSpeech
         self.phoneFilmHelp = phoneFilmHelp
+        self.phoneFilmPrompt = phoneFilmPrompt
+        self.filmAdvisor = filmAdvisor
         self.content = content
     }
 
     public var body: some View {
         ZStack {
             if let model {
-                CastBrowserScreen(model: model, onBack: onBack, isVisible: isSelected)
+                CastBrowserScreen(model: model, onBack: onBack, isVisible: isSelected, filmAdvisor: filmAdvisor)
                     .allowsHitTesting(isSelected)
                     .accessibilityHidden(!isSelected)
                     .background(CastWakeObserver(model: model, update: onPhoneCastWake))
@@ -208,6 +240,7 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
                 controller.filmAnalysis = filmAnalysis
                 controller.filmSpeech = filmSpeech
                 controller.phoneFilmHelp = phoneFilmHelp
+                controller.phoneFilmPrompt = phoneFilmPrompt
                 model = controller
                 if let page = CastLibraryBridge.takePending() { controller.open(.init(title: page.host ?? "Film", url: page.absoluteString)) }
                 if CastLibraryBridge.takeControls() { controller.selectedTab = .remote }
@@ -313,34 +346,19 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
         .buttonStyle(.plain)
         .font(.subheadline.weight(.semibold))
         .padding(.leading, 14).padding(.trailing, 5)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 16)
-            if #available(iOS 26, *) { Color.clear.glassEffect(.regular, in: shape) }
-            else { shape.fill(.regularMaterial) }
-        }
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.12)).allowsHitTesting(false) }
+        .filmSurface(radius: 16, glass: true)
         .padding(.horizontal, 12).padding(.vertical, 4)
     }
 }
 
 enum Style {
-    // Matches FadedAI's blue theme, including readable controls in light mode.
-    static let accent = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.62, green: 0.80, blue: 1, alpha: 1)
-            : UIColor(red: 0.12, green: 0.32, blue: 0.65, alpha: 1)
-    })
-    static let canvas = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 18/255, green: 31/255, blue: 58/255, alpha: 1)
-            : UIColor(red: 0.93, green: 0.96, blue: 1, alpha: 1)
-    })
-    static let card = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 28/255, green: 45/255, blue: 76/255, alpha: 0.8)
-            : UIColor.white
-    })
-    static let muted = Color(uiColor: .secondaryLabel)
+    static let accent = FilmTone(light: rgb(31, 82, 166), dark: rgb(158, 204, 255))
+    static let canvas = FilmTone(light: rgb(243, 235, 222), dark: rgb(18, 31, 58), oled: .black)
+    static let card = FilmTone(light: rgb(248, 243, 234), dark: rgb(28, 45, 76), oled: rgb(23, 24, 31))
+    static let raised = FilmTone(light: rgb(234, 224, 210), dark: rgb(36, 54, 88), oled: rgb(30, 31, 41))
+    static let ink = FilmTone(light: rgb(28, 33, 43), dark: rgb(242, 247, 255))
+    static let muted = FilmTone(light: rgb(66, 75, 88), dark: rgb(193, 212, 236))
+    static let actionInk = FilmTone(light: rgb(248, 243, 234), dark: rgb(24, 40, 48))
     static let heroInk = Color(red: 0.094, green: 0.16, blue: 0.19)
     static let heroStart = Color(red: 0.79, green: 0.88, blue: 1)
     static let heroEnd = Color(red: 0.57, green: 0.70, blue: 0.99)
@@ -350,6 +368,10 @@ enum Style {
     static let small: CGFloat = 8
     static let space: CGFloat = 16
     static let radius: CGFloat = 22
+
+    private static func rgb(_ red: Double, _ green: Double, _ blue: Double) -> Color {
+        Color(red: red / 255, green: green / 255, blue: blue / 255)
+    }
 }
 
 enum AppTab: Hashable { case home, browser, videos, remote }

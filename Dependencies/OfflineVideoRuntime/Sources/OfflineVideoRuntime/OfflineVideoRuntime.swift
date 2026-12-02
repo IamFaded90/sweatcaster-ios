@@ -116,18 +116,19 @@ public enum OfflineVideoRuntime {
     }
 }
 
-private actor VideoAssetTransfer {
+actor VideoAssetTransfer {
     static let shared = VideoAssetTransfer()
     private var busy = false
-    func download(to root: URL, progress: @Sendable @escaping (String, Double?) -> Void) async throws {
+    func download(to root: URL, sharedOnly: Bool = false,
+                  progress: @Sendable @escaping (String, Double?) -> Void) async throws {
         guard !busy else { throw PhoneVideoFailure.busy }
         busy = true; defer { busy = false }
-        try await FastWanAssets.download(to: root, progress: progress)
+        try await FastWanAssets.download(to: root, sharedOnly: sharedOnly, progress: progress)
     }
 }
 
 #if canImport(FastWanNative)
-private final class NativeVideoJob: @unchecked Sendable {
+final class NativeVideoJob: @unchecked Sendable {
     let pointer: OpaquePointer
     init() throws {
         guard let pointer = fw_job_create() else { throw PhoneVideoFailure.engine("Ikke nok RAM til at starte.") }

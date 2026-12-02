@@ -9,7 +9,7 @@ struct PCStatusView: View {
     @Environment(\.fadedPalette) private var palette
     @State private var refreshCount = 0
     @State private var snapshot: Snapshot?
-    @State private var setupResult: PCSetup?
+    @State private var setupResult: PCSetupReceipt?
     @State private var samples: [ConnectionSample] = []
 
     private struct Request: Equatable {
@@ -77,14 +77,18 @@ struct PCStatusView: View {
     private var statusReport: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "ukendt"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "ukendt"
-        let pcVersion = (setupResult?.pcVersion).flatMap { value in
+        let current = snapshot.flatMap { api != nil && $0.request == request ? $0 : nil }
+        let setup = setupResult.flatMap {
+            $0.targetID == request.targetID && $0.refreshCount == request.refreshCount ? $0.result : nil
+        }
+        let sample = current == nil ? nil : samples.first
+        let pcVersion = (setup?.pcVersion).flatMap { value in
             value.range(of: #"^[0-9]+(?:\.[0-9]+){0,3}$"#, options: .regularExpression) == nil ? nil : value
         }
-        let details = snapshot?.request == request ? snapshot?.rows ?? [] : []
         var lines = ["FadedAI · Fejlstatus", "iPhone \(version) (build \(build))",
-                     "PC-version \(pcVersion ?? "ukendt")", "Forbindelse · \(samples.first?.status ?? "ikke målt")"]
-        lines += details.map { "\($0.feature.title) · \($0.status)" }
-        if let setupResult { lines += setupResult.reportLines }
+                     "PC-version \(pcVersion ?? "ukendt")", "Forbindelse · \(sample?.status ?? "ikke målt")"]
+        lines += (current?.rows ?? []).map { "\($0.feature.title) · \($0.status)" }
+        if let setup { lines += setup.reportLines }
         return lines.joined(separator: "\n")
     }
 
@@ -156,18 +160,25 @@ struct PCSetup: Decodable, Sendable {
     }
 }
 
+private struct PCSetupReceipt {
+    let targetID: String
+    let refreshCount: Int
+    let result: PCSetup
+}
+
 private struct PCSetupOverview: View {
     let api: LiveAPI
     let refreshCount: Int
     @Environment(\.scenePhase) private var phase
-    @Binding var status: PCSetup?
+    @Binding var status: PCSetupReceipt?
     @State private var notice: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.s) {
             FadedSectionHeader("Tjek opsætning", detail: "Se, hvilke tjenester der er klar, og hvad du kan gøre, hvis noget mangler.")
             PCImageEngineStatusRow(api: api, refreshCount: refreshCount)
-            if let status {
+            if let receipt = status, receipt.targetID == api.queueTargetID, receipt.refreshCount == refreshCount {
+                let status = receipt.result
                 FadedCard(size: .compact) {
                     VStack(alignment: .leading, spacing: FadedSpacing.m) {
                         service("Agenternes computere", icon: "desktopcomputer", state: status.desktops,
@@ -191,7 +202,9 @@ private struct PCSetupOverview: View {
             guard phase == .active else { return }
             await refresh()
         }
-        .onDisappear { status = nil }
+        .onDisappear {
+            if status?.targetID == api.queueTargetID { status = nil }
+        }
     }
 
     private func service(_ title: String, icon: String, state: String, detail: String,
@@ -234,7 +247,7 @@ private struct PCSetupOverview: View {
         do {
             let result = try await api.pcSetup()
             guard !Task.isCancelled else { return }
-            status = result
+            status = .init(targetID: api.queueTargetID, refreshCount: refreshCount, result: result)
         } catch let APIError.http(code, _) where code == 404 {
             guard !Task.isCancelled else { return }
             notice = "Opdatér FadedAI på PC’en for at bruge opsætningstjekket."

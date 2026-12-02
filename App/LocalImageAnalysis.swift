@@ -304,16 +304,32 @@ struct ChatPhotoPicker: View {
     let onError: (String) -> Void
     var addTitle = "Vedhæft foto"
     var replaceTitle = "Skift foto"
+    var compact = false
     @State private var selection: PhotosPickerItem?
 
     var body: some View {
         HStack(spacing: 8) {
-            if let photo { ChatPhotoPreview(data: photo).frame(maxWidth: 64, maxHeight: 54) }
-            PhotosPicker(selection: $selection, matching: .images) {
-                Label(photo == nil ? addTitle : replaceTitle, systemImage: "photo")
-                    .frame(minHeight: 44)
+            if let photo, !compact { ChatPhotoPreview(data: photo).frame(maxWidth: 64, maxHeight: 54) }
+            if compact && selection != nil {
+                Button("Annullér åbning af foto", systemImage: "xmark.circle") {
+                    selection = nil
+                    loading = false
+                }
+                .labelStyle(.iconOnly)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+            } else {
+                PhotosPicker(selection: $selection, matching: .images) {
+                    if compact {
+                        Image(systemName: photo == nil ? "photo.badge.plus" : "photo.on.rectangle")
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    } else {
+                        Label(photo == nil ? addTitle : replaceTitle, systemImage: "photo")
+                            .frame(minHeight: 44)
+                    }
+                }
+                .accessibilityLabel(selection != nil ? "Åbner foto" : photo == nil ? addTitle : replaceTitle)
             }
-            if photo != nil || selection != nil {
+            if !compact && (photo != nil || selection != nil) {
                 Button("Fjern foto", systemImage: "xmark.circle") {
                     selection = nil
                     photo = nil
@@ -321,7 +337,7 @@ struct ChatPhotoPicker: View {
                 }
                     .labelStyle(.iconOnly).frame(width: 44, height: 44)
             }
-            if selection != nil { ProgressView() }
+            if !compact && selection != nil { ProgressView() }
         }
         .font(.subheadline)
         .task(id: selection) {
@@ -347,6 +363,8 @@ struct ChatPhotoPicker: View {
 }
 
 @MainActor enum AgentChatPhotoReply {
+    enum Failure: Error { case pcVisionUnavailable }
+
     struct Result {
         let text: String
         let source: String
@@ -354,18 +372,20 @@ struct ChatPhotoPicker: View {
     }
 
     static func answer(_ data: Data, question: String, agent: String, language: String, pc: LiveAPI?,
-                       preferredModel: String? = nil,
+                       preferredModel: String? = nil, allowPhoneFallback: Bool = true,
                        compose: ((Result) async throws -> Result)? = nil) async throws -> Result {
         guard let compose else {
-            return try await observe(data, question: question, agent: agent, language: language, pc: pc, preferredModel: preferredModel)
+            return try await observe(data, question: question, agent: agent, language: language, pc: pc,
+                                     preferredModel: preferredModel, allowPhoneFallback: allowPhoneFallback)
         }
         return try await AssistantSpecialistHandoff.run(observe: {
-            try await observe(data, question: question, agent: agent, language: language, pc: pc, preferredModel: preferredModel)
+            try await observe(data, question: question, agent: agent, language: language, pc: pc,
+                              preferredModel: preferredModel, allowPhoneFallback: allowPhoneFallback)
         }, compose: compose)
     }
 
     private static func observe(_ data: Data, question: String, agent: String, language: String, pc: LiveAPI?,
-                                preferredModel: String?) async throws -> Result {
+                                preferredModel: String?, allowPhoneFallback: Bool) async throws -> Result {
         let image = try LocalImageText.checkedImage(data)
         let instruction = language == "en-US"
             ? "You are \(agent). Answer in English and distinguish what is visible from guesses."
@@ -381,6 +401,7 @@ struct ChatPhotoPicker: View {
                 let text = pc.redactChat(buffer.text, complete: buffer.hasSpace)
                 return try result(text, source: "PC", model: model.label)
             }
+            if !allowPhoneFallback { throw Failure.pcVisionUnavailable }
         }
         await AgentVoiceDownload.releaseSynthesisResources()
         try Task.checkCancellation()

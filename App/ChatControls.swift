@@ -52,7 +52,10 @@ extension ChatView {
     private var automaticSelection: ModelRouter.Selection? {
         if let inFlightAutoRoute { return inFlightAutoRoute }
         guard usesAutomaticRouting else { return nil }
-        if let pc = ModelRouter.choose(text: draft, candidates: pcRoutingCandidates) { return pc }
+        if attachmentSource == nil || attachmentSource == .pc {
+            if let pc = ModelRouter.choose(text: draft, candidates: pcRoutingCandidates) { return pc }
+        }
+        guard attachmentSource == nil || attachmentSource == .phone else { return nil }
         let readyPhones = phoneRoutingCandidates
         if PhoneModels.shouldUseLiteModel,
            let lite = readyPhones.first(where: { $0.defaultChoice }) {
@@ -61,13 +64,17 @@ extension ChatView {
         return ModelRouter.choose(text: draft, candidates: readyPhones)
     }
 
+    private var attachmentSource: ReplySource? {
+        (attachedNote == nil ? nil : noteDestination) ?? (attachedQuote == nil ? nil : quoteDestination)
+    }
+
     var resolvedRoute: ResolvedRoute {
         if let automaticSelection {
             return ResolvedRoute(source: automaticSelection.candidate.location == .phone ? .phone : .pc,
                                  modelID: automaticSelection.candidate.id.isEmpty ? nil : automaticSelection.candidate.id,
                                  automatic: automaticSelection)
         }
-        let source = manualRoute?.source ?? replySource ?? (pcReadyForText ? .pc : .phone)
+        let source = manualRoute?.source ?? attachmentSource ?? replySource ?? (pcReadyForText ? .pc : .phone)
         let modelID: String?
         switch source {
         case .phone:
@@ -86,7 +93,7 @@ extension ChatView {
     var effectiveReplySource: ReplySource { resolvedRoute.source }
 
     var phoneRoutingCandidates: [ModelRouter.Candidate] {
-        let favorites = Set(phoneFavorites.split(separator: "|").map(String.init))
+        let favorites = PhoneModels.favoriteIDs(from: phoneFavorites)
         let preferred = PhoneModels.effectiveModelID(phoneModel)
         let entries = PhoneModels.textOptions
         let vision = Set(PhoneModels.readyVisionModelIDs)
@@ -170,9 +177,9 @@ extension ChatView {
 
     var canSendToSource: Bool { canSend(to: resolvedRoute) }
 
-    func canSend(to route: ResolvedRoute) -> Bool {
+    func canSend(to route: ResolvedRoute, explicit: Bool = false) -> Bool {
         if demo { return true }
-        if usesAutomaticRouting && route.automatic == nil { return false }
+        if !explicit && usesAutomaticRouting && route.automatic == nil { return false }
         return switch route.source {
         case .phone: PhoneModels.isReady(route.modelID ?? phoneModel)
         case .pc: (api != nil && !modelsLoading && hasRequestedPCModel(route)) || canQueuePC

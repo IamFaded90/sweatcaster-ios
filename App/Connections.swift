@@ -232,6 +232,7 @@ struct ConnectionsView: View {
     private let title: String
     private let pcConnected: Bool?
     private let openPairing: (() -> Void)?
+    private let pairingDisabled: Bool
     private let pcAPI: LiveAPI?
     @Environment(\.fadedPalette) private var palette
     @State private var photos = PickerConnector(source: .photos)
@@ -240,11 +241,12 @@ struct ConnectionsView: View {
     @State private var photoToAnalyze: PickerConnector.Record?
 
     init(title: String = "Forbindelser", pcConnected: Bool? = nil, openPairing: (() -> Void)? = nil,
-         pcAPI: LiveAPI? = nil,
+         pairingDisabled: Bool = false, pcAPI: LiveAPI? = nil,
          onChooseNote: ((String) -> Void)? = nil) {
         self.title = title
         self.pcConnected = pcConnected
         self.openPairing = openPairing
+        self.pairingDisabled = pairingDisabled
         self.pcAPI = pcAPI
         self.onChooseNote = onChooseNote
     }
@@ -273,6 +275,10 @@ struct ConnectionsView: View {
                                     .fadedGlassSurface()
                             }
                             .buttonStyle(.plain)
+                            .disabled(pairingDisabled)
+                            if pairingDisabled {
+                                FadedDetailText("Vent, til den aktuelle PC-handling er færdig, før du skifter forbindelse.")
+                            }
                         }
                     }
                 }

@@ -79,11 +79,18 @@ enum FastWanAssets {
         throw PhoneVideoFailure.unavailable
         #endif
     }
-    static func download(to root: URL, progress: @Sendable @escaping (String, Double?) -> Void) async throws {
+    static func download(to root: URL, sharedOnly: Bool = false,
+                         progress: @Sendable @escaping (String, Double?) -> Void) async throws {
+        let assets = sharedOnly ? Array(files.dropFirst()) : files
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         #if !os(Linux)
+        let reserve: Int64 = sharedOnly ? 1_000_000_000 : 10_000_000_000
+        let needed = assets.filter { !$0.present(root) }.reduce(reserve) { $0 + $1.bytes }
         if let available = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-           available < files.filter({ !$0.present(root) }).reduce(Int64(0), { $0 + $1.bytes }) + 10_000_000_000 { throw PhoneVideoFailure.space }
+           available < needed {
+            if sharedOnly { throw WanReferenceVideoProbe.Failure.space }
+            throw PhoneVideoFailure.space
+        }
         var excluded = root; var values = URLResourceValues(); values.isExcludedFromBackup = true
         try excluded.setResourceValues(values)
         #endif
@@ -91,10 +98,11 @@ enum FastWanAssets {
         config.timeoutIntervalForRequest = 30; config.timeoutIntervalForResource = 6 * 60 * 60
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        for (index, asset) in files.enumerated() {
+        let title = sharedOnly ? "fælles videofiler" : "FastWan"
+        for (index, asset) in assets.enumerated() {
             try Task.checkCancellation()
             let target = root.appendingPathComponent(asset.name)
-            progress("Kontrollerer lokale FastWan-filer…", nil)
+            progress("Kontrollerer \(title)…", nil)
             if asset.present(root), try hash(target) == asset.sha256 { continue }
             // A fully transferred file survives cancellation during its SHA
             // check, so a 6 GB download never has to start over for that reason.
@@ -109,10 +117,10 @@ enum FastWanAssets {
                 try FileManager.default.removeItem(at: pending)
             }
             let observer = VideoAssetProgress { received in
-                progress("Henter FastWan · fil \(index + 1)/3 · \(ByteCountFormatter.string(fromByteCount: received, countStyle: .file))",
+                progress("Henter \(title) · fil \(index + 1)/\(assets.count) · \(ByteCountFormatter.string(fromByteCount: received, countStyle: .file))",
                          min(1, Double(received) / Double(asset.bytes)))
             }
-            progress("Forbinder · FastWan-fil \(index + 1)/3…", nil)
+            progress("Forbinder · fil \(index + 1)/\(assets.count)…", nil)
             let resume = root.appendingPathComponent(asset.name + ".resume")
             do {
                 let result: (URL, URLResponse)
@@ -137,7 +145,7 @@ enum FastWanAssets {
                     throw PhoneVideoFailure.download
                 }
                 try FileManager.default.moveItem(at: result.0, to: pending)
-                progress("Kontrollerer FastWan-fil \(index + 1)/3…", nil)
+                progress("Kontrollerer fil \(index + 1)/\(assets.count)…", nil)
                 guard try hash(pending) == asset.sha256 else {
                     try FileManager.default.removeItem(at: pending)
                     throw PhoneVideoFailure.invalidModel

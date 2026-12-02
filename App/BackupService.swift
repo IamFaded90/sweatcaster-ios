@@ -33,6 +33,7 @@ import Foundation
         var videoOutbox: [String: [VideoOutboxItem]]
         var villageBirths: [UUID: Date]?
         var villageMemorials: [VillageMemorial]?
+        var codeBotTabs: [CodeBotTab]?
     }
 
     private enum Preference: Codable {
@@ -154,6 +155,10 @@ import Foundation
                                   undo: { VillageHistory.shared.replace(births: oldBirths, memorials: oldMemorials) }))
         }
         changes += try videoChanges(restored: restored.videoOutbox, previous: existing.videoOutbox)
+        if let tabs = restored.codeBotTabs, let previous = existing.codeBotTabs, tabs != previous {
+            changes.append(Change(apply: { try CodeBotTabLibrary.shared.restoreSavedTabs(tabs) },
+                                  undo: { try CodeBotTabLibrary.shared.restoreSavedTabs(previous) }))
+        }
         try apply(changes)
         for key in Self.preferenceKinds.keys {
             setPreference(restored.preferences[key], for: key)
@@ -192,7 +197,8 @@ import Foundation
         return Snapshot(version: 1, createdAt: .now, sessions: sessions, drafts: drafts,
                         notes: data.notes, bots: bots, preferences: readPreferences(), videoOutbox: queue,
                         villageBirths: VillageHistory.shared.births,
-                        villageMemorials: VillageHistory.shared.memorials)
+                        villageMemorials: VillageHistory.shared.memorials,
+                        codeBotTabs: try CodeBotTabLibrary.shared.tabsForBackup())
     }
 
     private func restoredSnapshot(_ incoming: Snapshot, over local: Snapshot, mode: Mode) -> Snapshot {
@@ -220,6 +226,9 @@ import Foundation
             }
             result.villageBirths = (incoming.villageBirths ?? [:]).merging(local.villageBirths ?? [:]) { incoming, _ in incoming }
             result.villageMemorials = merge(local.villageMemorials ?? [], incoming.villageMemorials ?? [], by: \.id)
+            if let tabs = incoming.codeBotTabs {
+                result.codeBotTabs = merge(local.codeBotTabs ?? [], tabs, by: \.id)
+            }
         }
         result.villageBirths = result.villageBirths ?? local.villageBirths
         result.villageMemorials = result.villageMemorials ?? local.villageMemorials
@@ -248,6 +257,7 @@ import Foundation
               try encoder.encode(snapshot.sessions).count <= 8_388_608 else { throw Failure.tooLarge }
         let sessionIDs = Set(snapshot.sessions.map { $0.id.uuidString })
         guard sessionIDs.count == snapshot.sessions.count,
+              (snapshot.codeBotTabs.map { CodeBotTabLibrary.valid($0) } ?? true),
               Set(snapshot.bots.map(\.id)).count == snapshot.bots.count,
               Set((snapshot.villageMemorials ?? []).map(\.id)).count == (snapshot.villageMemorials?.count ?? 0),
               (snapshot.villageMemorials ?? []).allSatisfy({ $0.name.count <= 100 && $0.role.count <= 100 }),

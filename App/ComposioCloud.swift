@@ -159,14 +159,16 @@ enum ComposioPhoneKey {
         return data
     }
 
-    func execute(_ slug: String, arguments: [String: Any], discovery: [String: Any]) async throws -> [String: Any] {
+    func execute(_ slug: String, arguments: [String: Any], discovery: [String: Any],
+                 accountID: String? = nil) async throws -> [String: Any] {
         guard let schemas = discovery["tool_schemas"] as? [String: Any], schemas[slug] != nil,
               let session = discovery["session"] as? [String: Any], let id = session["id"] as? String else {
             throw ComposioCloudError.unavailable("Handlingen er ikke tilgængelig gennem denne Composio-forbindelse.")
         }
+        var tool: [String: Any] = ["tool_slug": slug, "arguments": arguments]
+        if let accountID { tool["account"] = accountID }
         let result = try await call("COMPOSIO_MULTI_EXECUTE_TOOL", [
-            "session_id": id, "sync_response_to_workbench": false,
-            "tools": [["tool_slug": slug, "arguments": arguments]]
+            "session_id": id, "sync_response_to_workbench": false, "tools": [tool]
         ])
         guard let data = result["data"] as? [String: Any], let rows = data["results"] as? [[String: Any]],
               rows.count == 1, rows[0]["tool_slug"] as? String == slug,

@@ -10,6 +10,17 @@ enum NavigationWheelLoop {
     private static let middle = 2
     private static let copies = 5
 
+    /// Insert the user's pins beside Hjem while preserving the other routes.
+    static func order(_ ids: [String], pinned: [String], after anchor: String) -> [String] {
+        let available = Set(ids)
+        var used = Set<String>()
+        let pins = pinned.filter { $0 != anchor && available.contains($0) && used.insert($0).inserted }
+        var ordered = ids.filter { !used.contains($0) }
+        let insertion = ordered.firstIndex(of: anchor).map { $0 + 1 } ?? 0
+        ordered.insert(contentsOf: pins, at: insertion)
+        return ordered
+    }
+
     static func positions(in ids: [String]) -> [Position] {
         (0..<(ids.count > 1 ? copies : 1)).flatMap { cycle in
             ids.map { Position(cycle: cycle, itemID: $0) }

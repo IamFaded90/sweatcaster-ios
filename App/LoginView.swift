@@ -150,7 +150,8 @@ struct LoginView: View {
     }
 
     private var connectionBusy: Bool {
-        pinging || connecting || model.busy || model.refreshing || model.mediaLoading || !model.cancelling.isEmpty
+        pinging || connecting || model.busy || model.refreshing || model.checkingVideoOutbox ||
+            model.mediaLoading || !model.cancelling.isEmpty
     }
 
     private var manualAddressEmpty: Bool { address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -405,8 +406,8 @@ struct LoginView: View {
             }
             return
         }
-        if model.connected && !model.isDemo {
-            if pairing != nil && model.address == server.address { testedQRAddress = server.address }
+        if model.connected, !model.isDemo, model.address == server.address {
+            if pairing != nil { testedQRAddress = server.address }
             token = ""
             scannedPairing = nil
             close?()

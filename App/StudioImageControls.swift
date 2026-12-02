@@ -154,23 +154,54 @@ struct StudioPCImageModelPicker: View {
 
 extension OfflineStudio {
     func privateTurn(_ turn: PrivateChatTurn) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Spacer(minLength: 46)
+                Spacer(minLength: studioTypeSize.isAccessibilitySize ? 12 : 44)
                 VStack(alignment: .trailing, spacing: 6) {
                     if let photo = sentChatPhotos[turn.id] { ChatPhotoPreview(data: photo) }
-                    Text(turn.prompt).foregroundStyle(FadedColors.deep).textSelection(.enabled)
+                    if privateSession {
+                        Text(turn.prompt).font(.body).foregroundStyle(palette.text).textSelection(.disabled)
+                    } else {
+                        Text(turn.prompt).font(.body).foregroundStyle(FadedColors.deep).textSelection(.enabled)
+                    }
                 }
-                    .padding(14).background(FadedBrand.gradient, in: RoundedRectangle(cornerRadius: 20))
+                .padding(.horizontal, 15).padding(.vertical, 11)
+                .background {
+                    if privateSession {
+                        UnevenRoundedRectangle(topLeadingRadius: 19, bottomLeadingRadius: 19,
+                                               bottomTrailingRadius: 7, topTrailingRadius: 19)
+                            .fill(palette.raised)
+                    } else {
+                        RoundedRectangle(cornerRadius: 20).fill(FadedBrand.gradient)
+                    }
+                }
             }
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label(turn.source ?? "Privat bot", systemImage: turn.imageName == nil ? "iphone" : "photo")
-                        .font(.caption.bold()).foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
-                    Spacer()
+                HStack(spacing: 8) {
+                    if privateSession {
+                        Image(systemName: turn.imageName == nil ? "bubble.fill" : "photo")
+                            .foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
+                            .font(.subheadline)
+                            .frame(width: 32, height: 32)
+                            .background(palette.raised, in: .rect(cornerRadius: 10))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(configuredPrivateBot?.name ?? "Lumi").font(.subheadline.weight(.semibold))
+                            if let source = turn.source {
+                                Text(source).font(.caption).foregroundStyle(palette.secondary)
+                            }
+                        }
+                    } else {
+                        Label(turn.source ?? "Privat bot", systemImage: turn.imageName == nil ? "iphone" : "photo")
+                            .font(.caption.bold()).foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
+                    }
+                    Spacer(minLength: 0)
                     Menu("Beskedhandlinger", systemImage: "ellipsis") {
                         if !turn.reply.isEmpty {
-                            Button("Kopiér svar", systemImage: "doc.on.doc") { UIPasteboard.general.string = turn.reply }
+                            Button("Kopiér svar", systemImage: "doc.on.doc") { copyStudioReply(turn.reply) }
+                        }
+                        if privateSession {
+                            Button("Kopiér din besked", systemImage: "doc.on.doc") { copyStudioReply(turn.prompt) }
                         }
                         Button("Brug beskeden som kladde", systemImage: "square.and.pencil") {
                             prompt = turn.prompt; promptFocused = true
@@ -179,14 +210,22 @@ extension OfflineStudio {
                             .disabled(task != nil)
                     }.frame(minWidth: 44, minHeight: 44)
                 }
-                if turn.reply.isEmpty, chatWorkID == turn.id { ProgressView("Svarer på iPhone…").font(.footnote) }
+                if turn.reply.isEmpty, chatWorkID == turn.id {
+                    if privateSession {
+                        Text("Svarer…").font(.footnote).foregroundStyle(palette.secondary)
+                            .accessibilityAddTraits(.updatesFrequently)
+                    } else {
+                        ProgressView("Svarer på iPhone…").font(.footnote)
+                    }
+                }
                 if !turn.reply.isEmpty {
                     ChatTranscriptView(reply: turn.reply, privatePresentation: privateSession)
-                    if turn.imageName == nil {
+                    if turn.imageName == nil && chatWorkID != turn.id && privateReplyIssues[turn.id] == nil {
                         let reading = isStudioReading(.reply(turn.id))
                         Button(studioReadTitle(turn), systemImage: reading ? "stop.circle" : "speaker.wave.2") {
                             readReply(turn)
                         }
+                            .font(.subheadline.weight(.medium))
                             .frame(minHeight: 44)
                             .disabled(task != nil)
                     }
@@ -206,29 +245,36 @@ extension OfflineStudio {
                         ChatZoomPhoto(image: image, title: "Genereret billede")
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                             .accessibilityLabel("Genereret billede")
-                        HStack {
-                            if !privateSession {
-                                ShareLink(item: file) { Label("Del", systemImage: "square.and.arrow.up") }
-                            }
-                            Button("Ret i chat", systemImage: "pencil") {
-                                if let scaled = studioThumbnail(file, maxPixelSize: 768)?.jpegData(compressionQuality: 0.9) {
-                                    imageRevision = .init(name: name, bytes: scaled)
-                                    attachedChatPhoto = nil; secondChatPhoto = nil; promptFocused = true
-                                    status = "Beskriv ændringen, og tryk Send. Originalen bevares."
-                                } else { status = "Billedet kunne ikke åbnes." }
-                            }.disabled(task != nil)
-                            imageTurnActions(file)
-                            Button("Slet", systemImage: "trash", role: .destructive) { pendingImageDeletion = file }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) { privateTurnImageActions(file: file, name: name) }
+                            VStack(alignment: .leading, spacing: 0) { privateTurnImageActions(file: file, name: name) }
                         }.frame(minHeight: 44)
                     } else {
                         Text("Billedet er slettet.").foregroundStyle(.secondary)
                     }
                 }
             }
-            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 15).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(palette.text)
-            .background { ChatGlassSurface(radius: 22, colors: [FadedBrand.blue, FadedBrand.sky]) }
+            .background { ChatGlassSurface(radius: 22, colors: [FadedBrand.blue, privateSession ? palette.purple : FadedBrand.sky]) }
         }.id(turn.id)
+    }
+
+    @ViewBuilder private func privateTurnImageActions(file: URL, name: String) -> some View {
+        if !privateSession {
+            ShareLink(item: file) { Label("Del", systemImage: "square.and.arrow.up") }.frame(minHeight: 44)
+        }
+        Button("Ret i chat", systemImage: "pencil") {
+            if let scaled = studioThumbnail(file, maxPixelSize: 768)?.jpegData(compressionQuality: 0.9) {
+                imageRevision = .init(name: name, bytes: scaled)
+                attachedChatPhoto = nil; secondChatPhoto = nil; promptFocused = true
+                status = "Beskriv ændringen, og tryk Send. Originalen bevares."
+            } else { status = "Billedet kunne ikke åbnes." }
+        }.disabled(task != nil).frame(minHeight: 44)
+        imageTurnActions(file)
+        Button("Slet", systemImage: "trash", role: .destructive) { pendingImageDeletion = file }
+            .frame(minHeight: 44)
     }
 
     var imageReferencePicker: some View {

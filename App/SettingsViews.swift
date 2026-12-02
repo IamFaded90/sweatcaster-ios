@@ -197,9 +197,11 @@ extension Home {
                 .frame(maxWidth: 560)
                 .frame(maxWidth: .infinity)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(FadedBackground())
             .navigationTitle("Indstillinger")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("Luk") { showSettings = false } }
             }
@@ -207,20 +209,19 @@ extension Home {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationBackground(palette.background)
     }
 
     func latencyColor(_ milliseconds: Int?) -> Color {
         guard let milliseconds else { return palette.coral }
         if milliseconds < 50 { return palette.green }
-        return milliseconds <= 200 ? .yellow : palette.coral
+        return milliseconds <= 200 ? palette.warning : palette.coral
     }
 
     private func settingsRow(_ category: SettingsCategory) -> some View {
         let accent: Color = switch category {
         case .connection: palette.cyan
         case .models: palette.purple
-        case .appearance: FadedBrand.mint
+        case .appearance: palette.lime
         case .diagnostics: palette.secondary
         }
         return FadedCard {
@@ -253,16 +254,21 @@ extension Home {
                     pingSetting
                     Button("Skift forbindelse") { closeSettings(for: .login) }.disabled(switchDisabled)
                     NavigationLink("Forbindelser") {
-                        ConnectionsView(pcAPI: model.isDemo || privateStudioPresented ? nil : model.api as? LiveAPI)
+                        ConnectionsView(pcConnected: model.connected && !model.isDemo && !privateStudioPresented,
+                                        openPairing: {
+                                            guard !switchDisabled else { return }
+                                            closeSettings(for: .login)
+                                        }, pairingDisabled: switchDisabled,
+                                        pcAPI: model.isDemo || privateStudioPresented ? nil : model.api as? LiveAPI)
                     }
-                }
+                }.listRowBackground(palette.card)
                 Section("Status og opdatering") {
                     Toggle("Vis forbindelsesbanner", isOn: $showConnectionBanner)
                     Toggle("Opdatér ved faneskift", isOn: $autoRefreshTabs)
-                }
+                }.listRowBackground(palette.card)
             case .models:
                 Section("Telefon og PC") {
-                    Button("Lokale modeller (iPhone)", systemImage: "iphone") { closeSettings(for: .models) }
+                    Button("iPhone AI", systemImage: "iphone") { closeSettings(for: .models) }
                     FadedDetailText("Hent tekst- og billedmodeller til iPhone, og brug dem igen uden download.")
                     NavigationLink {
                         PCModelsView(api: studioAPI)
@@ -271,18 +277,18 @@ extension Home {
                     }
                     Toggle("Vælg automatisk model", isOn: $autoModelRouter)
                     FadedDetailText("Automatisk modelvalg bruger Telefon og PC. Grok vælges manuelt.")
-                }
-                Section("Grok") { CloudModelSettings() }
+                }.listRowBackground(palette.card)
+                Section("Grok") { CloudModelSettings() }.listRowBackground(palette.card)
                 Section("AI og værktøjer på nettet") {
                     ComposioCloudSetup(api: studioAPI)
                     NvidiaCloudSetup(api: studioAPI)
                     OpenRouterCloudSetup(api: studioAPI)
-                }
+                }.listRowBackground(palette.card)
                 Section("Værktøjer") {
-                    Button("Privat Studio") { closeSettings(for: .privateChat) }
-                    Button("Mine bots") { closeSettings(for: .bots) }
-                    Button("Code Bot og Agent Workspace") { closeSettings(for: .code) }
-                }
+                    Button("Privat chat") { closeSettings(for: .privateChat) }
+                    Button("Mine agenter") { closeSettings(for: .bots) }
+                    Button("Code Bot og arbejdsrum") { closeSettings(for: .code) }
+                }.listRowBackground(palette.card)
             case .appearance:
                 appearanceSettings
                 Section("Chat og lyd") {
@@ -290,29 +296,29 @@ extension Home {
                     Toggle("Læs chatsvar op", isOn: $readChatAloud)
                     Toggle("Haptisk feedback", isOn: $appHaptics)
                     Text("Vælg stemme i chatten eller på din bots profil.").font(.callout).foregroundStyle(palette.secondary)
-                }
-                PersonalVoiceSettings()
+                }.listRowBackground(palette.card)
+                PersonalVoiceSettings().listRowBackground(palette.card)
             case .diagnostics:
                 Section("PC og ressourcer") {
                     pingSetting
                     ResourceMonitor()
                     Button("Eksportér fejllog", systemImage: "square.and.arrow.up") { closeSettings(for: .export) }
-                }
+                }.listRowBackground(palette.card)
                 Section("Notifikationer") {
                     JobNotificationSettings()
                     Toggle("Liveaktivitet på låseskærmen", isOn: $liveActivityEnabled)
-                }
+                }.listRowBackground(palette.card)
                 Section("Medier") {
                     Toggle("Gem almindelige billeder i Fotos", isOn: $saveImagesToPhotos)
-                    FadedDetailText("Privat Studio gemmer kun en kopi i Fotos, når du selv vælger det.")
+                    FadedDetailText("Private billeder gemmes kun i Fotos, når du selv vælger det.")
                     Toggle("Bekræft før video startes", isOn: $confirmVideoStart)
                     VideoCleanupSettings(prunePreviews: prunePreviews) {
                         let previousCount = hiddenJobs.count
                         hiddenJobs.formUnion(model.jobs.filter { !$0.status.active }.map(\.id))
                         return hiddenJobs.count - previousCount
                     }
-                }
-                Section("Eksperimentelle funktioner") { ExperimentalVillageSetting() }
+                }.listRowBackground(palette.card)
+                Section("Eksperimentelle funktioner") { ExperimentalVillageSetting() }.listRowBackground(palette.card)
                 Section("Lokale data") {
                     NavigationLink("Backup og gendan") {
                         BackupSettingsView(canRestore: {
@@ -325,12 +331,14 @@ extension Home {
                         .onDisappear { showingBackupTools = false }
                     }
                     NukeLocalDataButton()
-                }
+                }.listRowBackground(palette.card)
             }
         }
         .scrollContentBackground(.hidden)
         .background(FadedBackground())
         .navigationTitle(category.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { Button("Luk") { showSettings = false } }
         }
@@ -367,18 +375,23 @@ extension Home {
     }
 
     @ViewBuilder private var appearanceSettings: some View {
-        let colors = [palette.text, palette.lime, FadedBrand.blue, palette.raised]
         Section {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                HStack(spacing: FadedSpacing.s) {
-                    ForEach(colors.indices, id: \.self) { index in
-                        Circle().fill(colors[index]).frame(width: 26, height: 26)
+                Text("Sådan ser FadedAI ud").font(FadedTypography.title).accessibilityAddTraits(.isHeader)
+                HStack(spacing: 4) {
+                    ForEach(["house", "bubble.left.fill", "music.note"], id: \.self) { icon in
+                        let selected = icon == "bubble.left.fill"
+                        Image(systemName: icon)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(selected ? palette.lime : palette.text)
+                            .frame(width: 42, height: 38)
+                            .background(selected ? palette.lime.opacity(0.13) : Color.clear, in: .capsule)
                     }
                 }
+                .padding(4)
+                .fadedGlassSurface(radius: 24)
                 .accessibilityHidden(true)
-                Text("Sådan ser FadedAI ud").font(FadedTypography.title)
-                Text("Din skrifttype, tekststørrelse og baggrund vises her, mens du vælger.")
-                    .font(FadedTypography.body).foregroundStyle(palette.secondary)
+                FadedDetailText("Tekst og baggrund opdateres, mens du vælger.")
             }
             .padding(FadedSpacing.xl)
             .frame(maxWidth: .infinity, minHeight: 180, alignment: .leading)
@@ -388,8 +401,6 @@ extension Home {
             .accessibilityIdentifier("appearance.preview")
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
-        } header: {
-            Text("På dine vilkår")
         }
         Section("Tema og tekst") {
             Picker("Lys og mørke", selection: $appearanceMode) {
@@ -403,7 +414,7 @@ extension Home {
             Picker("Skrift", selection: $font) {
                 ForEach(["Standard", "Afrundet", "Monospace"], id: \.self) { Text($0) }
             }
-        }
+        }.listRowBackground(palette.card)
         Section("Bevægelse og navigation") {
             Toggle("Bevægelse i baggrunden", isOn: $motion)
             if palette.theme == .oled {
@@ -414,11 +425,11 @@ extension Home {
             Toggle("Ekstra rolig bevægelse", isOn: $calmMotion)
             Toggle("Husk seneste fane", isOn: $rememberLastSpace)
             FadedDetailText(rememberLastSpace
-                ? "FadedAI åbner på den seneste fane, næste gang appen starter."
+                ? "FadedAI husker din fane. Efter Privat chat starter appen på Hjem."
                 : "FadedAI åbner på Hjem, næste gang appen starter.")
             Toggle("Hold skærmen vågen", isOn: $keepScreenAwake)
             FadedDetailText("Forhindrer automatisk skærmlås, mens FadedAI er åben. Du kan stadig låse telefonen selv.")
-        }
+        }.listRowBackground(palette.card)
         Section {
             Toggle("Kompakte klipkort", isOn: $compactClipCards)
             Toggle("Vis kliplængde", isOn: $showClipDurations)
@@ -428,6 +439,7 @@ extension Home {
         } footer: {
             Text("Gælder kliplisten og jobs i Video Studio. Film-afspilleren har sine egne kontroller.")
         }
+        .listRowBackground(palette.card)
     }
 
     private var textSizeSetting: some View {

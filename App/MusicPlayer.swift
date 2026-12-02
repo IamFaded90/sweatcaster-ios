@@ -14,7 +14,7 @@ import SwiftUI
     @Published private(set) var loadingStatus = "Åbner sang…"
     @Published private(set) var position = 0.0
     @Published private(set) var duration = 0.0
-    @Published var repeatAll = false
+    @Published private(set) var repeatAll = false
     @Published var notice: String?
     @Published private(set) var sleepUntil: Date?
     @Published private(set) var miniPlayerDismissed = false
@@ -27,6 +27,7 @@ import SwiftUI
     private var commands: [(MPRemoteCommand, Any)] = []
     private var sleep: Task<Void, Never>?
     private var restoreAt: Double?
+    private var seekID: UUID?
     private var lastSavedPosition = -10.0
     @Published private var playbackIntent = MusicPlaybackIntent.paused
     var canPause: Bool { playbackIntent == .requested }
@@ -40,17 +41,18 @@ import SwiftUI
             miniPlayerDismissed = saved.miniPlayerDismissed
         }
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
-        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, let item = self.player.currentItem else { return }
                 let wasPlaying = self.playing
                 let previousDuration = self.duration
-                self.position = time.seconds.isFinite ? max(0, time.seconds) : 0
+                let time = self.player.currentTime().seconds
+                if self.restoreAt == nil, time.isFinite { self.position = max(0, time) }
                 self.playing = self.player.rate > 0
                 let length = item.duration.seconds
                 self.duration = length.isFinite ? max(0, length) : self.current?.duration ?? 0
                 if wasPlaying != self.playing || previousDuration != self.duration { self.updateNowPlaying() }
-                if self.playing && abs(self.position - self.lastSavedPosition) >= 10 { self.savePlayback() }
+                if self.playing && self.restoreAt == nil && abs(self.position - self.lastSavedPosition) >= 10 { self.savePlayback() }
             }
         }
         notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
@@ -100,6 +102,20 @@ import SwiftUI
         guard !tracks.isEmpty else { return }
         MusicHost.shared.configure(announcements, voice: voice)
         restoreAt = nil; queue = tracks; index = 0; load()
+    }
+    func selectQueueTrack(at selected: Int) {
+        guard queue.indices.contains(selected) else { return }
+        if selected == index {
+            if !canPause { resume() }
+            return
+        }
+        restoreAt = nil
+        index = selected
+        load()
+    }
+    func setRepeatAll(_ enabled: Bool) {
+        repeatAll = enabled
+        savePlayback()
     }
     func enqueue(_ track: MusicTrack) {
         let startsPlayback = queue.isEmpty
@@ -154,14 +170,21 @@ import SwiftUI
     func resume() {
         guard current != nil, !loading else { return }
         miniPlayerDismissed = false
-        if player.currentItem == nil || player.currentItem?.status == .failed { restoreAt = position; load(); return }
+        guard let item = player.currentItem, item.status != .failed else { restoreAt = position; load(); return }
         do {
             try activateAudio()
-            player.play()
             playbackIntent = .requested
-            playing = true
-            updateNowPlaying()
+            if restoreAt != nil {
+                if item.status == .readyToPlay, seekID == nil { applyPendingSeek(to: item) }
+            } else { playRequestedItem() }
         } catch { notice = "Musikken kunne ikke starte. " + error.localizedDescription }
+    }
+
+    private func playRequestedItem() {
+        guard canPause else { return }
+        player.play()
+        playing = player.rate > 0
+        updateNowPlaying()
     }
     func next(recordSkip: Bool = true) {
         guard !queue.isEmpty else { return }
@@ -177,15 +200,37 @@ import SwiftUI
         else { seek(0) }
     }
     func seek(_ seconds: Double) {
-        guard seconds.isFinite else { return }
-        player.seek(to: CMTime(seconds: min(max(0, seconds), max(duration, 0)), preferredTimescale: 600))
-        position = min(max(0, seconds), max(duration, 0))
+        guard current != nil, seconds.isFinite, duration.isFinite, duration > 0 else { return }
+        position = min(max(0, seconds), duration)
+        restoreAt = position
+        if let item = player.currentItem, item.status == .readyToPlay { applyPendingSeek(to: item) }
         updateNowPlaying()
-        if player.currentItem == nil { restoreAt = position }
         savePlayback()
+    }
+
+    private func applyPendingSeek(to item: AVPlayerItem) {
+        guard let requested = restoreAt else { return }
+        let length = item.duration.seconds
+        let target = length.isFinite && length > 0 ? min(requested, length) : requested
+        let id = UUID()
+        seekID = id
+        position = target
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self] completed in
+            Task { @MainActor in
+                guard let self, self.player.currentItem === item, self.seekID == id else { return }
+                self.seekID = nil
+                self.restoreAt = nil
+                let actual = self.player.currentTime().seconds
+                if !completed, actual.isFinite { self.position = max(0, actual) }
+                if self.canPause { self.playRequestedItem() }
+                else { self.updateNowPlaying() }
+                self.savePlayback()
+            }
+        }
     }
     func stop() {
         playbackIntent = .paused
+        MusicHost.shared.stop()
         clearPlaybackItem()
         restoreAt = nil; savePlayback()
     }
@@ -209,6 +254,7 @@ import SwiftUI
         operation?.cancel()
         operation = nil
         loadingID = nil
+        seekID = nil
         status = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -236,7 +282,8 @@ import SwiftUI
         miniPlayerDismissed = false
         MusicHost.shared.stop()
         let resumePosition = restoreAt ?? 0
-        restoreAt = nil
+        restoreAt = resumePosition > 0 ? resumePosition : nil
+        seekID = nil
         playbackIntent = .requested
         operation?.cancel()
         player.pause()
@@ -253,10 +300,18 @@ import SwiftUI
         duration = track.duration
         savePlayback()
         operation = Task {
-            defer { if !Task.isCancelled { loading = false } }
+            defer {
+                if loadingID == requestID {
+                    loadingID = nil
+                    loading = false
+                    operation = nil
+                }
+            }
             do {
                 try Task.checkCancellation()
-                if let problem = try await MusicHost.shared.before(track) { notice = "Værten kunne ikke læse op. " + problem }
+                let hostProblem = try await MusicHost.shared.before(track)
+                try Task.checkCancellation()
+                if let hostProblem { notice = "Værten kunne ikke læse op. " + hostProblem }
                 let source: URL
                 if let local = MusicLibrary.shared.localURL(track) { source = local }
                 else {
@@ -275,10 +330,7 @@ import SwiftUI
                         Task { @MainActor in
                             guard let self, self.player.currentItem === item else { return }
                             MusicLibrary.shared.recordPlayback(track)
-                            if resumePosition > 0 && self.canPause {
-                                self.player.seek(to: CMTime(seconds: resumePosition, preferredTimescale: 600))
-                                self.position = resumePosition; self.savePlayback()
-                            }
+                            self.applyPendingSeek(to: item)
                         }
                     } else if item.status == .failed {
                         Task { @MainActor in
@@ -290,9 +342,8 @@ import SwiftUI
                     }
                 }
                 player.replaceCurrentItem(with: item)
-                player.play()
-                playing = true
-                updateNowPlaying()
+                if restoreAt == nil { playRequestedItem() }
+                else { updateNowPlaying() }
             } catch is CancellationError { return }
             catch {
                 guard !Task.isCancelled else { return }
@@ -322,7 +373,7 @@ import SwiftUI
         } catch { notice = "Afspilningen kunne ikke gemmes til næste gang." }
     }
     private func updateNowPlaying(showSelection: Bool = false) {
-        guard let track = current, showSelection || player.currentItem != nil else { return }
+        guard !miniPlayerDismissed, let track = current, showSelection || player.currentItem != nil else { return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyPlaybackDuration: duration,
@@ -339,15 +390,15 @@ import SwiftUI
             }
             commands.append((command, token))
         }
-        add(center.playCommand) { [weak self] in self?.resume() }
-        add(center.pauseCommand) { [weak self] in self?.pause() }
-        add(center.togglePlayPauseCommand) { [weak self] in self?.toggle() }
-        add(center.nextTrackCommand) { [weak self] in self?.next() }
-        add(center.previousTrackCommand) { [weak self] in self?.previous() }
+        add(center.playCommand) { [weak self] in if self?.showsMiniPlayer == true { self?.resume() } }
+        add(center.pauseCommand) { [weak self] in if self?.showsMiniPlayer == true { self?.pause() } }
+        add(center.togglePlayPauseCommand) { [weak self] in if self?.showsMiniPlayer == true { self?.toggle() } }
+        add(center.nextTrackCommand) { [weak self] in if self?.showsMiniPlayer == true { self?.next() } }
+        add(center.previousTrackCommand) { [weak self] in if self?.showsMiniPlayer == true { self?.previous() } }
         let seek = center.changePlaybackPositionCommand
         let token = seek.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            Task { @MainActor in self?.seek(event.positionTime) }
+            Task { @MainActor in if self?.showsMiniPlayer == true { self?.seek(event.positionTime) } }
             return .success
         }
         commands.append((seek, token))

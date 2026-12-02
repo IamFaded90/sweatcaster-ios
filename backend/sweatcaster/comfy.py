@@ -101,15 +101,10 @@ def generate_png(prompt: str, session: requests.Session | None = None, *, timeou
         while time.monotonic() < deadline:
             try:
                 history = client.get(LOCAL + "/history/" + prompt_id, timeout=(2, 10), allow_redirects=False)
-            except requests.Timeout:
-                # CUDA/model initialization can temporarily block Comfy's HTTP
-                # loop. Keep polling this job; never submit a duplicate prompt.
-                time.sleep(1)
-                continue
-            history.raise_for_status()
-            entry = history.json().get(prompt_id)
-            if entry:
-                if entry.get("status", {}).get("status_str") == "error":
+                history.raise_for_status()
+                entry = history.json().get(prompt_id) or {}
+                status = entry.get("status", {}).get("status_str")
+                if status == "error":
                     raise ConnectionError(generation_failure(entry))
                 images = entry.get("outputs", {}).get("7", {}).get("images", [])
                 if images:
@@ -118,10 +113,17 @@ def generate_png(prompt: str, session: requests.Session | None = None, *, timeou
                                         "subfolder": item.get("subfolder", ""), "type": item.get("type", "output")},
                                         timeout=(2, 20), allow_redirects=False)
                     result.raise_for_status()
-                    if result.headers.get("Content-Type", "").split(";")[0] != "image/png" or \
-                       len(result.content) > 15_000_000 or not result.content.startswith(b"\x89PNG\r\n\x1a\n"):
-                        raise ConnectionError("PC'en gav ikke et gyldigt PNG-billede.")
+                    media_type = result.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+                    if media_type != "image/png" or len(result.content) > 15_000_000 or \
+                       not result.content.startswith(b"\x89PNG\r\n\x1a\n"):
+                        raise ConnectionError("ComfyUI leverede en billedfil, som ikke kunne læses som PNG.")
                     return result.content
+                if status == "success":
+                    raise ConnectionError("ComfyUI afsluttede opgaven uden at levere et billede. Prøv igen.")
+            except requests.Timeout:
+                # The engine can be busy while loading a model or returning the
+                # file. Read the same job again without submitting another prompt.
+                pass
             time.sleep(1)
     except requests.RequestException as exc:
         raise ConnectionError("ComfyUI kan ikke nås på PC'en.") from exc

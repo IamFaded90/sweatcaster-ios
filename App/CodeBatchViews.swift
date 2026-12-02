@@ -17,9 +17,23 @@ struct BatchReviewSheet: View {
 }
 
 struct BatchReviewView: View {
+    @Environment(\.fadedPalette) private var palette
+
     private struct ProposalRoute: Hashable {
         let id: String
         let goal: String?
+    }
+
+    private enum Work: Equatable {
+        case enqueueing, cloning, removing
+
+        var title: String {
+            switch self {
+            case .enqueueing: "Sender opgaven til PC’en…"
+            case .cloning: "Henter projektet fra GitHub…"
+            case .removing: "Fjerner den lokale projektkopi…"
+            }
+        }
     }
 
     let api: LiveAPI
@@ -29,84 +43,58 @@ struct BatchReviewView: View {
     @State private var highPriority = false
     @State private var paths = ""
     @State private var failure: String?
-    @State private var busy = false
+    @State private var notice: String?
+    @State private var work: Work?
     @State private var loadingJobs = false
-    @State private var loadedJobs = false
+    @State private var jobsFailure: String?
     @State private var projectToClone: String?
     @State private var projectToRemove: String?
     @State private var showRepositorySearch = false
+    @State private var showProjectTools = false
+    @State private var showQueue = false
 
     private var projectName: String { repo.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var taskGoal: String { goal.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var busy: Bool { work != nil }
 
     private var batchFiles: [String] {
         paths.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
     private var batchBlocker: String? {
-        if busy { return "Vent på PC’en." }
         if projectName.isEmpty { return "Skriv projektets navn på GitHub." }
-        if goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Beskriv, hvad du vil have ændret." }
-        if batchFiles.isEmpty { return "Skriv stien til mindst én fil i projektet." }
+        if taskGoal.isEmpty { return "Beskriv, hvad du vil have ændret." }
+        if taskGoal.count > 1_000 { return "Forkort opgaven til højst 1.000 tegn." }
+        if batchFiles.isEmpty { return "Vælg mindst én fil til forslaget." }
         if batchFiles.count > 5 { return "Vælg højst fem filstier." }
+        if Set(batchFiles).count != batchFiles.count { return "Brug hver filsti én gang." }
         return nil
     }
 
     var body: some View {
-        Form {
-            Section("1. Vælg et GitHub-projekt") {
-                TextField("ejer/projekt", text: $repo).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .accessibilityLabel("GitHub-projekt")
-                FadedDetailText("Skriv navnet som på GitHub. Hent projektet, hvis det mangler på PC’en.")
-                GitHubFailurePanel(api: api, repo: projectName)
-                    .id(projectName)
-                Button("Hent projekt til PC’en") { projectToClone = projectName }
-                    .disabled(busy || projectName.isEmpty)
-                Button("Slet lokal projektkopi", systemImage: "trash", role: .destructive) {
-                    projectToRemove = projectName
-                }.disabled(busy || projectName.isEmpty)
+        ScrollView {
+            VStack(alignment: .leading, spacing: FadedSpacing.edge) {
+                queuePanel
+                feedback
+                projectForm.disabled(busy)
+                scopeForm.disabled(busy)
+                submitForm.disabled(busy)
             }
-            Section("2. Beskriv ændringen og vælg filer") {
-                TextField("Hvad vil du have ændret?", text: $goal, axis: .vertical)
-                TextField("Skriv én filsti pr. linje", text: $paths, axis: .vertical)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                FadedDetailText("En filsti er fx App/Settings.swift. Du kan vælge op til fem filer.")
-                Button("Find filer i projektet", systemImage: "magnifyingglass") { showRepositorySearch = true }
-                    .frame(minHeight: 44).disabled(projectName.isEmpty || busy || batchFiles.count >= 5)
-                Toggle("Høj prioritet", isOn: $highPriority)
-                    .disabled(busy)
-                FadedPrimaryButton("Bed om et forslag", icon: "terminal") { Task { await enqueue() } }
-                    .disabled(batchBlocker != nil)
-                if let batchBlocker { FadedDetailText(batchBlocker) }
-            }
-            Section("3. Åbn forslaget til gennemgang") {
-                if let failure { Text(failure) }
-                Button("Opdatér liste") { Task { await reload() } }.disabled(loadingJobs)
-                if loadingJobs && jobs.isEmpty {
-                    LoadingSkeleton(label: "Henter kodejob…")
-                } else if loadedJobs && jobs.isEmpty {
-                    FadedDetailText("Dine forslag vises her. Tryk Bed om et forslag ovenfor for at begynde.")
-                }
-                ForEach(jobs) { job in
-                    NavigationLink(value: ProposalRoute(id: job.id, goal: job.goal)) {
-                        VStack(alignment: .leading) {
-                            Text(job.goal)
-                            Text(batchStatus(job.status)).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
+            .padding(FadedSpacing.edge)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
         }
-        .scrollContentBackground(.hidden)
-        .background(FadedBackground(variant: .terminal))
-        .navigationTitle("Forslag til flere filer")
+        .scrollDismissesKeyboard(.interactively)
+        .background { FadedBackground(variant: .terminal) }
+        .foregroundStyle(palette.text)
+        .navigationTitle("Projektarbejde")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .navigationDestination(for: ProposalRoute.self) { proposal in
             BatchProposalView(api: api, id: proposal.id, goal: proposal.goal)
         }
         .sheet(isPresented: $showRepositorySearch) {
-            CodeRepositorySearchView(api: api, repository: projectName) { path in
-                guard batchFiles.count < 5, !batchFiles.contains(path) else { return }
-                paths = (batchFiles + [path]).joined(separator: "\n")
-            }
+            CodeRepositorySearchView(api: api, repository: projectName, onSelect: addPath)
         }
         .confirmationDialog("Hent projekt fra GitHub?", isPresented: Binding(
             get: { projectToClone != nil }, set: { if !$0 { projectToClone = nil } }
@@ -127,6 +115,136 @@ struct BatchReviewView: View {
         .refreshable { await reload() }
     }
 
+    @ViewBuilder private var feedback: some View {
+        if let work {
+            FadedCard(size: .compact) {
+                ProgressView(work.title).accessibilityAddTraits(.updatesFrequently)
+                    .frame(minHeight: 40, alignment: .leading)
+            }
+        } else if let failure {
+            FadedCard(size: .compact) { FadedDetailText(failure) }
+        } else if let notice {
+            FadedCard(size: .compact) { FadedDetailText(notice) }
+        }
+    }
+
+    private var projectForm: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                FadedSectionHeader("GitHub-projekt",
+                                   detail: "Opgaver læser fra FadedAIs projektkopi på PC’en.")
+                TextField("ejer/projekt", text: $repo)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .textFieldStyle(.fadedTask)
+                    .accessibilityLabel("GitHub-projekt")
+                DisclosureGroup("Projekt og byggelog", isExpanded: $showProjectTools) {
+                    VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                        FadedSecondaryButton("Hent projekt til PC’en", icon: "arrow.down.circle") { projectToClone = projectName }
+                        GitHubFailurePanel(api: api, repo: projectName).id(projectName)
+                        Button("Slet lokal projektkopi", systemImage: "trash", role: .destructive) {
+                            projectToRemove = projectName
+                        }.frame(minHeight: 44)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, FadedSpacing.s)
+                    .disabled(projectName.isEmpty)
+                }
+                .frame(minHeight: 44)
+            }
+        }
+    }
+
+    private var scopeForm: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                FadedSectionLabel("Opgave og filer")
+                TextField("Hvad skal ændres, og hvordan skal det virke?", text: $goal, axis: .vertical)
+                    .lineLimit(3...7)
+                    .textFieldStyle(.fadedTask)
+                    .accessibilityLabel("Beskriv kodeopgaven")
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    FadedSectionHeader("Filstier · \(batchFiles.count)/5", detail: "Én sti pr. linje.")
+                    TextField("Fx App/Settings.swift", text: $paths, axis: .vertical)
+                        .lineLimit(2...6)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .textFieldStyle(.fadedTask)
+                        .accessibilityLabel("Filstier")
+                }
+                FadedSecondaryButton("Søg i projektet", icon: "magnifyingglass") {
+                    showRepositorySearch = true
+                }.disabled(projectName.isEmpty || batchFiles.count >= 5)
+            }
+        }
+    }
+
+    private var submitForm: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                Toggle("Høj prioritet", isOn: $highPriority)
+                FadedPrimaryButton(work == .enqueueing ? "Sender til PC’en…" : "Bed om et forslag", icon: "terminal") {
+                    Task { await enqueue() }
+                }
+                    .disabled(batchBlocker != nil)
+                FadedDetailText(batchBlocker ?? "Gennemgå diff og kontroller, før du godkender en ændring.")
+            }
+        }
+    }
+
+    private var queuePanel: some View {
+        let openJobs = jobs.filter { ["queued", "running", "review"].contains($0.status) }
+        let summary = if loadingJobs { "Henter kodejob…" }
+            else if jobsFailure != nil { "Status utilgængelig" }
+            else if openJobs.count == 1 { "1 åben opgave" }
+            else { "\(openJobs.count) åbne opgaver" }
+        return FadedCard(size: .compact) {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                DisclosureGroup(isExpanded: $showQueue) {
+                    VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                        Button("Opdatér kodekø", systemImage: "arrow.clockwise") { Task { await reload() } }
+                            .frame(minHeight: 44).disabled(loadingJobs)
+                        if let jobsFailure { FadedDetailText(jobsFailure) }
+                        else if jobs.isEmpty && !loadingJobs { FadedDetailText("Dine forslag vises her.") }
+                        ForEach(jobs) { job in
+                            jobLink(job)
+                        }
+                    }.padding(.top, FadedSpacing.s)
+                } label: {
+                    FadedSectionHeader("Kodekø", detail: summary)
+                        .frame(minHeight: 44)
+                }
+                if !showQueue, let next = openJobs.first(where: { $0.status == "review" }) ?? openJobs.first {
+                    jobLink(next)
+                }
+                if !showQueue, let jobsFailure {
+                    RetryNotice(message: jobsFailure) { Task { await reload() } }.disabled(loadingJobs)
+                }
+            }
+        }
+    }
+
+    private func jobLink(_ job: CodeBatchList.Job) -> some View {
+        NavigationLink(value: ProposalRoute(id: job.id, goal: job.goal)) {
+            HStack(spacing: FadedSpacing.m) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .foregroundStyle(palette.secondary).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(job.goal).font(FadedTypography.action).lineLimit(2)
+                    FadedDetailText(job.repo + " · " + batchStatus(job.status))
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.secondary).accessibilityHidden(true)
+            }
+            .frame(minHeight: 52, alignment: .leading)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private func addPath(_ path: String) {
+        guard batchFiles.count < 5, !batchFiles.contains(path) else { return }
+        paths = (batchFiles + [path]).joined(separator: "\n")
+    }
+
     private func reload() async {
         guard !loadingJobs else { return }
         loadingJobs = true
@@ -135,42 +253,48 @@ struct BatchReviewView: View {
             let received = try await api.codeBatches().jobs
             try Task.checkCancellation()
             jobs = received
-            loadedJobs = true
-            failure = nil
+            jobsFailure = nil
         } catch is CancellationError { return }
-        catch { AppDiagnostics.record(error); failure = pcBusyMessage(error) ?? "Kodekøen kunne ikke hentes. Kontrollér forbindelsen til PC’en." }
+        catch { AppDiagnostics.record(error); jobsFailure = pcBusyMessage(error) ?? "Kodekøen kunne ikke hentes. Kontrollér forbindelsen til PC’en." }
     }
 
     private func enqueue() async {
-        guard batchBlocker == nil else { return }
-        busy = true
-        defer { busy = false }
+        guard !busy, batchBlocker == nil else { return }
+        work = .enqueueing
+        failure = nil
+        notice = nil
+        defer { work = nil }
         do {
-            try await api.enqueueCodeBatch(repo: projectName, goal: goal, files: batchFiles, highPriority: highPriority)
+            try await api.enqueueCodeBatch(repo: projectName, goal: taskGoal, files: batchFiles, highPriority: highPriority)
             goal = ""
             highPriority = false
+            notice = "PC’en har taget imod opgaven. Du finder forslaget i kodekøen."
             await reload()
         } catch { AppDiagnostics.record(error); failure = pcBusyMessage(error) ?? "Opgaven kunne ikke sættes i kø. Tjek repo og filstier." }
     }
 
     private func clone(_ project: String) async {
         guard !busy, !project.isEmpty else { return }
-        busy = true
-        defer { busy = false }
+        work = .cloning
+        failure = nil
+        notice = nil
+        defer { work = nil }
         do {
             try await api.cloneCodeRepository(project)
-            failure = nil
+            notice = "Projektkopien er klar til søgning på PC’en."
         } catch { AppDiagnostics.record(error); failure = pcBusyMessage(error) ?? "Repoet kunne ikke klones. Tjek navnet og PC’ens adgang til GitHub." }
     }
 
     private func removeCopy(_ project: String) async {
         guard !busy else { return }
-        busy = true
-        defer { busy = false }
+        work = .removing
+        failure = nil
+        notice = nil
+        defer { work = nil }
         do {
             let removed = try await api.removeLocalCodeRepository(project)
             if projectName.caseInsensitiveCompare(project) == .orderedSame { paths = "" }
-            failure = removed ? "Den lokale projektkopi er slettet." : "Der ligger ingen lokal kopi af projektet."
+            notice = removed ? "Den lokale projektkopi er slettet." : "Der ligger ingen lokal kopi af projektet."
         } catch {
             AppDiagnostics.record(error)
             failure = pcBusyMessage(error) ?? "Kopien kunne ikke slettes. Tjek PC’en og projektets kodejob, grene og rutiner."
@@ -210,7 +334,7 @@ private struct GitHubFailurePanel: View {
     @State private var failure: String?
 
     var body: some View {
-        Button("Hvorfor fejlede buildet?", systemImage: "doc.text.magnifyingglass") {
+        FadedSecondaryButton("Hvorfor fejlede buildet?", icon: "doc.text.magnifyingglass") {
             Task {
                 loading = true
                 failure = nil
@@ -221,7 +345,7 @@ private struct GitHubFailurePanel: View {
             }
         }
         .disabled(loading || repo.isEmpty)
-        if loading { ProgressView("Læser GitHub Actions…") }
+        if loading { ProgressView("Læser GitHub Actions…").accessibilityAddTraits(.updatesFrequently) }
         if let failure { FadedDetailText(failure) }
         if let report {
             Text(report.text).textSelection(.enabled)
@@ -261,8 +385,16 @@ private func batchStatus(_ status: String) -> String {
     }
 }
 
+private func batchTone(_ status: String) -> FadedStatusTone {
+    switch status {
+    case "review": .warning
+    case "applied": .success
+    case "queued", "running", "declined", "rejected": .info
+    default: .error
+    }
+}
+
 struct BatchProposalView: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.fadedPalette) private var palette
     let api: LiveAPI
     let id: String
@@ -284,49 +416,57 @@ struct BatchProposalView: View {
     }
 
     var body: some View {
-        List {
-            if let detail {
-                if detail.status == "review" {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: FadedSpacing.edge) {
+                if let detail {
                     proposalSummary(detail)
-                } else {
-                    FadedSectionHeader(batchStatus(detail.status))
-                    if let reason = detail.result?.reason { Text(verbatim: reason) }
+                    if let result = detail.result, detail.status == "review" || detail.status == "applied" {
+                        evidence(result)
+                    }
                 }
-            }
-            if detail == nil && failure == nil { LoadingSkeleton(label: "Henter forslaget…") }
-            if let failure { RetryNotice(message: failure) { Task { await reload() } }.disabled(busy || reloading) }
-            if let notice { Text(notice) }
-            if !fileDiffs.isEmpty {
-                Section("Ændringer pr. fil") {
+                if detail == nil && failure == nil {
+                    FadedCard(size: .compact) { LoadingSkeleton(label: "Henter forslaget…") }
+                }
+                if let failure {
+                    RetryNotice(message: failure) { Task { await reload() } }.disabled(busy || reloading)
+                }
+                if let notice { FadedCard(size: .compact) { FadedDetailText(notice) } }
+                if !fileDiffs.isEmpty {
+                    FadedSectionLabel("Ændringer pr. fil")
                     ForEach(fileDiffs) { file in
-                        VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                            if let path = file.path { Text(verbatim: path).font(FadedTypography.code) }
-                            FadedDiff(diff: file.diff)
+                        FadedCard {
+                            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                                if let path = file.path {
+                                    Label { Text(verbatim: path) } icon: { Image(systemName: "doc.text") }
+                                        .font(FadedTypography.code.weight(.semibold))
+                                }
+                                FadedDiff(diff: file.diff)
+                            }
                         }
                     }
                 }
             }
-            if let tests = detail?.result?.tests {
-                Section("Testplan") {
-                    ForEach(Array(tests.enumerated()), id: \.offset) { entry in Text(verbatim: entry.element) }
-                }
-            }
-            if let checks = detail?.result?.checks, !checks.isEmpty {
-                Section("Kontroller kørt på PC’en") {
-                    ForEach(Array(checks.enumerated()), id: \.offset) { entry in Text(verbatim: entry.element) }
-                }
-            }
-            if let branch = detail?.result?.branch { Text(verbatim: branch).textSelection(.enabled) }
-            Button("Opdatér") { Task { await reload() } }.disabled(busy || reloading)
+            .padding(FadedSpacing.edge)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
         }
-        .scrollContentBackground(.hidden)
-        .background(FadedBackground(variant: .terminal))
+        .background { FadedBackground(variant: .terminal) }
+        .foregroundStyle(palette.text)
         .navigationTitle("Gennemgå forslag")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Opdatér forslag", systemImage: "arrow.clockwise") { Task { await reload() } }
+                    .disabled(busy || reloading)
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             if detail?.status == "review" { approvalBar }
         }
         .interactiveDismissDisabled(busy)
         .task { await reload() }
+        .refreshable { await reload() }
         .confirmationDialog("Gem ændringerne på PC’en?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Gem på en separat gren") { Task { await approve() } }
             Button("Annuller", role: .cancel) { }
@@ -354,16 +494,21 @@ struct BatchProposalView: View {
     }
 
     private func proposalSummary(_ detail: CodeBatchDetail) -> some View {
-        FadedCard(size: .compact, accent: palette.lime) {
-            VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                FadedBadge("Afventer godkendelse", tone: .warning)
+        let tone = batchTone(detail.status)
+        return FadedCard(accent: tone.color(in: palette)) {
+            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                FadedBadge(batchStatus(detail.status), tone: tone)
                 if let goal, !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    FadedFieldLabel("Opgave")
-                    Text(verbatim: goal)
+                    FadedSectionLabel(goal)
+                }
+                if detail.status == "queued" || detail.status == "running" {
+                    FadedDetailText(detail.status == "queued" ? "Opgaven venter i kodekøen på PC’en." : "Code Bot forbereder forslaget på PC’en.")
+                }
+                if reloading {
+                    ProgressView("Henter aktuel status…").accessibilityAddTraits(.updatesFrequently)
                 }
                 if let reason = detail.result?.reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    FadedFieldLabel("Begrundelse fra PC’en")
-                    Text(verbatim: reason)
+                    FadedDetailText(reason)
                 }
                 if let changedPaths {
                     Label(fileScope(changedPaths.count), systemImage: "doc.on.doc").font(FadedTypography.action)
@@ -374,7 +519,37 @@ struct BatchProposalView: View {
                 } else if !fileDiffs.isEmpty {
                     FadedDetailText("Filnavne kunne ikke udledes. Gennemgå hele diffen nedenfor.")
                 }
-                FadedDetailText("Ved godkendelse gemmes ændringerne på en separat lokal Git-gren på PC’en.")
+                if detail.status == "review" {
+                    FadedDetailText("Ved godkendelse gemmes ændringerne på en separat lokal Git-gren på PC’en.")
+                }
+                if let branch = detail.result?.branch {
+                    Label { Text(verbatim: branch).textSelection(.enabled) } icon: { Image(systemName: "point.topleft.down.to.point.bottomright.curvepath") }
+                        .font(FadedTypography.code)
+                        .accessibilityLabel("Lokal gren \(branch)")
+                }
+            }
+        }
+    }
+
+    private func evidence(_ result: CodeBatchDetail.Proposal) -> some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                FadedSectionLabel("Kontroller på PC’en")
+                if let checks = result.checks, !checks.isEmpty {
+                    ForEach(Array(checks.enumerated()), id: \.offset) { entry in
+                        Label { Text(verbatim: entry.element) } icon: { Image(systemName: "checkmark.circle") }
+                            .font(.subheadline)
+                    }
+                } else {
+                    FadedDetailText("Der er ingen kørte kontroller i denne rapport.")
+                }
+                if let tests = result.tests, !tests.isEmpty {
+                    Divider()
+                    FadedSectionHeader("Foreslået testplan", detail: "Punkterne viser, hvad du kan teste.")
+                    ForEach(Array(tests.enumerated()), id: \.offset) { entry in
+                        Text(verbatim: entry.element).font(.subheadline)
+                    }
+                }
             }
         }
     }
@@ -390,19 +565,19 @@ struct BatchProposalView: View {
     private var approvalBar: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.s) {
             if let approvalBlocker { FadedDetailText(approvalBlocker) }
-            else { FadedDetailText("4. Bekræft, hvis du vil gemme ændringerne på PC’en.") }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: FadedSpacing.s) { approvalActions }
                 VStack(spacing: FadedSpacing.s) { approvalActions }
             }
         }
-        .padding(.horizontal, FadedSpacing.edge).padding(.vertical, FadedSpacing.s)
-        .background(palette.background)
+        .padding(FadedSpacing.m)
+        .fadedGlassSurface(radius: FadedRadius.card)
+        .padding(.horizontal, FadedSpacing.edge).padding(.bottom, FadedSpacing.s)
     }
 
     @ViewBuilder private var approvalActions: some View {
-        FadedSecondaryButton("Afvis forslag") { confirmRejection = true }.disabled(busy || reloading || approvalNeedsReload)
-        FadedPrimaryButton("Godkend ændringer", icon: "checkmark") { confirm = true }
+        FadedSecondaryButton("Afvis forslag", icon: "xmark") { confirmRejection = true }.disabled(busy || reloading || approvalNeedsReload)
+        FadedPrimaryButton("Gem på lokal gren", icon: "checkmark") { confirm = true }
             .disabled(approvalBlocker != nil)
     }
 

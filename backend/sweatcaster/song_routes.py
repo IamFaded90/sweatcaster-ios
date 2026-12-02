@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from sweatcaster.dto import ApiError
-from sweatcaster.song_studio import SongStudio, SongStudioError
+from sweatcaster.song_studio import SongJobMissing, SongStudio, SongStudioError
 
 
 def register_song_studio(app, settings, authorize, *, idle=None):
@@ -43,7 +43,12 @@ def register_song_studio(app, settings, authorize, *, idle=None):
 
     @router.get("/jobs/{key}")
     def job(key: str):
-        return checked(lambda: service.public(service.load(key)))
+        def find():
+            try:
+                return service.public(service.load(key))
+            except SongJobMissing as exc:
+                raise ApiError(404, "SONG_JOB_MISSING", str(exc)) from exc
+        return checked(find)
 
     @router.put("/jobs/{key}/remove")
     def remove(key: str):

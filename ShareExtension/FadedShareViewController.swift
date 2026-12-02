@@ -85,6 +85,9 @@ import UniformTypeIdentifiers
 
 private enum ShareInbox {
     private static let maxAttachmentSize = 10 * 1_024 * 1_024
+    private static let officeTypes = ["docx", "xlsx", "pptx"].compactMap { suffix in
+        UTType(filenameExtension: suffix).map { (type: $0, suffix: suffix) }
+    }
 
     enum Failure: Error {
         case unavailable, unsupported, severalItems, tooLarge
@@ -92,14 +95,14 @@ private enum ShareInbox {
         var message: String {
             switch self {
             case .unavailable: "Delt indhold er ikke tilgængeligt med denne installation af FadedAI."
-            case .unsupported: "Vælg et billede, en PDF, en webadresse eller markeret tekst."
-            case .severalItems: "Del ét billede eller én PDF ad gangen."
-            case .tooLarge: "Filen er større end 10 MB. Del en mindre fil."
+            case .unsupported: "Vælg et dokument, et billede, en webadresse eller markeret tekst."
+            case .severalItems: "Del ét dokument eller billede ad gangen."
+            case .tooLarge: "Filen er for stor. Del en mindre fil."
             }
         }
     }
 
-    private enum Kind: String, Codable { case text, url, pdf, image }
+    private enum Kind: String, Codable { case text, url, pdf, image, office }
 
     private struct Item: Codable {
         let id: UUID
@@ -142,10 +145,16 @@ private enum ShareInbox {
                          value: url.absoluteString, filename: nil), nil)
         }
         let files = providers.filter {
-            $0.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) || $0.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+            officeType(for: $0) != nil || $0.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) ||
+                $0.hasItemConformingToTypeIdentifier(UTType.image.identifier)
         }
         guard files.count <= 1 else { throw Failure.severalItems }
         if let provider = files.first {
+            if let office = officeType(for: provider) {
+                let data = try await readFile(provider, type: office.type.identifier, limit: 8_000_000)
+                let title = provider.suggestedName.map { String($0.prefix(160)) } ?? "Delt Office-dokument"
+                return (Item(id: UUID(), kind: .office, title: title, value: nil, filename: "attachment.\(office.suffix)"), data)
+            }
             let kind: Kind = provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) ? .pdf : .image
             let type = kind == .pdf ? UTType.pdf : imageType(for: provider)
             let data = try await readFile(provider, type: type.identifier)
@@ -168,6 +177,10 @@ private enum ShareInbox {
     private static func imageType(for provider: NSItemProvider) -> UTType {
         provider.registeredTypeIdentifiers.compactMap { UTType($0) }
             .first { $0.conforms(to: .image) && $0.preferredFilenameExtension != nil } ?? .image
+    }
+
+    private static func officeType(for provider: NSItemProvider) -> (type: UTType, suffix: String)? {
+        officeTypes.first { provider.hasItemConformingToTypeIdentifier($0.type.identifier) }
     }
 
     private static func readWebURL(_ provider: NSItemProvider) async throws -> URL {
@@ -198,7 +211,7 @@ private enum ShareInbox {
         }
     }
 
-    private static func readFile(_ provider: NSItemProvider, type: String) async throws -> Data {
+    private static func readFile(_ provider: NSItemProvider, type: String, limit: Int = maxAttachmentSize) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
                 // This URL is valid only during the provider's callback.
@@ -207,10 +220,10 @@ private enum ShareInbox {
                     guard let url else { throw Failure.unsupported }
                     let file = try FileHandle(forReadingFrom: url)
                     defer { try? file.close() }
-                    guard let data = try file.read(upToCount: maxAttachmentSize + 1), !data.isEmpty else {
+                    guard let data = try file.read(upToCount: limit + 1), !data.isEmpty else {
                         throw Failure.unsupported
                     }
-                    guard data.count <= maxAttachmentSize else { throw Failure.tooLarge }
+                    guard data.count <= limit else { throw Failure.tooLarge }
                     continuation.resume(returning: data)
                 } catch { continuation.resume(throwing: error) }
             }

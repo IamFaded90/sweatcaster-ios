@@ -1,18 +1,25 @@
 import AVFoundation
 import AVKit
+import CoreMedia
 import CryptoKit
 import MediaGenerationKit
 import OfflineSongRuntime
 import OfflineVideoRuntime
+import PhotosUI
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 /// A real temporal diffusion model. This does not animate a single still or call a PC.
 @MainActor final class PhoneVideoStudio: ObservableObject {
+    private struct ResultContext: Codable { let filename, prompt: String }
+
     enum Engine: String, CaseIterable, Identifiable {
         case wan, fastWan
         var id: String { rawValue }
         var title: String { self == .wan ? "Wan 2.1" : "FastWan · eksperiment" }
     }
+    private enum Interruption { case manual, background, memoryPressure, thermalPressure }
     static let shared = PhoneVideoStudio()
     static let model = "wan_v2.1_1.3b_480p_q8p.ckpt"
     static let files = [model, "umt5_xxl_encoder_q8p.ckpt", "wan_v2.1_video_vae_f16.ckpt"]
@@ -21,31 +28,62 @@ import SwiftUI
     @Published private(set) var status = ""
     @Published private(set) var fraction: Double?
     @Published private(set) var result: URL?
+    @Published private(set) var resultPrompt: String?
     @Published private(set) var notice: String?
     @Published private(set) var started: Date?
-    @Published var engine: Engine = .wan {
-        didSet { UserDefaults.standard.set(engine.rawValue, forKey: Self.engineKey) }
-    }
+    @Published private(set) var engine: Engine
+    @Published private(set) var needsRepair = false
+    @Published private(set) var stopping = false
+    @Published var length = PhoneVideoLength.twoSeconds
     @Published private(set) var memory = PhoneVideoMemory()
     private var task: Task<Void, Never>?
     private var memoryWatch: Task<Void, Never>?
     private var pressureWatch: DispatchSourceMemoryPressure?
-    private var memoryStopped = false
+    private var interruption: Interruption?
     private var operation = UUID()
     private var discarded = false
     private let persistResult: Bool
     private static let lastResultKey = "studio.video.lastLocalResult"
     private static let engineKey = "studio.video.localEngine"
-    private static var fastWanRoot: URL { URL.documentsDirectory.appending(path: "Models/FastWan13B", directoryHint: .isDirectory) }
+    fileprivate static var fastWanRoot: URL { URL.documentsDirectory.appending(path: "Models/FastWan13B", directoryHint: .isDirectory) }
+    fileprivate static var referenceProbeRoot: URL {
+        URL.applicationSupportDirectory.appending(path: "Models/WanReferenceVideo", directoryHint: .isDirectory)
+    }
+    private static let publicOutput = URL.documentsDirectory.appending(path: "GeneratedVideos", directoryHint: .isDirectory)
+    private static let contextStore = LocalFileStore(
+        root: URL.applicationSupportDirectory.appending(path: "FadedAI/StudioVideo", directoryHint: .isDirectory),
+        maximumBytes: 16_384)
+    private static var resultContext: URL { contextStore.root.appending(path: "last-result.json") }
+    private var outputDirectory: URL {
+        persistResult ? Self.publicOutput : URL.temporaryDirectory.appending(path: "PrivateVideoRenders", directoryHint: .isDirectory)
+    }
 
     init(persistResult: Bool = true) {
         self.persistResult = persistResult
-        engine = UserDefaults.standard.string(forKey: Self.engineKey).flatMap(Engine.init(rawValue:)) ?? .wan
+        let preferred = UserDefaults.standard.string(forKey: Self.engineKey).flatMap(Engine.init(rawValue:)) ?? .wan
+        engine = preferred == .fastWan && !OfflineVideoRuntime.available ? .wan : preferred
         if persistResult, let name = UserDefaults.standard.string(forKey: Self.lastResultKey),
            name.hasSuffix(".mp4"), UUID(uuidString: String(name.dropLast(4))) != nil {
-            let file = URL.documentsDirectory.appending(path: "GeneratedVideos").appendingPathComponent(name)
-            if FileManager.default.fileExists(atPath: file.path) { result = file }
+            let file = Self.publicOutput.appendingPathComponent(name)
+            if let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               values.isRegularFile == true, let size = values.fileSize, size > 0 {
+                result = file
+                if let saved = try? Self.contextStore.read(ResultContext.self, from: Self.resultContext),
+                   saved.filename == name {
+                    resultPrompt = try? PhoneVideoPrompt.validate(saved.prompt).get()
+                }
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.lastResultKey)
+            }
         }
+        refresh()
+    }
+
+    func selectEngine(_ requested: Engine) {
+        guard !busy, requested != engine, requested == .wan || OfflineVideoRuntime.available else { return }
+        engine = requested
+        if persistResult { UserDefaults.standard.set(requested.rawValue, forKey: Self.engineKey) }
+        status = ""; notice = nil; needsRepair = false
         refresh()
     }
 
@@ -59,11 +97,28 @@ import SwiftUI
         } && (try? MediaGenerationEnvironment.default.resolveModel(Self.model, offline: true))?.isDownloaded == true
     }
 
-    func stop() { status = "Stopper…"; task?.cancel() }
+    func stop() { interrupt(.manual) }
+    func stopForBackground() { interrupt(.background) }
+
+    private func interrupt(_ reason: Interruption) {
+        guard busy, interruption == nil else { return }
+        interruption = reason; stopping = true; fraction = nil
+        switch reason {
+        case .memoryPressure: status = "iOS melder kritisk RAM-pres · stopper sikkert…"
+        case .thermalPressure: status = "iPhone er for varm · stopper sikkert…"
+        case .manual, .background: status = "Stopper…"
+        }
+        task?.cancel()
+    }
+
+    private func acceptsUpdate(_ id: UUID) -> Bool {
+        operation == id && busy && interruption == nil && !discarded
+    }
+
     func discard() {
         discarded = true
-        task?.cancel()
-        if let result { try? FileManager.default.removeItem(at: result); self.result = nil }
+        stop()
+        if let result { try? FileManager.default.removeItem(at: result); clearResult() }
     }
 
     func download() {
@@ -71,18 +126,20 @@ import SwiftUI
     }
     func repair() { download(forcePrepare: true) }
     private func download(forcePrepare: Bool) {
-        guard !busy else { return }
+        guard !busy, engine == .wan || OfflineVideoRuntime.available else { return }
+        let selectedEngine = engine
         let id = begin("Klargør hentning…")
         task = Task {
             defer { finish(id) }
             do {
-                if self.engine == .fastWan {
+                if selectedEngine == .fastWan {
                     try await OfflineVideoRuntime.download(to: Self.fastWanRoot) { message, progress in
                         Task { @MainActor in
-                            guard self.operation == id, self.busy else { return }
+                            guard self.acceptsUpdate(id) else { return }
                             self.status = message; self.fraction = progress
                         }
                     }
+                    try Task.checkCancellation()
                     self.status = "Klargør FastWan til iPhone · første gang kan tage ekstra tid…"; self.fraction = nil
                     try await LocalCompute.run(minimumMiB: 3_000, label: "Klargør FastWan", prepare: {
                         await AgentVoiceDownload.releaseSynthesisResources()
@@ -94,9 +151,9 @@ import SwiftUI
                 }
                 _ = try await MediaGenerationEnvironment.default.ensure(Self.model) { state in
                     Task { @MainActor in
-                        guard self.operation == id, self.busy else { return }
+                        guard self.acceptsUpdate(id) else { return }
                         switch state {
-                        case .resolving: self.status = "Finder videomodellen…"
+                        case .resolving: self.status = "Finder videomodellen…"; self.fraction = nil
                         case .verifying(_, let index, let count):
                             self.status = "Kontrollerer fil \(index) af \(count)…"; self.fraction = nil
                         case .downloading(_, let index, let count, let written, let expected):
@@ -108,24 +165,33 @@ import SwiftUI
                 try Task.checkCancellation()
                 refresh()
                 status = "Videomodellen er klar på iPhone."
-            } catch is CancellationError {
-                status = "Hentningen er stoppet. Færdige filer er bevaret."
-            } catch { notice = "Videomodellen kunne ikke hentes: " + error.localizedDescription }
+            } catch {
+                if Task.isCancelled || error is CancellationError {
+                    status = "Hentningen er stoppet. Færdige filer er bevaret."
+                } else {
+                    status = ""
+                    recordModelProblem(error, engine: selectedEngine)
+                    notice = "Videomodellen kunne ikke hentes: " + error.localizedDescription
+                }
+            }
         }
     }
 
-    func generate(prompt: String, frames: Int) {
-        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, ready, (1...1_000).contains(text.count), [33, 49].contains(frames) else { return }
+    func generate(prompt: String, length: PhoneVideoLength) {
+        guard !busy, ready, case .success(let text) = PhoneVideoPrompt.validate(prompt) else { return }
         let id = begin("Venter på ledig RAM til video…")
         let selectedEngine = engine
+        let minimumMiB: UInt64 = selectedEngine == .fastWan ? 6_000 : length.baseWanMinimumMiB
+        let label = "Video · \(selectedEngine.title) på iPhone"
+        let output = outputDirectory
         watchMemory(id)
         task = Task {
             defer { finish(id) }
             var generated: URL?
+            var committed = false
+            defer { if !committed, let generated { try? FileManager.default.removeItem(at: generated) } }
             do {
-                let url = try await LocalCompute.run(minimumMiB: selectedEngine == .fastWan ? 6_000 : (frames == 33 ? 5_500 : 5_800),
-                    label: "Video · Wan på iPhone", prepare: {
+                let url = try await LocalCompute.run(minimumMiB: minimumMiB, label: label, prepare: {
                         await AgentVoiceDownload.releaseSynthesisResources()
                         try await PhoneSongEngine.shared.prepareMemory()
                     }) {
@@ -135,10 +201,11 @@ import SwiftUI
                         self.sampleMemory(.loading)
                         self.status = "Indlæser FastWan og forstår din beskrivelse…"
                         LocalCompute.beginModelLoad()
-                        let clip = try await OfflineVideoRuntime.generate(prompt: text, frames: frames, models: Self.fastWanRoot,
+                        let clip = try await OfflineVideoRuntime.generate(prompt: text, frames: length.rawValue, models: Self.fastWanRoot,
                             seed: Int64.random(in: 1...Int64.max)) { step, count in
                             Task { @MainActor in
-                                guard self.operation == id, self.busy, !self.memoryStopped, self.memory.phase != .exporting else { return }
+                                guard self.acceptsUpdate(id), self.memory.phase != .exporting,
+                                      self.memory.phase != .decoding else { return }
                                 LocalCompute.didLoadModel()
                                 self.sampleMemory(step == count ? .decoding : .sampling)
                                 self.status = step == count ? "Fremkalder video…" : "FastWan · trin \(step) af \(count)"
@@ -147,7 +214,7 @@ import SwiftUI
                         }
                         try Task.checkCancellation()
                         self.sampleMemory(.exporting); self.status = "Gemmer video på iPhone…"; self.fraction = nil
-                        let export = Task.detached(priority: .userInitiated) { try await PhoneVideoExport.write(clip, expectedFrames: frames) }
+                        let export = Task.detached(priority: .userInitiated) { try await PhoneVideoExport.write(clip, length: length, root: output) }
                         let exported = try await withTaskCancellationHandler { try await export.value } onCancel: { export.cancel() }
                         generated = exported
                         return exported
@@ -164,11 +231,11 @@ import SwiftUI
                     try await withTaskCancellationHandler { try await verification.value } onCancel: { verification.cancel() }
                     // This call owns the entire pipeline lifetime. Only CPU frame
                     // tensors escape it; model/preloader/cache ownership ends here.
-                    let images = try await self.renderFrames(prompt: text, frames: frames, root: root, operation: id)
+                    let images = try await self.renderFrames(prompt: text, frames: length.rawValue, root: root, operation: id)
                     try Task.checkCancellation()
                     self.sampleMemory(.exporting)
                     self.status = "Gemmer video på iPhone…"; self.fraction = nil
-                    let export = Task.detached(priority: .userInitiated) { try await PhoneVideoExport.write(images, expectedFrames: frames) }
+                    let export = Task.detached(priority: .userInitiated) { try await PhoneVideoExport.write(images, length: length, root: output) }
                     let exported = try await withTaskCancellationHandler { try await export.value } onCancel: { export.cancel() }
                     // Own the file before LocalCompute performs its final cancellation
                     // check. A stop at this boundary must not leave an orphaned MP4.
@@ -176,18 +243,125 @@ import SwiftUI
                     return exported
                 }
                 try Task.checkCancellation()
+                if !persistResult, let previous = result { try? FileManager.default.removeItem(at: previous) }
+                resultPrompt = text
                 result = url
-                if persistResult { UserDefaults.standard.set(url.lastPathComponent, forKey: Self.lastResultKey) }
+                committed = true
+                if persistResult {
+                    UserDefaults.standard.set(url.lastPathComponent, forKey: Self.lastResultKey)
+                    do {
+                        try Self.contextStore.write(ResultContext(filename: url.lastPathComponent, prompt: text), to: Self.resultContext)
+                    } catch { AppDiagnostics.record(error) }
+                }
                 let dimensions = selectedEngine == .fastWan ? "\(OfflineVideoRuntime.width) × \(OfflineVideoRuntime.height)" : "512 × 320"
-                status = "Klar · \(frames) billeder · 16 fps · \(dimensions) · uden PC"
-            } catch is CancellationError {
-                if let generated { try? FileManager.default.removeItem(at: generated) }
-                status = memoryStopped
-                    ? "Videoen blev stoppet, fordi iOS meldte kritisk hukommelsespres. Modellen er bevaret. Prøv igen, når der er mere ledig RAM."
-                    : "Videoforsøget er stoppet. Modellen er bevaret."
+                status = "Klar · \(length.title) · \(PhoneVideoLength.framesPerSecond) fps · \(dimensions) · uden PC"
+            } catch {
+                if Task.isCancelled || error is CancellationError {
+                    status = switch interruption {
+                    case .memoryPressure: "Videoen blev stoppet af kritisk RAM-pres. Modellen er bevaret."
+                    case .thermalPressure: "Videoen blev stoppet, fordi iPhone blev for varm. Lad den køle af, og prøv igen."
+                    case .background: "Videoen blev stoppet, da appen gik i baggrunden. Beskrivelsen er stadig her."
+                    default: "Videoforsøget er stoppet. Modellen er bevaret."
+                    }
+                } else {
+                    status = ""
+                    recordModelProblem(error, engine: selectedEngine)
+                    if case .lowMemory? = error as? LocalComputeError {
+                        let failure = LocalCompute.lastMemoryFailure
+                        let available = failure?.label == label ? failure?.availableMiB : nil
+                        let headroom = available.map { " Der var \($0) MiB til rådighed, og motoren krævede mindst \(minimumMiB) MiB." } ?? ""
+                        let canTryShorter = selectedEngine == .wan && length == .threeSeconds
+                            && (available ?? 0) >= PhoneVideoLength.twoSeconds.baseWanMinimumMiB
+                        let retry = canTryShorter ? " Prøv 2 sekunder." : " Prøv igen, når der er mere RAM til rådighed."
+                        notice = "Videoen kunne ikke starte med den ledige RAM." + headroom + retry + " Modellen er bevaret."
+                    } else {
+                        AppDiagnostics.record(error)
+                        notice = "Video kunne ikke laves på iPhone: " + error.localizedDescription
+                    }
+                }
             }
-            catch LocalComputeError.lowMemory { notice = "Video kunne ikke starte med den ledige RAM. Stop andre lokale AI-opgaver, og prøv igen. Videomodellen skal ikke hentes igen." }
-            catch { AppDiagnostics.record(error); notice = "Video kunne ikke laves på iPhone: " + error.localizedDescription }
+        }
+    }
+
+    fileprivate func runReferenceProbe(prompt: String, photos: [Data], length: WanReferenceVideoProbe.Length) {
+        guard !busy, WanReferenceVideoProbe.available, (1...2).contains(photos.count),
+              case .success(let text) = PhoneVideoPrompt.validate(prompt),
+              text.utf8.count <= WanReferenceVideoProbe.promptByteLimit else { return }
+        let id = begin("Venter på ledig RAM til referencevideo…")
+        let label = "Video · VACE-prøve"
+        watchMemory(id)
+        task = Task {
+            defer { finish(id) }
+            var generated: URL?
+            defer { if let generated { try? FileManager.default.removeItem(at: generated) } }
+            do {
+                let ready = try await LocalCompute.run(minimumMiB: length.minimumHeadroomMiB,
+                    label: label, prepare: {
+                        await AgentVoiceDownload.releaseSynthesisResources()
+                        try await PhoneSongEngine.shared.prepareMemory()
+                    }) {
+                    guard ProcessInfo.processInfo.thermalState != .critical else { throw PhoneVideoError.hot }
+                    let frames = try photos.map(PhoneReferencePhoto.makeRaster)
+                    self.sampleMemory(.loading)
+                    self.status = "Kontrollerer de lokale modelfiler…"
+                    LocalCompute.beginModelLoad()
+                    let clip = try await WanReferenceVideoProbe.render(start: frames[0],
+                        end: frames.count == 2 ? frames[1] : nil, prompt: text, length: length, seed: 7,
+                        onRenderStart: {
+                            Task { @MainActor in
+                                guard self.acceptsUpdate(id), self.memory.phase == .loading else { return }
+                                self.sampleMemory(.sampling)
+                                self.status = "Genererer \(length.frameCount) videobilleder på iPhone…"
+                            }
+                        },
+                        modelFolder: Self.referenceProbeRoot, sharedModelFolder: Self.fastWanRoot)
+                    LocalCompute.didLoadModel()
+                    try Task.checkCancellation()
+                    self.sampleMemory(.exporting)
+                    self.status = "Gemmer prøven på iPhone…"
+                    let output = self.outputDirectory
+                    let export = Task.detached(priority: .userInitiated) {
+                        try await PhoneVideoExport.writeProbe(clip, length: length, root: output)
+                    }
+                    let file = try await withTaskCancellationHandler { try await export.value } onCancel: { export.cancel() }
+                    generated = file
+                    return file
+                }
+                try Task.checkCancellation()
+                if let previous = result { try? FileManager.default.removeItem(at: previous) }
+                result = ready
+                resultPrompt = text
+                generated = nil
+                status = "Prøve færdig · \(length.frameCount) billeder · 128 × 128 · uden PC"
+            } catch {
+                status = ""
+                if Task.isCancelled || error is CancellationError {
+                    notice = switch interruption {
+                    case .memoryPressure: "iPhone meldte kritisk RAM-pres. Videoprøven blev stoppet."
+                    case .thermalPressure: "iPhone blev for varm til at fortsætte videoprøven."
+                    case .background: "Videoprøven blev stoppet, da appen gik i baggrunden."
+                    default: "Videoprøven blev stoppet. Modelfilerne er bevaret."
+                    }
+                } else if case .lowMemory? = error as? LocalComputeError {
+                    let failure = LocalCompute.lastMemoryFailure
+                    if failure?.label == label, let available = failure?.availableMiB {
+                        notice = "Videoprøven kræver \(length.minimumHeadroomMiB) MiB. Der var \(available) MiB ledig."
+                    } else {
+                        notice = "Videoprøven kunne ikke starte med den ledige RAM."
+                    }
+                } else {
+                    AppDiagnostics.record(error)
+                    notice = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func recordModelProblem(_ error: Error, engine: Engine) {
+        guard engine == .fastWan, let failure = error as? PhoneVideoFailure else { return }
+        switch failure {
+        case .missing, .invalidModel: needsRepair = true
+        default: break
         }
     }
 
@@ -206,7 +380,7 @@ import SwiftUI
         pipeline.configuration.width = 512
         pipeline.configuration.height = 320
         pipeline.configuration.numFrames = frames
-        pipeline.configuration.fps = 16
+        pipeline.configuration.fps = Int(PhoneVideoLength.framesPerSecond)
         pipeline.configuration.steps = 24
         pipeline.configuration.guidanceScale = 6
         pipeline.configuration.shift = 6
@@ -227,8 +401,7 @@ import SwiftUI
         return try await pipeline.generate(prompt: prompt,
             negativePrompt: "blurry, noise, flickering, distorted, watermark, subtitles") { state in
             Task { @MainActor in
-                guard self.operation == id, self.busy, !self.memoryStopped,
-                      self.memory.phase != .exporting else { return }
+                guard self.acceptsUpdate(id), self.memory.phase != .exporting else { return }
                 switch state {
                 case .encodingText:
                     guard [.loading, .text].contains(self.memory.phase) else { return }
@@ -254,22 +427,23 @@ import SwiftUI
     }
 
     private func watchMemory(_ id: UUID) {
-        memory = PhoneVideoMemory(); memoryStopped = false
         sampleMemory(.preparation)
         memoryWatch = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                guard let self, self.busy, self.operation == id else { return }
+                guard let self, self.acceptsUpdate(id) else { return }
                 self.sampleMemory()
+                if ProcessInfo.processInfo.thermalState == .critical {
+                    self.interrupt(.thermalPressure)
+                    return
+                }
             }
         }
         let pressure = DispatchSource.makeMemoryPressureSource(eventMask: .critical, queue: .main)
         pressure.setEventHandler { [weak self] in
             Task { @MainActor in
-                guard let self, self.busy, self.operation == id else { return }
-                self.memoryStopped = true
-                self.status = "iOS melder kritisk RAM-pres · stopper sikkert…"
-                self.task?.cancel()
+                guard let self, self.acceptsUpdate(id) else { return }
+                self.interrupt(.memoryPressure)
             }
         }
         pressureWatch = pressure
@@ -279,13 +453,25 @@ import SwiftUI
     func deleteResult() {
         guard !busy, let result else { return }
         do {
-            try FileManager.default.removeItem(at: result); self.result = nil
-            if persistResult { UserDefaults.standard.removeObject(forKey: Self.lastResultKey) }
+            try FileManager.default.removeItem(at: result)
+            clearResult()
+        } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) {
+            clearResult()
+        } catch {
+            notice = "Videoen kunne ikke slettes: " + error.localizedDescription
         }
-        catch { notice = "Videoen kunne ikke slettes: " + error.localizedDescription }
+    }
+
+    private func clearResult() {
+        result = nil; resultPrompt = nil
+        if persistResult {
+            UserDefaults.standard.removeObject(forKey: Self.lastResultKey)
+            do { try Self.contextStore.delete(Self.resultContext) }
+            catch { AppDiagnostics.record(error) }
+        }
     }
     private func begin(_ message: String) -> UUID {
-        memory = PhoneVideoMemory(); memoryStopped = false
+        memory = PhoneVideoMemory(); interruption = nil; stopping = false; needsRepair = false
         operation = UUID(); discarded = false; busy = true; notice = nil; fraction = nil; started = Date(); status = message
         return operation
     }
@@ -298,19 +484,20 @@ import SwiftUI
         }
         memoryWatch?.cancel(); memoryWatch = nil
         pressureWatch?.cancel(); pressureWatch = nil
-        busy = false; fraction = nil; task = nil
-        if discarded, let result { try? FileManager.default.removeItem(at: result); self.result = nil }
+        busy = false; stopping = false; fraction = nil; task = nil
+        if discarded, let result { try? FileManager.default.removeItem(at: result); clearResult() }
         refresh()
     }
 }
 
 private enum PhoneVideoError: LocalizedError {
-    case missing, frames, export, hot
+    case missing, frames, export, invalidVideo, hot
     var errorDescription: String? {
         switch self {
         case .missing: "Modelfiler mangler. Tryk Hent videomodel for at fuldføre dem."
-        case .frames: "Motoren returnerede ikke den forventede billedsekvens. Der er ikke gemt en stillestående video."
+        case .frames: "Motoren returnerede en ufuldstændig billedsekvens. Prøv at lave klippet igen."
         case .export: "Videofilen kunne ikke skrives. Kontrollér ledig lagerplads."
+        case .invalidVideo: "Den gemte fil havde ikke den forventede længde eller et læsbart videospor. Prøv at lave klippet igen."
         case .hot: "Telefonen er for varm. Lad den køle af, og prøv igen."
         }
     }
@@ -350,11 +537,12 @@ private enum PhoneVideoFiles {
 private enum PhoneVideoExport {
     /// The pinned SDK splits temporal results into one CPU tensor per frame.
     /// Encode each actual frame, never duplicate the first image as a video.
-    static func write(_ frames: [MediaGenerationPipeline.Result], expectedFrames: Int) async throws -> URL {
-        guard frames.count == expectedFrames, let first = frames.first,
+    static func write(_ frames: [MediaGenerationPipeline.Result], length: PhoneVideoLength, root: URL) async throws -> URL {
+        guard frames.count == length.rawValue, let first = frames.first,
               first.width == 512, first.height == 320,
               frames.allSatisfy({ $0.width == first.width && $0.height == first.height && $0.tensor.shape.count == 4 && $0.tensor.shape[0] == 1 && $0.tensor.shape[3] == 3 }) else { throw PhoneVideoError.frames }
-        return try await write(width: first.width, height: first.height, count: frames.count) { index, output, stride in
+        return try await write(width: first.width, height: first.height, frameCount: length.rawValue, root: root,
+                               acceptsDuration: length.acceptsExportDuration) { index, output, stride in
             let frame = frames[index]
             return frame.tensor.withUnsafeBytes { bytes in
                 PhoneVideoPixels.copyRGB(bytes.bindMemory(to: type(of: frame.tensor[0, 0, 0, 0])),
@@ -362,28 +550,50 @@ private enum PhoneVideoExport {
             }
         }
     }
-    static func write(_ clip: PhoneVideoClip, expectedFrames: Int) async throws -> URL {
-        guard clip.isComplete(expectedFrames: expectedFrames) else { throw PhoneVideoError.frames }
-        return try await write(width: clip.width, height: clip.height, count: clip.frames.count) { index, output, stride in
+    static func write(_ clip: PhoneVideoClip, length: PhoneVideoLength, root: URL) async throws -> URL {
+        guard clip.isComplete(expectedFrames: length.rawValue) else { throw PhoneVideoError.frames }
+        return try await writeRGB(clip, root: root, acceptsDuration: length.acceptsExportDuration)
+    }
+
+    static func writeProbe(_ clip: PhoneVideoClip, length: WanReferenceVideoProbe.Length, root: URL) async throws -> URL {
+        guard length.matches(clip) else { throw PhoneVideoError.frames }
+        return try await writeRGB(clip, root: root, verifyDecodedFrames: true,
+                                  acceptsDuration: length.acceptsDuration)
+    }
+
+    private static func writeRGB(_ clip: PhoneVideoClip, root: URL,
+                                 verifyDecodedFrames: Bool = false,
+                                 acceptsDuration: (Double) -> Bool) async throws -> URL {
+        try await write(width: clip.width, height: clip.height, frameCount: clip.frames.count,
+                        frameRate: Int32(clip.fps), root: root,
+                        verifyDecodedFrames: verifyDecodedFrames,
+                        acceptsDuration: acceptsDuration) { index, output, stride in
             clip.frames[index].withUnsafeBytes { bytes in
                 PhoneVideoPixels.copyRGB8(bytes.bindMemory(to: UInt8.self), width: clip.width, height: clip.height,
                                          to: output, bytesPerRow: stride)
             }
         }
     }
-    private static func write(width: Int, height: Int, count: Int,
+    private static func write(width: Int, height: Int, frameCount: Int,
+                              frameRate: Int32 = PhoneVideoLength.framesPerSecond,
+                              root: URL, verifyDecodedFrames: Bool = false,
+                              acceptsDuration: (Double) -> Bool,
                               fill: (Int, UnsafeMutableRawBufferPointer, Int) throws -> Bool) async throws -> URL {
-        let root = URL.documentsDirectory.appending(path: "GeneratedVideos", directoryHint: .isDirectory)
+        try Task.checkCancellation()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let url = root.appendingPathComponent(UUID().uuidString + ".mp4")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         var completed = false
         defer {
-            if !completed { writer.cancelWriting(); try? FileManager.default.removeItem(at: url) }
+            if !completed {
+                if writer.status == .writing { writer.cancelWriting() }
+                try? FileManager.default.removeItem(at: url)
+            }
         }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 3_000_000]
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 3_000_000,
+                                               AVVideoExpectedSourceFrameRateKey: Int(frameRate)]
         ])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -395,11 +605,11 @@ private enum PhoneVideoExport {
         writer.add(input)
         guard writer.startWriting() else { throw writer.error ?? PhoneVideoError.export }
         writer.startSession(atSourceTime: .zero)
-        for index in 0..<count {
+        for index in 0..<frameCount {
             try Task.checkCancellation()
-            let deadline = Date().addingTimeInterval(30)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
             while !input.isReadyForMoreMediaData {
-                guard writer.status == .writing, Date() < deadline else { throw writer.error ?? PhoneVideoError.export }
+                guard writer.status == .writing, ContinuousClock.now < deadline else { throw writer.error ?? PhoneVideoError.export }
                 try await Task.sleep(for: .milliseconds(20))
             }
             try autoreleasepool {
@@ -411,83 +621,100 @@ private enum PhoneVideoExport {
                 let output = UnsafeMutableRawBufferPointer(start: CVPixelBufferGetBaseAddress(buffer), count: CVPixelBufferGetDataSize(buffer))
                 let copied = try fill(index, output, CVPixelBufferGetBytesPerRow(buffer))
                 guard copied else { throw PhoneVideoError.frames }
-                guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(index), timescale: 16)) else { throw writer.error ?? PhoneVideoError.export }
+                guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(index), timescale: frameRate)) else { throw writer.error ?? PhoneVideoError.export }
             }
         }
+        writer.endSession(atSourceTime: CMTime(value: Int64(frameCount), timescale: frameRate))
         input.markAsFinished()
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? PhoneVideoError.export }
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let duration = try await asset.load(.duration)
+        let playable = try await asset.load(.isPlayable)
+        guard playable, acceptsDuration(duration.seconds),
+              let track = try await asset.loadTracks(withMediaType: .video).first else { throw PhoneVideoError.invalidVideo }
+        let size = try await track.load(.naturalSize)
+        guard size.width == CGFloat(width), size.height == CGFloat(height) else { throw PhoneVideoError.invalidVideo }
+        if verifyDecodedFrames {
+            try checkDecodedFrameCount(of: asset, track: track, expected: frameCount)
+        }
         try Task.checkCancellation()
         completed = true
         return url
+    }
+
+    private static func checkDecodedFrameCount(of asset: AVAsset, track: AVAssetTrack, expected: Int) throws {
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw PhoneVideoError.invalidVideo }
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? PhoneVideoError.invalidVideo }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+
+        var frames = 0
+        while true {
+            try Task.checkCancellation()
+            let decodable = autoreleasepool {
+                output.copyNextSampleBuffer().map { CMSampleBufferGetImageBuffer($0) != nil }
+            }
+            guard let decodable else { break }
+            guard decodable, frames < expected else { throw PhoneVideoError.invalidVideo }
+            frames += 1
+        }
+        guard reader.status == .completed, frames == expected else {
+            throw reader.error ?? PhoneVideoError.invalidVideo
+        }
     }
 }
 
 @MainActor struct PhoneVideoPanel: View {
     @Binding var prompt: String
     let privateSession: Bool
+    private let pcAvailable: Bool
+    private let pcPhotoModesLocked: Bool
+    private let openPCPhotoMode: ((Int) -> Void)?
     @StateObject private var studio: PhoneVideoStudio
+    @State private var showReferenceProbe = false
     @Environment(\.scenePhase) private var scenePhase
-    @State private var frames = 33
+    @Environment(\.fadedPalette) private var palette
     @State private var player: AVPlayer?
+    @State private var previewRatio: CGFloat = 16.0 / 10.0
+    @State private var previewIssue: String?
     @State private var wakeID = UUID()
-    init(prompt: Binding<String>, privateSession: Bool = false) {
+    init(prompt: Binding<String>, privateSession: Bool = false, pcAvailable: Bool = false,
+         pcPhotoModesLocked: Bool = false, openPCPhotoMode: ((Int) -> Void)? = nil) {
         _prompt = prompt; self.privateSession = privateSession
+        self.pcAvailable = pcAvailable
+        self.pcPhotoModesLocked = pcPhotoModesLocked
+        self.openPCPhotoMode = openPCPhotoMode
         _studio = StateObject(wrappedValue: privateSession ? PhoneVideoStudio(persistResult: false) : .shared)
     }
+    private var promptProblem: String? {
+        guard case .failure(let problem) = PhoneVideoPrompt.validate(prompt) else { return nil }
+        return problem.localizedDescription
+    }
+
     var body: some View {
-        FadedCard {
-            VStack(alignment: .leading, spacing: 14) {
-                Label("AI-video på iPhone", systemImage: "iphone").font(.headline)
-                if OfflineVideoRuntime.available {
-                    Picker("Videomotor", selection: $studio.engine) {
-                        ForEach(PhoneVideoStudio.Engine.allCases) { Text($0.title).tag($0) }
-                    }.pickerStyle(.menu).disabled(studio.busy)
+        VStack(alignment: .leading, spacing: FadedSpacing.m) {
+            generationCard
+            if !privateSession, let result = studio.result {
+                if let player {
+                    StudioVideoCameraButton(source: result, aspectRatio: previewRatio, beforeOpen: { player.pause() })
+                        .id(result)
+                        .disabled(studio.busy)
                 }
-                FadedDetailText(studio.engine.title + " · kort video fra din beskrivelse · uden PC efter hentning. Start med 2 sekunder. Hastighed og ledig RAM afhænger af telefonen. Uden lyd.")
-                Link("Model og licens", destination: URL(string: studio.engine == .wan
-                    ? "https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B"
-                    : "https://huggingface.co/FastVideo/FastWan2.1-T2V-1.3B-Diffusers")!)
-                if !studio.ready {
-                    Button("Hent videomodel", systemImage: "arrow.down.circle", action: studio.download).disabled(studio.busy)
-                    FadedDetailText(studio.engine == .fastWan
-                        ? "FastWan henter ca. 9,7 GB og klargør en komprimeret model på telefonen. Første klargøring kræver op til ca. 21 GB ledig lagerplads. Eksperimentel motor; hastighed og kvalitet skal afprøves på din iPhone."
-                        : "Modellen og dens tekstencoder fylder flere GB. Færdige filer genbruges på tværs af appen. Bliv i appen under hentning.")
-                }
-                TextField("Hvad skal bevæge sig? Beskriv én tydelig handling.", text: $prompt, axis: .vertical).lineLimit(3...6).disabled(studio.busy)
-                FadedDetailText("Beskriv motiv, én handling og kameraet. Engelsk giver typisk modellen bedre betingelser. Denne iPhone-model laver video fra tekst; referencebilleder bruger PC-motoren.")
-                Picker("Længde", selection: $frames) {
-                    Text("2 sekunder · første prøve").tag(33)
-                    Text("3 sekunder").tag(49)
-                }.disabled(studio.busy)
-                if studio.busy {
-                    ProgressView(value: studio.fraction) { Text(studio.status) }
-                    if !studio.memory.readings.isEmpty {
-                        Text("\(studio.memory.phase.title) · RAM-råderum \(studio.memory.availableMiB) MiB")
-                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    FadedDetailText("Bliv i appen, mens videoen laves. Skærmen holdes vågen her.")
-                    if let started = studio.started { Text(started, style: .relative).font(.caption).foregroundStyle(.secondary) }
-                    Button("Stop", systemImage: "stop.circle", action: studio.stop)
-                } else {
-                    FadedPrimaryButton("Lav video på iPhone", icon: "film") { studio.generate(prompt: prompt, frames: frames) }
-                        .disabled(!studio.ready || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || prompt.count > 1_000)
-                    if !studio.status.isEmpty { FadedDetailText(studio.status) }
-                }
-                if let notice = studio.notice { FadedToast(notice, tone: .info) }
-                if studio.engine == .fastWan, studio.notice != nil, !studio.busy {
-                    Button("Kontrollér og reparer FastWan", systemImage: "arrow.triangle.2.circlepath", action: studio.repair)
-                }
-                if let result = studio.result {
-                    if let player { VideoPlayer(player: player).aspectRatio(16.0 / 10.0, contentMode: .fit) }
-                    ShareLink(item: result) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }
-                    Button("Slet video på iPhone", systemImage: "trash", role: .destructive, action: studio.deleteResult).disabled(studio.busy)
-                }
+                VideoVisualQualityReview(url: result, prompt: studio.resultPrompt,
+                                         onSeek: seekToReviewFrame, onApplyPrompt: { prompt = $0 })
+                    .id(result)
+                    .disabled(studio.busy)
             }
         }
-        .onAppear { studio.refresh(); player = studio.result.map { AVPlayer(url: $0) } }
-        .onChange(of: studio.engine) { studio.refresh() }
-        .onChange(of: studio.result) { player?.pause(); player = studio.result.map { AVPlayer(url: $0) } }
+        .onAppear { studio.refresh() }
+        .sheet(isPresented: $showReferenceProbe) { PhoneVideoReferenceProbePanel(prompt: prompt) }
+        .task(id: studio.result) { await updatePreview(studio.result) }
         .onChange(of: studio.busy, initial: true) { ChatScreenWake.hold(wakeID, whileReplying: studio.busy && scenePhase == .active) }
         .onDisappear {
             player?.pause(); ChatScreenWake.hold(wakeID, whileReplying: false)
@@ -495,7 +722,414 @@ private enum PhoneVideoExport {
         }
         .onChange(of: scenePhase) {
             ChatScreenWake.hold(wakeID, whileReplying: studio.busy && scenePhase == .active)
-            if scenePhase == .background, studio.busy { studio.stop() }
+            if scenePhase != .active { player?.pause() }
+            if scenePhase == .background { studio.stopForBackground() }
+        }
+    }
+
+    private func updatePreview(_ file: URL?) async {
+        guard !Task.isCancelled, studio.result == file else { return }
+        player?.pause()
+        player = nil
+        previewIssue = nil
+        guard let file else { return }
+        do {
+            let asset = AVURLAsset(url: file)
+            guard try await asset.load(.isPlayable),
+                  let track = try await asset.loadTracks(withMediaType: .video).first else { throw PhoneVideoError.invalidVideo }
+            let size = try await track.load(.naturalSize)
+            guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { throw PhoneVideoError.invalidVideo }
+            guard !Task.isCancelled, studio.result == file else { return }
+            previewRatio = size.width / size.height
+            player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        } catch {
+            guard !Task.isCancelled, studio.result == file else { return }
+            previewIssue = "Videoen kan ikke vises på denne iPhone. Lav klippet igen, eller slet filen herfra."
+        }
+    }
+
+    private func seekToReviewFrame(_ seconds: Double) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        player?.pause()
+        player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private var generationCard: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                FadedSectionLabel("Ny video på iPhone")
+                if !privateSession, let openPCPhotoMode {
+                    VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                        FadedDetailText(pcAvailable ? "Brug din PC til længere videoer med referencebilleder."
+                            : WanReferenceVideoProbe.available ? "Forbind din PC for at lave længere videoer med billeder."
+                            : "Video med billeder kræver en forbindelse til din PC.")
+                        FadedSecondaryButton("Fra ét foto · PC", icon: "photo") { openPCPhotoMode(1) }
+                        FadedSecondaryButton("Fra start- og slutbillede · PC", icon: "photo.on.rectangle.angled") { openPCPhotoMode(2) }
+                    }
+                    .disabled(studio.busy || pcPhotoModesLocked)
+                }
+                modelSetup
+                if !privateSession, WanReferenceVideoProbe.available {
+                    FadedSecondaryButton("Test referencevideo på iPhone", icon: "photo.on.rectangle.angled") {
+                        showReferenceProbe = true
+                    }
+                    .disabled(studio.busy)
+                }
+                TextField("Hvad skal der ske i videoen?", text: $prompt, axis: .vertical)
+                    .lineLimit(3...6).textFieldStyle(.fadedTask).disabled(studio.busy)
+                FadedDetailText("Beskriv motiv, én handling og kameraets bevægelse. Videoen laves fra tekst og uden lyd.")
+                if !privateSession {
+                    StudioVideoPromptCoach(prompt: $prompt, photoCount: 0, rendering: studio.busy)
+                }
+                Picker("Længde", selection: $studio.length) {
+                    ForEach(PhoneVideoLength.allCases) { Text($0.title).tag($0) }
+                }
+                .frame(minHeight: 44, alignment: .leading)
+                .disabled(studio.busy)
+                if studio.busy {
+                    VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                        ProgressView(value: studio.fraction) { Text(studio.status).font(.subheadline.weight(.semibold)) }
+                        if !studio.memory.readings.isEmpty {
+                            Text("\(studio.memory.phase.title) · RAM-råderum \(studio.memory.availableMiB) MiB")
+                                .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                        }
+                        FadedDetailText("Bliv i appen, mens arbejdet kører. Skærmen holdes vågen her.")
+                        if let started = studio.started { Text(started, style: .relative).font(.caption).foregroundStyle(palette.secondary) }
+                        FadedSecondaryButton("Stop", icon: "stop.circle", action: studio.stop)
+                            .disabled(studio.stopping)
+                    }
+                    .padding(FadedSpacing.m)
+                    .fadedGlassSurface(radius: FadedRadius.medium, tint: palette.raised)
+                } else if studio.ready {
+                    FadedPrimaryButton("Lav video på iPhone", icon: "film") { studio.generate(prompt: prompt, length: studio.length) }
+                        .disabled(promptProblem != nil)
+                    if let promptProblem { FadedDetailText(promptProblem) }
+                }
+                if !studio.busy, !studio.status.isEmpty { FadedDetailText(studio.status) }
+                if let notice = studio.notice { FadedToast(notice, tone: .info) }
+                if studio.engine == .fastWan, studio.needsRepair, !studio.busy {
+                    FadedSecondaryButton("Kontrollér og reparér FastWan", icon: "arrow.triangle.2.circlepath", action: studio.repair)
+                }
+                if let result = studio.result {
+                    FadedSectionLabel("Din video")
+                    if let player { VideoPlayer(player: player).aspectRatio(previewRatio, contentMode: .fit) }
+                    else if let previewIssue { FadedDetailText(previewIssue) }
+                    else { ProgressView("Åbner videoen…") }
+                    ShareLink(item: result) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }
+                        .frame(minHeight: 44)
+                    Button("Slet video på iPhone", systemImage: "trash", role: .destructive, action: studio.deleteResult)
+                        .frame(minHeight: 44).disabled(studio.busy)
+                }
+            }
+        }
+    }
+
+    private var modelSetup: some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+            if OfflineVideoRuntime.available {
+                Picker("Videomodel", selection: Binding(get: { studio.engine }, set: studio.selectEngine)) {
+                    ForEach(PhoneVideoStudio.Engine.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.menu).frame(minHeight: 44, alignment: .leading).disabled(studio.busy)
+            } else {
+                Text(studio.engine.title).font(.subheadline.weight(.semibold))
+            }
+            if studio.engine == .fastWan {
+                FadedDetailText("FastWan er et forsøg. Vælg Wan 2.1, hvis klippet får tydelige artefakter eller bevægelsen rammer skævt.")
+            }
+            FadedBadge(studio.ready ? "Gemt på iPhone" : "Kræver modelhentning", tone: studio.ready ? .success : .info)
+            if !studio.ready && !studio.busy && !studio.needsRepair {
+                FadedDetailText(studio.engine == .fastWan
+                    ? "Ca. 9,7 GB at hente. Første klargøring bruger op til ca. 21 GB ledig lagerplads."
+                    : "Modelfilerne fylder flere GB på iPhone. Bliv i appen under hentning.")
+                FadedPrimaryButton("Hent videomodel", icon: "arrow.down.circle", action: studio.download)
+            }
+            DisclosureGroup("Om videomodellen") {
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    FadedDetailText("Hentede modeller kan bruges på tværs af appen.")
+                    FadedDetailText(WanReferenceVideoProbe.available
+                        ? "En kort referenceprøve kan afprøves på iPhone. Brug PC’en til længere klip."
+                        : "Referencebilleder kræver PC-motoren. Hastighed og ledig RAM afhænger af din iPhone.")
+                    if let url = URL(string: studio.engine == .wan ? "https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B"
+                                     : "https://huggingface.co/FastVideo/FastWan2.1-T2V-1.3B-Diffusers") {
+                        Link("Model og licens", destination: url).frame(minHeight: 44)
+                    }
+                }.padding(.top, FadedSpacing.s)
+            }
+        }
+    }
+}
+
+private enum PhoneReferencePhoto {
+    static func makeRaster(_ data: Data) throws -> Data {
+        let side = WanReferenceVideoProbe.canvasSize
+        let size = CGFloat(side)
+        guard let image = UIImage(data: data)?.cgImage,
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { throw WanReferenceVideoProbe.Failure.invalidInput }
+        let scale = min(size / CGFloat(image.width), size / CGFloat(image.height))
+        let width = CGFloat(image.width) * scale
+        let height = CGFloat(image.height) * scale
+        let frame = CGRect(x: (size - width) / 2, y: (size - height) / 2, width: width, height: height)
+        var storage = Data(count: side * side * 4)
+        let drew = storage.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
+            let format = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            guard let context = CGContext(data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                          bytesPerRow: side * 4, space: space, bitmapInfo: format) else { return false }
+            context.setFillColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+            context.interpolationQuality = .high
+            context.draw(image, in: frame)
+            return true
+        }
+        guard drew else { throw WanReferenceVideoProbe.Failure.invalidInput }
+        var rgb = Data(capacity: side * side * 3)
+        for offset in stride(from: 0, to: storage.count, by: 4) {
+            rgb.append(contentsOf: storage[offset..<(offset + 3)])
+        }
+        return rgb
+    }
+}
+
+@MainActor private struct PhoneVideoReferenceProbePanel: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.fadedPalette) private var palette
+    @StateObject private var studio = PhoneVideoStudio(persistResult: false)
+    @State private var prompt: String
+    @State private var length = WanReferenceVideoProbe.Length.quick
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var loaded: [PhotosPickerItem] = []
+    @State private var references: [Data] = []
+    @State private var choosingModel = false
+    @State private var modelPresent = false
+    @State private var sharedPresent = false
+    @State private var setupTask: Task<Void, Never>?
+    @State private var setupID = UUID()
+    @State private var setupStatus = ""
+    @State private var setupProgress: Double?
+    @State private var issue: String?
+    @State private var player: AVPlayer?
+    @State private var wakeID = UUID()
+
+    init(prompt: String) { _prompt = State(initialValue: prompt) }
+
+    private var busy: Bool { setupTask != nil || studio.busy }
+    private var startProblem: String? {
+        if !modelPresent { return "Importér VACE-modellen for at starte." }
+        if !sharedPresent { return "Hent de fælles modelfiler for at starte." }
+        if loaded != photos { return "Billederne klargøres stadig." }
+        if references.isEmpty { return "Vælg et startbillede." }
+        switch PhoneVideoPrompt.validate(prompt) {
+        case .failure(let problem): return problem.localizedDescription
+        case .success(let text):
+            return text.utf8.count > WanReferenceVideoProbe.promptByteLimit ? "Forkort beskrivelsen." : nil
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                FadedCard {
+                    VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                        FadedDetailText("Prøv motoren med ét eller to billeder. Start med den korte prøve for at måle, hvordan din iPhone klarer det.")
+                        modelSetup
+                        referencePicker
+                        TextField("Hvad skal bevæge sig?", text: $prompt, axis: .vertical)
+                            .lineLimit(2...5).textFieldStyle(.fadedTask).disabled(busy)
+                        Picker("Prøvens længde", selection: $length) {
+                            Text("Kort · 0,3 sek.").tag(WanReferenceVideoProbe.Length.quick)
+                            Text("2 sek.").tag(WanReferenceVideoProbe.Length.twoSeconds)
+                        }
+                        .pickerStyle(.segmented).frame(minHeight: 44).disabled(busy)
+                        probeAction
+                        lastProbeMeasurements
+                        if let issue { FadedToast(issue, tone: .info) }
+                        if let notice = studio.notice { FadedToast(notice, tone: .info) }
+                        if let player, let result = studio.result {
+                            VideoPlayer(player: player).aspectRatio(1, contentMode: .fit).frame(maxHeight: 300)
+                            ShareLink(item: result) { Label("Gem eller del prøven", systemImage: "square.and.arrow.up") }
+                                .frame(minHeight: 44)
+                        }
+                    }
+                }
+                .padding(FadedSpacing.m)
+            }
+            .background { FadedBackground() }
+            .foregroundStyle(palette.text)
+            .navigationTitle("Referencevideo · prøve")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+        }
+        .fileImporter(isPresented: $choosingModel, allowedContentTypes: [.data], onCompletion: importModel)
+        .onAppear(perform: refreshModels)
+        .task(id: photos) { await loadPhotos(photos) }
+        .onChange(of: studio.result) { player = studio.result.map { AVPlayer(url: $0) } }
+        .onChange(of: studio.busy) { ChatScreenWake.hold(wakeID, whileReplying: studio.busy && scenePhase == .active) }
+        .onChange(of: scenePhase) {
+            if scenePhase != .active { player?.pause() }
+            if scenePhase == .background { studio.stopForBackground() }
+            ChatScreenWake.hold(wakeID, whileReplying: studio.busy && scenePhase == .active)
+        }
+        .onDisappear {
+            setupTask?.cancel()
+            player?.pause()
+            studio.discard()
+            ChatScreenWake.hold(wakeID, whileReplying: false)
+        }
+    }
+
+    @ViewBuilder private var referencePicker: some View {
+        PhotosPicker(selection: $photos, maxSelectionCount: 2, selectionBehavior: .ordered, matching: .images) {
+            Label("Vælg startbillede og evt. slutbillede", systemImage: "photo.on.rectangle")
+        }
+        .frame(minHeight: 44).disabled(busy)
+        if loaded != photos {
+            ProgressView("Klargør billeder…")
+        } else if !references.isEmpty {
+            HStack {
+                ForEach(references.indices, id: \.self) { i in
+                    if let image = UIImage(data: references[i]) {
+                        VStack {
+                            Image(uiImage: image).resizable().scaledToFit().frame(height: 76)
+                                .accessibilityHidden(true)
+                            Text(i == 0 ? "Start" : "Slut").font(.caption)
+                        }
+                    }
+                }
+            }
+            if references.count == 2 {
+                Button("Byt start og slut", systemImage: "arrow.left.arrow.right") { references.swapAt(0, 1) }
+                    .frame(minHeight: 44).disabled(busy)
+            }
+        }
+    }
+
+    @ViewBuilder private var probeAction: some View {
+        if studio.busy {
+            ProgressView(studio.status)
+            if let started = studio.started {
+                Text(started, style: .timer).font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+            }
+            if !studio.memory.readings.isEmpty {
+                Text("RAM-råderum \(studio.memory.availableMiB) MiB")
+                    .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+            }
+            FadedSecondaryButton("Stop prøve", icon: "stop.circle", action: studio.stop).disabled(studio.stopping)
+        } else {
+            FadedPrimaryButton("Lav videoprøve", icon: "film") {
+                player?.pause()
+                studio.runReferenceProbe(prompt: prompt, photos: references, length: length)
+            }
+            .disabled(busy || startProblem != nil)
+            if !busy, issue == nil, loaded == photos, let startProblem {
+                FadedDetailText(startProblem)
+            }
+            if !studio.status.isEmpty { FadedDetailText(studio.status) }
+        }
+    }
+
+    @ViewBuilder private var lastProbeMeasurements: some View {
+        let memory = studio.memory
+        if !busy, !memory.readings.isEmpty {
+            DisclosureGroup("Målinger fra seneste forsøg") {
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    FadedDetailText("Køretid · \(memory.elapsedSeconds) sek.")
+                    if let peak = memory.readings.values.compactMap(\.highestFootprintMiB).max() {
+                        FadedDetailText("Højeste målte RAM-forbrug · \(peak) MiB")
+                    }
+                    if let headroom = memory.readings.values.map(\.lowestAvailableMiB).min() {
+                        FadedDetailText("Mindste målte RAM-råderum · \(headroom) MiB")
+                    }
+                    ShareLink(item: memory.summary) {
+                        Label("Del målinger", systemImage: "square.and.arrow.up")
+                    }
+                    .frame(minHeight: 44)
+                }
+                .padding(.top, FadedSpacing.s)
+            }
+        }
+    }
+
+    private var modelSetup: some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+            if !modelPresent {
+                FadedDetailText("Vælg \(WanReferenceVideoProbe.modelFilename) fra Filer · 1,23 GB.")
+            }
+            FadedSecondaryButton(modelPresent ? "Skift VACE-model fra Filer" : "Importér VACE-model fra Filer",
+                                 icon: "arrow.down.doc") { choosingModel = true }
+                .disabled(busy)
+            FadedSecondaryButton(sharedPresent ? "Kontrollér fælles modelfiler" : "Hent fælles modelfiler · ca. 3,8 GB",
+                                 icon: "arrow.down.circle") { downloadShared() }
+                .disabled(busy)
+            if setupTask != nil {
+                ProgressView(value: setupProgress) { Text(setupStatus) }
+                FadedSecondaryButton("Stop klargøring", icon: "stop.circle") { setupTask?.cancel() }
+            }
+        }
+    }
+
+    private func refreshModels() {
+        modelPresent = WanReferenceVideoProbe.hasTransformer(in: PhoneVideoStudio.referenceProbeRoot)
+        sharedPresent = WanReferenceVideoProbe.hasSharedModels(in: PhoneVideoStudio.fastWanRoot)
+    }
+
+    private func importModel(_ result: Result<URL, Error>) {
+        switch result {
+        case .success(let url):
+            beginSetup("Kopierer og kontrollerer VACE-modellen…") { _ in
+                try await WanReferenceVideoProbe.importTransformer(url, to: PhoneVideoStudio.referenceProbeRoot)
+            }
+        case .failure(let error):
+            issue = error.localizedDescription
+        }
+    }
+
+    private func downloadShared() {
+        beginSetup("Finder fælles modelfiler…") { id in
+            try await WanReferenceVideoProbe.downloadSharedModels(to: PhoneVideoStudio.fastWanRoot) { message, progress in
+                Task { @MainActor in
+                    guard setupID == id, setupTask != nil else { return }
+                    setupStatus = message
+                    setupProgress = progress
+                }
+            }
+        }
+    }
+
+    private func beginSetup(_ label: String, work: @escaping @MainActor (UUID) async throws -> Void) {
+        guard !busy else { return }
+        let id = UUID()
+        setupID = id
+        setupStatus = label
+        setupProgress = nil
+        issue = nil
+        setupTask = Task {
+            defer { setupTask = nil; refreshModels() }
+            do { try await work(id) }
+            catch { if !Task.isCancelled { issue = error.localizedDescription } }
+        }
+    }
+
+    private func loadPhotos(_ items: [PhotosPickerItem]) async {
+        guard items == photos, !Task.isCancelled else { return }
+        issue = nil
+        references = []
+        do {
+            var data: [Data] = []
+            for item in items {
+                guard let photo = try await item.loadTransferable(type: StudioPhotoInput.self) else {
+                    throw WanReferenceVideoProbe.Failure.invalidInput
+                }
+                data.append(photo.data)
+            }
+            try Task.checkCancellation()
+            guard items == photos else { return }
+            references = data
+            loaded = items
+        } catch {
+            guard items == photos, !Task.isCancelled else { return }
+            loaded = items
+            issue = "Et af billederne kunne ikke åbnes. Vælg billederne igen."
         }
     }
 }

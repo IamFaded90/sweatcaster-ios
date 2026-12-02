@@ -23,6 +23,12 @@ FW_VIDEO_API int fw_video_prepare(fw_job *job, const char *original, const char 
 FW_VIDEO_API void fw_video_free(fw_video *video);
 FW_VIDEO_API const char *fw_video_error(void);
 FW_VIDEO_API int fw_video_port_version(void);
+// The optional VACE probe accepts a 128 × 128 RGB8 start and an optional end.
+// frame_count must be 5 or 33. The returned frames use the same ownership as fw_video_generate.
+FW_VIDEO_API int fw_vace_probe_version(void);
+FW_VIDEO_API int fw_vace_probe(fw_job *job, const char *dit, const char *t5, const char *vae, const char *prompt,
+    const uint8_t *start_rgb, size_t start_bytes, const uint8_t *end_rgb, size_t end_bytes,
+    int frame_count, int64_t seed, fw_video **out);
 #ifdef __cplusplus
 }
 #endif

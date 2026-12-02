@@ -57,6 +57,11 @@ std::string rename_weight(std::string name) {
 
 extern "C" const char *fw_video_error() { return last_error.c_str(); }
 extern "C" int fw_video_port_version() { return 1; }
+#ifdef FADEDAI_VACE_PROBE
+extern "C" int fw_vace_probe_version() { return 2; }
+#else
+extern "C" int fw_vace_probe_version() { return 0; }
+#endif
 extern "C" fw_job *fw_job_create() { return new (std::nothrow) fw_job(); }
 extern "C" void fw_job_free(fw_job *job) { delete job; }
 extern "C" void fw_job_cancel(fw_job *job) {
@@ -197,3 +202,113 @@ extern "C" int fw_video_generate(fw_job *job, const char *dit, const char *t5, c
     } catch (const std::exception &) { return fail("Native video failed to allocate or process its resources"); }
       catch (...) { return fail("Native video failed"); }
 }
+
+#ifdef FADEDAI_VACE_PROBE
+extern "C" int fw_vace_probe(fw_job *job, const char *dit, const char *t5, const char *vae, const char *prompt,
+    const uint8_t *start_rgb, size_t start_bytes, const uint8_t *end_rgb, size_t end_bytes,
+    int frames, int64_t seed, fw_video **out) {
+    if (out) *out = nullptr;
+    constexpr int side = 128, channels = 3;
+    constexpr size_t frame_bytes = side * side * channels;
+    std::unique_lock<std::mutex> exclusive(run_mutex, std::try_to_lock);
+    if (!exclusive || !job || !out || !dit || !t5 || !vae || !prompt || !*prompt || !start_rgb ||
+        (frames != 5 && frames != 33) || start_bytes != frame_bytes ||
+        (end_rgb ? end_bytes != frame_bytes : end_bytes != 0)) {
+        return fail("Invalid reference video request or engine busy");
+    }
+
+    try {
+        if (job->cancelled.load()) return 3;
+        last_error.clear();
+        fastwan_native_detected.store(false);
+        fastwan_native_cancelled.store(false);
+        fastwan_native_output_frames.store(0);
+
+        sd_ctx_params_t settings;
+        sd_ctx_params_init(&settings);
+        settings.diffusion_model_path = dit;
+        settings.t5xxl_path = t5;
+        settings.vae_path = vae;
+        settings.n_threads = 4;
+        settings.backend = "cpu";
+        // Load one stage's weights at a time without retaining mapped copies.
+        settings.params_backend = "all=disk";
+        settings.enable_mmap = false;
+        settings.disable_prefetch = true;
+        auto release = [](sd_ctx_t *context) {
+            {
+                std::lock_guard<std::mutex> lock(context_mutex);
+                current_context = nullptr;
+                current_job = nullptr;
+            }
+            free_sd_ctx(context);
+        };
+        std::unique_ptr<sd_ctx_t, decltype(release)> context(new_sd_ctx(&settings), release);
+        if (!context) return fail("VACE model could not be loaded");
+        {
+            std::lock_guard<std::mutex> lock(context_mutex);
+            if (job->cancelled.load()) return 3;
+            current_context = context.get();
+            current_job = job;
+        }
+
+        // sd.cpp takes mutable image pointers. Copy the small, borrowed rasters.
+        std::array<uint8_t, frame_bytes> start, end;
+        std::memcpy(start.data(), start_rgb, frame_bytes);
+        if (end_rgb) std::memcpy(end.data(), end_rgb, frame_bytes);
+        sd_vid_gen_params_t request;
+        sd_vid_gen_params_init(&request);
+        request.faded_vace_frame_anchors = true;
+        request.init_image = {side, side, channels, start.data()};
+        if (end_rgb) request.end_image = {side, side, channels, end.data()};
+        request.prompt = prompt;
+        request.width = side;
+        request.height = side;
+        request.video_frames = frames;
+        request.fps = 16;
+        request.seed = seed;
+        request.sample_params.sample_steps = 2;
+        request.sample_params.sample_method = EULER_SAMPLE_METHOD;
+        request.sample_params.scheduler = DISCRETE_SCHEDULER;
+        request.sample_params.guidance.txt_cfg = 1.f;
+        request.sample_params.flow_shift = 3.f;
+
+        struct Frames {
+            sd_image_t *images = nullptr;
+            int count = 0;
+            ~Frames() {
+                for (int i = 0; images && i < count; ++i) std::free(images[i].data);
+                std::free(images);
+            }
+        } decoded;
+        const bool ok = generate_video(context.get(), &request, &decoded.images, &decoded.count, nullptr, nullptr);
+        context.reset();
+        if (job->cancelled.load()) return 3;
+        if (!ok || !decoded.images || decoded.count != frames) return fail("VACE returned an incomplete video");
+        for (int i = 0; i < frames; ++i) {
+            const auto &image = decoded.images[i];
+            if (!image.data || image.width != side || image.height != side || image.channel != channels) {
+                return fail("Invalid VACE decoded frame");
+            }
+        }
+        std::unique_ptr<fw_video, decltype(&fw_video_free)> clip(
+            new (std::nothrow) fw_video{nullptr, side, side, frames, channels}, fw_video_free);
+        if (!clip) return fail("Insufficient memory for video metadata");
+        clip->pixels = static_cast<uint8_t *>(std::malloc(frame_bytes * frames));
+        if (!clip->pixels) return fail("Insufficient memory for video frames");
+        for (int i = 0; i < frames; ++i) {
+            std::memcpy(clip->pixels + size_t(i) * frame_bytes, decoded.images[i].data, frame_bytes);
+        }
+        *out = clip.release();
+        return 0;
+    } catch (...) {
+        return fail("VACE could not allocate or render video");
+    }
+}
+#else
+extern "C" int fw_vace_probe(fw_job *, const char *, const char *, const char *, const char *,
+    const uint8_t *, size_t, const uint8_t *, size_t, int, int64_t, fw_video **out) {
+    if (out) *out = nullptr;
+    return fail("The VACE probe is not part of this native build");
+}
+#endif

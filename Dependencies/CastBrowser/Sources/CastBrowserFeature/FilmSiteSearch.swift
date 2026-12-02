@@ -6,11 +6,36 @@ import WebKit
 enum FilmSiteSearch {
     static func host(_ url: URL) -> String? {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              url.user == nil, url.password == nil, var host = url.host?.lowercased() else { return nil }
+              url.user == nil, url.password == nil, var host = url.host?.lowercased(), !host.isEmpty else { return nil }
         if host.hasPrefix("www.") { host.removeFirst(4) }
         return host
     }
     static func query(_ value: String) -> String { String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)) }
+
+    static func sameSite(_ page: URL, as site: URL) -> Bool {
+        guard let current = host(page), current == host(site) else { return false }
+        return nonstandardPort(page) == nonstandardPort(site)
+    }
+
+    static func canUsePage(_ page: URL, on site: URL) -> Bool {
+        guard sameSite(page, as: site), !page.pathComponents.dropFirst().isEmpty else { return false }
+        let excluded = ["search", "login", "signin", "signup", "account", "privacy", "terms"]
+        return !page.pathComponents.map { $0.lowercased() }.contains(where: { excluded.contains($0) })
+    }
+
+    static func samePage(_ page: URL, as selected: URL) -> Bool {
+        guard sameSite(page, as: selected),
+              let current = URLComponents(url: page, resolvingAgainstBaseURL: false),
+              let saved = URLComponents(url: selected, resolvingAgainstBaseURL: false) else { return false }
+        let slashes = CharacterSet(charactersIn: "/")
+        return current.percentEncodedPath.trimmingCharacters(in: slashes) == saved.percentEncodedPath.trimmingCharacters(in: slashes)
+            && current.percentEncodedQuery == saved.percentEncodedQuery
+    }
+
+    private static func nonstandardPort(_ url: URL) -> Int? {
+        let standardPort = url.scheme?.lowercased() == "https" ? 443 : 80
+        return url.port == standardPort ? nil : url.port
+    }
     // Cinejoy publishes /search/[query] in its public route manifest.
     static func directURL(_ text: String, on site: URL) -> URL? {
         guard host(site) == "cinejoy.pk", !query(text).isEmpty,

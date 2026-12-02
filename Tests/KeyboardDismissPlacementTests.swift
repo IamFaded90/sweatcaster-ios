@@ -37,15 +37,27 @@ final class KeyboardDismissPlacementTests: XCTestCase {
     }
 
     func testDismissAnimationTracksKeyboardUntilOffscreen() throws {
-        for y in [CGFloat(510), 620, 740, 850] {
+        for y in [CGFloat(510), 620, 740, 810] {
             let keyboard = CGRect(x: 0, y: y, width: 393, height: 342)
             let button = try XCTUnwrap(KeyboardDismissPlacement.frame(keyboard: keyboard, bounds: phone, safeBounds: safe))
             XCTAssertEqual(button.maxY, y)
+            XCTAssertTrue(safe.contains(button))
         }
-        for keyboard in [CGRect.zero, CGRect(x: 0, y: 852, width: 393, height: 342),
+        for keyboard in [CGRect.zero, CGRect(x: 0, y: 819, width: 393, height: 342),
+                         CGRect(x: 0, y: 852, width: 393, height: 342),
                          CGRect(x: 500, y: 510, width: 393, height: 342)] {
             XCTAssertNil(KeyboardDismissPlacement.frame(keyboard: keyboard, bounds: phone, safeBounds: safe))
         }
+    }
+
+    func testFloatingKeyboardNearTheTopKeepsDismissControlBelowItsKeys() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        let safe = CGRect(x: 0, y: 24, width: 1024, height: 724)
+        let keyboard = CGRect(x: 700, y: 32, width: 300, height: 240)
+        let button = try XCTUnwrap(KeyboardDismissPlacement.frame(keyboard: keyboard, bounds: bounds, safeBounds: safe))
+        XCTAssertEqual(button.minY, keyboard.maxY)
+        XCTAssertTrue(safe.contains(button))
+        XCTAssertGreaterThanOrEqual(button.height, 44)
     }
 
     func testSmallWindowPreservesTouchTarget() throws {

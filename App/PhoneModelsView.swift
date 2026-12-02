@@ -5,11 +5,14 @@ import MediaGenerationKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct PhoneModelsView: View {
+@MainActor struct PhoneModelsView: View {
     let allowsImageDownloads: Bool
     let onSelection: ((String) -> Void)?
-    init(allowsImageDownloads: Bool = true, initialImages: Bool = false, onSelection: ((String) -> Void)? = nil) {
+    let privateSessionModel: String?
+    init(allowsImageDownloads: Bool = true, initialImages: Bool = false, privateSessionModel: String? = nil,
+         onSelection: ((String) -> Void)? = nil) {
         self.allowsImageDownloads = allowsImageDownloads
+        self.privateSessionModel = privateSessionModel
         self.onSelection = onSelection
         _page = State(initialValue: allowsImageDownloads && initialImages ? .images : .models)
     }
@@ -30,6 +33,8 @@ struct PhoneModelsView: View {
     @State private var benchmarkChoice: String?
     @State private var deleteTarget: DeleteTarget?
     @State private var page: Page = .models
+    @State private var catalogFilter: CatalogFilter = .all
+    @State private var manageModels = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private enum Page: String, CaseIterable {
@@ -37,6 +42,9 @@ struct PhoneModelsView: View {
         case images = "Billeder"
         case storage = "Lagerplads"
         case performance = "Hastighed"
+    }
+    private enum CatalogFilter: String, CaseIterable {
+        case all = "Alle", installed = "På iPhone", favorites = "Favoritter"
     }
     private enum DeleteTarget {
         case text(id: String, name: String)
@@ -61,14 +69,36 @@ struct PhoneModelsView: View {
     private var mutationBusy: Bool {
         textDownloadBusy || StudioImageDownloads.shared.activeModel != nil
     }
-    private var favorites: Set<String> { Set(favoriteModels.split(separator: "|").map(String.init)) }
+    private var favorites: Set<String> { PhoneModels.favoriteIDs(from: favoriteModels) }
+    private var selectedID: String { PhoneModels.selectionID(for: privateSessionModel ?? selected) }
+    private var shownTextModel: String { privateSessionModel == nil ? PhoneModels.effectiveModelID(selectedID) : selectedID }
+    private var selectionLabel: String { privateSessionModel == nil ? "Standardmodel" : "Model til denne session" }
+    private var activeCoreModel: String? {
+        requestedDownloadID ?? PhoneModelDownloads.shared.preparingModelID ?? PhoneModelDownloads.shared.directModelID
+            ?? (downloader.isDownloading ? downloader.downloadingModelId : nil)
+    }
     private var orderedCatalog: [PhoneModels.Entry] {
-        let coreModel = requestedDownloadID ?? PhoneModelDownloads.shared.preparingModelID ?? (downloader.isDownloading ? downloader.downloadingModelId : nil)
         let catalog = PhoneModels.catalog
         let activeGGUF = GGUFModelDownloads.shared.pending?.file.catalogFolder.map { GGUFPhoneModel.prefix + $0.uuidString.lowercased() }
-        let active = catalog.first(where: { $0.selectionID == activeGGUF })?.id ?? coreModel
-        let others = catalog.filter { $0.id != active }
-        return catalog.filter { $0.id == active } + others.filter { favorites.contains($0.selectionID) } + others.filter { !favorites.contains($0.selectionID) }
+        let active = catalog.first(where: { $0.selectionID == activeGGUF })?.id ?? activeCoreModel
+        let installed = Set(catalog.filter { PhoneModels.isReady($0.selectionID) }.map(\.id))
+        func priority(_ entry: PhoneModels.Entry) -> Int {
+            if entry.id == active { return 0 }
+            if entry.selectionID == selectedID { return 1 }
+            if installed.contains(entry.id) { return 2 }
+            return 3
+        }
+        return catalog.enumerated().filter { _, entry in
+            if entry.id == active { return true }
+            switch catalogFilter {
+            case .all: return true
+            case .installed: return installed.contains(entry.id)
+            case .favorites: return favorites.contains(entry.selectionID) || favorites.contains(entry.id)
+            }
+        }.sorted { lhs, rhs in
+            let l = priority(lhs.element), r = priority(rhs.element)
+            return l == r ? lhs.offset < rhs.offset : l < r
+        }.map(\.element)
     }
     var body: some View {
         NavigationStack { modelDialogs }
@@ -79,15 +109,20 @@ struct PhoneModelsView: View {
             LazyVStack(alignment: .leading, spacing: FadedSpacing.section) {
                 if typeSize.isAccessibilitySize { pagePicker.pickerStyle(.menu) }
                 else { pagePicker.pickerStyle(.segmented) }
-                if let notice { FadedDetailText(notice).accessibilityAddTraits(.updatesFrequently) }
+                if let notice {
+                    FadedCard(size: .compact) {
+                        Label(notice, systemImage: "info.circle").font(.subheadline)
+                            .accessibilityAddTraits(.updatesFrequently)
+                    }
+                }
                 modelPage
             }
             .padding(16).frame(maxWidth: 640).frame(maxWidth: .infinity)
         }
         .background { FadedBackground() }
         .foregroundStyle(palette.text)
-        .tint(palette.isDark ? palette.lime : palette.text)
-        .navigationTitle("Lokale modeller")
+        .tint(palette.isDark ? palette.cyan : palette.text)
+        .navigationTitle("iPhone AI")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { Button("Luk") { dismiss() }.disabled(working) }
         .interactiveDismissDisabled(working)
@@ -146,20 +181,44 @@ struct PhoneModelsView: View {
     @ViewBuilder private var modelPage: some View {
         switch page {
         case .models:
+            phoneAIHero
             if allowsImageDownloads, let image = StudioImageDownloads.shared.activeModel {
                 FadedSecondaryButton("Vis billedhentning · \(image.title)", icon: "photo") { page = .images }
             }
-            FadedDetailText("Hent én gang. De samme modelfiler bruges i chat, af agenterne og i deres arbejdsrum. Hver agent beholder sine egne instruktioner og filer.")
-            DisclosureGroup("Kan den valgte model køre lige nu?") { PhoneResourceStatusView(selectedModel: selected) }
-            sharedDolphinCard
+            transferStatus
+            catalogFilterPicker
+            if privateSessionModel == nil, showSpecial("apple", ready: PhoneModels.appleAvailable),
+               PhoneModels.appleAvailable || selectedID == "apple" { appleCard }
+            if showSpecial(DolphinPhoneRuntime.modelID, ready: DolphinPhoneRuntime.isInstalled) { sharedDolphinCard }
             catalogSection
+            if privateSessionModel == nil, showSpecial("apple", ready: PhoneModels.appleAvailable),
+               !PhoneModels.appleAvailable && selectedID != "apple" { appleCard }
+            if PhoneModels.isReady("imported") && showSpecial("imported", ready: true) {
+                importSection
+            }
+            otherInstalledModels
             extraModelsLink
-            NavigationLink("Del iPhone-modellen på Wi-Fi") { PhoneModelServerScreen() }
-            appleCard
-            favoriteSection
-            importSection
+            if !PhoneModels.isReady("imported") || !showSpecial("imported", ready: true) || (onSelection == nil && allowsImageDownloads) {
+                FadedCard(size: .compact) {
+                    DisclosureGroup("Administrér modeller", isExpanded: $manageModels) {
+                        VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                            if !PhoneModels.isReady("imported") || !showSpecial("imported", ready: true) { importSection }
+                            if onSelection == nil && allowsImageDownloads {
+                                NavigationLink { PhoneModelServerScreen() } label: {
+                                    Label("Del iPhone-modellen på Wi-Fi", systemImage: "network")
+                                        .frame(minHeight: 44, alignment: .leading)
+                                }
+                            }
+                        }.padding(.top, FadedSpacing.s)
+                    }
+                }
+            }
         case .images:
-            StudioImageDownloadsView(canStart: !working && !benchmarkRun.isRunning && StudioImageDownloads.shared.activeModel == nil)
+            if activeCoreModel != nil || GGUFModelDownloads.shared.pending != nil {
+                FadedSecondaryButton("Se teksthentningen", icon: "arrow.down.circle") { page = .models }
+                FadedDetailText("Afslut eller stop teksthentningen, før du henter eller afprøver en billedmodel.")
+            }
+            StudioImageDownloadsView(canStart: !mutationBusy)
         case .storage:
             storageSection
             extraModelsLink
@@ -174,11 +233,145 @@ struct PhoneModelsView: View {
         }
     }
 
+    private var phoneAIHero: some View {
+        TimelineView(.periodic(from: .now, by: 4)) { _ in
+            let effective = shownTextModel
+            let installed = PhoneModels.isReady(effective)
+            let available = LocalCompute.headroom / 1_048_576
+            let required = PhoneModels.minimumMemory(for: effective)
+            VStack(alignment: .leading, spacing: 15) {
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: "cpu")
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
+                        .frame(width: 50, height: 50)
+                        .background(palette.cyan.opacity(0.13), in: .rect(cornerRadius: 16))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("AI på din iPhone").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        Text(privateSessionModel != nil ? "Vælg en model til Privat chat"
+                             : onSelection == nil ? "Én model til chat og agenter" : "Vælg en model til denne opgave")
+                            .font(.subheadline).foregroundStyle(palette.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(selectionLabel).font(.caption).foregroundStyle(palette.secondary)
+                    Text(PhoneModels.textModelName(selectedID)).font(.headline)
+                    if effective != selectedID {
+                        Text("Midlertidigt i brug: \(PhoneModels.textModelName(effective)) · lavt batteri")
+                            .font(.caption).foregroundStyle(palette.secondary)
+                    }
+                    readinessBadge(id: effective, installed: installed)
+                }
+                if typeSize.isAccessibilitySize {
+                    VStack(spacing: 8) {
+                        ramMetric(available: available, required: installed ? required : nil)
+                        diskMetric
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 12) {
+                        ramMetric(available: available, required: installed ? required : nil)
+                        diskMetric
+                    }
+                }
+                if installed && required > available {
+                    Text("Vælg en lettere model eller frigiv RAM under Ressourcer. Dine downloads beholdes.")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                }
+                if installed {
+                    Button("Se ressourcer", systemImage: "gauge.with.dots.needle.67percent") { page = .performance }
+                        .font(.subheadline).frame(minHeight: 44, alignment: .leading)
+                }
+                if !installed {
+                    Text("Vælg eller hent en tekstmodel nedenfor. Når den er klar, kan den bruges uden net.")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                }
+            }
+            .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: FadedRadius.hero).fill(palette.card)
+                RoundedRectangle(cornerRadius: FadedRadius.hero)
+                    .fill(LinearGradient(colors: [palette.cyan.opacity(0.16), palette.card.opacity(0.3), FadedBrand.blue.opacity(0.08)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: FadedRadius.hero).strokeBorder(palette.cyan.opacity(0.28))
+            }
+        }
+    }
+
+    private func ramMetric(available: UInt64, required: UInt64?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label("RAM lige nu", systemImage: "memorychip").font(.caption.weight(.semibold))
+            Text("\(available) MiB fri").font(.subheadline.monospacedDigit().weight(.medium))
+            if let required {
+                Text("Modellen kræver ca. \(required) MiB").font(.caption2).foregroundStyle(palette.secondary)
+            }
+        }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.raised.opacity(0.72), in: .rect(cornerRadius: 12))
+            .accessibilityElement(children: .combine)
+    }
+
+    private var diskMetric: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label("Lager til modeller", systemImage: "internaldrive").font(.caption.weight(.semibold))
+            Text(storage.map { ModelDiskStorage.gigabytes($0.total) } ?? "Måler…")
+                .font(.subheadline.monospacedDigit().weight(.medium))
+            Text("Gemte modeller og LoRA").font(.caption2).foregroundStyle(palette.secondary)
+        }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.raised.opacity(0.72), in: .rect(cornerRadius: 12))
+            .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var transferStatus: some View {
+        if GGUFModelDownloads.shared.pending != nil {
+            FadedCard(accent: palette.cyan) {
+                VStack(alignment: .leading, spacing: 8) {
+                    FadedSectionLabel("Modelhentning")
+                    GGUFTransferStatus()
+                }
+            }
+        }
+        if let model = activeCoreModel {
+            let direct = PhoneModelDownloads.shared.directModelID == model
+            FadedCard(accent: palette.cyan) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(PhoneModels.textModelName(model), systemImage: "arrow.down.circle")
+                        .font(.headline)
+                    if direct || (downloader.isDownloading && downloader.downloadingModelId == model) {
+                        downloadProgress(direct: direct)
+                    } else {
+                        ProgressView("Klargør hentning…")
+                        Button("Annuller hentning", systemImage: "xmark.circle") { PhoneModelDownloads.shared.cancel() }
+                            .frame(minHeight: 44)
+                    }
+                }
+            }
+        }
+    }
+
+    private func readinessBadge(id: String, installed: Bool) -> FadedBadge {
+        guard installed else {
+            return FadedBadge(id == "apple" ? "Apple-modellen er utilgængelig" : "Modelfiler mangler", tone: .info)
+        }
+        let needed = PhoneModels.minimumMemory(for: id)
+        if LocalCompute.isRunning { return FadedBadge("En AI-opgave kører", tone: .info) }
+        if !LocalComputeQueue.fits(requiredMiB: needed, availableBytes: LocalCompute.headroom) {
+            return FadedBadge("For lidt RAM lige nu", tone: .warning)
+        }
+        return FadedBadge("Klar ved denne måling", tone: .success)
+    }
+
+    private func liveReadinessBadge(id: String, installed: Bool) -> some View {
+        TimelineView(.periodic(from: .now, by: 4)) { _ in readinessBadge(id: id, installed: installed) }
+    }
+
     private var extraModelsLink: some View {
         NavigationLink {
-            GGUFModelsView()
+            GGUFModelsView(privateSessionModel: privateSessionModel, onSelection: onSelection == nil ? nil : select)
         } label: {
-            Label("Ekstra iPhone-modeller", systemImage: "arrow.down.circle")
+            Label("Find eller importér flere modeller", systemImage: "magnifyingglass")
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(FadedButtonStyle(kind: .secondary))
@@ -187,13 +380,13 @@ struct PhoneModelsView: View {
 
     @ViewBuilder private var sharedDolphinCard: some View {
         if DolphinPhoneRuntime.isInstalled {
-            FadedCard(accent: selected == DolphinPhoneRuntime.modelID ? palette.lime : nil) {
+            FadedCard(accent: selectedID == DolphinPhoneRuntime.modelID ? palette.cyan : nil) {
                 VStack(alignment: .leading, spacing: 10) {
-                    FadedSectionLabel(DolphinPhoneRuntime.modelName)
-                    FadedBadge("Allerede hentet · klar på tværs af appen", tone: .success)
-                    FadedDetailText("Din eksisterende Dolphin-download kan også bruges til almindelig chat og agentopgaver. Den fylder kun én gang på telefonen.")
-                    if selected != DolphinPhoneRuntime.modelID {
-                        FadedSecondaryButton("Brug modellen", icon: "checkmark") { select(DolphinPhoneRuntime.modelID) }
+                    modelHeader(DolphinPhoneRuntime.modelName, icon: "cpu", id: DolphinPhoneRuntime.modelID, ready: true)
+                    liveReadinessBadge(id: DolphinPhoneRuntime.modelID, installed: true)
+                    FadedDetailText("Den hentede model kan deles mellem almindelig chat, agenter og Privat chat.")
+                    if selectedID != DolphinPhoneRuntime.modelID || onSelection != nil {
+                        FadedSecondaryButton(selectionTitle, icon: "checkmark") { select(DolphinPhoneRuntime.modelID) }
                     }
                 }
             }
@@ -205,45 +398,57 @@ struct PhoneModelsView: View {
         }
     }
 
-    @ViewBuilder private var favoriteSection: some View {
-        let installed = orderedCatalog.filter { favorites.contains($0.id) && PhoneModels.installedDirectory($0.id) != nil }
-        let gguf = GGUFPhoneModel.installed.filter { favorites.contains($0.id) }
-        let showApple = favorites.contains("apple")
-        let showImported = favorites.contains("imported") && PhoneModels.installedDirectory("imported") != nil
-        if showApple || showImported || !installed.isEmpty || !gguf.isEmpty {
-            FadedCard {
+    private var catalogFilterPicker: some View {
+        let picker = Picker("Vis modeller", selection: $catalogFilter) {
+            ForEach(CatalogFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        return Group {
+            if typeSize.isAccessibilitySize { picker.pickerStyle(.menu) }
+            else { picker.pickerStyle(.segmented) }
+        }.accessibilityLabel("Vis modeller")
+    }
+
+    private func showSpecial(_ id: String, ready: Bool) -> Bool {
+        switch catalogFilter {
+        case .all: true
+        case .installed: ready
+        case .favorites: favorites.contains(id)
+        }
+    }
+
+    @ViewBuilder private var otherInstalledModels: some View {
+        let bundledIDs = Set(PhoneModels.catalog.map(\.selectionID))
+        let otherModels = GGUFPhoneModel.installed.filter { !bundledIDs.contains($0.id) && showSpecial($0.id, ready: true) }
+        if !otherModels.isEmpty {
+            FadedCard(size: .compact) {
                 VStack(alignment: .leading, spacing: 6) {
-                    FadedSectionLabel("Favoritter")
-                    if showApple { favoriteRow("Apple Foundation Models", id: "apple") }
-                    ForEach(installed) { entry in
-                        favoriteRow(entry.name, id: entry.id)
+                    FadedSectionLabel("Andre hentede modeller")
+                    ForEach(otherModels) { model in
+                        Button { select(model.id) } label: {
+                            Label(model.name, systemImage: selectedID == model.id ? "checkmark.circle.fill" : "cpu")
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }.buttonStyle(.plain)
+                            .accessibilityAddTraits(selectedID == model.id ? .isSelected : [])
                     }
-                    if showImported { favoriteRow("Importeret model", id: "imported") }
-                    ForEach(gguf) { model in favoriteRow(model.name, id: model.id) }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
     }
 
-    private func favoriteRow(_ title: String, id: String) -> some View {
-        Button { select(id) } label: {
-            Label(title, systemImage: selected == id ? "checkmark.circle.fill" : "circle")
-                .frame(minHeight: 44).accessibilityValue(selected == id ? "Valgt" : "Ikke valgt")
-        }.buttonStyle(.plain).disabled(!PhoneModels.isReady(id))
-    }
+    private var selectionTitle: String { onSelection == nil ? "Sæt som standard" : "Brug her" }
 
     private var appleCard: some View {
         let ready = PhoneModels.appleAvailable
-        return FadedCard(accent: selected == "apple" ? palette.lime : nil) {
+        return FadedCard(accent: selectedID == "apple" ? palette.cyan : nil) {
             VStack(alignment: .leading, spacing: 10) {
                 modelHeader("Apple Foundation Models", icon: "sparkles", id: "apple", ready: ready)
-                modelStatus(ready ? "Klar" : "Ikke tilgængelig", color: ready ? palette.green : palette.secondary)
+                liveReadinessBadge(id: "apple", installed: ready)
                 if !ready {
                     Text("Kræver iOS 26 og en aktiv, kompatibel Apple Intelligence-model.")
                         .font(.caption).foregroundStyle(palette.secondary)
                 }
-                if ready && selected != "apple" {
-                    FadedSecondaryButton("Brug modellen", icon: "checkmark") { select("apple") }
+                if ready && (selectedID != "apple" || onSelection != nil) {
+                    FadedSecondaryButton(selectionTitle, icon: "checkmark") { select("apple") }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -269,18 +474,23 @@ struct PhoneModelsView: View {
 
     private var catalogSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            let supported = PhoneModels.catalog.filter { $0.packageFormat == .gguf || PhoneModels.supportsLocalInference($0.id) }.count
-            FadedSectionHeader("Tekstmodeller til iPhone",
-                               detail: "\(supported) modeller kan hentes og bruges offline.")
-            if let pending = GGUFModelDownloads.shared.pending, pending.file.catalogFolder == nil {
-                GGUFTransferStatus()
-            } else if let active = requestedDownloadID ?? PhoneModelDownloads.shared.preparingModelID ?? (downloader.isDownloading ? downloader.downloadingModelId : nil) {
-                FadedDetailText("Hentningen af \(PhoneModels.textModelName(active)) ligger øverst. Du kan stoppe den dér og hente en anden model.")
+            if catalogFilter == .all {
+                FadedSectionHeader("Tekstmodeller", detail: "Hent en model én gang og brug den på tværs af chat og agenter.")
+            } else if orderedCatalog.isEmpty && !(PhoneModels.isReady("imported") && showSpecial("imported", ready: true))
+                        && !(privateSessionModel == nil && showSpecial("apple", ready: PhoneModels.appleAvailable))
+                        && !(DolphinPhoneRuntime.isInstalled && showSpecial(DolphinPhoneRuntime.modelID, ready: true))
+                        && !GGUFPhoneModel.installed.contains(where: { showSpecial($0.id, ready: true) }) {
+                FadedEmptyState(icon: catalogFilter == .favorites ? "star" : "arrow.down.circle",
+                    title: catalogFilter == .favorites ? "Ingen favoritter" : "Ingen hentede tekstmodeller",
+                    detail: catalogFilter == .favorites ? "Brug stjernen ved en model for at finde den hurtigt." : "Hent en model til offline chat.",
+                    actionTitle: "Se alle modeller") { catalogFilter = .all }
             }
             if let restored = PhoneModelDownloads.shared.restorationNotice { FadedDetailText(restored) }
             ForEach(orderedCatalog) { entry in
                 if entry.packageFormat == .gguf {
-                    GGUFModelsView(featured: entry, canStart: !textDownloadBusy, showsModelLink: allowsImageDownloads)
+                    GGUFModelsView(featured: entry, canStart: !mutationBusy, showsModelLink: allowsImageDownloads,
+                                   showsTransfer: false, privateSessionModel: privateSessionModel,
+                                   onSelection: onSelection == nil ? nil : select)
                 } else { modelCard(entry) }
             }
         }
@@ -294,53 +504,63 @@ struct PhoneModelsView: View {
         let ready = PhoneModels.isReady(entry.id)
         let onDisk = storage?.text[entry.id]
         let paused = downloading && !direct && downloader.isPaused
-        let status = paused ? FadedBadge("På pause", tone: .warning) : catalogStatus(downloading, preparing, ready, supported, onDisk != nil)
-        return FadedCard(accent: selected == entry.id && ready ? palette.lime : nil) {
+        let status = paused ? FadedBadge("På pause", tone: .warning) : catalogStatus(downloading, preparing, supported, onDisk != nil)
+        return FadedCard(accent: selectedID == entry.id && ready ? palette.cyan : nil) {
             VStack(alignment: .leading, spacing: 10) {
                 modelHeader(entry.name, icon: "cpu", id: entry.id, ready: ready)
                 ViewThatFits(in: .horizontal) {
                     HStack {
-                        status
-                        if entry.recommendsPC { FadedBadge("PC anbefales", tone: .warning) }
+                        if ready { liveReadinessBadge(id: entry.id, installed: true) }
+                        else { status }
+                        if !ready && entry.recommendsPC { FadedBadge("Stor hentning", tone: .info) }
                     }
                     VStack(alignment: .leading) {
-                        status
-                        if entry.recommendsPC { FadedBadge("PC anbefales", tone: .warning) }
+                        if ready { liveReadinessBadge(id: entry.id, installed: true) }
+                        else { status }
+                        if !ready && entry.recommendsPC { FadedBadge("Stor hentning", tone: .info) }
                     }
                 }
-                FadedDetailText("\(entry.packageFormat.rawValue) · ca. \(ModelDiskStorage.gigabytes(entry.estimatedDownloadBytes)) at hente.\n\(entry.description)")
                 Text("Bedst til: \(entry.bestFor)").font(.subheadline)
-                if downloading {
-                    downloadProgress(direct: direct)
-                } else if preparing {
-                    ProgressView("Klargør download…")
-                    FadedSecondaryButton("Annuller download", icon: "xmark", role: .destructive) { PhoneModelDownloads.shared.cancel() }
+                if ready {
+                    Text("\(entry.packageFormat.rawValue) · ca. \(PhoneModels.minimumMemory(for: entry.id)) MiB RAM")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                } else {
+                    Text("\(entry.packageFormat.rawValue) · ca. \(ModelDiskStorage.gigabytes(entry.estimatedDownloadBytes)) at hente")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                }
+                if downloading || preparing {
+                    FadedDetailText("Se hentningen øverst.")
                 } else if let reason = entry.unavailableReason {
                     FadedDetailText(reason)
-                } else if ready && selected != entry.id {
-                    FadedSecondaryButton("Brug modellen", icon: "checkmark") { select(entry.id) }
+                } else if ready && (selectedID != entry.id || onSelection != nil) {
+                    FadedSecondaryButton(selectionTitle, icon: "checkmark") { select(entry.id) }
                 } else if !ready, supported {
-                    let action = onDisk == nil ? "Hent og vælg" : (entry.id == QwenPhoneRuntime.Variant.vision.modelID ? "Fortsæt hentning" : "Reparér og vælg")
+                    let resumable = QwenPhoneRuntime.Variant(modelID: entry.id) != nil
+                    let action = onDisk == nil ? "Hent modellen" : (resumable ? "Hent manglende filer" : "Reparér modellen")
                     FadedSecondaryButton(action, icon: "arrow.down.circle") {
                         if entry.downloadBudget().remaining > PhoneModels.Entry.largeDownloadBytes { downloadConfirmation = entry }
                         else { download(entry) }
-                    }.disabled(textDownloadBusy)
+                    }.disabled(mutationBusy)
                 }
-                if let bytes = onDisk {
-                    storageActions(entry.name, id: entry.id, bytes: bytes)
-                }
-                if allowsImageDownloads, let source = entry.modelCardURL {
-                    Link("Modelkort på Hugging Face", destination: source)
-                        .font(.footnote).frame(minHeight: 44, alignment: .leading)
+                if onDisk != nil || (allowsImageDownloads && entry.modelCardURL != nil) {
+                    DisclosureGroup("Modelinfo og lager") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            FadedDetailText(entry.description)
+                            if let bytes = onDisk { storageActions(entry.name, id: entry.id, bytes: bytes) }
+                            if allowsImageDownloads, let source = entry.modelCardURL {
+                                Link("Modelkort på Hugging Face", destination: source)
+                                    .font(.footnote).frame(minHeight: 44, alignment: .leading)
+                            }
+                        }.padding(.top, 6)
+                    }.font(.subheadline)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func catalogStatus(_ downloading: Bool, _ preparing: Bool, _ ready: Bool, _ supported: Bool, _ partial: Bool) -> FadedBadge {
+    private func catalogStatus(_ downloading: Bool, _ preparing: Bool, _ supported: Bool, _ partial: Bool) -> FadedBadge {
         if downloading { return FadedBadge("Henter", tone: .info) }
         if preparing { return FadedBadge("Klargør", tone: .info) }
-        if ready { return FadedBadge("Gemt på telefonen", tone: .success) }
         if !supported { return FadedBadge("Utilgængelig", tone: .warning) }
         if partial { return FadedBadge("Ufuldstændig", tone: .warning) }
         return FadedBadge("Ikke hentet", tone: .info)
@@ -350,6 +570,8 @@ struct PhoneModelsView: View {
         let progress = min(1, max(0, direct ? PhoneModelDownloads.shared.directProgress : downloader.progress))
         return VStack(alignment: .leading, spacing: 8) {
             FadedProgress(value: progress)
+                .accessibilityLabel("Hentning")
+                .accessibilityValue(progress.formatted(.percent.precision(.fractionLength(0))))
             Text((!direct && downloader.isPaused ? "På pause · " : "Henter modellen · ") + progress.formatted(.percent.precision(.fractionLength(0))))
                 .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
             Text(direct ? "Hold appen åben. Færdige filer genbruges, hvis du afbryder." :
@@ -373,8 +595,8 @@ struct PhoneModelsView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline)
-                if selected == id && ready {
-                    Label("Valgt", systemImage: "checkmark.circle.fill").font(.caption)
+                if selectedID == id && ready {
+                    Label(selectionLabel, systemImage: "checkmark.circle.fill").font(.caption)
                         .foregroundStyle(palette.isDark ? palette.lime : palette.text)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -402,7 +624,7 @@ struct PhoneModelsView: View {
     private var importSection: some View {
         let installed = PhoneModels.isReady("imported")
         let hasFiles = FileManager.default.fileExists(atPath: PhoneModels.importedFolder.path)
-        return FadedCard(accent: selected == "imported" && installed ? palette.lime : nil) {
+        return FadedCard(accent: selectedID == "imported" && installed ? palette.cyan : nil) {
             VStack(alignment: .leading, spacing: 10) {
                 FadedSectionLabel("Importér fra Filer")
                 Text("Gem modellen via AirDrop eller en filserver i Filer. Pak ZIP-filen ud, og vælg hele Core ML-modelmappen.")
@@ -411,9 +633,10 @@ struct PhoneModelsView: View {
                 if working { ProgressView("Arbejder…") }
                 if hasFiles {
                     modelHeader("Importeret model", icon: "tray.and.arrow.down", id: "imported", ready: installed)
-                    modelStatus(installed ? "Klar" : "Ufuldstændig eller inkompatibel", color: installed ? palette.green : palette.secondary)
-                    if installed && selected != "imported" {
-                        FadedSecondaryButton("Brug importeret model", icon: "checkmark") { select("imported") }
+                    if installed { liveReadinessBadge(id: "imported", installed: true) }
+                    else { modelStatus("Ufuldstændig eller inkompatibel", color: palette.secondary) }
+                    if installed && (selectedID != "imported" || onSelection != nil) {
+                        FadedSecondaryButton(selectionTitle, icon: "checkmark") { select("imported") }
                     }
                     if let bytes = storage?.text["imported"] {
                         storageActions("Importeret model", id: "imported", bytes: bytes)
@@ -451,6 +674,7 @@ struct PhoneModelsView: View {
 
     private var benchmarkSection: some View {
         VStack(alignment: .leading, spacing: 14) {
+            PhoneResourceStatusView(selectedModel: shownTextModel)
             benchmarkCard
             FadedCard {
                 VStack(alignment: .leading, spacing: 8) {
@@ -506,23 +730,24 @@ struct PhoneModelsView: View {
     }
 
     private var benchmarkModels: [BenchmarkModel] {
-        PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }
+        PhoneModels.textOptions.filter { (privateSessionModel == nil || $0.id != "apple") && PhoneModels.isReady($0.id) }
             .map { BenchmarkModel(id: $0.id, name: $0.name) }
     }
 
     private var benchmarkModelID: String? {
         let ids = benchmarkModels.map(\.id)
         if let benchmarkChoice, ids.contains(benchmarkChoice) { return benchmarkChoice }
-        return ids.contains(selected) ? selected : ids.first
+        return ids.contains(selectedID) ? selectedID : ids.first
     }
 
     private var benchmarkBusy: Bool {
         working || importing || benchmarkRun.isRunning
     }
     private func select(_ id: String) {
-        guard PhoneModels.isReady(id) else { return }
-        selected = PhoneModels.selectionID(for: id)
-        onSelection?(selected)
+        let choice = PhoneModels.selectionID(for: id)
+        guard (privateSessionModel == nil || choice != "apple"), PhoneModels.isReady(choice) else { return }
+        if let onSelection { onSelection(choice) }
+        else { selected = choice }
     }
 
     private func favoriteButton(_ id: String) -> some View {
@@ -537,8 +762,8 @@ struct PhoneModelsView: View {
     }
 
     private func download(_ entry: PhoneModels.Entry) {
-        guard let model = entry.model, PhoneModels.supportsLocalInference(model.id), !textDownloadBusy else { return }
-        if PhoneModels.isReady(model.id) { select(model.id); return }
+        guard let model = entry.model, PhoneModels.supportsLocalInference(model.id), !mutationBusy,
+              !PhoneModels.isReady(model.id) else { return }
         let budget = entry.downloadBudget()
         guard PhoneModels.hasDownloadSpace(bytes: budget.free) else {
             notice = "Du skal bruge ca. \(ByteCountFormatter.string(fromByteCount: budget.free, countStyle: .file)) ledig plads til de resterende filer og installationen."
@@ -551,7 +776,7 @@ struct PhoneModelsView: View {
             defer { requestedDownloadID = nil; storageRevision += 1 }
             do {
                 try await PhoneModelDownloads.shared.download(model)
-                downloadSuccess = "\(entry.name) er hentet og klar."
+                downloadSuccess = "\(entry.name) er hentet. Du kan vælge den nu."
             } catch is CancellationError { AppDiagnostics.record(CancellationError()); notice = "Download annulleret." }
             catch { AppDiagnostics.record(error); notice = PhoneModelDownloads.failureMessage(for: error) }
         }
@@ -566,8 +791,7 @@ struct PhoneModelsView: View {
                 try await LocalCompute.run(minimumMiB: 0) {
                     try await Task.detached(priority: .userInitiated) { try PhoneModels.importFolder(url) }.value
                 }
-                selected = "imported"
-                onSelection?(selected)
+                select("imported")
                 notice = "Modellen er importeret og valgt."
             } catch let error as CocoaError where error.code == .fileWriteOutOfSpace {
                 AppDiagnostics.record(error)

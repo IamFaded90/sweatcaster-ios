@@ -157,7 +157,10 @@ struct PromptExample: Identifiable {
                     ChatScreenWake.setUserPreference(keepScreenAwake && phase == .active)
                     PhoneSongStudio.changePhase(phase)
                     SongStudioSession.shared.handlePhase(phase)
-                    if phase == .background { MusicWorkbench.shared.background() }
+                    if phase == .background {
+                        MusicWorkbench.shared.background()
+                        AgentWorkspaceRunner.pauseForBackground()
+                    }
                     StudioImageDownloads.shared.setForeground(phase == .active)
                     if phase == .active {
                         PrivateConversationSearch.cleanAbandoned()

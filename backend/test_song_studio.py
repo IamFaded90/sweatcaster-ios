@@ -165,6 +165,48 @@ def test_pending_job_resumes_without_second_submission(tmp_path):
     assert len(engine.calls) == 1
 
 
+def test_restart_commits_valid_final_wav_when_journal_update_failed(tmp_path, monkeypatch):
+    engine = Engine()
+    store = SongStudio(tmp_path, engine=engine)
+    key = str(uuid4())
+    store.submit(key, draft())
+    save = store.save
+
+    def interrupted(value):
+        if value["state"] == "completed":
+            raise OSError("journal temporarily unavailable")
+        save(value)
+
+    monkeypatch.setattr(store, "save", interrupted)
+    assert not store.work_once()
+    assert store.load(key)["state"] == "rendering"
+    assert SongStudio.checked_wave(store.folder(key) / "song.wav") == 20
+
+    def disconnected(_):
+        pytest.fail("A valid renamed song must be recovered without contacting ACE-Step")
+
+    monkeypatch.setattr(engine, "poll", disconnected)
+    restarted = SongStudio(tmp_path, engine=engine)
+    assert restarted.work_once()
+    assert restarted.load(key)["state"] == "completed"
+    assert len(engine.calls) == 1
+
+
+def test_older_pending_job_still_runs_when_it_ages_out_of_catalog(tmp_path):
+    engine = Engine()
+    store = SongStudio(tmp_path, engine=engine)
+    key = str(uuid4())
+    store.submit(key, draft())
+    first = store.load(key)
+    for offset in range(1, 101):
+        newer = str(uuid4())
+        store.folder(newer).mkdir()
+        store.save(dict(first, id=newer, created=first["created"] + offset, state="completed"))
+    assert key not in {job["id"] for job in store.list()["jobs"]}
+    assert store.work_once()
+    assert store.load(key)["state"] == "completed"
+
+
 def test_poll_network_failure_keeps_known_job_and_never_resubmits(tmp_path):
     engine = Engine()
     engine.answer = None

@@ -22,6 +22,10 @@ struct GGUFPhoneModel: Identifiable, Sendable {
     var isQwenHauhau: Bool { Qwen35HauhauCS.matches(filename: url.lastPathComponent, bytes: bytes) }
     var isDolphin8B: Bool { Dolphin8B.matches(filename: url.lastPathComponent, bytes: bytes) }
     var memoryEstimateMiB: UInt64 { PhoneMemoryBudget.ggufRequiredMiB(bytes: bytes) }
+    var contextWindow: UInt32 {
+        if isQwenHauhau { return Qwen35HauhauCS.contextTokens }
+        return OfflineAgentModels.matches(self) ? 4_096 : 2_048
+    }
 
     func chatPrompt(from formatted: String) -> String {
         if isQwenHauhau { return Qwen35HauhauCS.nonThinkingPrompt(formatted) }
@@ -46,14 +50,20 @@ struct GGUFPhoneModel: Identifiable, Sendable {
 
     static func installed(_ uuid: UUID) -> Self? {
         let folder = path(for: uuid)
-        let files = try? FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]
-        )
-        guard let real = files?.first(where: { $0.pathExtension.lowercased() == "gguf" }),
-              real.resolvingSymlinksInPath().deletingLastPathComponent().path == folder.resolvingSymlinksInPath().path,
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]
+        guard let values = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              values.isDirectory == true, values.isSymbolicLink != true,
               folder.resolvingSymlinksInPath().deletingLastPathComponent().path == root.resolvingSymlinksInPath().path,
-              let bytes = try? fileSize(real) else { return nil }
-        return Self(uuid: uuid, url: real, bytes: bytes)
+              let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)
+        else { return nil }
+
+        let catalog = GGUFHub.catalogFile(in: uuid)
+        for file in files where validFileName(file.lastPathComponent) {
+            guard let bytes = try? fileSize(file), (try? validateHeader(file)) != nil else { continue }
+            if let catalog, bytes != catalog.bytes || file.lastPathComponent != catalog.name { continue }
+            return Self(uuid: uuid, url: file, bytes: bytes)
+        }
+        return nil
     }
 
     static func path(for uuid: UUID) -> URL {
@@ -103,7 +113,16 @@ struct GGUFPhoneModel: Identifiable, Sendable {
         var properties = URLResourceValues()
         properties.isExcludedFromBackup = true
         try staging.setResourceValues(properties)
-        try fm.moveItem(at: stage, to: path(for: uuid))
+        let destination = path(for: uuid)
+        if fm.fileExists(atPath: destination.path) {
+            let existing = try destination.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            // An incomplete catalog installation is repaired only after the new weights are staged.
+            guard GGUFHub.catalogFile(in: uuid) != nil, installed(uuid) == nil,
+                  existing.isDirectory == true, existing.isSymbolicLink != true else { throw PhoneModelError.invalidBundle }
+            _ = try fm.replaceItemAt(destination, withItemAt: stage, options: .usingNewMetadataOnly)
+        } else {
+            try fm.moveItem(at: stage, to: destination)
+        }
     }
 
     static func importFile(_ source: URL) throws {
@@ -209,11 +228,10 @@ enum GGUFPhoneRuntime {
         guard let vocabulary = llama_model_get_vocab(model) else { throw Failure.unsupportedModel }
 
         var contextParameters = llama_context_default_params()
-        contextParameters.n_ctx = OfflineAgentModels.matches(file) ? 4_096 : 2_048
+        contextParameters.n_ctx = file.contextWindow
         contextParameters.n_batch = 256
         contextParameters.n_ubatch = 256
         if file.isQwenHauhau {
-            contextParameters.n_ctx = Qwen35HauhauCS.contextTokens
             contextParameters.n_batch = Qwen35HauhauCS.batchTokens
             contextParameters.n_ubatch = Qwen35HauhauCS.batchTokens
         }

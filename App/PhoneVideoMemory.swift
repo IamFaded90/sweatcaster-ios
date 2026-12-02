@@ -1,5 +1,45 @@
 import Foundation
 
+enum PhoneVideoLength: Int, CaseIterable, Identifiable, Sendable {
+    case twoSeconds = 33
+    case threeSeconds = 49
+
+    static let framesPerSecond: Int32 = 16
+    var id: Int { rawValue }
+    var title: String { self == .twoSeconds ? "2 sekunder" : "3 sekunder" }
+    var duration: TimeInterval { Double(rawValue) / Double(Self.framesPerSecond) }
+    var baseWanMinimumMiB: UInt64 { self == .twoSeconds ? 5_500 : 5_800 }
+
+    func acceptsExportDuration(_ seconds: TimeInterval) -> Bool {
+        // The last presentation timestamp and the end of its frame differ by
+        // one frame. Accept normal container rounding around either boundary.
+        seconds.isFinite && abs(seconds - duration) <= 1 / Double(Self.framesPerSecond) + 0.001
+    }
+}
+
+enum PhoneVideoPrompt {
+    static func validate(_ prompt: String) -> Result<String, Problem> {
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return .failure(.empty) }
+        guard text.count <= 1_000 else { return .failure(.tooLong) }
+        // A NUL in a pasted string would silently cut it short in the native API.
+        guard !text.utf8.contains(0) else { return .failure(.invalidCharacter) }
+        return .success(text)
+    }
+
+    enum Problem: LocalizedError, Equatable {
+        case empty, tooLong, invalidCharacter
+
+        var errorDescription: String? {
+            switch self {
+            case .empty: "Skriv, hvad der skal bevæge sig."
+            case .tooLong: "Forkort beskrivelsen til højst 1.000 tegn."
+            case .invalidCharacter: "Beskrivelsen indeholder et ugyldigt tegn. Prøv at skrive den del igen."
+            }
+        }
+    }
+}
+
 /// Resource readings only. Prompts, images and file paths never enter this log.
 struct PhoneVideoMemory: Sendable {
     enum Phase: String, CaseIterable, Sendable {

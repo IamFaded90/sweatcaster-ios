@@ -31,6 +31,9 @@ import UniformTypeIdentifiers
     @State private var suggestionCategory = SongPrompt.Category.genre
     @State private var showWorkbench = false
     @State private var contextVisible = false
+    @State private var songPreview: (file: URL, id: UUID)?
+    @State private var songPreviewFailure: URL?
+    private var isSongPreviewing: Bool { songPreview != nil && songPreview?.id == workbench.playbackID }
     private enum InputField: Hashable { case title, prompt, lyrics }
     @FocusState private var focusedField: InputField?
     @ObservedObject private var workbench = MusicWorkbench.shared
@@ -55,20 +58,36 @@ import UniformTypeIdentifiers
     private var musicReferenceName: String { phoneMusicURL != nil ? phoneMusicName : sourceName }
     private var voiceReferenceName: String { phoneVoiceURL != nil ? phoneVoiceName : voiceName }
     private var catalogRevision: Int { get { session.catalogRevision } nonmutating set { session.catalogRevision = newValue } }
-    private var lastPCUpdate: Date? { get { session.lastPCUpdate } nonmutating set { session.lastPCUpdate = newValue } }
+    private var lastPCUpdate: Date? { session.lastPCUpdate }
     private var pcStatusUnavailable: Bool { get { session.pcStatusUnavailable } nonmutating set { session.pcStatusUnavailable = newValue } }
     private var currentPCJob: SongJob? { catalog?.jobs.first { $0.id == draft.id } }
     private var createTitle: String {
+        if !onPhone, let pending = session.pendingPCSubmission {
+            if api == nil { return "Forbind PC’en for at tjekke sangen" }
+            if pending.checked && !pcStatusUnavailable {
+                return pending.draft == nil ? "Gå til en ny sang" : "Send samme forsøg igen"
+            }
+            return "Tjek om PC’en modtog sangen"
+        }
+        if !onPhone, let job = currentPCJob, !job.finished, previous == draft {
+            return "Opdatér status på sangen"
+        }
         if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Giv sangen en titel" }
         if draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Beskriv din sang" }
         if draft.mode == .remix && phoneMusicURL == nil && draft.source == nil { return "Vælg lydfil til remix" }
         if onPhone && !phone.installed { return "Hent ACE-Step på iPhone" }
-        if onPhone && (phoneMusicURL != nil || phoneVoiceURL != nil) && !phone.referenceReady { return "Hent modeldele til lydreference" }
+        if onPhone && needsPhoneReferences && !phone.referenceReady { return "Hent modeldele til lydreference" }
         if !onPhone && catalog?.ready != true { return "Opdatér PC-status" }
-        if onPhone { return "Skab sang på iPhone" }
+        if onPhone {
+            return phoneVoiceURL == nil ? "Skab sang på iPhone" : "Lav 30 sekunders stemmeprøve"
+        }
         if currentPCJob?.state == "failed" { return "Start et nyt forsøg på PC" }
         return draft.voice == nil && phoneVoiceURL == nil ? "Skab sang på PC" : "Lav kort stemmeprøve"
     }
+    private var needsPhoneReferences: Bool {
+        phoneMusicURL != nil || phoneVoiceURL != nil || session.phoneStyleURL != nil
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -77,11 +96,12 @@ import UniformTypeIdentifiers
                     Text("Lav en ny sang, brug en favorit som inspiration, eller giv en lydfil en ny stil. Originalen bliver bevaret.").foregroundStyle(.secondary)
                     projectCard
                     Button {
+                        stopSongPreview()
                         focusedField = nil; showWorkbench = true
                     } label: {
                         Label(workbench.busy ? workbench.status : "YouTube, vokal og lydmix", systemImage: "waveform.path")
                             .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                    }.buttonStyle(.plain).background(.thinMaterial, in: .rect(cornerRadius: 18))
+                    }.buttonStyle(.plain).fadedGlassSurface(radius: 18, interactive: true)
                     Picker("Skab sangen på", selection: $session.onPhone) {
                         Label("iPhone", systemImage: "iphone").tag(true)
                         Label("PC", systemImage: "desktopcomputer").tag(false)
@@ -136,32 +156,20 @@ import UniformTypeIdentifiers
                     FadedCard {
                         VStack(alignment: .leading, spacing: 14) {
                             songInputs.disabled(busy || phone.busy || phone.referenceBusy)
-                            if busy {
-                                ProgressView("Arbejder…")
-                                Text("Arbejdet fortsætter, når du skifter side i appen.").font(.caption)
-                                Button("Stop arbejdet", systemImage: "stop.circle") { task?.cancel() }.frame(minHeight: 44)
-                            }
                             if !onPhone, currentPCJob?.state == "failed", let job = currentPCJob {
                                 Label(job.progressTitle, systemImage: "exclamationmark.circle").font(.headline)
                                 Text(job.notice).foregroundStyle(palette.text).textSelection(.enabled)
                                 Text("Et nyt forsøg opretter en ny sangopgave. Din beskrivelse og lydreference er bevaret.")
                                     .font(.caption).foregroundStyle(.secondary)
-                            } else if let notice { Text(notice).foregroundStyle(.secondary) }
-                            if onPhone && phone.showingSongStatus {
-                                if phone.busy {
-                                    ProgressView(phone.progress)
-                                    Button("Stop sangen", systemImage: "stop.circle") { phone.cancel() }.frame(minHeight: 44)
-                                }
-                                if let message = phone.notice { Text(message).foregroundStyle(palette.text).textSelection(.enabled) }
-                            }
+                            } else if !busy, let notice { Text(notice).foregroundStyle(.secondary) }
                             if let problem = currentProblem {
                                 Label(problem, systemImage: "info.circle").font(.subheadline).foregroundStyle(palette.text)
                             }
-                            if onPhone && (phoneMusicURL != nil || phoneVoiceURL != nil) && !phone.referenceReady {
+                            if onPhone && needsPhoneReferences && !phone.referenceReady {
                                 Text("Hent først modeldelene til lydreference ovenfor.").font(.caption).foregroundStyle(.secondary)
                             }
                             FadedPrimaryButton(createTitle, icon: "music.note") { create() }
-                                .disabled(busy)
+                                .disabled(busy || phone.busy || phone.referenceBusy)
                         }
                     }
                     let jobs = phone.songs + (catalog?.jobs ?? [])
@@ -173,25 +181,15 @@ import UniformTypeIdentifiers
                                     Text(job.title).font(.headline)
                                     Text(job.notice).font(.subheadline).foregroundStyle(.secondary)
                                     if job.state == "completed" {
-                                        Button("Ret i chat", systemImage: "pencil") { session.chooseRevision(job) }
+                                        Button("Ret i chat", systemImage: "pencil") {
+                                            stopSongPreview()
+                                            session.chooseRevision(job)
+                                        }
                                             .frame(minHeight: 44)
                                         if let version = SongVersion.Store().read(job.id) {
                                             Text("Ny version · " + version.instruction).font(.caption).foregroundStyle(.secondary)
                                         }
-                                        HStack {
-                                            if !phone.songs.contains(where: { $0.id == job.id }) {
-                                                Button("Hent til Musik", systemImage: "arrow.down.circle") { download(job) }
-                                            }
-                                            if let file = SongLibrary().localURL(SongLibrary.trackID(job.id)) {
-                                                Button("Mix", systemImage: "slider.horizontal.3") {
-                                                    workbench.importFile(file, title: job.title); showWorkbench = true
-                                                }.disabled(workbench.busy)
-                                                ShareLink(item: file) { Image(systemName: "square.and.arrow.up") }
-                                                Button("Afspil", systemImage: "play.fill") {
-                                                    MusicPlayer.shared.play(.init(id: SongLibrary.trackID(job.id), title: job.title, artist: "Skabt i FadedAI", duration: job.seconds))
-                                                }
-                                            }
-                                        }.buttonStyle(.bordered)
+                                        completedSongActions(job)
                                     }
                                     Button("Slet sang og forsøg", systemImage: "trash", role: .destructive) { remove(job) }.frame(minHeight: 44)
                                 }.disabled(busy || phone.busy || phone.referenceBusy)
@@ -200,6 +198,7 @@ import UniformTypeIdentifiers
                     }
                 }.padding()
             }.background { MusicBackdrop() }.navigationTitle("Sangstudie")
+                .safeAreaInset(edge: .top, spacing: 0) { if focusedField == nil { songStatus } }
                 .scrollDismissesKeyboard(.interactively)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
@@ -234,21 +233,158 @@ import UniformTypeIdentifiers
                         session.clearPhoneMusic(); session.clearPhoneVoice(); session.clearStyleReference()
                         draft = initial; previous = nil; session.appliedInitialID = initial.id
                     }
-                    reconnectCatalog()
+                    session.connectCatalog(api)
                     refresh(); await phone.refreshReferenceModel()
                 }
-                .onChange(of: api?.queueTargetID) { reconnectCatalog(); refresh() }
+                .onChange(of: api?.queueTargetID) { session.connectCatalog(api); refresh() }
                 .onChange(of: busy) { _, value in
-                    if !value, session.connectionID != api?.queueTargetID { reconnectCatalog(); refresh() }
+                    if !value, session.connectionID != api?.queueTargetID { session.connectCatalog(api); refresh() }
                 }
                 .task(id: onPhone) { await refreshActivePCSongs() }
                 .onAppear { contextVisible = true; AssistantContextStore.shared.publish(session.assistantContext) }
-                .onDisappear { contextVisible = false }
+                .onDisappear { contextVisible = false; stopSongPreview() }
+                .onChange(of: phase) { _, value in
+                    if value == .background { stopSongPreview() }
+                }
                 .onChange(of: session.assistantContext) { _, value in
                     if contextVisible { AssistantContextStore.shared.publish(value) }
                 }
                 // Work is owned by the session and PhoneSongStudio, not this view.
         }
+    }
+
+    @ViewBuilder private func completedSongActions(_ job: SongJob) -> some View {
+        let file = SongLibrary().localURL(SongLibrary.trackID(job.id))
+        if let file {
+            let playing = isSongPreviewing && songPreview?.file == file
+            FadedSecondaryButton(playing ? "Stop prøve" : "Forhåndslyt", icon: playing ? "stop.fill" : "headphones") {
+                audition(file)
+            }
+            .accessibilityHint(playing ? "Stopper lydprøven" : "Afspiller op til 30 sekunder")
+            .disabled(workbench.busy)
+            if songPreviewFailure == file {
+                FadedDetailText("Lydprøven kunne ikke afspilles. Tryk Forhåndslyt igen.")
+            }
+            if let original = SongLibrary().remixOriginalURL(for: job.id) {
+                SongRemixReview(original: original, result: file, seconds: job.seconds,
+                                playing: isSongPreviewing ? songPreview?.file : nil, stop: stopSongPreview) { playOriginal in
+                    compareRemix(original: original, result: file, seconds: job.seconds, playOriginal: playOriginal)
+                }.disabled(workbench.busy)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { songLibraryActions(job, file: file) }
+                VStack(alignment: .leading) { songLibraryActions(job, file: file) }
+            }
+            .buttonStyle(.bordered)
+        } else if !phone.songs.contains(where: { $0.id == job.id }) {
+            if let api, api.queueTargetID == session.connectionID {
+                FadedSecondaryButton("Hent til Musik", icon: "arrow.down.circle") { download(job) }
+            } else {
+                FadedDetailText("Forbind PC’en for at hente og forhåndslytte sangen.")
+            }
+        }
+    }
+
+    @ViewBuilder private func songLibraryActions(_ job: SongJob, file: URL) -> some View {
+        Button("Mix", systemImage: "slider.horizontal.3") {
+            stopSongPreview()
+            workbench.importFile(file, title: job.title)
+            showWorkbench = true
+        }.frame(minHeight: 44).disabled(workbench.busy)
+        ShareLink(item: file) {
+            Label("Del lydfil", systemImage: "square.and.arrow.up")
+        }.frame(minHeight: 44)
+        Button("Afspil", systemImage: "play.fill") {
+            stopSongPreview()
+            MusicPlayer.shared.play(.init(id: SongLibrary.trackID(job.id), title: job.title,
+                                          artist: "Skabt i FadedAI", duration: job.seconds))
+        }.frame(minHeight: 44)
+    }
+
+    private func audition(_ file: URL, maximumSeconds: Double? = 30) {
+        if isSongPreviewing, songPreview?.file == file {
+            stopSongPreview()
+            return
+        }
+        if let id = workbench.preview(file, maximumSeconds: maximumSeconds, togglesCurrent: false) {
+            songPreview = (file, id)
+            songPreviewFailure = nil
+        } else {
+            songPreviewFailure = file
+        }
+    }
+
+    private func stopSongPreview() {
+        if let songPreview { workbench.stopPlayback(ifCurrent: songPreview.id) }
+        songPreview = nil
+    }
+
+    private func compareRemix(original: URL, result: URL, seconds: Double, playOriginal: Bool) {
+        let file = playOriginal ? original : result
+        if let id = workbench.compare(original: original, version: result, seconds: seconds, playOriginal: playOriginal) {
+            songPreview = (file, id)
+            songPreviewFailure = nil
+        } else {
+            songPreviewFailure = result
+        }
+    }
+
+    @ViewBuilder private var songStatus: some View {
+        if busy {
+            statusBanner(title: notice ?? "Gør klar…", spinning: true, action: {
+                Button(session.pendingPCSubmission == nil ? "Stop" : "Stop ventetid") { task?.cancel() }
+            })
+        } else if phone.busy {
+            let title = phone.notice ?? (phone.deletingModel ? "Sletter sangmodellen…" : phone.progress)
+            statusBanner(title: title, detail: phone.showingSongStatus
+                ? "På iPhone · hold appen åben" : phone.downloadSize,
+                spinning: true, action: {
+                    if !phone.deletingModel { Button("Stop") { phone.cancel() } }
+                })
+        } else if phone.referenceBusy {
+            statusBanner(title: phone.deletingReferenceModel ? "Sletter modeldele…" : phone.referenceProgress,
+                detail: "Lydreference på iPhone", spinning: true, action: {
+                    if !phone.deletingReferenceModel { Button("Stop") { phone.cancelReferenceModel() } }
+                })
+        } else if !onPhone, let pending = session.pendingPCSubmission {
+            let missing = pending.checked && !pcStatusUnavailable
+            let title = pending.lookupUnavailable ? "Opdatér PC-delen for at tjekke sangjobbet"
+                : missing ? "Forsøget vises endnu ikke på PC’en" : "PC’en har endnu ikke bekræftet sangen"
+            statusBanner(title: title,
+                detail: pending.receipt.title + (pending.draft == nil
+                    ? " · Jobnummer gemt på iPhone." : " · Kladden er bevaret."), icon: "wifi.exclamationmark", action: {
+                    Button("Tjek status") { refresh() }.disabled(api?.queueTargetID != pending.targetID)
+                })
+        } else if !onPhone, let job = currentPCJob {
+            let stale = !job.finished && (pcStatusUnavailable || api == nil)
+            statusBanner(title: stale ? "Mangler nyt svar fra PC’en" : job.progressTitle,
+                detail: stale ? "Senest set: " + job.progressTitle : job.title,
+                icon: job.state == "completed" ? "checkmark.circle" : "exclamationmark.circle",
+                spinning: !stale && !job.finished, action: {
+                    if stale { Button("Tjek status") { refresh() }.disabled(api == nil) }
+                })
+        } else if onPhone, phone.showingSongStatus, let message = phone.notice {
+            statusBanner(title: message, icon: phone.songs.contains { $0.id == draft.id } ? "checkmark.circle" : "info.circle") {
+                EmptyView()
+            }
+        }
+    }
+
+    private func statusBanner<Action: View>(title: String, detail: String? = nil, icon: String = "waveform",
+                                            spinning: Bool = false, @ViewBuilder action: () -> Action) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            if spinning { ProgressView().accessibilityHidden(true) }
+            else { Image(systemName: icon).foregroundStyle(palette.cyan).accessibilityHidden(true) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.bold()).accessibilityAddTraits(.updatesFrequently)
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            action().font(.subheadline).frame(minHeight: 44)
+        }.padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.regularMaterial, in: .rect(cornerRadius: 16))
+            .padding(.horizontal, 16).padding(.bottom, 4)
     }
 
     private var projectCard: some View {
@@ -261,25 +397,22 @@ import UniformTypeIdentifiers
                 if !draft.instrumental { projectAsset("Din stemmereference", name: voiceReferenceName, url: phoneVoiceURL) }
                 if let original = phoneMusicURL {
                     FadedSecondaryButton("Åbn original, vokal og instrumenter", icon: "slider.horizontal.3") {
+                        stopSongPreview()
                         if workbench.importedSourceURL != original || workbench.source == nil {
                             workbench.importFile(original, title: musicReferenceName.isEmpty ? "Sang A" : musicReferenceName)
                         }
                         showWorkbench = true
                     }.disabled(workbench.busy)
-                    if let result = SongLibrary().localURL(SongLibrary.trackID(draft.id)) {
-                        FadedSectionLabel("Sammenlign A / B")
-                        HStack {
-                            FadedSecondaryButton("Original", icon: "a.circle") {
-                                workbench.compare(original: original, version: result, seconds: draft.seconds, playOriginal: true)
-                            }
-                            FadedSecondaryButton("Ny version", icon: "b.circle") {
-                                workbench.compare(original: original, version: result, seconds: draft.seconds, playOriginal: false)
-                            }
-                        }
-                        Text("Skifter ved samme tidspunkt i de to udgaver.").font(.caption).foregroundStyle(palette.secondary)
+                    if let savedOriginal = SongLibrary().remixOriginalURL(for: draft.id),
+                       let result = SongLibrary().localURL(SongLibrary.trackID(draft.id)),
+                       let finished = SongLibrary().storedJob(SongLibrary.trackID(draft.id)) {
+                        SongRemixReview(original: savedOriginal, result: result, seconds: finished.seconds,
+                                        playing: isSongPreviewing ? songPreview?.file : nil, stop: stopSongPreview) { playOriginal in
+                            compareRemix(original: savedOriginal, result: result, seconds: finished.seconds, playOriginal: playOriginal)
+                        }.disabled(workbench.busy)
                     }
                 }
-                if workbench.playing != nil { Button("Stop projektets lyd", systemImage: "stop.circle") { workbench.stopPlayback() }.frame(minHeight: 44) }
+                if isSongPreviewing { Button("Stop projektets lyd", systemImage: "stop.circle", action: stopSongPreview).frame(minHeight: 44) }
                 if let message = workbench.notice { Text(message).font(.caption).foregroundStyle(palette.secondary) }
             }
         }
@@ -293,9 +426,10 @@ import UniformTypeIdentifiers
             }
             Spacer(minLength: 0)
             if let url {
-                Button { workbench.preview(url) } label: {
-                    Image(systemName: workbench.playing == url ? "stop.fill" : "play.fill").frame(width: 44, height: 44)
-                }.accessibilityLabel("Afspil eller stop " + title)
+                let playing = isSongPreviewing && songPreview?.file == url
+                Button { audition(url, maximumSeconds: nil) } label: {
+                    Image(systemName: playing ? "stop.fill" : "play.fill").frame(width: 44, height: 44)
+                }.accessibilityLabel((playing ? "Stop " : "Afspil ") + title)
             }
         }
     }
@@ -303,14 +437,10 @@ import UniformTypeIdentifiers
         Picker("Hvad vil du lave?", selection: $session.draft.mode) {
             ForEach(SongMode.allCases) { Text($0.title).tag($0) }
         }.pickerStyle(.segmented)
-        TextField("Sangens titel", text: $session.draft.title)
-            .focused($focusedField, equals: .title)
-            .textFieldStyle(.plain).foregroundStyle(palette.text).padding(12).frame(minHeight: 48)
-            .background(palette.raised, in: .rect(cornerRadius: FadedRadius.small))
-        TextField("Fx mørk house, varm vokal og et stort omkvæd", text: $session.draft.prompt, axis: .vertical)
-            .focused($focusedField, equals: .prompt)
-            .textFieldStyle(.plain).foregroundStyle(palette.text).lineLimit(3...7).padding(12)
-            .background(palette.raised, in: .rect(cornerRadius: FadedRadius.small))
+        songTextField("Sangens titel", placeholder: "Sangens titel",
+                      text: $session.draft.title, field: .title, lines: 1...1)
+        songTextField("Musikkens stil", placeholder: "Fx mørk house, varm vokal og et stort omkvæd",
+                      text: $session.draft.prompt, field: .prompt, lines: 3...7)
         styleSuggestions
         Toggle("Giv min beskrivelse flere musikdetaljer", isOn: $session.draft.enhancePrompt)
         if draft.enhancePrompt && !draft.prompt.isEmpty {
@@ -373,8 +503,9 @@ import UniformTypeIdentifiers
                 }
             }
             if !draft.keepsRecordedVocal {
-            TextField(draft.keepsOriginalLyrics ? "Originalens sangtekst · indsæt og ret her" : "Sangtekst · tomt felt giver en ny tekst", text: $session.draft.lyrics, axis: .vertical).lineLimit(4...12)
-                .focused($focusedField, equals: .lyrics)
+            songTextField("Sangtekst",
+                          placeholder: draft.keepsOriginalLyrics ? "Originalens sangtekst · indsæt og ret her" : "Tomt felt giver en ny sangtekst",
+                          text: $session.draft.lyrics, field: .lyrics, lines: 4...12)
             if draft.keepsOriginalLyrics {
                 Text("Ved dine egne FadedAI-sange genbruges den gemte tekst. Ved importerede sange kan du indsætte teksten eller forsøge at læse den fra lyden. Den nye vokal kan afvige fra originalens indspilning.").font(.caption).foregroundStyle(.secondary)
                 Button("Find teksten i originalens lyd", systemImage: "text.magnifyingglass") { transcribeOriginalLyrics() }.frame(minHeight: 44)
@@ -405,6 +536,17 @@ import UniformTypeIdentifiers
             Slider(value: $session.draft.seconds, in: 10...180, step: 10).disabled(phoneVoiceURL != nil || draft.voice != nil)
             Text("\(Int(draft.seconds)) sek.").font(.caption.monospacedDigit())
         }
+    }
+
+    private func songTextField(_ title: String, placeholder: String, text: Binding<String>,
+                               field: InputField, lines: ClosedRange<Int>) -> some View {
+        TextField(title, text: text, prompt: Text(placeholder).foregroundStyle(palette.secondary),
+                  axis: field == .title ? .horizontal : .vertical)
+            .focused($focusedField, equals: field)
+            .textFieldStyle(.plain).foregroundStyle(palette.text).lineLimit(lines)
+            .padding(12).frame(minHeight: 48)
+            .fadedGlassSurface(radius: FadedRadius.small, tint: palette.raised,
+                               border: focusedField == field ? palette.lime : palette.border)
     }
 
     private var styleSuggestions: some View {
@@ -453,9 +595,14 @@ import UniformTypeIdentifiers
                             Image(systemName: "waveform").foregroundStyle(palette.cyan)
                             Text(job.title).font(.headline)
                             Spacer()
-                            ProgressView().accessibilityLabel(job.progressTitle)
+                            if pcStatusUnavailable || api == nil {
+                                Image(systemName: "wifi.exclamationmark").accessibilityLabel("Mangler nyt svar fra PC’en")
+                            } else {
+                                ProgressView().accessibilityLabel(job.progressTitle)
+                            }
                         }
-                        Text(job.progressTitle).font(.subheadline.weight(.semibold))
+                        Text(pcStatusUnavailable || api == nil ? "Senest set: " + job.progressTitle : job.progressTitle)
+                            .font(.subheadline.weight(.semibold))
                         HStack(spacing: 6) {
                             ForEach(0..<4) { step in
                                 Capsule().fill(step <= job.progressStep ? palette.cyan : palette.border)
@@ -468,8 +615,8 @@ import UniformTypeIdentifiers
                             Text("Tid siden bestilling · \(elapsed / 60) min \(elapsed % 60) sek")
                                 .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
                         }
-                        if pcStatusUnavailable {
-                            Label("Status kunne ikke opdateres. Jeg prøver igen; sangen sendes ikke en gang til.", systemImage: "wifi.exclamationmark")
+                        if pcStatusUnavailable || api == nil {
+                            Label("Forbindelsen mangler. PC’en kan stadig arbejde på sangen.", systemImage: "wifi.exclamationmark")
                                 .font(.caption).foregroundStyle(palette.secondary)
                         }
                         if let lastPCUpdate {
@@ -597,29 +744,26 @@ import UniformTypeIdentifiers
             }
         }
     }
-    private func reconnectCatalog() {
-        guard !busy else { return }
-        guard let target = api?.queueTargetID else { pcStatusUnavailable = true; return }
-        guard session.connectionID != target else { return }
-        session.connectionID = target
-        catalog = nil; previous = nil; lastPCUpdate = nil
-        catalogRevision &+= 1
-    }
     private func refresh(showReadiness: Bool = false) {
         guard !busy, !onPhone, let api else { return }
         catalogRevision &+= 1
-        busy = true
+        busy = true; notice = "Henter sangstatus fra PC’en…"
         task = Task {
             defer { busy = false }
             do {
-                catalog = try await api.songStudio(); lastPCUpdate = .now; pcStatusUnavailable = false
+                let updated = try await session.fetchPCCatalog(api, recheckUnavailable: true)
+                try Task.checkCancellation()
+                session.acceptPCCatalog(updated, from: api)
                 if showReadiness {
                     notice = catalog?.ready == true
                         ? "Sangmotoren på PC’en er klar. Tryk Skab sang på PC for at starte."
                         : "PC’en svarer, men sangmotoren er ikke startet endnu. Start den via FadedAI-genvejen på PC’en."
-                }
+                } else { notice = nil }
             }
-            catch { if !Task.isCancelled { notice = AppErrorPresentation(error).title } }
+            catch {
+                if !Task.isCancelled { pcStatusUnavailable = true; notice = AppErrorPresentation(error).title }
+                else { notice = "Statusopdateringen blev stoppet. Kladden er bevaret." }
+            }
         }
     }
     /// The job continues on the PC if this view closes. Only poll while a PC
@@ -632,7 +776,7 @@ import UniformTypeIdentifiers
             catch { return }
             guard !Task.isCancelled else { return }
             guard phase == .active else { continue }
-            guard !busy, catalog?.hasActiveJobs == true else { continue }
+            guard !busy, session.needsPCStatus else { continue }
             await session.pollPC(api)
         }
     }
@@ -642,6 +786,26 @@ import UniformTypeIdentifiers
             notice = "Der kører allerede et arbejde med sangmodellen på iPhone. Vent, eller vælg iPhone og stop det først."; return
         }
         focusedField = nil
+        if !onPhone, let pending = session.pendingPCSubmission {
+            guard let api, api.queueTargetID == pending.targetID else {
+                notice = "Forbind den PC, der modtog forsøget, for at tjekke sangen. Du kan vælge iPhone for en ny lokal sang."
+                return
+            }
+            if !pending.checked || pcStatusUnavailable {
+                refresh(); return
+            }
+            guard let input = pending.draft else { session.dismissUnreceivedSong(); return }
+            busy = true
+            catalogRevision &+= 1
+            task = Task {
+                defer { busy = false }
+                await session.submitPCSong(input, to: api)
+            }
+            return
+        }
+        if !onPhone, let job = currentPCJob, !job.finished, previous == draft {
+            refresh(); return
+        }
         if let problem = currentProblem {
             notice = problem
             if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.title.count > 100 {
@@ -657,7 +821,7 @@ import UniformTypeIdentifiers
         }
         if onPhone {
             guard phone.installed else { phone.download(); return }
-            if (phoneMusicURL != nil || phoneVoiceURL != nil || session.phoneStyleURL != nil) && !phone.referenceReady {
+            if needsPhoneReferences && !phone.referenceReady {
                 phone.downloadReferenceModel(); return
             }
         } else {
@@ -680,10 +844,9 @@ import UniformTypeIdentifiers
         }
         let toPhone = onPhone
         catalogRevision &+= 1
-        busy = true; notice = nil
+        busy = true; notice = "Gør sangen klar…"
         task = Task {
             defer { busy = false }
-            var submittedToPC = false
             do {
                 if !toPhone { try await session.preparePCReferences() }
                 if draft.shouldWriteLyrics {
@@ -698,47 +861,39 @@ import UniformTypeIdentifiers
                     draft.lyrics = String(text.prefix(6_000))
                 }
                 if toPhone {
-                    if catalog?.jobs.contains(where: { $0.id == draft.id }) == true { draft.id = UUID(); previous = nil }
+                    if session.hasPendingPCJob(draft.id) || catalog?.jobs.contains(where: { $0.id == draft.id }) == true {
+                        draft.id = UUID(); previous = nil
+                    }
                     notice = nil
                     phone.create(draft, musicReference: phoneMusicURL, voiceReference: phoneVoiceURL, styleReference: session.phoneStyleURL); return
                 }
                 guard let api else {
                     notice = "Forbind PC’en, eller vælg iPhone for at skabe sangen på telefonen."; return
                 }
-                if draft.needsNewPCJob(previous: previous, knownJob: currentPCJob) { draft.id = UUID() }
+                if session.hasPendingPCJob(draft.id) || draft.needsNewPCJob(previous: previous, knownJob: currentPCJob) {
+                    draft.id = UUID()
+                }
                 previous = draft; let input = draft
-                notice = "Sender din sang til PC’en…"
-                submittedToPC = true
-                let result = try await api.createSong(input)
-                // Keep the accepted job even if the following catalog request fails.
-                catalog = SongStudioCatalog(ready: true, voiceReference: catalog?.voiceReference ?? true,
-                    jobs: [result] + (catalog?.jobs ?? []).filter { $0.id != result.id }, remixControls: catalog?.remixControls,
-                    recordedVocalRemix: catalog?.recordedVocalRemix)
-                lastPCUpdate = .now; pcStatusUnavailable = false
-                notice = result.notice
-                do { catalog = try await api.songStudio(); lastPCUpdate = .now }
-                catch { pcStatusUnavailable = true }
+                if input.mode == .remix, let original = input.source {
+                    notice = "Gemmer musikreferencen til sammenligning…"
+                    do { try await SongLibrary().preserveRemixOriginal(for: input.id, bytes: original) }
+                    catch { if !Task.isCancelled { AppDiagnostics.record(error) } }
+                }
+                try Task.checkCancellation()
+                await session.submitPCSong(input, to: api)
             } catch {
-                if !Task.isCancelled {
-                    AppDiagnostics.record(error)
-                    if !submittedToPC {
-                        notice = "Forberedelsen blev stoppet, før sangen startede. " +
-                            ((error as? SongTextPreparation.Failure)?.errorDescription ?? PhoneSongStudio.failureMessage(error))
-                    } else if let failure = error as? APIError, case let .http(422, problem) = failure,
-                       let message = problem?.message, !message.isEmpty {
-                        notice = message
-                    } else {
-                        notice = "Tjek sanglisten med Opdatér, før du prøver igen. " + AppErrorPresentation(error).title
-                    }
+                if Task.isCancelled {
+                    notice = "Klargøringen blev stoppet. Kladden er bevaret."
                 } else {
-                    notice = !submittedToPC ? "Arbejdet blev stoppet. Kladden er bevaret." :
-                        "Ventetiden er stoppet. PC’en kan allerede have modtaget sangen; tryk Opdatér før et nyt forsøg."
+                    AppDiagnostics.record(error)
+                    let detail = (error as? SongTextPreparation.Failure)?.errorDescription ?? PhoneSongStudio.failureMessage(error)
+                    notice = detail + " Kladden er bevaret."
                 }
             }
         }
     }
     private func download(_ job: SongJob) {
-        guard let api else { return }
+        guard !busy, let api, api.queueTargetID == session.connectionID else { return }
         busy = true; notice = nil
         task = Task {
             defer { busy = false }
@@ -753,8 +908,11 @@ import UniformTypeIdentifiers
         }
     }
     private func remove(_ job: SongJob) {
+        if let songPreview, songPreview.file == SongLibrary().localURL(SongLibrary.trackID(job.id)) {
+            stopSongPreview()
+        }
         if phone.songs.contains(where: { $0.id == job.id }) { phone.remove(job); return }
-        guard let api else { return }
+        guard !busy, let api, api.queueTargetID == session.connectionID else { return }
         catalogRevision &+= 1
         busy = true; notice = nil
         task = Task {
@@ -766,7 +924,8 @@ import UniformTypeIdentifiers
                 let localFilesRemain = SongLibrary().containsStoredFiles(job.id)
                 if let old = catalog {
                     catalog = SongStudioCatalog(ready: old.ready, voiceReference: old.voiceReference,
-                                                jobs: old.jobs.filter { $0.id != job.id }, remixControls: old.remixControls)
+                                                jobs: old.jobs.filter { $0.id != job.id }, remixControls: old.remixControls,
+                                                recordedVocalRemix: old.recordedVocalRemix)
                 }
                 if draft.id == job.id { draft.id = UUID(); previous = nil }
                 notice = localFilesRemain
@@ -778,10 +937,81 @@ import UniformTypeIdentifiers
                 if result.cleanupPending == true {
                     notice = (notice ?? "") + " PC’en prøver at fjerne de sidste filer, når de ikke længere er i brug."
                 }
-                do { catalog = try await api.songStudio() }
+                do {
+                    let updated = try await session.fetchPCCatalog(api)
+                    session.acceptPCCatalog(updated, from: api)
+                }
                 catch { notice = (notice ?? "") + " Sanglisten kunne ikke opdateres; prøv Opdatér senere." }
             } catch { notice = "Sangen kunne ikke slettes. " + error.localizedDescription }
         }
+    }
+}
+
+@MainActor private struct SongRemixReview: View {
+    let original: URL
+    let result: URL
+    let seconds: Double
+    let playing: URL?
+    let stop: () -> Void
+    let play: (Bool) -> Void
+    @State private var request: UUID?
+    @State private var measurement: String?
+
+    var body: some View {
+        DisclosureGroup("Sammenlign original og remix") {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                ViewThatFits(in: .horizontal) {
+                    HStack { playback }
+                    VStack(alignment: .leading) { playback }
+                }.buttonStyle(.bordered)
+                FadedDetailText("Skift mellem sangene ved samme tidspunkt.")
+                if request != nil {
+                    ProgressView("Måler begge lydfiler…")
+                    Button("Stop måling", systemImage: "stop.circle") { request = nil }.frame(minHeight: 44)
+                } else {
+                    Button("Tjek tempo og lydniveau", systemImage: "waveform.path") {
+                        measurement = nil
+                        request = UUID()
+                    }.frame(minHeight: 44)
+                }
+                if let measurement { FadedDetailText(measurement) }
+            }.padding(.top, FadedSpacing.s)
+        }
+        .task(id: request) {
+            guard let started = request else { return }
+            defer { if request == started { request = nil } }
+            do {
+                let excerpt = min(30, seconds)
+                let before = try await AssistantAudioAnalysis.read(original, maximumSeconds: excerpt)
+                let after = try await AssistantAudioAnalysis.read(result, maximumSeconds: excerpt)
+                try Task.checkCancellation()
+                let level = String(format: "Remixets niveau er ændret med %+.1f dB.", after.rmsDBFS - before.rmsDBFS)
+                let peaks = after.nearClipFraction > max(0.001, before.nearClipFraction)
+                    ? " Remixet har flere lydprøver tæt på maksimum. Lyt efter forvrængning."
+                    : ""
+                let measured = String(format: "%.1f", min(before.seconds, after.seconds))
+                guard request == started else { return }
+                measurement = "De første \(measured) sekunder. Original \(tempo(before)) · Remix \(tempo(after)). \(level)\(peaks)"
+            } catch is CancellationError {
+            } catch {
+                guard request == started, !Task.isCancelled else { return }
+                measurement = "Lydfilerne kunne ikke måles. Prøv at afspille dem, eller hent remixet igen."
+            }
+        }
+    }
+
+    @ViewBuilder private var playback: some View {
+        Button("A · Original", systemImage: "play.fill") { play(true) }.frame(minHeight: 44)
+            .accessibilityAddTraits(playing == original ? .isSelected : [])
+        Button("B · Remix", systemImage: "play.fill") { play(false) }.frame(minHeight: 44)
+            .accessibilityAddTraits(playing == result ? .isSelected : [])
+        if playing == original || playing == result {
+            Button("Stop", systemImage: "stop.fill", action: stop).frame(minHeight: 44)
+        }
+    }
+
+    private func tempo(_ value: AssistantAudioMetrics) -> String {
+        value.tempo.map { String(format: "ca. %.0f BPM", $0) } ?? "ukendt tempo"
     }
 }
 

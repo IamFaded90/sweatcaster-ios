@@ -38,10 +38,67 @@ import Foundation
             return try await api.moduleJSON("composio/gmail/messages", timeout: 75,
                 query: [URLQueryItem(name: "q", value: query)])
         }
-        let output = try await gmail("GMAIL_FETCH_EMAILS", arguments: [
+        let output = try await gmail("GMAIL_FETCH_EMAILS", arguments: gmailSearchArguments(query))
+        return try mailMessages(output)
+    }
+
+    struct GmailCleanupPreview {
+        let id = UUID()
+        let scope: AgentPhoneGmailCleanup.Scope
+        let messages: [BotMailMessages.Message]
+        var account: String { scope.address }
+    }
+
+    private static var phoneArchiveRunning = false
+
+    static func phoneGmailCleanup(_ age: AgentPhoneGmailCleanup.Age) async throws -> GmailCleanupPreview {
+        let client = try await AgentPhoneMailClient.connect()
+        let scope = try await gmailScope(client)
+        try Task.checkCancellation()
+        let output = try await client.call("GMAIL_FETCH_EMAILS", gmailSearchArguments(age.query), pinAccount: true)
+        return .init(scope: scope, messages: try mailMessages(output).messages)
+    }
+
+    private static func gmailScope(_ client: AgentPhoneMailClient) async throws -> AgentPhoneGmailCleanup.Scope {
+        let profile = AgentInternetPayload.object(
+            try await client.call("GMAIL_GET_PROFILE", ["user_id": "me"], pinAccount: true))
+        guard let address = AgentPhoneMail.address((profile["emailAddress"] ?? profile["email_address"]) as? String ?? "") else {
+            throw AgentPhoneMail.Failure.account
+        }
+        return .init(accountID: client.accountID, address: address)
+    }
+
+    static func archivePhoneGmail(_ preview: GmailCleanupPreview, selected: Set<String>) async throws
+        -> [String: AgentPhoneGmailCleanup.Result] {
+        guard !phoneArchiveRunning else { throw AgentPhoneGmailCleanup.Failure.active }
+        phoneArchiveRunning = true
+        defer { phoneArchiveRunning = false }
+
+        let targets = preview.messages.filter { selected.contains($0.id) }
+            .map { AgentPhoneGmailCleanup.Target(id: $0.id, threadID: $0.threadID) }
+        guard !targets.isEmpty, targets.count == selected.count else { throw AgentPhoneGmailCleanup.Failure.selection }
+
+        let client = try await AgentPhoneMailClient.connect()
+        guard client.accountID == preview.scope.accountID, try await gmailScope(client) == preview.scope else {
+            throw AgentPhoneGmailCleanup.Failure.accountChanged
+        }
+        let removeInbox = try await client.inboxArchiver()
+        try Task.checkCancellation()
+        return try await AgentPhoneGmailCleanup.archive(targets, scope: preview.scope, journal: .init(),
+            read: { id in
+                try await client.call("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID",
+                    ["user_id": "me", "message_id": id, "format": "minimal"], pinAccount: true)
+            }, removeInbox: removeInbox)
+    }
+
+    private static func gmailSearchArguments(_ query: String) -> [String: Any] {
+        [
             "user_id": "me", "query": query, "max_results": 12, "verbose": false,
             "include_payload": false, "include_spam_trash": false
-        ])
+        ]
+    }
+
+    private static func mailMessages(_ output: [String: Any]) throws -> BotMailMessages {
         do {
             return BotMailMessages(messages: try AgentInternetPayload.mails(output).map {
                 .init(id: $0.id, sender: $0.sender, subject: $0.subject, timestamp: $0.timestamp, threadID: $0.threadID)

@@ -2,11 +2,12 @@ import Foundation
 import GoogleCast
 
 extension CastAppModel {
-    func startCast(_ video: VideoCandidate, initialPosition: Double) {
+    func startCast(_ video: VideoCandidate, initialPosition: Double, preferences: CastLoadPreferences = .init()) {
         currentAttemptIsPlaying = false
         guard let mediaURL = URL(string: video.url), ["http", "https"].contains(mediaURL.scheme?.lowercased() ?? "") else { return }
         let id = UUID()
         attemptID = id
+        castLoadPreferences = preferences
         retryTarget = (video, initialPosition)
         canRetryCast = false
         loadStarted = nil
@@ -125,8 +126,8 @@ extension CastAppModel {
     }
 
     func load(_ video: VideoCandidate, from mediaURL: URL, on session: GCKCastSession, hlsFormats: HLSFormats?,
-              initialPosition: Double = 0, autoplay: Bool = true, keepVolume: Bool = false) {
-        if !keepVolume, session.currentDeviceVolume < 0.01 {
+              initialPosition: Double = 0) {
+        if !castLoadPreferences.keepVolume, session.currentDeviceVolume < 0.01 {
             _ = session.setDeviceVolume(0.5)
             receiverVolume = 0.5
             status = "Chromecast var lydløs — skruer lydstyrken op til 50 %."
@@ -178,7 +179,7 @@ extension CastAppModel {
         addDiagnostic(initialPosition > 0 ? "Genoptager fra \(initialPosition.clockString)." : "Starter fra begyndelsen.")
         let id = attemptID
         loadStarted = Date()
-        let request = client.loadMedia(mediaInformation, autoplay: autoplay, playPosition: initialPosition)
+        let request = client.loadMedia(mediaInformation, autoplay: castLoadPreferences.autoplay, playPosition: initialPosition)
         let delegate = CastRequestStatus()
         loadDelegate = delegate
         delegate.onComplete = { [weak self] in

@@ -3,6 +3,18 @@ import XCTest
 @testable import CastBrowserFeature
 
 final class FilmDialogueTests: XCTestCase {
+    func testCastSubtitlesToggleOnlyTextTracks() throws {
+        let audio: NSNumber = 12
+        let text = [NSNumber(value: 3), NSNumber(value: 5)]
+        let enabled = try XCTUnwrap(CastSubtitleSelection.toggled(active: [audio], availableText: text))
+        XCTAssertTrue(enabled.isOn)
+        XCTAssertEqual(enabled.ids, [audio, text[0]])
+        let disabled = try XCTUnwrap(CastSubtitleSelection.toggled(active: [text[1], audio], availableText: text))
+        XCTAssertFalse(disabled.isOn)
+        XCTAssertEqual(disabled.ids, [audio])
+        XCTAssertNil(CastSubtitleSelection.toggled(active: [audio], availableText: []))
+    }
+
     private let subtitles = """
         WEBVTT
 
@@ -43,6 +55,20 @@ final class FilmDialogueTests: XCTestCase {
         XCTAssertFalse(frame(5, 15).stillApplies(to: frame(5, 7)))
         XCTAssertFalse(frame(5, 15).stillApplies(to: frame(6, 30)))
         XCTAssertFalse(frame(5, 15).stillApplies(to: nil))
+    }
+
+    func testShortcutDoesNotReadBeyondThePositionWhenTapped() throws {
+        let session = NSObject()
+        let frame = FilmReceiverFrame(source: .init(session: ObjectIdentifier(session), mediaID: 5, itemID: 1,
+            title: "Testfilm", contentID: "film", subtitles: nil), position: 8)
+        let bounded = try XCTUnwrap(frame.bounded(through: 5))
+        XCTAssertEqual(bounded.source, frame.source)
+        XCTAssertEqual(bounded.position, 5)
+        let visible = try FilmDialogue.completed(in: subtitles, through: bounded.position)
+        XCTAssertEqual(visible.map(\.text), ["Nora: Hvor kender vi Jonas fra?", "Fra skolen."])
+        XCTAssertEqual(frame.bounded(through: 10), frame)
+        XCTAssertNil(frame.bounded(through: .nan))
+        XCTAssertNil(frame.bounded(through: -1))
     }
 
     func testOpaqueTimingAndMalformedBlocksFailClosed() {

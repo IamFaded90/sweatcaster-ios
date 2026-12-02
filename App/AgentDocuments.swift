@@ -184,8 +184,9 @@ struct AgentDocumentMatch: Sendable {
 }
 
 enum AgentDocumentIndex {
-    static let officeExtensions = ["docx", "xlsx", "pptx"]
-    static let localTypes: [UTType] = [.plainText, .pdf, .commaSeparatedText, .json] + ["md", "text"].compactMap { UTType(filenameExtension: $0) }
+    static let officeExtensions = OfficeDocumentLoader.extensions
+    static let localTypes: [UTType] = [.plainText, .pdf, .commaSeparatedText, .json] +
+        ["md", "text"].compactMap { UTType(filenameExtension: $0) } + officeTypes
     static let officeTypes = officeExtensions.compactMap { UTType(filenameExtension: $0) }
 
     enum Failure: LocalizedError {
@@ -193,7 +194,7 @@ enum AgentDocumentIndex {
 
         var errorDescription: String? {
             switch self {
-            case .unsupported: "Formatet kunne ikke læses. Prøv en tekstfil eller en ulåst PDF."
+            case .unsupported: "Formatet kunne ikke læses. Prøv en ulåst PDF, tekstfil eller Office-fil."
             case .noText: "Der blev ikke fundet læsbar tekst. Vælg en tydeligere kopi."
             case .tooLong: "Dokumentet er for langt. Del det op i filer med højst 30 sider og 24.000 tegn hver."
             case .pcUnavailable: "Forbind iPhone med din PC for at importere Office-filer."
@@ -204,7 +205,9 @@ enum AgentDocumentIndex {
     static func ingest(_ url: URL) throws -> AgentDocument {
         let bytes = try read(url), type = url.pathExtension.lowercased()
         let pages: [(Int?, String, String?)]
-        if ["csv", "json"].contains(type) {
+        if officeExtensions.contains(type) {
+            pages = try OfficeDocumentLoader.load(bytes, type: type).map { (nil, $0.text, $0.location) }
+        } else if ["csv", "json"].contains(type) {
             pages = try StructuredDocumentLoader.load(bytes, type: type).map { (nil, $0.text, $0.location) }
         } else { pages = try textPages(bytes, type: type).map { ($0.0, $0.1, nil) } }
         return try index(pages, name: url.lastPathComponent)
@@ -321,7 +324,9 @@ enum AgentDocumentIndex {
             let positions = count <= 3 ? Array(0..<count) : [0, count / 2, count - 1]
             return excerpts(at: positions, in: document)
         }
-        let lexical = try LocalTextRanking.lexicalOrder(query: question, texts: document.passages.map(\.text))
+        let lexical = try LocalTextRanking.lexicalOrder(query: question, texts: document.passages.map {
+            [$0.location, $0.text].compactMap { $0 }.joined(separator: "\n")
+        })
         var semantic: [Int] = []
         if let identifier = document.model, let model = LocalTextRanking.installedEmbedding() {
             defer { model.unload() }

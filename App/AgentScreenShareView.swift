@@ -35,6 +35,21 @@ struct PhoneScreenFrameStatus: Decodable {
     }
 }
 
+enum PhoneScreenVoiceInput: Equatable {
+    case stop, question(String)
+
+    init?(_ text: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        let command = cleaned.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if ["stop deling", "stop skærmdeling", "afslut deling"].contains(command) {
+            self = .stop
+        } else {
+            self = .question(cleaned)
+        }
+    }
+}
+
 @MainActor struct AgentScreenShareView: View {
     private typealias Status = PhoneScreenFrameStatus
     let api: LiveAPI?
@@ -97,7 +112,7 @@ struct PhoneScreenFrameStatus: Decodable {
                         picture: connecting ? "Forbinder…" : connectionFailed ? "Forbindelsen er afbrudt" : status?.frozen == true ? "Seneste billede · fastfrosset" : status?.canRead == true ? "Nyt skærmbillede modtaget" : "Venter på et billede",
                         control: "Du styrer telefonen · \(bot.name) hjælper med det viste billede",
                         audio: false, microphone: dictation.active,
-                        detail: status?.age.map { "Seneste billede er \(max(0, Int($0))) sekunder gammelt." } ?? "Start deling, eller vælg et skærmbillede. Mikrofonen tændes kun via Tal med agenten.")
+                        detail: status?.age.map { "Seneste billede er \(max(0, $0).formatted(.number.precision(.fractionLength(0)))) sekunder gammelt." } ?? "Start deling, eller vælg et skærmbillede. Mikrofonen tændes kun via Tal med agenten.")
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             Label("Del din iPhone med " + bot.name, systemImage: "iphone").font(.title2.bold())
@@ -167,22 +182,18 @@ struct PhoneScreenFrameStatus: Decodable {
         presentedScreen
             .onChange(of: voice) { _, enabled in
                 if enabled { listen() } else {
-                    voiceJob?.cancel(); stopListening(); speech.stop(); pcSpeech.stop(); speakingTurn = false
+                    cancelVoiceInput(); stopListening(); speech.stop(); pcSpeech.stop(); speakingTurn = false
                 }
             }
-            .onChange(of: voiceDraft) { _, text in
-                voiceJob?.cancel()
-                guard voice, !asking, !speakingTurn, speech.playback == nil, !pcSpeech.playing, !pcSpeech.loading else { return }
-                voiceJob = Task {
-                    do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
-                    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                    if ["stop deling", "stop skærmdeling", "afslut deling"].contains(text.lowercased()) { stop() }
-                    else { ask(text) }
-                }
+            .onChange(of: voiceDraft) { _, text in submitVoiceInput(text, finished: !dictation.active) }
+            .onChange(of: dictation.problem) { _, problem in
+                if problem != nil { voice = false; cancelVoiceInput() }
             }
             .onChange(of: dictation.active) { _, active in
-                if !active, dictation.problem != nil { voice = false; return }
-                if !active { listen() }
+                guard !active, dictation.problem == nil else { return }
+                // Speech recognition can finalize before the pause timer.
+                // Keep its last words until the question has been handled.
+                submitVoiceInput(voiceDraft, finished: true)
             }
     }
 
@@ -277,6 +288,9 @@ struct PhoneScreenFrameStatus: Decodable {
                     try Task.checkCancellation()
                     guard configuration?.id == config.id else { return }
                     status = fresh
+                    if let desired = configuration?.paused, fresh.frozen != desired {
+                        syncScreenPause(id: config.id, api: api)
+                    }
                     if failures > 0 || connecting { notice = nil }
                     connecting = false
                     failures = 0
@@ -362,8 +376,10 @@ struct PhoneScreenFrameStatus: Decodable {
     private func discardConfiguration(id: String) {
         guard configuration?.id == id else { return }
         voice = false
-        voiceJob?.cancel()
+        cancelVoiceInput()
         cancelQuestion()
+        screenControl?.cancel()
+        screenControl = nil
         stopListening()
         speech.stop()
         pcSpeech.stop()
@@ -385,29 +401,42 @@ struct PhoneScreenFrameStatus: Decodable {
             return
         }
         configuration = config
-        let previous = screenControl
+        syncScreenPause(id: config.id, api: api)
+    }
+
+    private func syncScreenPause(id: String, api: LiveAPI) {
+        guard screenControl == nil, let config = configuration, config.id == id else { return }
         screenControl = Task {
-            _ = await previous?.result
-            guard !Task.isCancelled, let latest = configuration, latest.id == config.id else { return }
             struct State: Decodable { let frozen: Bool }
-            let _: State? = try? await api.moduleJSON("phone-screen/" + latest.id + (latest.paused ? "/freeze" : "/resume"),
-                                                    upload: Data("{}".utf8))
+            let _: State? = try? await api.moduleJSON("phone-screen/" + id + (config.paused ? "/freeze" : "/resume"),
+                                                    upload: Data("{}".utf8), timeout: 8)
+            guard !Task.isCancelled, let latest = configuration, latest.id == id else { return }
+            screenControl = nil
+            // A foreground change may have happened while the request was in flight.
+            if latest.paused != config.paused { syncScreenPause(id: id, api: api) }
         }
     }
 
     private func ask(_ text: String) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let config = configuration, let api, !asking, !connectionFailed, !clean.isEmpty, clean.unicodeScalars.count <= 500 else { return }
-        guard !connecting, status?.canRead == true else {
+        guard let config = configuration, let api, !asking, !clean.isEmpty else { return }
+        guard clean.unicodeScalars.count <= 500 else {
             question = clean
-            notice = connecting ? "Venter på forbindelsen til PC’en." : status?.message
+            notice = "Spørgsmålet er gemt i feltet. Forkort det til højst 500 tegn, og prøv igen."
+            return
+        }
+        guard !connecting, !connectionFailed, status?.canRead == true else {
+            question = clean
+            if connectionFailed { notice = "Spørgsmålet er gemt. Genopret forbindelsen til PC’en, og prøv igen." }
+            else if connecting { notice = "Venter på forbindelsen til PC’en." }
+            else { notice = status?.message ?? "Venter på det første skærmbillede." }
             return
         }
         asking = true
         let run = UUID()
         answerRun = run
         notice = nil
-        voiceJob?.cancel()
+        cancelVoiceInput()
         stopListening()
         answerJob = Task {
             let background = ScreenBackgroundLease {
@@ -444,8 +473,37 @@ struct PhoneScreenFrameStatus: Decodable {
         answer = ""
     }
 
+    private func cancelVoiceInput() {
+        voiceJob?.cancel()
+        voiceJob = nil
+    }
+
+    private func submitVoiceInput(_ text: String, finished: Bool) {
+        cancelVoiceInput()
+        guard voice, !asking, !speakingTurn, speech.playback == nil, !pcSpeech.playing, !pcSpeech.loading else { return }
+        guard let input = PhoneScreenVoiceInput(text) else {
+            if finished { listen() }
+            return
+        }
+        voiceJob = Task {
+            if !finished {
+                do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            voiceJob = nil
+            guard voice, !asking, !speakingTurn, !stopping else { return }
+            switch input {
+            case .stop: stop()
+            case .question(let text):
+                ask(text)
+                if !asking && !dictation.active { listen() }
+            }
+        }
+    }
+
     private func listen() {
-        guard voice, configuration != nil, !asking, !speakingTurn, microphoneJob == nil,
+        guard voice, configuration != nil, !connectionFailed, !stopping, !asking, !speakingTurn,
+              microphoneJob == nil, voiceJob == nil,
               !dictation.active, speech.playback == nil, !pcSpeech.playing, !pcSpeech.loading else { return }
         voiceDraft = ""
         let run = UUID()
@@ -500,9 +558,10 @@ struct PhoneScreenFrameStatus: Decodable {
         guard !stopping else { return }
         stopping = true
         voice = false
-        voiceJob?.cancel()
+        cancelVoiceInput()
         cancelQuestion()
         screenControl?.cancel()
+        screenControl = nil
         connectionJob?.cancel()
         connectionRun = UUID()
         connecting = false

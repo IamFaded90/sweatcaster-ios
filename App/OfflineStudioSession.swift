@@ -12,6 +12,40 @@ extension OfflineStudio {
         return !privateSession || !sessionExpired
     }
 
+    var privateChatReadinessTitle: String {
+        if privateModelDownload != nil && !textReady { return "Henter lokal model" }
+        if chatWorkID != nil { return loadingModel ? "Klargør modellen" : "Lokal AI arbejder" }
+        if !textReady { return "Vælg en lokal model" }
+        if LocalCompute.isRunning { return "iPhone arbejder allerede" }
+        if !privateChatFitsMemory { return "Begrænset ledig RAM" }
+        return "Klar på iPhone"
+    }
+
+    var privateChatReadinessDetail: String? {
+        guard textReady, task == nil, !LocalCompute.isRunning, !privateChatFitsMemory else { return nil }
+        return "Vælg en mindre model, hvis svaret har svært ved at starte."
+    }
+
+    private var privateChatFitsMemory: Bool {
+        LocalComputeQueue.fits(requiredMiB: PhoneModels.minimumMemory(for: effectiveTextModel), availableBytes: LocalCompute.headroom)
+    }
+
+    func stopPrivateChatReply() {
+        guard chatWorkID != nil else { return }
+        task?.cancel()
+        status = "Stopper svaret…"
+    }
+
+    func copyStudioReply(_ text: String) {
+        guard canShowStudio else { return }
+        if privateSession {
+            UIPasteboard.general.setItems([[UTType.plainText.identifier: text]],
+                options: [.localOnly: true, .expirationDate: Date(timeIntervalSinceNow: 120)])
+        } else {
+            UIPasteboard.general.string = text
+        }
+    }
+
     func resetIdleTimer(extendPrivacy: Bool = true) {
         idleAsleep = false
         idleRevision = UUID()
@@ -48,6 +82,7 @@ extension OfflineStudio {
             dictation.stop()
             stopStudioSpeech()
             if privateSession, loaded, sessionUnlocked {
+                stopPrivateChatReply()
                 let backgroundLimit = ContinuousClock.now.advanced(by: .seconds(300))
                 privateDeadline = min(privateDeadline ?? backgroundLimit, backgroundLimit)
             }
@@ -131,7 +166,7 @@ extension OfflineStudio {
 
     private func configureSessionPreferences() {
         var preferences = StudioSessionPreferences()
-        preferences.imageRoute = privateImagePC == nil ? .phone : .pc
+        preferences.textModel = privateDefaultTextModel
         preferences.imageModel = if StudioImageModel(rawValue: savedImageModel)?.isInstalled == true {
             savedImageModel
         } else {
@@ -140,6 +175,22 @@ extension OfflineStudio {
         sessionPreferences = preferences
         privateDeadline = nil
         resetIdleTimer()
+    }
+
+    var privateDefaultTextModel: String {
+        if let bot = configuredPrivateBot,
+           let preference = installedPrivateTextModel(UserDefaults.standard.string(forKey: PhoneModels.agentModelKey(bot.id))) {
+            return preference
+        }
+        if DolphinPhoneRuntime.isInstalled { return DolphinPhoneRuntime.modelID }
+        if let configured = installedPrivateTextModel(textModel) { return configured }
+        return PhoneModels.textOptions.first { installedPrivateTextModel($0.id) != nil }?.id ?? DolphinPhoneRuntime.modelID
+    }
+
+    private func installedPrivateTextModel(_ selection: String?) -> String? {
+        guard let selection else { return nil }
+        let model = PhoneModels.selectionID(for: selection)
+        return model != "apple" && PhoneModels.isReady(model) ? model : nil
     }
 
     private func loadPrivateConversation() {

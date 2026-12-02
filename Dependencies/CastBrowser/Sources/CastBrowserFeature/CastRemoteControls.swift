@@ -3,6 +3,34 @@ import GoogleCast
 import UIKit
 
 extension CastAppModel {
+    private var confirmedMediaRoute: CastMediaRoute? {
+        guard let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus,
+              media.playerState == .playing || media.playerState == .paused || media.playerState == .buffering,
+              let tags = media.mediaInformation?.customData as? [String: String],
+              let route = tags["fadedaiRoute"] else { return nil }
+        return CastMediaRoute(rawValue: route)
+    }
+
+    var playbackRouteTitle: String? {
+        if let route = confirmedMediaRoute { return route.title }
+        if castFeedback != nil, retryTarget != nil { return "Klargør · " + mediaRoute.title }
+        return hasActiveMedia ? "Ukendt rute på TV" : nil
+    }
+
+    var retryPlaybackTitle: String {
+        if let position = retryTarget?.position, position.isFinite, position > 0 {
+            return "Genoptag fra " + position.clockString
+        }
+        return "Prøv afspilning igen"
+    }
+
+    var canControlConfirmedPlayback: Bool {
+        guard castFeedback == nil, !canRetryCast,
+              let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus
+        else { return false }
+        return media.playerState == .playing || media.playerState == .paused
+    }
+
     var needsPhoneAwake: Bool {
         guard hasSession else { return false }
         let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus
@@ -18,18 +46,13 @@ extension CastAppModel {
               media.playerState == .playing || media.playerState == .paused else {
             return "Vent, til TV’et er begyndt at afspille, før du slukker skærmen."
         }
-        let route = (media.mediaInformation?.customData as? [String: String])?["fadedaiRoute"]
-        if route == "direct" {
-            return "Afspiller direkte på TV · Du kan skifte app eller låse iPhone."
-        }
-        if route == "pc" {
-            return "Afspiller via PC · Du kan skifte app eller låse iPhone. Lad PC’en være tændt."
-        }
-        return "Via iPhone · Denne kilde bruger telefonens forbindelse. Du kan skifte fane i FadedAI, men hold appen åben og skærmen tændt."
+        return confirmedMediaRoute?.backgroundGuidance
+            ?? "TV’et oplyser ikke ruten. Lad FadedAI være åben for at undgå en afbrydelse."
     }
 
     func togglePlayback() {
-        guard let client = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient else { return }
+        guard canControlConfirmedPlayback,
+              let client = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient else { return }
         if isPlaying {
             savePlaybackProgress(force: true)
             _ = client.pause()
@@ -44,17 +67,26 @@ extension CastAppModel {
         _ = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.stop()
         refreshRemote()
     }
-    func seek(to value: Double) { _ = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.seek(toTimeInterval: value) }
+    func seek(to value: Double) {
+        guard canControlConfirmedPlayback, value.isFinite, value >= 0 else { return }
+        let target = playbackDuration > 0 ? min(value, playbackDuration) : value
+        _ = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.seek(toTimeInterval: target)
+    }
     func setVolume(_ value: Double) { _ = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.setDeviceVolume(Float(value)); receiverVolume = value }
     func toggleSubtitles() {
         guard let client = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient,
-              let tracks = client.mediaStatus?.mediaInformation?.mediaTracks,
-              !tracks.isEmpty else { status = "Denne stream indeholder ingen Cast-undertekster."; return }
+              let media = client.mediaStatus,
+              let tracks = media.mediaInformation?.mediaTracks else {
+            status = "Denne stream indeholder ingen Cast-undertekster."
+            return
+        }
         let textTrackIDs = tracks.filter { $0.type == .text }.map { NSNumber(value: $0.identifier) }
-        guard !textTrackIDs.isEmpty else { status = "Denne stream indeholder ingen Cast-undertekster."; return }
-        let active = client.mediaStatus?.activeTrackIDs ?? []
-        _ = client.setActiveTrackIDs(active.isEmpty ? textTrackIDs : [])
-        status = active.isEmpty ? "Undertekster slået til." : "Undertekster slået fra."
+        guard let selection = CastSubtitleSelection.toggled(active: media.activeTrackIDs ?? [], availableText: textTrackIDs) else {
+            status = "Denne stream indeholder ingen Cast-undertekster."
+            return
+        }
+        _ = client.setActiveTrackIDs(selection.ids)
+        status = selection.isOn ? "Undertekster slået til." : "Undertekster slået fra."
     }
 
     var hasActiveMedia: Bool {

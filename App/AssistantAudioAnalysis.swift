@@ -2,7 +2,10 @@ import AVFAudio
 import Foundation
 
 enum AssistantAudioAnalysis {
-    static func read(_ url: URL) async throws -> AssistantAudioMetrics {
+    static func read(_ url: URL, maximumSeconds: Double = 180) async throws -> AssistantAudioMetrics {
+        guard maximumSeconds.isFinite, (0.25...180).contains(maximumSeconds) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         let work = Task.detached(priority: .userInitiated) {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -12,7 +15,7 @@ enum AssistantAudioAnalysis {
                   (1...8).contains(format.channelCount) else { throw CocoaError(.fileReadCorruptFile) }
             let hop = AVAudioFrameCount(format.sampleRate / 100)
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: hop) else { throw CocoaError(.fileReadCorruptFile) }
-            let limit = min(file.length, AVAudioFramePosition(format.sampleRate * 180))
+            let limit = min(file.length, AVAudioFramePosition(format.sampleRate * maximumSeconds))
             var envelope: [Double] = [], peak = 0.0, clipped = 0, samples = 0
             while file.framePosition < limit {
                 try Task.checkCancellation()

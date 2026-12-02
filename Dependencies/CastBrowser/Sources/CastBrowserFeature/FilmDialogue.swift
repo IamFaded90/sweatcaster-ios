@@ -1,5 +1,15 @@
 import Foundation
 
+enum CastSubtitleSelection {
+    static func toggled(active: [NSNumber], availableText: [NSNumber]) -> (ids: [NSNumber], isOn: Bool)? {
+        guard let defaultText = availableText.first else { return nil }
+        let textIDs = Set(availableText)
+        let kept = active.filter { !textIDs.contains($0) }
+        let enable = kept.count == active.count
+        return (enable ? kept + [defaultText] : kept, enable)
+    }
+}
+
 struct FilmReceiverFrame: Equatable {
     struct Source: Equatable {
         let session: ObjectIdentifier
@@ -11,6 +21,13 @@ struct FilmReceiverFrame: Equatable {
     }
     let source: Source
     let position: TimeInterval
+
+    func bounded(through limit: TimeInterval?) -> Self? {
+        guard position.isFinite, position >= 0 else { return nil }
+        guard let limit else { return self }
+        guard limit.isFinite, limit >= 0 else { return nil }
+        return Self(source: source, position: min(position, limit))
+    }
 
     func stillApplies(to current: Self?) -> Bool {
         guard let current else { return false }

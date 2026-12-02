@@ -6,7 +6,7 @@ import Vision
 
 /// Reads user-selected content delivered by the Share extension. Extraction stays on the phone.
 struct SharedAssistantInput: Identifiable, Sendable {
-    enum Kind: String, Decodable, Sendable { case text, url, pdf, image }
+    enum Kind: String, Decodable, Sendable { case text, url, pdf, image, office }
 
     struct Prepared: Sendable {
         let id: UUID
@@ -117,13 +117,18 @@ struct SharedAssistantInput: Identifiable, Sendable {
                 excerpt: url.absoluteString, notice: "Du kan åbne linket eller dele tekst fra siden til chatten.")
         case .text:
             guard let value = manifest.value else { throw Failure.malformed }
-            return try document([(nil, value)], truncated: value.unicodeScalars.count > Self.textLimit)
+            return try document([(nil, value, nil)], truncated: value.unicodeScalars.count > Self.textLimit)
         case .pdf:
             let readable = try Self.readPDF(attachment())
-            return try document(readable.pages, truncated: readable.truncated)
+            return try document(readable.pages.map { ($0.0, $0.1, nil) }, truncated: readable.truncated)
         case .image:
             let image = try Self.thumbnail(attachment())
-            return try document([(nil, Self.recognizeText(image))], truncated: false)
+            return try document([(nil, Self.recognizeText(image), nil)], truncated: false)
+        case .office:
+            guard let filename = manifest.filename else { throw Failure.malformed }
+            let type = (filename as NSString).pathExtension.lowercased()
+            let segments = try OfficeDocumentLoader.load(attachment(), type: type)
+            return try document(segments.map { (nil, $0.text, $0.location) }, truncated: false)
         }
     }
 
@@ -161,11 +166,11 @@ struct SharedAssistantInput: Identifiable, Sendable {
         return parts.url
     }
 
-    private func document(_ pages: [(Int?, String)], truncated: Bool) throws -> Prepared {
+    private func document(_ pages: [(Int?, String, String?)], truncated: Bool) throws -> Prepared {
         var remaining = Self.textLimit
         var wasTruncated = truncated
         var passages: [AgentDocument.Passage] = []
-        for (page, body) in pages {
+        for (page, body, location) in pages {
             try Task.checkCancellation()
             let valid = body.replacingOccurrences(of: "\0", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
             let capped = valid.unicodeScalars.prefix(remaining)
@@ -180,7 +185,7 @@ struct SharedAssistantInput: Identifiable, Sendable {
                 if let softBreak, capped.distance(from: start, to: softBreak) >= 220 { end = capped.index(after: softBreak) }
                 else { end = candidate }
                 let text = String(capped[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { passages.append(.init(page: page, text: text, vector: nil)) }
+                if !text.isEmpty { passages.append(.init(page: page, text: text, vector: nil, location: location)) }
                 start = end
             }
         }

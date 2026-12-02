@@ -76,6 +76,19 @@ def test_no_screen_and_stale_screen_produce_a_real_problem():
         service.ask(item["id"], "Hvad betyder det?")
 
 
+def test_answer_reports_the_frame_it_read_even_when_another_frame_arrives():
+    def vision(_, _image, _prompt):
+        service.frame(item["id"], item["uploadToken"], photo("red"))
+        return "Det første billede."
+
+    service = PhoneScreens(None, vision=vision)
+    item = service.create(str(uuid.uuid4()))
+    service.frame(item["id"], item["uploadToken"], photo())
+    answer = service.ask(item["id"], "Hvad står der?")
+    assert answer["frames"] == 1
+    assert service.status(item["id"])["frames"] == 2
+
+
 def test_unavailable_model_does_not_claim_it_read_screen_and_stop_during_read_discards_answer():
     service = PhoneScreens(None, vision=lambda *_: None)
     item = service.create(str(uuid.uuid4()))

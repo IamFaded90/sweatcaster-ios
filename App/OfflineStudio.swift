@@ -19,6 +19,7 @@ struct OfflineStudio: View {
     @Binding private var regularStudioUnlocked: Bool
     @State private var privateSessionOpen: Bool
     let onPrivateSessionEnded: () -> Void
+    private let onPrivateUnlockChanged: (Bool) -> Void
     let ephemeralOnly: Bool
     let imageOnly: Bool
     let openingImageAgent: UUID?
@@ -53,8 +54,10 @@ struct OfflineStudio: View {
     @State var privateModelProblem: String?
     @State var confirmPrivateModelRemoval = false
     @State var showSessionNote = false
+    @State var showPrivateAttachmentTools = false
     @State var showStudioSettings = false
     @State var confirmNewConversation = false
+    @State private var confirmPrivateStudioExit = false
     @State var privateScrollState = ChatFollowState()
     @State var privateScrollTask: Task<Void, Never>?
     @State var privateScrollID: UUID?
@@ -169,8 +172,9 @@ struct OfflineStudio: View {
     init(api: LiveAPI?, sessionUnlocked: Binding<Bool>, onPrivateSessionEnded: @escaping () -> Void = {},
          initialPage: Page? = nil, initialImagePrompt: String = "", initialBotID: UUID? = nil,
          ephemeralOnly: Bool = false, imageOnly: Bool = false, privateImagePC: LiveAPI? = nil,
-         onBack: (() -> Void)? = nil) {
+         onBack: (() -> Void)? = nil, onPrivateUnlockChanged: @escaping (Bool) -> Void = { _ in }) {
         self.onBack = onBack
+        self.onPrivateUnlockChanged = onPrivateUnlockChanged
         self.api = ephemeralOnly ? nil : api
         self.privateImagePC = ephemeralOnly ? (privateImagePC ?? api) : nil
         _regularStudioUnlocked = sessionUnlocked
@@ -200,7 +204,11 @@ struct OfflineStudio: View {
     var sessionUnlocked: Bool {
         get { privateSession ? privateSessionOpen : imageOnly || regularStudioUnlocked }
         nonmutating set {
-            if privateSession { privateSessionOpen = newValue }
+            if privateSession {
+                guard privateSessionOpen != newValue else { return }
+                privateSessionOpen = newValue
+                onPrivateUnlockChanged(newValue)
+            }
             else if !imageOnly { regularStudioUnlocked = newValue }
         }
     }
@@ -247,13 +255,6 @@ struct OfflineStudio: View {
         if ephemeralOnly { return privateBots.first { $0.id == VillageBot.lumiID } ?? .lumi() }
         return selectedPrivateBot
     }
-    private func applyAgentModelPreference() {
-        guard privateSession, let bot = configuredPrivateBot,
-              let selected = UserDefaults.standard.string(forKey: PhoneModels.agentModelKey(bot.id)),
-              PhoneModels.isReady(selected) else { return }
-        sessionPreferences.textModel = PhoneModels.selectionID(for: selected)
-    }
-
     var usesLumiReplyLanguage: Bool {
         privateSession && (ephemeralOnly || selectedPrivateBot?.id == VillageBot.lumiID)
     }
@@ -317,9 +318,11 @@ struct OfflineStudio: View {
                 if !showStudioSettings {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Tilbage", systemImage: "chevron.left") {
-                            stopStudioImageQueue()
-                            closeChatSession()
-                            if let onBack { onBack() } else { dismiss() }
+                            if privateSession && !imageOnly && sessionUnlocked {
+                                confirmPrivateStudioExit = true
+                            } else {
+                                leaveStudio()
+                            }
                         }
                     }
                     if sessionUnlocked && studioPage == .chat {
@@ -335,10 +338,14 @@ struct OfflineStudio: View {
                                         if !hasConversationToClear { newPrivateConversation() }
                                         else { confirmNewConversation = true }
                                     }
-                                    if privateSession {
-                                        Button("Galleri", systemImage: "photo.on.rectangle") { studioPage = .gallery }
-                                    }
                                     Button("Indstillinger", systemImage: "slider.horizontal.3") { showStudioSettings = true }
+                                    if privateSession {
+                                        Divider()
+                                        Button("Afslut privat session", systemImage: "lock", role: .destructive) {
+                                            panicDeletesDownloads = false
+                                            confirmStudioPanic = true
+                                        }
+                                    }
                                 }.disabled(task != nil)
                             }
                         }
@@ -351,15 +358,31 @@ struct OfflineStudio: View {
             }
     }
 
+    private func leaveStudio() {
+        stopStudioImageQueue()
+        closeChatSession()
+        if let onBack { onBack() } else { dismiss() }
+    }
+
     private var studioPresentations: some View {
         AnyView(studioChrome)
             .sheet(isPresented: $showModels, onDismiss: {
-                if privateSession, sessionPreferences.textModel != DolphinPhoneRuntime.modelID,
-                   !PhoneModels.isReady(sessionPreferences.textModel) {
-                    sessionPreferences.textModel = DolphinPhoneRuntime.modelID
+                if privateSession, !textReady {
+                    sessionPreferences.textModel = privateDefaultTextModel
                 }
                 textContextLimit = contextWindow(for: effectiveTextModel)
-            }) { PhoneModelsView(allowsImageDownloads: !privateSession) }
+            }) {
+                if privateSession {
+                    PhoneModelsView(allowsImageDownloads: false, privateSessionModel: sessionPreferences.textModel) { id in
+                        guard canShowStudio, task == nil else { return }
+                        sessionPreferences.textModel = id
+                        resetIdleTimer()
+                        showModels = false
+                    }
+                } else {
+                    PhoneModelsView()
+                }
+            }
             .sheet(isPresented: $showImageDownloads) {
                 PhoneModelsView(initialImages: true)
             }
@@ -437,6 +460,12 @@ struct OfflineStudio: View {
                 }
             }
             .navigationDestination(isPresented: $showStudioSettings) { studioSettingsPage }
+            .alert("Forlad Privat chat?", isPresented: $confirmPrivateStudioExit) {
+                Button("Bliv i chatten", role: .cancel) { }
+                Button("Forlad og ryd session", role: .destructive, action: leaveStudio)
+            } message: {
+                Text("Samtalen, sessionsnoter og midlertidige billeder ryddes.")
+            }
             .confirmationDialog("Start en ny samtale?", isPresented: $confirmNewConversation, titleVisibility: .visible) {
                 Button("Start ny samtale", role: .destructive) { newPrivateConversation() }
             } message: {
@@ -468,12 +497,18 @@ struct OfflineStudio: View {
 
     private var studioSessionLifecycle: some View {
         AnyView(studioPrivacyControls)
-            .onAppear { applyAgentModelPreference(); activateChatIfNeeded(); resetIdleTimer() }
+            .onAppear {
+                if privateSession { onPrivateUnlockChanged(sessionUnlocked) }
+                activateChatIfNeeded(); resetIdleTimer()
+            }
             .onChange(of: sessionUnlocked) { _, unlocked in
                 if unlocked { activateChatIfNeeded() }
-                else if loaded || authenticating {
-                    stopStudioImageQueue()
-                    closeChatSession()
+                else {
+                    confirmPrivateStudioExit = false
+                    if loaded || authenticating {
+                        stopStudioImageQueue()
+                        closeChatSession()
+                    }
                 }
                 resetIdleTimer()
             }
@@ -487,7 +522,7 @@ struct OfflineStudio: View {
                 if visible { privateSearchJump = nil }
             }
             .onChange(of: studioPhase) { _, phase in handleStudioPhase(phase) }
-            .onChange(of: privateBotID) { applyAgentModelPreference(); imageRevision = nil; conversationSearch.close(); stopStudioSpeech() }
+            .onChange(of: privateBotID) { imageRevision = nil; conversationSearch.close(); stopStudioSpeech() }
             .onChange(of: studioPCSpeech.notice) { _, message in
                 if let message, canShowStudio { status = message }
             }
@@ -540,23 +575,15 @@ struct OfflineStudio: View {
         } else if canShowStudio {
             VStack(spacing: 0) {
                 if privateSession {
-                    HStack(spacing: 8) {
-                        Label("Privat session", systemImage: "lock.shield")
-                        Spacer()
-                        Label("Chat på iPhone", systemImage: "iphone")
+                    if studioPage != .chat || !promptFocused { privateStudioRail }
+                } else {
+                    Group {
+                        if studioTypeSize.isAccessibilitySize { studioPicker.pickerStyle(.menu) }
+                        else { studioPicker.pickerStyle(.segmented) }
                     }
-                        .font(.caption.weight(.medium)).foregroundStyle(palette.secondary)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .fadedGlassSurface(radius: 16)
-                        .padding(.horizontal, 16).padding(.vertical, 4)
-                        .accessibilityHint("Samtaler og billeder ryddes, når sessionen slutter.")
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
                 }
-                Group {
-                    if studioTypeSize.isAccessibilitySize { studioPicker.pickerStyle(.menu) }
-                    else { studioPicker.pickerStyle(.segmented) }
-                }
-                .frame(minHeight: 44)
-                .padding(.horizontal, 16).padding(.vertical, 8)
                 if !privateSession || studioPage == .gallery { studioOperationStatus }
                 studioPageContent
             }
@@ -571,17 +598,103 @@ struct OfflineStudio: View {
                 FadedPrimaryButton("Start ny privat session", icon: "lock.open") { sessionUnlocked = true }
             }.padding(24)
         } else {
-            VStack(spacing: 18) {
-                Image(systemName: "faceid").font(.system(size: 56)).foregroundStyle(FadedBrand.sky)
-                    .accessibilityHidden(true)
-                Text("Privat chat").font(.largeTitle.bold())
-                    .foregroundStyle(palette.text)
-                Text("Lås op én gang pr. session med Face ID eller Touch ID.")
-                    .multilineTextAlignment(.center).foregroundStyle(palette.secondary)
-                FadedPrimaryButton("Lås op", icon: "faceid") { authenticate() }
-                    .disabled(authenticating || studioPhase != .active)
-                if !status.isEmpty && !sessionUnlocked { Text(status).font(.callout).foregroundStyle(palette.secondary) }
-            }.padding(24)
+            privateLockScreen
+        }
+    }
+
+    private var privateStudioRail: some View {
+        VStack(spacing: 5) {
+            if studioPage == .chat {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        Label("Privat session", systemImage: "lock.shield.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        privateChatModelMenu
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Label("Privat session", systemImage: "lock.shield.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.secondary)
+                        privateChatModelMenu
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 5)
+                .accessibilityHint("Samtalen ryddes, når sessionen slutter.")
+            }
+            if studioTypeSize.isAccessibilitySize {
+                studioPicker.pickerStyle(.menu).frame(minHeight: 44)
+            } else {
+                HStack(spacing: 3) {
+                    ForEach(Page.allCases.filter { !imageOnly || $0 != .chat }) { page in
+                        let selected = page == studioPage
+                        Button {
+                            studioPage = page
+                        } label: {
+                            Label(page.title, systemImage: privatePageIcon(page))
+                                .font(.subheadline.weight(selected ? .semibold : .medium))
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .padding(.horizontal, 3)
+                                .foregroundStyle(selected ? palette.text : palette.secondary)
+                                .background(selected ? palette.raised : Color.clear, in: .rect(cornerRadius: 13))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(3)
+                .background { ChatGlassSurface(radius: 17, colors: [FadedBrand.blue, palette.purple]) }
+            }
+        }
+        .frame(maxWidth: 720)
+        .padding(.horizontal, 16)
+        .padding(.top, studioPage == .chat ? 0 : 7)
+        .padding(.bottom, 8)
+    }
+
+    private func privatePageIcon(_ page: Page) -> String {
+        switch page {
+        case .chat: "bubble"
+        case .images: "photo"
+        case .gallery: "rectangle.stack"
+        }
+    }
+
+    private var privateLockScreen: some View {
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 20) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 38, weight: .medium))
+                        .foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
+                        .frame(width: 84, height: 84)
+                        .background { ChatGlassSurface(radius: 27, colors: [FadedBrand.blue, palette.purple]) }
+                        .accessibilityHidden(true)
+                    VStack(spacing: 9) {
+                        Text(privateSession ? "Dit private rum" : "Lås studiet op").font(.largeTitle.bold())
+                            .foregroundStyle(palette.text).accessibilityAddTraits(.isHeader)
+                        Text(privateSession
+                             ? "Lås op med Face ID eller Touch ID. Samtalen ryddes, når sessionen slutter."
+                             : "Brug Face ID eller Touch ID til at åbne studiet.")
+                            .font(.body).foregroundStyle(palette.secondary)
+                    }
+                    FadedPrimaryButton(authenticating ? "Låser op…" : "Lås op", icon: "faceid") { authenticate() }
+                        .disabled(authenticating || studioPhase != .active)
+                    if !status.isEmpty && !sessionUnlocked {
+                        Text(status).font(.callout).foregroundStyle(palette.secondary)
+                    }
+                }
+                .padding(24).frame(maxWidth: 440)
+                .background { ChatGlassSurface(radius: 32, colors: [FadedBrand.blue, palette.purple]) }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 

@@ -44,6 +44,7 @@ import MusicWorkbenchRuntime
     private var operation: Task<Void, Never>?
     private var downloadID: UUID?
     private var referenceOperation: Task<Void, Never>?
+    private var referenceDownloadID: UUID?
     private var generationID: UUID?
     private let journal = URL.applicationSupportDirectory.appending(path: "FadedAI/Songs/local-jobs.json")
     private init() {
@@ -71,6 +72,7 @@ import MusicWorkbenchRuntime
             defer {
                 busy = false; installed = PhoneSongEngine.installed(at: Self.root)
                 downloadID = nil; downloadFraction = nil; downloadSize = ""
+                operation = nil
             }
             do {
                 try FileManager.default.createDirectory(at: Self.root.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -87,6 +89,7 @@ import MusicWorkbenchRuntime
                         self.downloadSize = value.byteSummary
                     }
                 }
+                try Task.checkCancellation()
                 notice = "Sangmodellen er hentet. Den første prøve skal køres på denne iPhone."
             } catch {
                 if Task.isCancelled || error is CancellationError {
@@ -117,11 +120,19 @@ import MusicWorkbenchRuntime
         guard !busy, !referenceBusy, installed else { return }
         showingSongStatus = false
         referenceBusy = true; notice = nil; referenceProgress = "Gør lydreferencen klar…"
+        let id = UUID(); referenceDownloadID = id
         referenceOperation = Task {
-            defer { referenceBusy = false }
+            defer {
+                referenceDownloadID = nil
+                referenceBusy = false
+                referenceOperation = nil
+            }
             do {
                 try await PhoneSongReferenceModels.shared.prepare(at: Self.root) { value in
-                    Task { @MainActor in self.referenceProgress = value }
+                    Task { @MainActor in
+                        guard self.referenceDownloadID == id else { return }
+                        self.referenceProgress = value
+                    }
                 }
                 try Task.checkCancellation()
                 await refreshReferenceModel()
@@ -142,13 +153,14 @@ import MusicWorkbenchRuntime
     func cancelReferenceModel() {
         guard referenceBusy, !deletingReferenceModel else { return }
         referenceOperation?.cancel()
+        referenceProgress = "Stopper ved næste sikre trin…"
     }
     func removeReferenceModel() {
         guard !busy, !referenceBusy else { return }
         showingSongStatus = false
         referenceBusy = true; deletingReferenceModel = true
         referenceOperation = Task {
-            defer { referenceBusy = false; deletingReferenceModel = false }
+            defer { referenceBusy = false; deletingReferenceModel = false; referenceOperation = nil }
             do {
                 try await PhoneSongReferenceModels.shared.remove(at: Self.root)
                 await refreshReferenceModel()
@@ -161,7 +173,7 @@ import MusicWorkbenchRuntime
         showingSongStatus = false
         busy = true; deletingModel = true
         operation = Task {
-            defer { busy = false; deletingModel = false }
+            defer { busy = false; deletingModel = false; operation = nil }
             do { try await PhoneSongEngine.shared.removeModel(at: Self.root); installed = false; referenceReady = false }
             catch { notice = "Modellen kunne ikke slettes." }
         }
@@ -232,10 +244,16 @@ import MusicWorkbenchRuntime
                 }
                 progress = "Kontrollerer lydfil og længde…"
                 try await AssistantMediaCheck.media(at: scratch, expectedDuration: draft.seconds)
+                try Task.checkCancellation()
                 let job = SongJob(id: draft.id, title: draft.title, prompt: style, lyrics: draft.lyrics, favorite: draft.favorite,
                     mode: draft.mode, seconds: duration, instrumental: draft.instrumental, state: "completed",
                     notice: "Lavet på denne iPhone · \(Int(duration)) sek.", created: Date.now.timeIntervalSince1970)
+                progress = "Gemmer sangen på iPhone…"
                 var track = try SongLibrary().saveFile(scratch, job: job)
+                if draft.mode == .remix, let musicReference {
+                    do { try await SongLibrary().preserveRemixOriginal(for: job.id, from: musicReference) }
+                    catch { if !Task.isCancelled { AppDiagnostics.record(error) } }
+                }
                 track.artwork = try? SongCover.save(title: job.title, id: job.id)
                 MusicLibrary.shared.addGenerated(track)
                 songs.removeAll { $0.id == job.id }; songs.insert(job, at: 0)
@@ -246,7 +264,7 @@ import MusicWorkbenchRuntime
                     notice = "Sangen er gemt, men sanglisten kunne ikke gemmes. Prøv igen senere."
                 }
                 progress = ""
-            } catch is CancellationError { notice = "Forsøget blev stoppet. Dine færdige sange er bevaret." }
+            } catch is CancellationError { notice = "Forsøget blev stoppet. Kladden og dine færdige sange er bevaret." }
             catch {
                 AppDiagnostics.record(error)
                 notice = Self.failureMessage(error)
@@ -284,8 +302,20 @@ import MusicWorkbenchRuntime
         try JSONEncoder().encode(songs).write(to: journal, options: [.atomic, .completeFileProtection])
     }
     static func changePhase(_ phase: ScenePhase) {
-        if phase == .active { PhoneSongEngine.resume() }
-        else { PhoneSongEngine.suspend(); shared.cancel() }
+        switch phase {
+        case .active:
+            PhoneSongEngine.resume()
+        case .inactive:
+            PhoneSongEngine.suspend()
+            if shared.generationID != nil { shared.cancel() }
+        case .background:
+            PhoneSongEngine.suspend()
+            shared.cancel()
+            shared.cancelReferenceModel()
+        @unknown default:
+            PhoneSongEngine.suspend()
+            if shared.generationID != nil { shared.cancel() }
+        }
     }
 }
 

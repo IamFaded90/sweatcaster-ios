@@ -241,6 +241,9 @@ struct AgentAvailabilityQuery: Sendable {
     @State private var tasks: [PrivateChatTurn] = []
     @State private var section = TaskSection.pending
     @State private var route: ChatRoute?
+    @State private var showPhoneModels = false
+    @State private var loadedAgents = false
+    @State private var agentLoadFailed = false
 
     var body: some View {
         ScrollView {
@@ -272,6 +275,9 @@ struct AgentAvailabilityQuery: Sendable {
         .sheet(item: $route, onDismiss: reload) { destination in
             AgentPhoneChat(bot: destination.bot, api: api, opensAction: destination.taskID)
         }
+        .sheet(isPresented: $showPhoneModels, onDismiss: reload) {
+            PhoneModelsView(allowsImageDownloads: false)
+        }
         .privacySensitive()
     }
 
@@ -291,10 +297,24 @@ struct AgentAvailabilityQuery: Sendable {
                         }
                         .frame(minHeight: 44)
                     }
+                    if api == nil { phoneReadiness(for: preferred) }
+                } else if agentLoadFailed {
+                    FadedDetailText("Agenterne kunne ikke læses. Luk og åbn FadedAI igen for at prøve på ny.")
+                } else if !loadedAgents {
+                    ProgressView("Henter dine agenter…")
                 } else {
                     FadedDetailText("Åbn Landsbyen for at oprette en agent.")
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func phoneReadiness(for bot: VillageBot) -> some View {
+        if PhoneModels.readyTextModel(for: bot.id).isEmpty {
+            FadedDetailText("PC’en er ikke tilgængelig. Hent en lokal tekstmodel for at få chatsvar på iPhone.")
+            FadedSecondaryButton("Åbn iPhone AI", icon: "iphone") { showPhoneModels = true }
+        } else {
+            FadedDetailText("PC’en er ikke tilgængelig. Vælg iPhone i agentchatten for at bruge en lokal model.")
         }
     }
 
@@ -326,7 +346,15 @@ struct AgentAvailabilityQuery: Sendable {
     }
 
     private func reload() {
-        bots = ((try? MigratedAppData.shared.loadBots().get()) ?? []).filter { $0.id != VillageBot.lumiID }
+        switch MigratedAppData.shared.loadBots() {
+        case .success(let profiles):
+            bots = profiles.filter { $0.id != VillageBot.lumiID }
+            agentLoadFailed = false
+        case .failure:
+            bots = []
+            agentLoadFailed = true
+        }
+        loadedAgents = true
         tasks = MigratedAppData.shared.regularStudioTurns().reversed().filter { taskSection($0) != nil }
     }
 

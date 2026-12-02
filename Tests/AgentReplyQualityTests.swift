@@ -16,11 +16,29 @@ final class AgentReplyQualityTests: XCTestCase {
         XCTAssertFalse(AgentReplyQuality.repeats("Ja", previous: ["Ja"]))
         XCTAssertFalse(AgentReplyQuality.repeats("Aftalen er lørdag klokken 14, og den gælder den blå bil. Det er en ny tid, som du netop har rettet, så fredag er ikke længere valgt.", previous: [reply]))
     }
+    func testRepairSkipsAnIntentionalRepeatButStillCatchesLoopingOutput() {
+        let prompt = "Gentag det sidste svar"
+        XCTAssertFalse(AgentReplyQuality.needsRepair(reply, previous: [reply], prompt: prompt, previousPrompt: nil))
+        XCTAssertFalse(AgentReplyQuality.needsRepair(reply, previous: [reply],
+                                                     prompt: "Fortæl om den røde bil!", previousPrompt: "Fortæl om den røde bil"))
+        XCTAssertTrue(AgentReplyQuality.needsRepair(reply, previous: [reply],
+                                                    prompt: "Fortæl om cyklen", previousPrompt: "Fortæl om den røde bil"))
+        let looping = Array(repeating: reply, count: 3).joined(separator: " ")
+        XCTAssertTrue(AgentReplyQuality.needsRepair(looping, previous: [], prompt: prompt, previousPrompt: nil))
+    }
+
     func testLanguageCorrectionDoesNotCaptureTranslationOrQuestions() {
         XCTAssertEqual(AgentReplyQuality.languageCorrection("Nej, skriv på dansk!"), "Svar altid på dansk")
         XCTAssertEqual(AgentReplyQuality.languageCorrection("Svar på engelsk fremover"), "Svar altid på engelsk")
         XCTAssertNil(AgentReplyQuality.languageCorrection("Kan du tale dansk?"))
         XCTAssertNil(AgentReplyQuality.languageCorrection("Oversæt det her til dansk"))
+    }
+    func testLoopingTailRequiresThreeConsecutiveCopies() {
+        let passage = "Jeg kan godt lide hvad vi har været i gang med"
+        let other = "Der er også en helt anden måde at gribe opgaven an"
+        XCTAssertTrue(AgentReplyQuality.hasLoopingTail(other + ". " + [passage, passage.uppercased(), passage].joined(separator: ". ")))
+        XCTAssertFalse(AgentReplyQuality.hasLoopingTail([passage, passage].joined(separator: ". ")))
+        XCTAssertFalse(AgentReplyQuality.hasLoopingTail([passage, other, passage, passage].joined(separator: ". ")))
     }
     func testNewLanguageReplacesOldPreferenceOnlyForThisAgent() throws {
         let suite = UUID().uuidString

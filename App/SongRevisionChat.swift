@@ -87,11 +87,14 @@ import SwiftUI
 }
 
 extension SongStudioSession {
-    func chooseRevision(_ job: SongJob) {
-        guard !busy, !PhoneSongStudio.shared.busy, job.state == "completed" else { return }
+    @discardableResult
+    func chooseRevision(_ job: SongJob, prefersPhone: Bool = false, opensSheet: Bool = true) -> Bool {
+        guard !busy, !PhoneSongStudio.shared.busy, job.state == "completed" else { return false }
         revisionSource = job; revisionInstruction = ""; revisionAttempt = nil; revisionOnPhone = nil
         autoRevision = false
-        notice = nil; showRevision = true
+        if prefersPhone { onPhone = true }
+        notice = nil; showRevision = opensSheet
+        return true
     }
     func reviseSong(api: LiveAPI?) {
         guard !busy, !PhoneSongStudio.shared.busy, let source = revisionSource else { return }

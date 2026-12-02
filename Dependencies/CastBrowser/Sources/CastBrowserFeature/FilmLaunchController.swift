@@ -10,6 +10,8 @@ import WebKit
     @Published private(set) var status = ""
     @Published private(set) var results: [FilmSearchResult] = []
     @Published private(set) var candidates: [VideoCandidate] = []
+    @Published private(set) var selection: FilmSearchResult?
+    @Published private(set) var activeSite: URL?
     weak var model: CastAppModel?
     private var task: Task<Void, Never>?
     private var generation = UUID()
@@ -26,38 +28,60 @@ import WebKit
         if let candidate = candidates.first(where: { $0.url == selectedVideo }) { play(candidate) }
         else if selectedPage != nil { phase = .media; refresh() }
     }
-    var site: URL {
+    var availableSites: [BrowserLink] {
+        model?.bookmarks.filter { link in
+            URL(string: link.url).flatMap(FilmSiteSearch.host) != nil
+        } ?? []
+    }
+
+    var siteName: String? {
+        guard let activeSite else { return nil }
+        return availableSites.first(where: { $0.url == activeSite.absoluteString })?.title ?? activeSite.host
+    }
+
+    private var site: URL? {
         let stored = UserDefaults.standard.string(forKey: "castbrowser.filmSearchSite") ?? ""
-        if let raw = model?.bookmarks.first(where: { $0.url == stored })?.url,
-           let url = URL(string: raw), FilmSiteSearch.host(url) != nil { return url }
-        return URL(string: "https://cinejoy.pk/")!
+        let preferred = availableSites.first { $0.url == stored }
+            ?? availableSites.first { URL(string: $0.url).flatMap(FilmSiteSearch.host) == "cinejoy.pk" }
+            ?? availableSites.first
+        return preferred.flatMap { URL(string: $0.url) }
     }
 
     func begin(_ value: FilmPlaybackRequest) {
         cancel()
-        request = value; destination = value.destination; results = []; candidates = []
-        phase = .destination; status = "Hvor vil du se “\(value.title)”?"
-        if let target = value.destination { choose(target) }
-    }
-
-    func choose(_ value: FilmPlaybackRequest.Destination) {
-        destination = value
+        guard !value.searchQuery.title.isEmpty else { return }
+        request = value; destination = value.destination
         search()
     }
 
+    func choose(_ value: FilmPlaybackRequest.Destination) {
+        guard request != nil, selectedPage != nil else { return }
+        destination = value
+        phase = .media
+        status = "Åbner afspilleren. Tryk Play på siden, hvis den kræver det."
+        refresh()
+    }
+
     func changeSite(_ url: String) {
-        guard let page = URL(string: url), FilmSiteSearch.host(page) != nil else { return }
+        guard availableSites.contains(where: { $0.url == url }) else { return }
         UserDefaults.standard.set(url, forKey: "castbrowser.filmSearchSite")
-        if destination != nil { search() }
+        search()
     }
 
     func search() {
-        guard let request, let model, destination != nil else { return }
-        task?.cancel(); generation = UUID(); let token = generation; let source = site
-        results = []; candidates = []; selectedPage = nil; selectedVideo = nil; launchedAutomatically = false
+        guard let request, let model else { return }
+        task?.cancel(); generation = UUID(); let token = generation
+        model.browser.siteSearchTask?.cancel()
+        results = []; candidates = []; selection = nil; selectedPage = nil; selectedVideo = nil; launchedAutomatically = false
+        activeSite = site
+        guard let source = activeSite else {
+            phase = .needsHelp; status = "Tilføj en favoritside i Film for at søge efter titlen."
+            return
+        }
+        let query = request.searchQuery
         phase = .searching; status = "Finder “\(request.title)” på \(source.host ?? "filmsiden")…"
         model.selectedTab = .browser
-        model.browser.searchFilm(request.title, on: source)
+        model.browser.searchFilm(query.title, on: source)
         task = Task { [weak self] in
             guard let self else { return }
             guard let scriptURL = Bundle.module.url(forResource: "FilmSearchResults", withExtension: "js"),
@@ -67,40 +91,83 @@ import WebKit
             for _ in 0..<30 {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard self.generation == token, !Task.isCancelled else { return }
-                if model.browser.isLoading { continue }
+                guard !model.browser.isLoading, let current = model.browser.webView.url,
+                      FilmSiteSearch.sameSite(current, as: source) else { continue }
                 let raw = try? await model.browser.webView.callAsyncJavaScript(script,
-                    arguments: ["query": request.title, "expectedHost": FilmSiteSearch.host(source) ?? ""], in: nil, contentWorld: .page)
+                    arguments: ["query": query.title, "expectedHost": FilmSiteSearch.host(source) ?? ""], in: nil, contentWorld: .defaultClient)
                 guard self.generation == token, !Task.isCancelled else { return }
                 guard let json = raw as? String, let data = json.data(using: .utf8), data.count <= 100_000,
                       let values = try? JSONDecoder().decode([FilmSearchResult].self, from: data) else { continue }
                 let matches = FilmSearchResult.validated(values, query: request.title, site: source)
                 guard !matches.isEmpty else { continue }
-                self.results = matches; self.phase = .results; self.status = "Vælg den rigtige film."
+                self.results = matches; self.phase = .results
+                if let year = query.year, !matches.contains(where: { $0.year == year || FilmPlaybackRequest.normalized($0.title) == query.literalTitle }) {
+                    self.status = "Vælg filmen. Tjek årstallet på siden, før du afspiller."
+                } else {
+                    self.status = "Vælg den rigtige udgave."
+                }
                 // Explicit selection avoids confusing remakes, trailers or similarly named films.
                 return
             }
             self.phase = .needsHelp
-            self.status = "Vælg filmen i sidens søgeresultater nedenfor. Tryk derefter “Brug denne filmside”."
+            self.status = query.year == nil
+                ? "Åbn filmen i sidens søgeresultater, og vælg derefter “Brug denne filmside”."
+                : "Årstallet kunne ikke bekræftes her. Find den ønskede udgave på siden, og vælg “Brug denne filmside”."
         }
     }
 
     func select(_ result: FilmSearchResult) {
-        guard results.contains(result), let url = URL(string: result.url), let model else { return }
-        preparePage(url)
-        model.open(.init(title: result.title, url: result.url))
+        guard results.contains(result), let url = URL(string: result.url), let model, let activeSite,
+              FilmSiteSearch.canUsePage(url, on: activeSite) else { return }
+        preparePage(url, result: result)
+        model.open(.init(title: result.label, url: result.url))
     }
 
     func useCurrentPage() {
-        guard let url = model?.browser.webView.url, FilmSiteSearch.host(url) != nil else { return }
+        guard let browser = model?.browser, let activeSite, !browser.isLoading,
+              let url = browser.webView.url, FilmSiteSearch.canUsePage(url, on: activeSite) else {
+            status = "Åbn først selve filmen på den valgte favoritside."
+            return
+        }
         preparePage(url)
         refresh()
     }
 
-    private func preparePage(_ url: URL) {
+    func showResults() {
+        guard !results.isEmpty, phase == .destination || phase == .media else { return }
+        selection = nil; selectedPage = nil; selectedVideo = nil; candidates = []
+        phase = .results; status = "Vælg den rigtige udgave."
+    }
+
+    func openSite() {
+        guard let activeSite, let model else { return }
+        let name = siteName ?? "Favoritside"
+        task?.cancel(); generation = UUID()
+        selection = nil; selectedPage = nil; selectedVideo = nil; candidates = []
+        model.open(.init(title: name, url: activeSite.absoluteString))
+        phase = .needsHelp
+        status = "Søg på hjemmesiden. Åbn filmen, og vælg “Brug denne filmside”."
+    }
+
+    func reopenSelectedPage() {
+        guard let model, let selectedPage else { return }
+        preparePage(selectedPage, result: selection)
+        model.open(.init(title: selection?.label ?? request?.title ?? "Film", url: selectedPage.absoluteString))
+    }
+
+    private func preparePage(_ url: URL, result: FilmSearchResult? = nil) {
         task?.cancel(); generation = UUID(); selectedPage = url; selectedVideo = nil
+        selection = result
         previousCastAttempt = nil; awaitingResumeChoice = false
-        candidates = []; phase = .media; mediaSince = Date(); launchedAutomatically = false
-        status = "Åbner afspilleren. Tryk på sidens Play-knap, hvis filmen ikke starter."
+        candidates = []; mediaSince = Date(); launchedAutomatically = false
+        phase = destination == nil ? .destination : .media
+        status = destination == nil ? "Hvor vil du se filmen?" : "Åbner afspilleren. Tryk Play på siden, hvis den kræver det."
+    }
+
+    private var isOnSelectedPage: Bool {
+        guard let browser = model?.browser, !browser.isLoading, let current = browser.webView.url,
+              let selectedPage else { return false }
+        return FilmSiteSearch.samePage(current, as: selectedPage)
     }
 
     func refresh() {
@@ -120,14 +187,22 @@ import WebKit
             }
             return
         }
-        guard phase == .media, let selectedPage,
-              let page = model.browser.webView.url, FilmSiteSearch.host(page) == FilmSiteSearch.host(selectedPage) else { return }
+        guard phase == .media, selectedPage != nil else { return }
+        guard isOnSelectedPage else {
+            if !candidates.isEmpty { candidates = [] }
+            if !model.browser.isLoading, let since = mediaSince, Date().timeIntervalSince(since) > 4 {
+                phase = .needsHelp
+                status = "Gå tilbage til den valgte film, eller vælg den nye filmside."
+            }
+            return
+        }
         // The browser clears candidates on navigation; embedded players can have another origin.
-        candidates = model.displayVideos
+        let found = model.displayVideos
+        if candidates != found { candidates = found }
         // Never cast a short advert or guess between several media candidates.
-        if !launchedAutomatically, candidates.count == 1, let video = candidates.first,
-           video.duration >= 300, let request,
-           FilmPlaybackRequest.normalized(video.title).contains(FilmPlaybackRequest.normalized(request.title)) {
+        if !launchedAutomatically, selectedReleaseMatchesRequest, candidates.count == 1, let video = candidates.first,
+           video.duration >= 300, let query = selection.map({ FilmTitleQuery($0.title) }) ?? request?.searchQuery,
+           query.rank(title: video.title, year: selection?.year) == 0 {
             launchedAutomatically = true; play(video); return
         }
         if !candidates.isEmpty { status = "Afspilleren er fundet. Vælg videoen for at starte på \(destination?.title ?? "din enhed")." }
@@ -136,8 +211,14 @@ import WebKit
         }
     }
 
+    private var selectedReleaseMatchesRequest: Bool {
+        guard let query = request?.searchQuery, let year = query.year else { return true }
+        guard let selection else { return false }
+        return selection.year == year || FilmPlaybackRequest.normalized(selection.title) == query.literalTitle
+    }
+
     func play(_ video: VideoCandidate) {
-        guard candidates.contains(where: { $0.url == video.url }), let model else { return }
+        guard isOnSelectedPage, candidates.contains(where: { $0.url == video.url }), let model else { return }
         if destination == .television && !video.isDirect {
             phase = .needsHelp; status = "Denne video kan ikke sendes direkte til Chromecast. Åbn afspilleren på iPhone."; return
         }
@@ -153,11 +234,15 @@ import WebKit
     }
 
     func startOnPhone(_ source: String? = nil) {
-        guard let model, selectedPage != nil else { return }
+        guard let model else { return }
+        guard isOnSelectedPage else {
+            status = "Vent til den valgte filmside er åbnet, eller åbn siden igen."
+            return
+        }
         if let selectedVideo, model.retryTarget?.video.url == selectedVideo, phase == .connecting {
             model.cancelCastRecovery()
         }
-        if model.resumePromptVideo?.url == selectedVideo { model.cancelResumePrompt() }
+        if let selectedVideo, model.resumePromptVideo?.url == selectedVideo { model.cancelResumePrompt() }
         model.selectedTab = .browser
         destination = .phone; phase = .connecting; status = "Starter på iPhone…"
         task?.cancel(); let token = generation
@@ -176,7 +261,8 @@ import WebKit
         }
         if let selectedVideo, model?.resumePromptVideo?.url == selectedVideo { model?.cancelResumePrompt() }
         model?.browser.siteSearchTask?.cancel()
-        request = nil; selectedPage = nil; selectedVideo = nil; results = []; candidates = []
+        request = nil; activeSite = nil; selection = nil
+        selectedPage = nil; selectedVideo = nil; results = []; candidates = []
         previousCastAttempt = nil; awaitingResumeChoice = false
     }
 }

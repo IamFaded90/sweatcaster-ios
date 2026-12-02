@@ -144,6 +144,7 @@ def register_modules(app: FastAPI, settings, authorize) -> None:
     computers = register_bot_computers(app, settings, authorize)
     from sweatcaster.agentmail_inboxes import register_agentmail
     from sweatcaster.addons import register_addons
+    from sweatcaster.code_tabs import register_code_tabs
     from sweatcaster.composio_library import register_composio
     from sweatcaster.grok_templates import register_grok_templates
     from sweatcaster.mail_appointments import register_mail_appointments
@@ -191,6 +192,7 @@ def register_modules(app: FastAPI, settings, authorize) -> None:
     register_christel(app, settings, authorize)
     register_agentmail(app, settings, authorize, library)
     register_addons(app, settings, authorize, ollama_reports(settings, add_on=True))
+    register_code_tabs(app, settings, authorize)
     waiting_for_video_review = register_video_review(app, settings, authorize)
 
     @app.get("/api/modules/v1/attention", include_in_schema=False)

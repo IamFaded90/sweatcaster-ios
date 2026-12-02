@@ -59,11 +59,14 @@ extension OfflineStudio {
         let showsAttempt = generatingImages || imagePhase == .failed || imagePhase == .stopped
         let request = showsAttempt ? activeImageRequest ?? studioImageRequest : studioImageRequest
         let usesPC = showsAttempt && !imageActualRoute.isEmpty ? imageActualRoute == "PC" : request.route == .pc
+        let modelTitle = usesPC
+            ? (request.isPrivate ? request.pcModel.title : StudioImageModel.stableDiffusion.title)
+            : StudioImageModel(rawValue: request.model)?.title ?? request.model
         return FadedCard {
             VStack(alignment: .leading, spacing: 10) {
                 Label(imagePhase.title, systemImage: generatingImages ? "circle.dotted" : "photo").font(.headline)
                     .accessibilityAddTraits(.updatesFrequently)
-                Text((showsAttempt && !imageActualRoute.isEmpty ? imageActualRoute : request.route.title) + " · " + (usesPC ? request.pcModel.title : StudioImageModel(rawValue: request.model)?.title ?? request.model))
+                Text((showsAttempt && !imageActualRoute.isEmpty ? imageActualRoute : request.route.title) + " · " + modelTitle)
                     .font(.caption).foregroundStyle(palette.secondary)
                 if !request.prompt.isEmpty { Text(request.prompt).font(.subheadline).lineLimit(3) }
                 HStack(spacing: 12) {
@@ -323,10 +326,8 @@ extension OfflineStudio {
     private var imageInlineOptions: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.section) {
             if api != nil && !privateSession { Toggle("Tillad PC som reserve", isOn: $allowPCFallback) }
-            if !imageReady || privateSession {
-                FadedFieldLabel("Billedmodel på telefonen")
-                AnyView(privateImageSettings)
-            }
+            FadedFieldLabel(privateSession && sessionPreferences.imageRoute == .pc ? "Billedmodel på PC" : "Billedmodel på telefonen")
+            AnyView(privateImageSettings)
             if !(privateSession && sessionPreferences.imageRoute == .pc && sessionPreferences.pcImageModel.isFlux) {
                 FadedFieldLabel("Negativ prompt")
                 TextField("Negativ prompt", text: $negativeImagePrompt, axis: .vertical)
@@ -445,7 +446,7 @@ extension OfflineStudio {
                                     .overlay(alignment: .topTrailing) {
                                         if imageURL == file {
                                             Image(systemName: "checkmark.circle.fill").padding(6)
-                                                .foregroundStyle(FadedColors.deep, palette.lime)
+                                                .foregroundStyle(FadedColors.deep, palette.actionFill)
                                         }
                                     }
                             }

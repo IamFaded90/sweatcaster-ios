@@ -18,6 +18,18 @@ import SwiftUI
     @State private var undoOpen = false
     @State private var previewID = UUID()
     @State private var lastReportedReceipt = ""
+    @ObservedObject private var phoneConnection = ComposioCloudAccount.shared
+    @State private var usePhone = false
+    @State private var age = AgentPhoneGmailCleanup.Age.ninetyDays
+    @State private var phonePreview: AgentInternetTools.GmailCleanupPreview?
+    @State private var phoneSelection: Set<String> = []
+    @State private var phoneResults: [String: AgentPhoneGmailCleanup.Result] = [:]
+    @State private var phoneApprovalOpen = false
+    @State private var phoneArchiving = false
+    @State private var phoneNotice: String?
+    @State private var phoneTask: Task<Void, Never>?
+    @State private var phoneSetup = false
+    private var onPhone: Bool { api == nil || usePhone }
 
     init(api: LiveAPI?, bot: VillageBot, prompt: String = "", onResult: @escaping (String) -> Void = { _ in }) {
         self.api = api
@@ -30,40 +42,48 @@ import SwiftUI
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    requestCard
-                    if let job {
-                        summary(job)
-                        if job.messages.isEmpty {
-                            FadedCard {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Label("Her er allerede ryddeligt", systemImage: "checkmark.circle")
-                                        .font(.headline)
-                                    Text("Ingen mails matchede denne søgning. Prøv en anden alder eller søgning.")
+                    if api != nil {
+                        Picker("Gmail-forbindelse", selection: $usePhone) {
+                            Label("PC", systemImage: "desktopcomputer").tag(false)
+                            Label("iPhone", systemImage: "iphone").tag(true)
+                        }.pickerStyle(.segmented).disabled(busy || phoneTask != nil)
+                    }
+                    if onPhone { phoneCleanup }
+                    else {
+                        requestCard
+                        if let job {
+                            summary(job)
+                            if job.messages.isEmpty {
+                                FadedCard {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Label("Her er allerede ryddeligt", systemImage: "checkmark.circle")
+                                            .font(.headline)
+                                        Text("Ingen mails matchede denne søgning. Prøv en anden alder eller søgning.")
+                                    }
                                 }
                             }
+                            ForEach(job.messages) { mail in message(mail, in: job) }
+                            if job.hasMore {
+                                Text("Gmail har flere resultater. Her vises højst 12 ad gangen, så du kan overskue dem.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                            actions(job)
                         }
-                        ForEach(job.messages) { mail in message(mail, in: job) }
-                        if job.hasMore {
-                            Text("Gmail har flere resultater. Her vises højst 12 ad gangen, så du kan overskue dem.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        actions(job)
-                    }
-                    if !history.isEmpty { historyCard }
-                    if let notice { Text(notice).font(.callout).foregroundStyle(.secondary).accessibilityIdentifier("gmailCleanupNotice") }
-                    if busy { ProgressView("Kontrollerer Gmail… Du kan følge resultatet her.") }
-                    if api == nil {
-                        Text("Forbind din PC, så \(bot.name) kan bruge din Gmail gennem Composio.")
+                        if !history.isEmpty { historyCard }
+                        if let notice { Text(notice).font(.callout).foregroundStyle(.secondary).accessibilityIdentifier("gmailCleanupNotice") }
+                        if busy { ProgressView("Kontrollerer Gmail… Du kan følge resultatet her.") }
                     }
                 }.padding(FadedSpacing.edge)
             }
             .background { FadedBackground(variant: .standard) }
             .navigationTitle("Ryd op i Gmail").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() }.disabled(busy) }
+                ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() }.disabled(busy || phoneArchiving) }
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Kontrollér status", systemImage: "arrow.clockwise") { refresh() }
-                        .labelStyle(.iconOnly).disabled(busy || api == nil)
+                    if !onPhone {
+                        Button("Kontrollér status", systemImage: "arrow.clockwise") { refresh() }
+                            .labelStyle(.iconOnly).disabled(busy)
+                    }
                 }
             }
             .confirmationDialog(approvalTitle, isPresented: $approvalOpen, titleVisibility: .visible) {
@@ -74,18 +94,157 @@ import SwiftUI
                      "De valgte mails flyttes til papirkurven. Gmail sletter normalt papirkurven automatisk efter 30 dage. Du kan fortryde her, så længe mailene stadig findes." :
                      "De valgte mails forlader indbakken og ligger stadig i Alle mails. Du kan hente dem tilbage med Fortryd.")
             }
+            .confirmationDialog(phoneApprovalTitle, isPresented: $phoneApprovalOpen, titleVisibility: .visible) {
+                Button(phoneApprovalTitle) { archivePhoneSelection() }
+                Button("Annuller", role: .cancel) { }
+            } message: {
+                if let account = phonePreview?.account {
+                    Text("De valgte mails flyttes ud af indbakken på \(account). De ligger stadig under Alle mails i Gmail.")
+                }
+            }
             .confirmationDialog("Hent mails tilbage i indbakken?", isPresented: $undoOpen, titleVisibility: .visible) {
                 Button("Gendan i indbakken") { change("undo") }
                 Button("Annuller", role: .cancel) { }
             }
             .task {
-                brief = prompt.isEmpty ? "Ryd op i gamle reklamer og nyhedsbreve" : prompt
-                await loadHistory()
+                if brief.isEmpty { brief = prompt.isEmpty ? "Ryd op i gamle reklamer og nyhedsbreve" : prompt }
             }
+            .task(id: onPhone ? nil : api?.queueTargetID) { if !onPhone { await loadHistory() } }
             .onChange(of: brief) { _, _ in previewID = UUID() }
             .onChange(of: customQuery) { _, _ in previewID = UUID() }
             .onChange(of: mode) { _, _ in previewID = UUID() }
-            .interactiveDismissDisabled(busy)
+            .onChange(of: age) { resetPhonePreview() }
+            .onChange(of: phoneConnection.enabled) { phoneTask?.cancel(); resetPhonePreview() }
+            .sheet(isPresented: $phoneSetup) { AgentPhoneConnections(api: api) }
+            .onDisappear { phoneTask?.cancel() }
+            .privacySensitive()
+            .interactiveDismissDisabled(busy || phoneArchiving)
+        }
+    }
+
+    @ViewBuilder private var phoneCleanup: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Label("Find ældre reklamer og nyhedsbreve", systemImage: "tray.and.arrow.down")
+                    .font(.title3.bold())
+                FadedDetailText("Søger blandt læste mails i Gmails kategori Kampagner via Wi-Fi eller mobildata. Vigtige og stjernemarkerede mails er udeladt. Vælg de mails, du vil arkivere.")
+                Picker("Ældre end", selection: $age) {
+                    ForEach(AgentPhoneGmailCleanup.Age.allCases) { value in Text(value.title).tag(value) }
+                }.disabled(phoneTask != nil)
+                if !phoneConnection.enabled {
+                    FadedPrimaryButton("Forbind Gmail på iPhone", icon: "link") { phoneSetup = true }
+                } else if phoneTask != nil {
+                    ProgressView(phoneArchiving ? "Kontrollerer de valgte mails…" : "Finder forslag i Gmail…")
+                    Button(phoneArchiving ? "Stop oprydning" : "Stop søgning") { phoneTask?.cancel() }.frame(minHeight: 44)
+                } else {
+                    FadedPrimaryButton(phonePreview == nil ? "Find mails" : "Find mails igen", icon: "magnifyingglass") { previewPhone() }
+                }
+                if let phoneNotice { FadedDetailText(phoneNotice).accessibilityAddTraits(.updatesFrequently) }
+            }
+        }
+        if let result = phonePreview {
+            if result.messages.isEmpty {
+                FadedDetailText("Ingen mails matchede. Prøv en kortere periode.")
+            } else {
+                FadedSectionHeader("\(result.messages.count) forslag", detail: result.account + " · højst 12 ad gangen")
+                ForEach(result.messages) { mail in
+                    FadedCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            let subject = mail.subject.isEmpty ? "Uden emne" : mail.subject
+                            if let outcome = phoneResults[mail.id] {
+                                Text(subject).font(.headline)
+                                Label(outcome.title, systemImage: outcome == .archived ? "checkmark.circle.fill" : "info.circle")
+                                    .font(.subheadline)
+                            } else {
+                                Button {
+                                    if !phoneSelection.insert(mail.id).inserted { phoneSelection.remove(mail.id) }
+                                } label: {
+                                    Label(subject, systemImage: phoneSelection.contains(mail.id) ? "checkmark.circle.fill" : "circle")
+                                        .font(.headline).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(phoneTask != nil)
+                                .accessibilityAddTraits(phoneSelection.contains(mail.id) ? .isSelected : [])
+                            }
+                            if !mail.sender.isEmpty { FadedDetailText(mail.sender) }
+                            if let url = AgentPhoneGmailCleanup.gmailURL(conversationID: mail.threadID ?? mail.id, account: result.account) {
+                                Link(destination: url) {
+                                    Label("Åbn i Gmail", systemImage: "arrow.up.right").frame(minHeight: 44)
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                FadedPrimaryButton(phoneApprovalTitle, icon: "archivebox") { phoneApprovalOpen = true }
+                    .disabled(phoneSelection.isEmpty || phoneTask != nil || !phoneConnection.enabled)
+            }
+            DisclosureGroup("Vis den præcise søgning") {
+                Text(age.query).font(.footnote).textSelection(.enabled).padding(.top, 6)
+            }
+        }
+    }
+
+    private var phoneApprovalTitle: String {
+        switch phoneSelection.count {
+        case 0: "Arkivér valgte mails"
+        case 1: "Arkivér 1 mail"
+        default: "Arkivér \(phoneSelection.count) mails"
+        }
+    }
+
+    private func resetPhonePreview() {
+        phonePreview = nil
+        phoneSelection = []
+        phoneResults = [:]
+        phoneNotice = nil
+        phoneApprovalOpen = false
+    }
+
+    private func archivePhoneSelection() {
+        guard phoneConnection.enabled, phoneTask == nil, !phoneSelection.isEmpty, let preview = phonePreview else { return }
+        let selected = phoneSelection
+        phoneArchiving = true
+        phoneNotice = nil
+        phoneTask = Task {
+            defer { phoneArchiving = false; phoneTask = nil }
+            do {
+                let receipts = try await AgentInternetTools.archivePhoneGmail(preview, selected: selected)
+                guard phonePreview?.id == preview.id else { return }
+                phoneResults.merge(receipts) { _, latest in latest }
+                phoneSelection.subtract(receipts.keys)
+                let archived = receipts.values.filter { $0 == .archived }.count
+                let uncertain = receipts.values.filter { $0 == .uncertain }.count
+                let remaining = receipts.count - archived - uncertain
+                var summary = "Gmail bekræftede \(archived) arkiverede mails."
+                if uncertain > 0 { summary += " \(uncertain) skal kontrolleres i Gmail. Appen sender ikke arkiveringen igen automatisk." }
+                if remaining > 0 { summary += " Se status ved de øvrige \(remaining)." }
+                phoneNotice = summary
+                if archived > 0 || uncertain > 0 { onResult(summary) }
+            } catch {
+                guard phonePreview?.id == preview.id else { return }
+                phoneNotice = Task.isCancelled ? "Oprydningen blev stoppet. Ingen ændring blev sendt." : (
+                    (error as? LocalizedError)?.errorDescription ?? "Arkiveringen kunne ikke startes. Prøv at hente en ny liste.")
+            }
+        }
+    }
+
+    private func previewPhone() {
+        guard phoneConnection.enabled, phoneTask == nil else { return }
+        let cutoff = age
+        resetPhonePreview()
+        phoneTask = Task {
+            defer { phoneTask = nil }
+            do {
+                let result = try await AgentInternetTools.phoneGmailCleanup(cutoff)
+                try Task.checkCancellation()
+                phonePreview = result
+            } catch {
+                if !Task.isCancelled {
+                    phoneNotice = (error as? LocalizedError)?.errorDescription
+                        ?? "Gmail kunne ikke hentes. Tjek forbindelsen og prøv igen."
+                }
+            }
         }
     }
 

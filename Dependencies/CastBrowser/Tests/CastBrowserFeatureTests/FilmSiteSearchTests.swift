@@ -19,4 +19,24 @@ final class FilmSiteSearchTests: XCTestCase {
         XCTAssertNil(FilmSiteSearch.host(try XCTUnwrap(URL(string: "javascript:alert(1)"))))
         XCTAssertEqual(FilmSiteSearch.query(String(repeating: "x", count: 300)).count, 200)
     }
+
+    func testManualSelectionStaysOnTheConfirmedBookmarkAndExcludesSearchAndLogin() throws {
+        let site = try XCTUnwrap(URL(string: "https://example.com/"))
+        for raw in ["https://another.example/movie/1", "https://example.com:8443/movie/1",
+                    "https://example.com/", "https://example.com/search/Film", "https://example.com/account/signin",
+                    "https://user:pass@example.com/movie/1"] {
+            XCTAssertFalse(FilmSiteSearch.canUsePage(try XCTUnwrap(URL(string: raw)), on: site), raw)
+        }
+        XCTAssertTrue(FilmSiteSearch.canUsePage(try XCTUnwrap(URL(string: "https://www.example.com/watch/1#player")), on: site))
+    }
+
+    func testSelectedPlayerPageIgnoresAnchorButNotDifferentEpisodeOrTitle() throws {
+        let selected = try XCTUnwrap(URL(string: "https://example.com/show/1?episode=2"))
+        let anchored = try XCTUnwrap(URL(string: "https://www.example.com/show/1/?episode=2#player"))
+        let otherEpisode = try XCTUnwrap(URL(string: "https://example.com/show/1?episode=3"))
+        let otherTitle = try XCTUnwrap(URL(string: "https://example.com/show/2?episode=2"))
+        XCTAssertTrue(FilmSiteSearch.samePage(anchored, as: selected))
+        XCTAssertFalse(FilmSiteSearch.samePage(otherEpisode, as: selected))
+        XCTAssertFalse(FilmSiteSearch.samePage(otherTitle, as: selected))
+    }
 }

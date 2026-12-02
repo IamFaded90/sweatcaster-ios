@@ -11,7 +11,7 @@ def collect_modules(source: Path) -> dict[str, str]:
                  "emby_library.py", "emby_settings.py", "composio_library.py", "composio_settings.py", "composio_gmail.py",
                  "composio_routes.py", "instagram_publishing.py", "instagram_photo.py", "instagram_scheduling.py",
                  "tradera_watch.py", "tradera_api.py", "tradera_mail.py", "public_price.py", "price_render.py", "agent_owner_notice.py",
-                 "agentmail_inboxes.py", "agent_email.py", "addons.py", "github_addons.py", "grok_templates.py", "mail_appointments.py", "mail_evidence.py",
+                 "agentmail_inboxes.py", "agent_email.py", "addons.py", "code_tabs.py", "github_addons.py", "grok_templates.py", "mail_appointments.py", "mail_evidence.py",
                  "mail_reschedule.py", "gmail_cleanup.py", "gmail_cleanup_provider.py", "pc_repair.py", "pc_image_engine.py", "pc_repair_images.py", "comfy.py",
                  "microsoft_voice.py", "roest_worker.py", "kokoro_voice.py", "pc_metrics.py", "video_review.py", "video_quality.py",
                  "studio_video.py", "studio_video_workflows.py", "studio_meshes.py", "cast_relay.py",

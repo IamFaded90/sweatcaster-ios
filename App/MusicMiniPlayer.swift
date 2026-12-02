@@ -3,12 +3,13 @@ import SwiftUI
 struct MusicMiniPlayer: View {
     let open: () -> Void
     @ObservedObject private var player = MusicPlayer.shared
+    @Environment(\.fadedPalette) private var palette
     var body: some View {
         if player.showsMiniPlayer, let track = player.current {
             HStack(spacing: 12) {
                 Button(action: open) {
                     HStack(spacing: 10) {
-                        Image(systemName: "waveform").foregroundStyle(FadedBrand.gradient).font(.title2)
+                        Image(systemName: "waveform").foregroundStyle(palette.lime).font(.title2)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                             Text(player.loading ? player.loadingStatus : track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)

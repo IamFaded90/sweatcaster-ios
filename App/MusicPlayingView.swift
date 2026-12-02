@@ -7,7 +7,8 @@ import SwiftUI
     @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject private var player = MusicPlayer.shared
     @State private var position = 0.0
-    @State private var scrubbing = false
+    @State private var scrubTrackID: String?
+    private var scrubbing: Bool { player.current?.id == scrubTrackID && scrubTrackID != nil }
 
     var body: some View {
         NavigationStack {
@@ -26,11 +27,21 @@ import SwiftUI
                                 .multilineTextAlignment(.center)
                             Text(track.artist).foregroundStyle(palette.secondary)
                         }
-                        Slider(value: Binding(get: { scrubbing ? position : player.position }, set: { position = $0 }),
-                               in: 0...max(1, player.duration)) { editing in
-                            scrubbing = editing
-                            if !editing { player.seek(position) }
-                        }.accessibilityLabel("Hvor langt sangen er nået")
+                        let seekLimit = max(1, player.duration)
+                        Slider(value: Binding(get: { min(scrubbing ? position : player.position, seekLimit) },
+                                              set: { value in
+                            guard player.current?.id == track.id else { return }
+                            if scrubbing { position = value } else { player.seek(value) }
+                        }), in: 0...seekLimit) { editing in
+                            if editing {
+                                position = player.position
+                                scrubTrackID = track.id
+                            } else {
+                                if scrubbing { player.seek(position) }
+                                scrubTrackID = nil
+                            }
+                        }.disabled(player.duration <= 0)
+                            .accessibilityLabel("Hvor langt sangen er nået")
                             .accessibilityValue(time(scrubbing ? position : player.position) + " af " + time(player.duration))
                         HStack {
                             Text(time(scrubbing ? position : player.position))
@@ -51,7 +62,7 @@ import SwiftUI
                         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 14))
                         layout {
                             Button("Bland", systemImage: "shuffle") { player.shuffle() }.frame(minHeight: 44)
-                            Toggle("Gentag kø", isOn: $player.repeatAll)
+                            Toggle("Gentag kø", isOn: Binding(get: { player.repeatAll }, set: { player.setRepeatAll($0) }))
                             MusicAirPlayPicker().frame(width: 44, height: 44).accessibilityLabel("Vælg lydudgang")
                         }.padding(.horizontal, 12).padding(.vertical, 4)
                             .fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
@@ -70,7 +81,7 @@ import SwiftUI
                             .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
                         ForEach(Array(player.queue.enumerated()), id: \.offset) { i, track in
                             HStack {
-                                Button { player.play(player.queue, at: i) } label: {
+                                Button { player.selectQueueTrack(at: i) } label: {
                                     Label(track.title, systemImage: i == player.index ? "speaker.wave.2.fill" : "music.note")
                                         .frame(maxWidth: .infinity, alignment: .leading).lineLimit(2)
                                 }.buttonStyle(.plain)
@@ -84,13 +95,14 @@ import SwiftUI
                     }
                 }.frame(maxWidth: .infinity).padding(FadedSpacing.edge)
             }.foregroundStyle(palette.text).background { MusicBackdrop() }
+                .onChange(of: player.current?.id) { scrubTrackID = nil }
                 .navigationTitle("Spiller nu").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
         }.tint(MusicEdition.accent(palette))
     }
 
     private func time(_ value: Double) -> String {
-        guard value.isFinite else { return "0:00" }
+        guard value.isFinite, value >= 0, value < Double(Int.max) else { return "0:00" }
         return "\(Int(value) / 60):" + String(format: "%02d", Int(value) % 60)
     }
 }

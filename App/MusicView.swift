@@ -46,7 +46,10 @@ import Kingfisher
                     }
                     if let notice = library.notice { Text(notice).foregroundStyle(palette.secondary) }
                     if let notice = player.notice { Text(notice).foregroundStyle(palette.secondary) }
-                }.padding(FadedSpacing.edge)
+                }
+                .padding(FadedSpacing.edge)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
             }.scrollDismissesKeyboard(.interactively)
                 .foregroundStyle(palette.text)
                 .background { MusicBackdrop() }
@@ -92,8 +95,6 @@ import Kingfisher
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 24) {
-            FadedPrimaryButton("Lav et miks til min stemning", icon: "sparkles") { showMix = true }
-            FadedSecondaryButton("Skab en sang eller et remix", icon: "waveform") { showSongs = true }
             Button {
                 section = .search
             } label: {
@@ -125,6 +126,7 @@ import Kingfisher
                 }
             }.buttonStyle(.plain).accessibilityLabel("Søg efter sang eller kunstner")
 
+            studioActions
             if !library.recent.isEmpty { trackShelf("Sidst afspillet", tracks: library.recent) }
             if !library.saved.favorites.isEmpty { trackShelf("Favoritter", tracks: library.saved.favorites) }
             if !library.saved.playlists.isEmpty { playlistShelf }
@@ -133,23 +135,68 @@ import Kingfisher
         }
     }
 
+    private var studioActions: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            musicAction("Mix til din stemning", icon: "sparkles") { showMix = true }
+            musicAction("Sangstudie og remix", icon: "waveform") { showSongs = true }
+        }
+    }
+
+    private func musicAction(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 4)
+                .foregroundStyle(palette.text)
+                .fadedGlassSurface(radius: FadedRadius.medium, tint: MusicEdition.surface(palette))
+        }.buttonStyle(.plain)
+    }
+
     private var searchContent: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                TextField("Søg efter sang eller kunstner", text: $query).submitLabel(.search)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary).accessibilityHidden(true)
+                TextField("Søg i musik", text: $query,
+                          prompt: Text("Søg efter sang eller kunstner").foregroundStyle(palette.secondary))
+                    .submitLabel(.search)
+                    .textFieldStyle(.plain).foregroundStyle(palette.text)
                     .focused($searchFocused)
                     .onSubmit { performSearch() }
-                Button("Søg", systemImage: "magnifyingglass") { performSearch() }
+                if !query.isEmpty {
+                    Button("Ryd søgning", systemImage: "xmark.circle.fill") { clearMusicSearch() }
+                        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                }
+                Button("Søg", systemImage: "arrow.right") { performSearch() }
                     .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                     .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }.padding(.horizontal, 14).fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
-            if searching { ProgressView("Finder musik…") }
-            if let notice { Text(notice).foregroundStyle(palette.secondary) }
+            }
+            .padding(.leading, 14).padding(.trailing, 4).frame(minHeight: 52)
+            .fadedGlassSurface(radius: FadedRadius.medium, tint: MusicEdition.surface(palette),
+                               border: searchFocused ? MusicEdition.accent(palette) : palette.border)
+            if searching {
+                ProgressView("Finder musik…").frame(maxWidth: .infinity, minHeight: 52)
+            } else if let notice {
+                FadedDetailText(notice)
+            }
             if !searched { exploreShelf }
             ForEach(results) { track in
                 trackRow(track) { player.play(results, at: results.firstIndex(of: track) ?? 0) }
             }
         }
+    }
+
+    private func clearMusicSearch() {
+        search?.cancel()
+        search = nil
+        query = ""
+        results = []
+        searched = false
+        searching = false
+        notice = nil
+        searchFocused = true
     }
 
     private func trackShelf(_ title: String, tracks: [MusicTrack]) -> some View {

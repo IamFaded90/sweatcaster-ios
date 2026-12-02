@@ -272,11 +272,11 @@ struct DirectCastDiagnosticsView: View {
                 Section("Forbind først til Chromecast") {
                     Button("Vælg Chromecast") { diagnostics.connect() }
                     Text(diagnostics.receiverState)
-                }
+                }.listRowBackground(Rectangle().fill(Style.card))
                 Section("Trin 1 · Mux direkte") {
                     Button("Afspil Mux direkte") { diagnostics.loadMux() }
                     Button("HTTP-probe fra iPhone") { runProbe(DirectCastDiagnostics.muxURL.absoluteString) }.disabled(probing)
-                }
+                }.listRowBackground(Rectangle().fill(Style.card))
                 Section("Trin 2 · Oprindelig HLS-kilde") {
                     TextField("Original m3u8-URL", text: $source)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
@@ -291,14 +291,15 @@ struct DirectCastDiagnosticsView: View {
                     Button("Afspil kilde direkte · fMP4") { diagnostics.loadSource(source) }
                     Text("Sammenlign adgang tester samme URL først uden adgangsoplysninger og derefter med den normale Cast-proxys browseroplysninger. Header-værdier vises ikke i loggen.")
                         .font(.footnote)
-                }
+                }.listRowBackground(Rectangle().fill(Style.card))
                 Section("Diagnostik") {
                     Button("Kopiér diagnostik") { UIPasteboard.general.string = diagnostics.lines.joined(separator: "\n") }
                     ForEach(Array(diagnostics.lines.enumerated()), id: \.offset) { _, line in
                         Text(line).font(.caption.monospaced()).textSelection(.enabled)
                     }
-                }
+                }.listRowBackground(Rectangle().fill(Style.card))
             }
+            .scrollContentBackground(.hidden)
             .navigationTitle("Direkte Cast-test")
             .toolbar { Button("Luk") { dismiss() } }
             .onAppear { diagnostics.beginObserving() }

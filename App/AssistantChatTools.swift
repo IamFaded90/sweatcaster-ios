@@ -1,11 +1,12 @@
 import Foundation
 
 extension ChatView {
-    func sharedToolbox(original: String) -> AssistantToolRuntime {
+    func sharedToolbox(original: String, source: ReplySource) -> AssistantToolRuntime {
         var actions: Set<AssistantToolCatalog.ID> = [.song]
         if openImageStudio != nil { actions.insert(.images) }
         return AssistantToolRuntime(original: original, context: AssistantContextStore.shared.current,
-            botID: preferenceOwnerID, api: api as? LiveAPI, actions: actions, mediaOnPC: effectiveReplySource == .pc) { action, input in
+            botID: preferenceOwnerID, api: source == .phone ? nil : api as? LiveAPI,
+            actions: actions, mediaOnPC: source == .pc) { action, input in
                 switch action {
                 case .song:
                     guard !SongStudioSession.shared.busy, !PhoneSongStudio.shared.busy else { return false }

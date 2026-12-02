@@ -83,13 +83,17 @@ extension ChatView {
         if !demo, attachedNote == nil, attachedQuote == nil {
             outgoing = AssistantContextStore.shared.append(to: outgoing)
         }
-        guard task == nil, !message.isEmpty, outgoing.unicodeScalars.count <= 2000, canSend(to: route) else { return }
+        guard task == nil, !message.isEmpty, outgoing.unicodeScalars.count <= 2000,
+              canSend(to: route, explicit: requested != nil) else { return }
         let source = route.source
+        let phoneReplyModel = route.modelID ?? phoneModel
+        let pcReplyModel = route.modelID ?? pcDefaultModelID
+        let usesLegacyPC = legacyChat
         let phoneNote = source == .phone && noteDestination == .phone ? attachedNote : nil
         let phoneQuote = source == .phone && quoteDestination == .phone ? attachedQuote : nil
         let routeGrok = source == .grok && !demo
         let collectionQuestion = message.lowercased().hasPrefix("kortsamling:")
-        let toolbox = source == .grok || demo ? nil : sharedToolbox(original: message)
+        let toolbox = source == .grok || demo ? nil : sharedToolbox(original: message, source: source)
         let toolRules = toolbox.map { AgentLocalTool.instructions + $0.instructions } ?? ""
         let preferences = responsePreferences() + (toolRules.isEmpty ? [] : [toolRules])
         let modelMessage = source == .pc && !collectionQuestion ? enhancedPrompt(outgoing, preferences: preferences) : outgoing
@@ -115,6 +119,7 @@ extension ChatView {
         status = "Venter på svar…"
         let input = ChatRequest(message: modelMessage, session_id: sessionID)
         inFlightAutoRoute = route.automatic
+        activePCReplyTarget = source == .pc ? (api as? LiveAPI)?.queueTargetID : nil
         save(pending: true)
         let startedAt = ContinuousClock.now
         task = Task {
@@ -122,6 +127,7 @@ extension ChatView {
                 status = nil
                 task = nil
                 inFlightAutoRoute = nil
+                activePCReplyTarget = nil
                 save()
             }
             do {
@@ -135,14 +141,15 @@ extension ChatView {
                 } else {
                     switch source {
                     case .phone:
-                        try await answerOnPhone(outgoing, history: history, preferences: preferences,
-                                                modelID: route.modelID ?? phoneModel, turnID: turnID)
-                    case .pc: try await answerOnPC(input, modelID: route.modelID, turnID: turnID)
+                        try await answerOnPhone(outgoing, original: message, history: history, preferences: preferences,
+                                                modelID: phoneReplyModel, turnID: turnID)
+                    case .pc: try await answerOnPC(input, modelID: route.modelID, usesLegacy: usesLegacyPC, turnID: turnID)
                     case .grok: try await answerOnGrok(cloudMessages, turnID: turnID)
                     case .openrouter: try await answerOnOpenRouter(outgoing, modelID: route.modelID ?? "openrouter/free", turnID: turnID, toolRules: toolRules)
                     case .nvidia: try await answerOnComposio(outgoing, modelID: route.modelID ?? "", turnID: turnID, nvidia: true, toolRules: toolRules)
                     case .composio: try await answerOnComposio(outgoing, modelID: route.modelID ?? "deepseek-chat", turnID: turnID, toolRules: toolRules)
                     }
+                    try Task.checkCancellation()
                     if let toolbox, let index = turnIndex(turnID), AgentLocalTool.requests(turns[index].reply) != nil {
                         let provider: AgentReplyDriver.Provider
                         if source == .pc {
@@ -154,43 +161,49 @@ extension ChatView {
                         }
                         else if source == .phone { provider = .phone }
                         else { provider = .cloud }
-                        let chosen = route.modelID ?? (source == .phone ? phoneModel : pcDefaultModelID)
+                        let chosen = switch source {
+                        case .phone: phoneReplyModel
+                        case .pc: turns[index].replyModelID ?? pcReplyModel
+                        default: route.modelID ?? ""
+                        }
                         let driver = AgentReplyDriver(provider: provider, model: chosen, toolRuntime: toolbox)
                         let result = try await driver.finishTools(first: turns[index].reply, prompt: outgoing, original: message,
                             instructions: "Svar på dansk. " + preferences.joined(separator: ", "), history: history)
+                        try Task.checkCancellation()
                         if let current = turnIndex(turnID) { turns[current].reply = safeText(result, complete: true) }
                     }
                 }
+                try Task.checkCancellation()
                 if let index = turnIndex(turnID), turns[index].notice == nil {
-                    completedReplies += 1
-                    if !turns[index].reply.isEmpty {
-                        let elapsed = startedAt.duration(to: ContinuousClock.now).components.seconds
-                        responseDuration = (turnID, Int(clamping: elapsed))
+                    guard !turns[index].reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw PhoneModelError.emptyResponse
                     }
-                    if chatVisible && chatScenePhase == .active && voiceMode && !turns[index].reply.isEmpty && !dictation.active {
+                    completedReplies += 1
+                    let elapsed = startedAt.duration(to: ContinuousClock.now).components.seconds
+                    responseDuration = (turnID, Int(clamping: elapsed))
+                    if chatVisible && chatScenePhase == .active && voiceMode && !dictation.active {
                         speak(turns[index].reply, turnID: turnID)
                     }
                 }
-            } catch is CancellationError {
-                AppDiagnostics.record(CancellationError())
-                if let index = turnIndex(turnID) {
-                    turns[index].notice = "Modtagelsen er stoppet."
-                }
             } catch {
-                AppDiagnostics.record(error)
+                let cancelled = Task.isCancelled || error is CancellationError
+                if !cancelled { AppDiagnostics.record(error) }
                 if let index = turnIndex(turnID) {
-                    if source == .phone && !demo {
-                        let hasPartial = !turns[index].reply.isEmpty
-                        turns[index].notice = PhoneModels.replyFailureMessage(error, modelID: route.modelID ?? phoneModel,
-                                                                             hasPartial: hasPartial)
-                        if !hasPartial, draft.isEmpty, attachedNote == nil, attachedQuote == nil {
-                            draft = originalDraft
-                            savedDraft = originalDraft
-                            if let phoneNote { attachedNote = phoneNote; noteDestination = .phone }
-                            if let phoneQuote { attachedQuote = phoneQuote; quoteDestination = .phone }
-                        }
+                    let hasPartial = !turns[index].reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    if cancelled { turns[index].notice = turns[index].notice ?? "Modtagelsen er stoppet." }
+                    else if let issue = error as? AgentReplyQuality.Failure { turns[index].notice = issue.errorDescription }
+                    else if source == .phone && !demo {
+                        turns[index].notice = PhoneModels.replyFailureMessage(error, modelID: phoneReplyModel, hasPartial: hasPartial)
+                    } else if case PhoneModelError.emptyResponse = error {
+                        turns[index].notice = "Modellen afsluttede uden at skrive et svar."
                     } else {
                         turns[index].notice = source == .pc ? pcChatFailure(error, turnID: turnID) : AppErrorPresentation(error).title
+                    }
+                    if source == .phone, !demo, !hasPartial, draft.isEmpty, attachedNote == nil, attachedQuote == nil {
+                        draft = originalDraft
+                        savedDraft = originalDraft
+                        if let phoneNote { attachedNote = phoneNote; noteDestination = .phone }
+                        if let phoneQuote { attachedQuote = phoneQuote; quoteDestination = .phone }
                     }
                 }
             }
@@ -419,37 +432,48 @@ extension ChatView {
         if let index = turnIndex(turnID) { turns[index].replyModelID = modelID }
     }
 
-    private func answerOnPhone(_ message: String, history: [PhoneModels.ChatExchange], preferences: [String],
+    private func answerOnPhone(_ message: String, original: String, history: [PhoneModels.ChatExchange], preferences: [String],
                                modelID: String, turnID: UUID) async throws {
         guard let index = turnIndex(turnID) else { return }
         turns[index].source = "Telefon"
+        turns[index].replyModelID = modelID
         status = "Telefon · Forbereder svar…"
         let instructions = PhonePromptCache.instructions + " " + preferences.joined(separator: ", ") + "."
         let scope = PhonePromptCache.Scope(sessionID: sessionID, cache: phonePromptCache)
         let prior = turns.filter { $0.id != turnID && $0.imageRequest != true && $0.notice == nil }.suffix(3).map(\.reply)
         for attempt in 0..<2 {
+            var candidate = ""
             let rules = attempt == 0 ? instructions : AgentReplyQuality.repairInstructions(original: instructions)
             try await PhoneModels.reply(modelID: modelID, prompt: message, instructions: rules, history: history,
                                         prefixCache: attempt == 0 ? scope : nil) { answer in
                 guard !Task.isCancelled, let index = turnIndex(turnID) else { return }
-                turns[index].reply = safeText(answer)
-                turns[index].replyModelID = modelID
-                streamedText = answer
+                candidate = answer
+                if attempt == 0 {
+                    turns[index].reply = safeText(answer)
+                    streamedText = answer
+                }
             }
             try Task.checkCancellation()
-            if AgentReplyQuality.requestsRepeat(message) || !AgentReplyQuality.repeats(streamedText, previous: prior) { break }
-            if attempt == 0 { status = "Retter et gentaget svar…" }
-            else { streamedText = "Jeg sidder fast i et gentaget svar. Prøv en anden model, eller begynd en ny samtale." }
+            let completed = safeText(candidate, complete: true)
+            guard !completed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PhoneModelError.emptyResponse }
+            let toolCall = AgentLocalTool.requests(candidate) != nil
+            let repeats = !toolCall && AgentReplyQuality.needsRepair(completed, previous: prior, prompt: original,
+                                                                   previousPrompt: history.last?.prompt)
+            if !repeats && (attempt == 0 || !toolCall) {
+                if let index = turnIndex(turnID) {
+                    turns[index].reply = completed
+                    streamedText = candidate
+                }
+                return
+            }
+            if let index = turnIndex(turnID) { turns[index].reply = "" }
+            streamedText = ""
+            status = "Retter et gentaget svar…"
         }
-        try Task.checkCancellation()
-        let completed = safeText(streamedText, complete: true)
-        guard !completed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PhoneModelError.emptyResponse }
-        if let index = turnIndex(turnID) {
-            turns[index].reply = completed
-        }
+        throw AgentReplyQuality.Failure.repeated
     }
 
-    private func answerOnPC(_ input: ChatRequest, modelID: String?, turnID: UUID) async throws {
+    private func answerOnPC(_ input: ChatRequest, modelID: String?, usesLegacy: Bool, turnID: UUID) async throws {
         guard let index = turnIndex(turnID) else { return }
         guard let api else {
             turns[index].notice = "Denne besked kræver en model, der er klar. Forbind til PC’en, eller vælg en lokal model i Indstillinger."
@@ -457,7 +481,7 @@ extension ChatView {
         }
         turns[index].source = "PC"
         status = "PC · Venter på svar…"
-        if let live = api as? LiveAPI, !legacyChat {
+        if let live = api as? LiveAPI, !usesLegacy {
             let request = try V2ChatRequest(message: input.message, sessionID: input.session_id?.uuidString, modelID: modelID)
             try await live.v2Chat(request) { event in
                 await MainActor.run {

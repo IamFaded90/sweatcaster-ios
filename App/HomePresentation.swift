@@ -116,8 +116,10 @@ extension Home {
         .overlay(alignment: .top) {
             if let studioToast {
                 Text(studioToast.text).font(.callout)
-                    .padding(12).fadedGlassSurface(radius: 14, tint: FadedBrand.panel)
+                    .foregroundStyle(palette.text)
+                    .padding(12).fadedGlassSurface(radius: 14, tint: palette.card)
                     .padding(.top, 8)
+                    .allowsHitTesting(false)
             }
         }
         .task(id: studioToast?.id) {
@@ -594,7 +596,7 @@ struct TeamSidebarRail: View {
             Image(systemName: icon)
                 .foregroundStyle(selected ? FadedColors.deep : palette.text)
                 .frame(width: 44, height: 44)
-                .background(selected ? palette.lime : Color.clear, in: .rect(cornerRadius: FadedRadius.small))
+                .background(selected ? palette.actionFill : Color.clear, in: .rect(cornerRadius: FadedRadius.small))
                 .overlay(alignment: .topTrailing) {
                     if count > 0 {
                         Text(count > 9 ? "9+" : "\(count)")
@@ -602,7 +604,7 @@ struct TeamSidebarRail: View {
                             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                             .foregroundStyle(FadedColors.deep)
                             .padding(.horizontal, FadedSpacing.xs)
-                            .background(palette.lime, in: Capsule())
+                            .background(palette.actionFill, in: Capsule())
                     }
                 }
         }

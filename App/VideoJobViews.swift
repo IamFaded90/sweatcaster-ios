@@ -33,10 +33,11 @@ private struct VideoStartBlock {
 extension Home {
     var videoBottomBar: some View {
         videoStartControls
+            .padding(FadedSpacing.m)
+            .fadedGlassSurface(radius: FadedRadius.card, tint: palette.raised)
             .frame(maxWidth: 640)
-            .padding(.horizontal, FadedSpacing.edge).padding(.vertical, FadedSpacing.s)
+            .padding(.horizontal, FadedSpacing.edge).padding(.vertical, FadedSpacing.xs)
             .frame(maxWidth: .infinity)
-            .background(palette.raised.opacity(0.96))
     }
 
     private var canSubmitReason: VideoStartBlock? {
@@ -92,7 +93,7 @@ extension Home {
         let isOffline = !model.connected && !model.isDemo
         let count = model.selected.count
         let blocker = canSubmitReason
-        let title = model.busy ? "Sender videojob…" : (isOffline ? "Gem i lokal kø" : "Start videomagi")
+        let title = model.busy ? "Sender videojob…" : (isOffline ? "Gem i lokal kø" : "Start videojob")
         return VStack(alignment: .leading, spacing: FadedSpacing.xs) {
             FadedPrimaryButton(count > 0 && !model.busy ? "\(title) · \(count) klip" : title,
                                icon: isOffline ? "tray.and.arrow.down" : "play.fill") {

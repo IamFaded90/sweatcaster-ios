@@ -5,31 +5,69 @@ struct FadedWheelItem: Identifiable {
     let id: String
     let title: String
     let icon: String
+    var canPin = true
 }
 
 /// Scrolling previews destinations. Only a button press changes the active screen.
 struct FadedNavigationWheel: View {
     let items: [FadedWheelItem]
     let selectedID: String
+    let homeID: String
     let reduceMotion: Bool
+    var surfaceTint: Color? = nil
     let open: (String) -> Void
     @Environment(\.fadedPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage(AppStorageKeys.qolHaptics) private var haptics = true
+    @AppStorage("fadedai.navigation.pinned-tabs") private var storedPins = "[]"
     @ScaledMetric(relativeTo: .caption) private var itemWidth: CGFloat = 92
     @ScaledMetric(relativeTo: .caption) private var itemHeight: CGFloat = 64
     @State private var centeredPosition: NavigationWheelLoop.Position?
+    @State private var showsTabs = false
+    @State private var pendingTabID: String?
+    @State private var tabSearch = ""
 
     private var still: Bool { reduceMotion || systemReduceMotion }
-    private var itemIDs: [String] { items.map(\.id) }
+    private var dockShape: RoundedRectangle { RoundedRectangle(cornerRadius: 28, style: .continuous) }
+    private var usesOpaqueSurface: Bool { reduceTransparency || contrast == .increased }
+    private var selectionAccent: Color {
+        palette.isDark ? FadedBrand.sky : Color(red: 0.10, green: 0.34, blue: 0.65)
+    }
+    private var pinnedIDs: [String] {
+        let saved = (try? JSONDecoder().decode([String].self, from: Data(storedPins.utf8))) ?? []
+        let pinnable = Set(items.filter(\.canPin).map(\.id))
+        var seen = Set<String>()
+        return Array(saved.filter { pinnable.contains($0) && seen.insert($0).inserted }.prefix(3))
+    }
+    private var itemIDs: [String] {
+        NavigationWheelLoop.order(items.map(\.id), pinned: pinnedIDs, after: homeID)
+    }
 
     var body: some View {
         HStack(spacing: 0) {
-            stepButton(-1)
+            Button { tabSearch = ""; showsTabs = true } label: {
+                Image(systemName: "square.grid.2x2")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Alle faner")
+            .accessibilityHint("Åbn en fane, eller fastgør den ved Hjem.")
             GeometryReader { geometry in
                 wheel(viewportWidth: geometry.size.width)
             }
             .frame(height: itemHeight + 12)
-            stepButton(1)
+            nextButton
+        }
+        .foregroundStyle(palette.text)
+        .padding(.horizontal, 4)
+        .background {
+            dockSurface
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .onAppear { setImmediately(NavigationWheelLoop.center(selectedID, in: itemIDs)) }
         .onChange(of: selectedID) { _, id in center(on: id) }
@@ -39,6 +77,118 @@ struct FadedNavigationWheel: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Fanehjul")
+        .sensoryFeedback(.selection, trigger: selectedID) { old, new in haptics && old != new }
+        .sheet(isPresented: $showsTabs, onDismiss: openPendingTab) { tabsSheet }
+    }
+
+    @ViewBuilder private var dockSurface: some View {
+        if usesOpaqueSurface {
+            dockShape.fill(palette.card)
+                .overlay { dockShape.strokeBorder(palette.border) }
+        } else if #available(iOS 26.0, *) {
+            let tint = surfaceTint ?? palette.card
+            Color.clear.glassEffect(.regular.tint(tint.opacity(palette.isDark ? 0.28 : 0.14)), in: dockShape)
+        } else {
+            dockShape.fill(.regularMaterial)
+                .overlay { dockShape.fill((surfaceTint ?? palette.card).opacity(palette.isDark ? 0.35 : 0.28)) }
+                .overlay { dockShape.strokeBorder(palette.border) }
+        }
+    }
+
+    private var tabsSheet: some View {
+        let query = tabSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = query.isEmpty ? items : items.filter { $0.title.localizedStandardContains(query) }
+        let pinned = pinnedIDs.compactMap { id in matches.first { $0.id == id } }
+        let unpinned = matches.filter { !pinnedIDs.contains($0.id) }
+        return NavigationStack {
+            List {
+                if matches.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .listRowBackground(Color.clear)
+                }
+                if !pinned.isEmpty {
+                    Section("Fastgjort") {
+                        ForEach(pinned) { tab in
+                            tabRow(tab)
+                        }
+                    }
+                }
+                if !unpinned.isEmpty {
+                    Section {
+                        ForEach(unpinned) { tab in tabRow(tab) }
+                    } header: {
+                        if !pinned.isEmpty { Text("Flere faner") }
+                    } footer: {
+                        if query.isEmpty { Text("Fastgør op til tre faner. De ligger lige efter Hjem i hjulet.") }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background { FadedBackground() }
+            .navigationTitle("Alle faner")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $tabSearch, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find en fane")
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { showsTabs = false } } }
+        }
+    }
+
+    private func tabRow(_ tab: FadedWheelItem) -> some View {
+        let pinned = pinnedIDs.contains(tab.id)
+        let selected = tab.id == selectedID
+        let canAddPin = pinnedIDs.count < 3
+        return HStack(spacing: 12) {
+            Button {
+                pendingTabID = tab.id
+                showsTabs = false
+            } label: {
+                HStack {
+                    Label(tab.title, systemImage: tab.icon)
+                    Spacer(minLength: 0)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            if tab.canPin {
+                Button {
+                    togglePin(tab.id)
+                } label: {
+                    Image(systemName: pinned ? "pin.fill" : "pin")
+                        .foregroundStyle(pinned && palette.isDark ? palette.cyan : pinned ? palette.text : palette.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(!pinned && !canAddPin)
+                .accessibilityLabel((pinned ? "Frigør " : "Fastgør ") + tab.title)
+            }
+        }
+        .listRowBackground(palette.card)
+    }
+
+    private func togglePin(_ id: String) {
+        var pins = pinnedIDs
+        if let index = pins.firstIndex(of: id) { pins.remove(at: index) }
+        else if pins.count < 3 { pins.append(id) }
+        if let data = try? JSONEncoder().encode(pins), let saved = String(data: data, encoding: .utf8) {
+            storedPins = saved
+        }
+    }
+
+    private func openPendingTab() {
+        guard let id = pendingTabID else { return }
+        pendingTabID = nil
+        if itemIDs.contains(id) {
+            center(on: id)
+            open(id)
+        }
     }
 
     private func wheel(viewportWidth: CGFloat) -> some View {
@@ -92,28 +242,34 @@ struct FadedNavigationWheel: View {
                 Image(systemName: UIImage(systemName: item.icon) == nil ? "square.grid.2x2.fill" : item.icon)
                     .font(.title3)
                 Text(item.title).font(.caption2.bold()).lineLimit(2).multilineTextAlignment(.center)
-                Capsule().fill(selected ? FadedBrand.mint : Color.clear).frame(width: 20, height: 3)
+                Capsule().fill(selected ? selectionAccent : Color.clear).frame(width: 20, height: 3)
             }
-            .foregroundStyle(selected ? palette.text : palette.secondary)
+            .foregroundStyle(selected || usesOpaqueSurface ? palette.text : palette.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
                 if selected {
-                    RoundedRectangle(cornerRadius: 16).fill(palette.text.opacity(0.07))
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(usesOpaqueSurface ? palette.raised : selectionAccent.opacity(palette.isDark ? 0.15 : 0.12))
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Åbn " + item.title)
+        .accessibilityLabel(item.title)
+        .accessibilityHint("Åbner fanen")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func stepButton(_ offset: Int) -> some View {
-        Button { step(offset) } label: {
-            Image(systemName: offset < 0 ? "chevron.left" : "chevron.right")
-                .font(.caption.bold()).frame(width: 44, height: 44)
+    private var nextButton: some View {
+        Button { step(1) } label: {
+            Image(systemName: "chevron.right")
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .accessibilityLabel(offset < 0 ? "Drej til forrige fane" : "Drej til næste fane")
+        .buttonStyle(.plain)
+        .accessibilityLabel("Drej til næste fane")
+        .accessibilityAction(named: Text("Drej til forrige fane")) { step(-1) }
         .disabled(items.count < 2)
     }
 

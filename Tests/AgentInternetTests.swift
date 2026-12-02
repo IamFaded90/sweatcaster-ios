@@ -15,6 +15,84 @@ final class AgentInternetTests: XCTestCase {
         XCTAssertEqual(mails.first?.threadID, "def456")
     }
 
+    func testCleanupUsesFixedSearchAndLinksToTheVerifiedAccount() throws {
+        XCTAssertEqual(AgentPhoneGmailCleanup.Age.ninetyDays.query,
+                       "in:inbox is:read category:promotions older_than:90d -is:starred -is:important")
+        for age in AgentPhoneGmailCleanup.Age.allCases {
+            XCTAssertTrue(age.query.contains("older_than:\(age.rawValue)d"))
+        }
+        let url = try XCTUnwrap(AgentPhoneGmailCleanup.gmailURL(conversationID: "abc123", account: "test+mail@example.com"))
+        let parts = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(parts.scheme, "https")
+        XCTAssertEqual(parts.host, "mail.google.com")
+        XCTAssertEqual(parts.queryItems, [.init(name: "authuser", value: "test+mail@example.com")])
+        XCTAssertTrue(url.absoluteString.contains("test%2Bmail"))
+        XCTAssertEqual(parts.fragment, "all/abc123")
+        XCTAssertNil(AgentPhoneGmailCleanup.gmailURL(conversationID: "../wrong", account: "test+mail@example.com"))
+        XCTAssertNil(AgentPhoneGmailCleanup.gmailURL(conversationID: "abc123", account: "wrong"))
+    }
+
+    @MainActor func testPhoneArchiveChangesOnlySelectedEligibleMessagesAndVerifiesAfterwards() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let journal = AgentPhoneGmailCleanup.Journal(root: root)
+        let scope = AgentPhoneGmailCleanup.Scope(accountID: "account-a", address: "owner@example.test")
+        let targets = ["approved", "important", "already"].map { AgentPhoneGmailCleanup.Target(id: $0, threadID: "thread") }
+        var labels = ["approved": ["INBOX", "CATEGORY_PROMOTIONS"], "important": ["INBOX", "CATEGORY_PROMOTIONS", "IMPORTANT"],
+                      "already": ["CATEGORY_PROMOTIONS"], "not-selected": ["INBOX", "CATEGORY_PROMOTIONS"]]
+        var reads: [String] = [], writes: [String] = []
+        let outcomes = try await AgentPhoneGmailCleanup.archive(targets, scope: scope, journal: journal, read: { id in
+            reads.append(id)
+            return ["id": id, "threadId": "thread", "labelIds": labels[id] ?? []]
+        }, removeInbox: { id in
+            writes.append(id)
+            labels[id]?.removeAll { $0 == "INBOX" }
+        })
+        XCTAssertEqual(outcomes, ["approved": .archived, "important": .protected, "already": .alreadyArchived])
+        XCTAssertEqual(reads, ["approved", "approved", "important", "already"])
+        XCTAssertEqual(writes, ["approved"])
+        XCTAssertEqual(try journal.load(scope), [])
+    }
+
+    @MainActor func testPhoneArchiveNeverResendsAnUncertainWriteWithoutFreshReview() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scope = AgentPhoneGmailCleanup.Scope(accountID: "account-a", address: "owner@example.test")
+        let other = AgentPhoneGmailCleanup.Scope(accountID: "account-b", address: "other@example.test")
+        let targets = ["first", "second"].map { AgentPhoneGmailCleanup.Target(id: $0, threadID: "thread") }
+        let read: @MainActor (String) async throws -> [String: Any] = { id in
+            ["id": id, "threadId": "thread", "labelIds": ["INBOX", "CATEGORY_PROMOTIONS"]]
+        }
+        var writes: [String] = []
+        let first = try await AgentPhoneGmailCleanup.archive(targets, scope: scope, journal: .init(root: root), read: read) { id in
+            writes.append(id)
+            throw URLError(.timedOut)
+        }
+        XCTAssertEqual(first, ["first": .uncertain, "second": .notProcessed])
+        let recovered = AgentPhoneGmailCleanup.Journal(root: root)
+        XCTAssertEqual(try recovered.load(scope), ["first"])
+        XCTAssertEqual(try recovered.load(other), [])
+        let checked = try await AgentPhoneGmailCleanup.archive([targets[0]], scope: scope, journal: recovered, read: read) { id in
+            writes.append(id)
+        }
+        XCTAssertEqual(writes, ["first"])
+        XCTAssertEqual(checked, ["first": .inInbox])
+        XCTAssertEqual(try recovered.load(scope), [])
+    }
+
+    func testArchiveVerificationRequiresTheExactMessageThreadAndLabels() {
+        let target = AgentPhoneGmailCleanup.Target(id: "abc123", threadID: "thread")
+        let valid: [String: Any] = ["id": "abc123", "threadId": "thread", "labelIds": ["CATEGORY_PROMOTIONS"]]
+        XCTAssertEqual(AgentPhoneGmailCleanup.messageState(valid, target: target)?.outsideInbox, true)
+        XCTAssertNil(AgentPhoneGmailCleanup.messageState(["id": "abc123", "threadId": "thread"], target: target))
+        var wrong = valid
+        wrong["threadId"] = "other"
+        XCTAssertNil(AgentPhoneGmailCleanup.messageState(wrong, target: target))
+        wrong = valid
+        wrong["labelIds"] = ["TRASH"]
+        XCTAssertEqual(AgentPhoneGmailCleanup.messageState(wrong, target: target)?.outsideInbox, false)
+    }
+
     func testMailBodyUsesRequestedMessageAndPrefersPlainTextOverHTML() throws {
         let plain = "Mødet er fredag klokken 14."
         let encoded = Data(plain.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")

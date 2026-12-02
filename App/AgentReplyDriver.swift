@@ -22,20 +22,28 @@ import Foundation
                  update: @escaping @MainActor (String) -> Void) async throws -> String {
         do {
             if case .computer(let api) = provider, fallbackModel != nil { _ = try await api.health() }
-            let answer = try await respondOnProvider(to: prompt, original: original, instructions: instructions, history: history,
-                usesTools: usesTools, showsPartialText: showsPartialText, readCalendar: readCalendar, update: update)
-            let qualityHistory = previousReplies ?? history.map(\.reply)
-            let explicitlyRepeated = AgentReplyQuality.words(original) == history.last.map { AgentReplyQuality.words($0.prompt) }
-                || AgentReplyQuality.requestsRepeat(original)
-            guard !explicitlyRepeated, !answer.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{"),
-                  AgentReplyQuality.repeats(answer, previous: qualityHistory) else { return answer }
-            update("Jeg retter et gentaget svar…")
-            let repaired = try await respondOnProvider(to: prompt, original: original,
-                instructions: AgentReplyQuality.repairInstructions(original: instructions), history: history,
-                usesTools: usesTools, showsPartialText: showsPartialText, readCalendar: readCalendar, update: update)
-            if AgentReplyQuality.repeats(repaired, previous: qualityHistory) {
-                return "Jeg sidder fast i et gentaget svar. Jeg har ikke udført en ny handling. Prøv en anden model, eller bed mig begynde forfra med netop denne opgave."
+            let answer = try await responseText(to: prompt, instructions: instructions, history: history,
+                                                showsPartialText: showsPartialText, update: update)
+            if usesTools, AgentLocalTool.requests(answer) != nil {
+                return try await finishTools(first: answer, prompt: prompt, original: original, instructions: instructions,
+                                             history: history, readCalendar: readCalendar)
             }
+            let qualityHistory = previousReplies ?? history.map(\.reply)
+            let first = answer.trimmingCharacters(in: .whitespacesAndNewlines).first
+            guard previousReplies != nil || !history.isEmpty, first != "{", first != "[",
+                  AgentReplyQuality.needsRepair(answer, previous: qualityHistory, prompt: original,
+                                                previousPrompt: history.last?.prompt) else {
+                return usesTools ? Self.displayText(answer) : answer
+            }
+            update("")
+            onActivity?("Retter et gentaget svar…")
+            // A quality retry only rewrites text. It cannot run or repeat a tool call.
+            let repaired = try await responseText(to: prompt,
+                instructions: AgentReplyQuality.repairInstructions(original: instructions), history: history,
+                showsPartialText: false, update: update)
+            guard !AgentReplyQuality.needsRepair(repaired, previous: qualityHistory, prompt: original,
+                                                previousPrompt: history.last?.prompt),
+                  !usesTools || !Self.isToolPayload(repaired) else { throw AgentReplyQuality.Failure.repeated }
             return repaired
         } catch {
             try Task.checkCancellation()
@@ -49,19 +57,14 @@ import Foundation
         }
     }
 
-    private func respondOnProvider(to prompt: String, original: String, instructions: String, history: [PhoneModels.ChatExchange],
-                                   usesTools: Bool, showsPartialText: Bool, readCalendar: (@MainActor (Date) -> String)?,
-                                   update: @escaping @MainActor (String) -> Void) async throws -> String {
-        let text = try await request(prompt, instructions: instructions, history: history) { partial in
+    private func responseText(to prompt: String, instructions: String, history: [PhoneModels.ChatExchange],
+                              showsPartialText: Bool, update: @escaping @MainActor (String) -> Void) async throws -> String {
+        try await request(prompt, instructions: instructions, history: history) { partial in
             guard showsPartialText, !Task.isCancelled else { return }
             let first = partial.trimmingCharacters(in: .whitespacesAndNewlines).first
             // Tool and card payloads are rendered only after their shape is known.
             if first != "{" && first != "[" && first != "\u{0060}" { update(partial) }
         }
-        try Task.checkCancellation()
-        guard usesTools else { return text }
-        return try await finishTools(first: text, prompt: prompt, original: original, instructions: instructions,
-                                     history: history, readCalendar: readCalendar)
     }
 
     func finishTools(first: String, prompt: String, original: String, instructions: String,
@@ -119,6 +122,7 @@ import Foundation
         switch provider {
         case .phone:
             try await PhoneModels.reply(modelID: model, prompt: prompt, instructions: instructions, history: boundedHistory) {
+                guard !Task.isCancelled else { return }
                 text = $0
                 update($0)
             }
@@ -133,6 +137,7 @@ import Foundation
             messages.append(["role": "user", "content": prompt])
             if OpenRouterCloud.preferredModels.contains(model) {
                 let result = try await OpenRouterCloud.reply(model: model, messages: messages)
+                try Task.checkCancellation()
                 text = result.text
                 onModel?(result.modelID ?? "OpenRouter · Model ikke oplyst")
             } else if NvidiaCloud.preferredModels.contains(model) {
@@ -141,6 +146,7 @@ import Foundation
                 text = try await ComposioCloud.reply(model: model, messages: messages)
             }
         }
+        try Task.checkCancellation()
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PhoneModelError.emptyResponse }
         return text
     }

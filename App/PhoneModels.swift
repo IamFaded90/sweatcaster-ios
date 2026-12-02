@@ -53,6 +53,10 @@ enum PhoneModels {
         catalog.first(where: { $0.id == id })?.selectionID ?? id
     }
 
+    static func favoriteIDs(from stored: String) -> Set<String> {
+        Set(stored.split(separator: "|").map { selectionID(for: String($0)) })
+    }
+
     static func agentModelKey(_ id: UUID) -> String { "agent-phone.model." + id.uuidString.lowercased() }
     static func agentPCModelKey(_ id: UUID) -> String { "agent-pc.model." + id.uuidString.lowercased() }
     static func agentVoiceKey(_ id: UUID) -> String { "agent-chat.voice." + id.uuidString.lowercased() }
@@ -422,7 +426,7 @@ enum PhoneModels {
         if let failure = error as? URLError {
             if failure.code == .cancelled { return "Hentningen blev stoppet." }
             if [.notConnectedToInternet, .networkConnectionLost, .timedOut].contains(failure.code) {
-                return "Forbindelsen blev afbrudt. Tjek nettet, og tryk Hent og vælg igen."
+                return "Forbindelsen blev afbrudt. Tjek nettet, og prøv hentningen igen."
             }
         }
         if let failure = error as? CocoaError, failure.code == .fileWriteOutOfSpace {
@@ -458,17 +462,16 @@ enum PhoneModels {
         let downloader = ModelDownloader.shared
         guard PhoneModels.supportsLocalInference(model.id) else { throw PhoneModelError.unavailable }
         let defaults = UserDefaults.standard
-        if PhoneModels.installedDirectory(model.id) != nil {
-            defaults.set(model.id, forKey: PhoneModels.selectionKey)
-            return
-        }
+        if PhoneModels.installedDirectory(model.id) != nil { return }
         guard tokenizerPreparation == nil,
               !downloader.isDownloading || (downloader.isPaused && downloader.downloadingModelId == model.id) else {
             throw PhoneModelError.downloadBusy
         }
         restorationNotice = nil
         defaults.set(model.id, forKey: key)
-        defaults.set(defaults.string(forKey: PhoneModels.selectionKey) ?? "apple", forKey: previousSelectionKey)
+        // New downloads and model selections are separate actions. Remove the
+        // old selection marker so this remains true after background restoration.
+        defaults.removeObject(forKey: previousSelectionKey)
         do {
             switch QwenPhoneRuntime.Variant(modelID: model.id) {
             case .compact?:
@@ -592,8 +595,9 @@ enum PhoneModels {
               let id = defaults.string(forKey: key),
               let entry = PhoneModels.catalog.first(where: { $0.id == id }),
               PhoneModels.installedDirectory(id) != nil else { return }
-        let previousSelection = defaults.string(forKey: previousSelectionKey)
-        if previousSelection == (defaults.string(forKey: PhoneModels.selectionKey) ?? "apple") {
+        // Honor older pending requests that were explicitly started with “Hent og vælg”.
+        if let previousSelection = defaults.string(forKey: previousSelectionKey),
+           previousSelection == (defaults.string(forKey: PhoneModels.selectionKey) ?? "apple") {
             defaults.set(id, forKey: PhoneModels.selectionKey)
         }
         restorationNotice = nil

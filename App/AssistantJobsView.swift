@@ -1,26 +1,69 @@
 import SwiftUI
 
-struct AssistantJobsView: View {
+@MainActor struct AssistantJobsView: View {
     let owner: UUID
     let api: LiveAPI?
     @ObservedObject private var jobs = AssistantJobs.shared
+    @StateObject private var workspace: AgentWorkspaceRunner
     @State private var expanded = false
+    @State private var selectedWorkspaceJob: AgentWorkspace.Job?
+    @State private var showAllAfterWorkReview = false
     private var records: [AssistantJobRecord] { jobs.records.filter { $0.owner == owner } }
+    private var workspaceJob: AgentWorkspace.Job? {
+        workspace.snapshot.jobs.first { $0.id == workspace.active }
+            ?? workspace.snapshot.jobs.last { $0.kind == .document || $0.kind == .research }
+    }
+
+    init(owner: UUID, api: LiveAPI?) {
+        self.owner = owner; self.api = api
+        _workspace = StateObject(wrappedValue: AgentWorkspaceRunner.shared(for: owner))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             AssistantWatchButton(owner: owner, api: api)
-            Button { expanded = true } label: {
+            Button {
+                if let workspaceJob { selectedWorkspaceJob = workspaceJob }
+                else { expanded = true }
+            } label: {
                 HStack {
-                    Image(systemName: "checklist")
-                    Text(records.first?.message ?? "Opgaver og resultater").font(.subheadline).lineLimit(2)
+                    if workspace.active != nil { ProgressView().accessibilityHidden(true) }
+                    else { Image(systemName: "checklist") }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(workspaceJob.map { String($0.prompt.prefix(70)) } ?? "Opgaver og resultater")
+                            .font(.subheadline.weight(.semibold)).lineLimit(1)
+                        if let workspaceJob {
+                            Text(workspaceJob.result.isEmpty ? workspaceJob.state.title : workspaceJob.result)
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        } else if let message = records.first?.message {
+                            Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
                     Spacer(); Image(systemName: "chevron.right")
                 }.padding(12).frame(minHeight: 44)
             }.buttonStyle(.plain).fadedGlassSurface(radius: 16)
+                .accessibilityAddTraits(.updatesFrequently)
+                .contextMenu { Button("Alle opgaver og resultater", systemImage: "list.bullet") { expanded = true } }
         }
         .sheet(isPresented: $expanded) {
             NavigationStack {
                 UnifiedTasksView(api: api, owner: owner)
                     .toolbar { Button("Luk") { expanded = false } }
+            }
+        }
+        .sheet(item: $selectedWorkspaceJob, onDismiss: {
+            if showAllAfterWorkReview { showAllAfterWorkReview = false; expanded = true }
+        }) { job in
+            let bot = VillageBot.list(from: MigratedAppData.shared.villageBots).first { $0.id == owner }
+                ?? VillageBot(id: owner, name: "Agent")
+            NavigationStack {
+                AgentWorkReviewView(bot: bot, model: PhoneModels.readyTextModel(for: owner),
+                                    storage: workspace.storage, jobID: job.id,
+                                    resume: { id in workspace.run(id, bot: bot, api: api, model: PhoneModels.readyTextModel(for: owner)) })
+                    .toolbar {
+                        Button("Alle opgaver") { showAllAfterWorkReview = true; selectedWorkspaceJob = nil }
+                        Button("Luk") { selectedWorkspaceJob = nil }
+                    }
             }
         }
     }
@@ -52,10 +95,12 @@ struct AssistantJobsView: View {
         }
         if owner == nil {
             for job in phone.songs + (studio.catalog?.jobs ?? []) where job.state != "removed" {
-                let state: UnifiedTaskItem.State = job.state == "completed" ? .completed : job.state == "failed" ? .failed : .working
+                let local = phone.songs.contains { $0.id == job.id }
+                let waiting = !local && (api?.queueTargetID != studio.connectionID || api == nil || studio.pcStatusUnavailable)
+                let state: UnifiedTaskItem.State = job.state == "completed" ? .completed : job.state == "failed" ? .failed : waiting ? .waiting : .working
                 let chatOwner = chat.records.first { $0.id == job.id }?.owner
                 values.append(.init(id: "song:" + job.id.uuidString, source: .song, key: job.id, owner: chatOwner,
-                    title: job.title, detail: job.notice, phone: phone.songs.contains { $0.id == job.id }, state: state,
+                    title: job.title, detail: state == .waiting ? "Afventer status fra PC’en" : job.notice, phone: local, state: state,
                     created: Date(timeIntervalSince1970: job.created)))
             }
             if audio.busy || audio.result != nil {
@@ -106,10 +151,20 @@ struct AssistantJobsView: View {
         bots.first(where: { $0.id == item.owner }).map { " · " + $0.name } ?? ""
     }
     @ViewBuilder private func destination(_ item: UnifiedTaskItem) -> some View {
-        if item.source == .song { SongStudioView(api: api) }
+        if item.source == .song, let id = item.key {
+            let record = chat.records.first { $0.id == id }
+            let pcJob = studio.catalog?.jobs.first { $0.id == id }
+            let target = record?.pcTarget ?? (pcJob == nil ? nil : studio.connectionID)
+            SongResultView(selection: .init(id: id, title: item.title, pcTarget: target, snapshot: pcJob), api: api)
+        }
         else if item.source == .audio { MusicWorkbenchView(onPhone: true) }
         else if let bot = bots.first(where: { $0.id == item.owner }) {
-            if item.source == .browser { AgentBrowserView(bot: bot, model: PhoneModels.readyTextModel(for: bot.id)) }
+            if let id = item.key {
+                let runner = AgentWorkspaceRunner.shared(for: bot.id)
+                let model = PhoneModels.readyTextModel(for: bot.id)
+                AgentWorkReviewView(bot: bot, model: model, storage: runner.storage, jobID: id,
+                                    resume: { runner.run($0, bot: bot, api: api, model: model) })
+            }
             else { AgentWorkspaceView(bot: bot, api: api, model: PhoneModels.readyTextModel(for: bot.id)) }
         } else { Text("Agenten findes ikke længere. Resultatet er bevaret i arbejdsrummets lokale filer.") }
     }
@@ -154,6 +209,62 @@ extension ChatView {
 }
 
 extension AgentPhoneChat {
+    func canStartWorkspaceTask(_ message: String) -> Bool {
+        guard keepHistory, bot.id != VillageBot.lumiID, !web, !answerAsCard, attachedPhoto == nil else { return false }
+        if nextDocument != nil {
+            return AgentDocumentDeadline.requested(in: message) &&
+                message.range(of: #"(?i)\bog\b.+\b(?:påmindelse|mind mig)\b"#, options: .regularExpression) != nil
+        }
+        return AgentWorkspace.directTask(message) != nil
+    }
+
+    func handleWorkspaceRequest(_ message: String) -> Bool {
+        guard running == nil, canStartWorkspaceTask(message) else { return false }
+        let runner = AgentWorkspaceRunner.shared(for: bot.id)
+        guard runner.active == nil else {
+            notice = "Agenten arbejder allerede. Åbn opgavekortet for at se status eller sætte opgaven på pause."
+            return true
+        }
+        let command = AgentWorkspace.directTask(message)
+        let model = PhoneModels.isReady(selectedModel) ? selectedModel : PhoneModels.readyTextModel(for: bot.id)
+        if command?.kind == .research && !AgentInternetTools.phoneAvailable {
+            notice = "Tilslut websøgning under Composio på iPhone for at gemme kilder direkte. Du kan også bruge Agentbrowseren med telefonens internet."
+            return true
+        }
+        if command?.kind == .document && !PhoneModels.isReady(model) {
+            notice = "Vælg eller hent en telefonmodel for at skrive dokumentet lokalt."
+            return true
+        }
+        do {
+            let job: AgentWorkspace.Job
+            if let document = nextDocument {
+                let evidence = AgentWorkspaceRunner.deadlines(in: document)
+                guard !evidence.isEmpty else { return answerDocumentDeadline(message) }
+                var file = AgentWorkspace.File(id: UUID(), name: String(document.name.prefix(160)),
+                    text: evidence.map { $0.quote + " (" + $0.citation + ")" }.joined(separator: "\n"), updated: .now)
+                file.deadlines = evidence
+                job = try runner.storage.enqueue(message, kind: .document, inputFileID: file.id,
+                                                 recipe: .deadlines, importedFile: file)
+                nextDocument = nil
+                if document.id == sharedAttachment?.document.id { sharedAttachment?.onUse() }
+            } else if let command {
+                job = try runner.storage.enqueue(command.input, kind: command.kind, phoneOnly: true)
+            } else { return false }
+            runner.refresh()
+            // This local task has its own lifecycle outside the chat view.
+            runner.run(job.id, bot: bot, api: nil, model: model)
+            let detail = job.kind == .research ? "Jeg undersøger det over telefonens internet." : "Jeg arbejder på denne iPhone."
+            let turn = PrivateChatTurn(prompt: message, reply: detail + " Følg opgaven under skrivefeltet.",
+                                       source: "iPhone", botID: bot.id)
+            turns.append(turn)
+            do { try MigratedAppData.shared.saveRegularStudioTurns(MigratedAppData.shared.regularStudioTurns() + [turn]) }
+            catch { AppDiagnostics.record(error) }
+            draft = ""; composerFocused = false; appleDictation.stop(); speech.stop(); saveDraft()
+            notice = nil
+        } catch { notice = error.localizedDescription }
+        return true
+    }
+
     func handleSongJob(_ message: String) -> Bool {
         guard keepHistory, running == nil, nextDocument == nil, attachedPhoto == nil,
               AssistantSongRequest.accepts(message) else { return false }

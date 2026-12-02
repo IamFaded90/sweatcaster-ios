@@ -83,22 +83,25 @@ import UIKit
         if let source {
             inputs = [MediaGenerationPipeline.data(source)]
             pipeline.configuration.strength = model.referenceStrength(mode: referenceMode, masked: false, variation: variation)
-            if let referenceMode {
-                let photo = referenceSize(source)
+            let photo = referenceSize(source)
+            if !variation {
                 let frame = StudioReferenceMode.dimensions(width: Int(photo.width), height: Int(photo.height), edge: model.renderSize)
                 pipeline.configuration.width = frame.width
                 pipeline.configuration.height = frame.height
+            }
+            if referenceMode != nil {
                 pipeline.configuration.steps = model.referenceRenderSteps(masked: referenceMask != nil)
-                if let referenceMask {
-                    let mask = try referenceMask.encoded(source: photo, width: frame.width, height: frame.height)
-                    inputs.append(MediaGenerationPipeline.data(mask).mask())
-                    pipeline.configuration.strength = model.referenceStrength(mode: referenceMode, masked: true, variation: variation)
-                    pipeline.configuration.preserveOriginalAfterInpaint = true
-                    pipeline.configuration.maskBlur = 0
-                    pipeline.configuration.maskBlurOutset = 0
-                    pipeline.configuration.faceRestoration = nil
-                    pipeline.configuration.upscaler = nil
-                }
+            }
+            if let referenceMask {
+                let mask = try referenceMask.encoded(source: photo, width: pipeline.configuration.width,
+                                                     height: pipeline.configuration.height)
+                inputs.append(MediaGenerationPipeline.data(mask).mask())
+                pipeline.configuration.strength = model.referenceStrength(mode: referenceMode, masked: true, variation: variation)
+                pipeline.configuration.preserveOriginalAfterInpaint = true
+                pipeline.configuration.maskBlur = 0
+                pipeline.configuration.maskBlurOutset = 0
+                pipeline.configuration.faceRestoration = nil
+                pipeline.configuration.upscaler = nil
             }
             if let secondReference {
                 inputs.append(MediaGenerationPipeline.data(secondReference).moodboard())
@@ -409,7 +412,7 @@ extension OfflineStudio {
         let png = try await api.v2GenerateImage(prompt: request.prompt)
         try Task.checkCancellation()
         try LocalFileStore.writeBytes(png, to: destination, within: folder)
-        return StudioImageDetails(prompt: request.prompt, model: "PC’ens billedmodel")
+        return StudioImageDetails(prompt: request.prompt, model: StudioImageModel.stableDiffusion.title)
     }
 
     func studioImageErrorMessage(_ error: Error, model: String) -> String {
@@ -418,17 +421,13 @@ extension OfflineStudio {
             if status == 401 { return "PC’en afviste forbindelsen. Forbind til PC’en igen fra Hjem." }
             if status == 404 { return "Denne PC-installation mangler billedgenerering. Vælg Telefon, eller opdatér FadedAI på PC’en." }
             if code == "DEPENDENCY_MISSING" {
-                if let message, message.localizedCaseInsensitiveContains("GPU-hukommelse") { return message }
                 if message?.contains("Stable Diffusion") == true {
                     return "PC’en mangler sin Stable Diffusion-billedmodel. Tjek modellen i ComfyUI."
                 }
                 if message?.contains("lang tid") == true {
                     return "PC’en nåede ikke at lave billedet. Vent på den, og prøv igen."
                 }
-                if message?.contains("fejlede") == true || message?.contains("gyldigt PNG") == true {
-                    return "Billedmotoren gav intet brugbart billede. Tjek ComfyUI, og prøv igen."
-                }
-                return "Tjek, at ComfyUI kører på PC’en, og prøv igen."
+                return message ?? "Tjek, at ComfyUI kører på PC’en, og prøv igen."
             }
         }
         if error is APIError || error is URLError {

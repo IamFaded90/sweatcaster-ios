@@ -20,6 +20,10 @@ class SongStudioError(ValueError):
     pass
 
 
+class SongJobMissing(SongStudioError):
+    pass
+
+
 def trim_reference(source, destination, seconds):
     """Copy the requested prefix without changing the saved source reference."""
     with wave.open(str(source), "rb") as original:
@@ -112,9 +116,15 @@ class SongStudio:
 
     def load(self, key):
         path = self.folder(key) / "job.json"
-        if not path.is_file() or path.stat().st_size > 40_000:
-            raise SongStudioError("Sangjobbet findes ikke.")
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            if path.stat().st_size > 40_000:
+                raise SongStudioError("Sangjobbet kunne ikke læses.")
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise SongJobMissing("Sangjobbet findes ikke.") from exc
+        if not isinstance(value, dict):
+            raise SongStudioError("Sangjobbet kunne ikke læses.")
+        return value
 
     @staticmethod
     def public(value):
@@ -196,17 +206,17 @@ class SongStudio:
             raise SongStudioError("Lydfilen skal være en læsbar WAV med højst to kanaler.") from None
         return seconds
 
+    def _jobs_locked(self):
+        for path in self.root.glob("*/job.json"):
+            try:
+                yield self.load(path.parent.name)
+            except (OSError, ValueError):
+                continue
+
     def list(self):
         with self.lock:
-            values = []
-            for path in self.root.glob("*/job.json"):
-                try:
-                    value = self.load(path.parent.name)
-                    if value["state"] != "removed":
-                        values.append(self.public(value))
-                except (OSError, ValueError):
-                    continue
-            return {"jobs": sorted(values, key=lambda row: row["created"], reverse=True)[:100]}
+            active = (value for value in self._jobs_locked() if value.get("state") != "removed")
+            return {"jobs": [self.public(row) for row in sorted(active, key=lambda row: row["created"], reverse=True)[:100]]}
 
     def remove(self, key):
         with self.lock:
@@ -263,9 +273,10 @@ class SongStudio:
     def work_once(self):
         with self.lock:
             self._retry_cleanup_locked()
-            rows = self.list()["jobs"]
-            row = next((x for x in reversed(rows) if x["state"] in {"queued", "rendering", "submitting"}
-                        and x["id"] not in self.working), None)
+            active = (value for value in self._jobs_locked()
+                      if value.get("state") in {"queued", "rendering", "submitting"}
+                      and value["id"] not in self.working)
+            row = min(active, key=lambda value: value["created"], default=None)
             if row is None:
                 return False
             if not self.idle():
@@ -277,6 +288,20 @@ class SongStudio:
             value = self.load(row["id"])
             self.working.add(value["id"])
         try:
+            # The last rename and the journal update are separate atomic
+            # operations. Recover an already verified output after a restart.
+            if value["state"] == "rendering":
+                finished = self.folder(value["id"]) / "song.wav"
+                if finished.is_file():
+                    try:
+                        duration = self.checked_wave(finished)
+                    except SongStudioError:
+                        duration = None
+                    if duration is not None and abs(duration - value["seconds"]) <= 0.1:
+                        with self.lock:
+                            if self.load(value["id"])["state"] == "removed":
+                                return True
+                            return self._complete_locked(value, duration)
             if value["state"] == "submitting":
                 raise SongEngineError("Afsendelsen blev afbrudt. Jobbet gentages ikke automatisk; tjek musikmotoren først.")
             if value["state"] == "queued":
@@ -366,9 +391,7 @@ class SongStudio:
                     destination.unlink(missing_ok=True)
                     return True
                 destination.replace(destination.with_name("song.wav"))
-                value.update(state="completed", stage="completed", updated=time.time(), notice="Sangen er klar.", seconds=duration)
-                self.save(value)
-            return True
+                return self._complete_locked(value, duration)
         except SongEngineOffline as exc:
             if value.get("engineID") and value["state"] == "rendering":
                 with self.lock:
@@ -397,6 +420,15 @@ class SongStudio:
                 except (OSError, SongStudioError):
                     # The saved cleanupPending flag lets a later pass retry.
                     pass
+
+    def _complete_locked(self, value, duration):
+        value.update(state="completed", stage="completed", updated=time.time(), notice="Sangen er klar.", seconds=duration)
+        try:
+            self.save(value)
+        except OSError:
+            # The next worker pass can commit the verified WAV without ACE.
+            return False
+        return True
 
     def start(self):
         if self.thread and self.thread.is_alive():

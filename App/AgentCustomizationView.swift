@@ -80,6 +80,7 @@ import SwiftUI
                     VStack(alignment: .leading, spacing: 14) {
                         Text("Hvor skal agenten tænke?").font(.headline)
                         Picker("Foretrukken enhed", selection: $source) {
+                            if bot.id != VillageBot.lumiID { Text("Auto").tag("Auto") }
                             Text("iPhone · lokalt").tag("iPhone")
                             Text("PC").tag("PC")
                             if source == "Composio" { Text("AI på nettet · eksisterende forbindelse").tag("Composio") }
@@ -93,14 +94,16 @@ import SwiftUI
                             }
                         }
                         Button("Modeller og hentning", systemImage: "arrow.down.circle") { showModels = true }
-                        if source == "PC" {
+                        if source == "Auto" || source == "PC" {
                             if loading { ProgressView("Henter modeller fra PC’en…") }
                             Picker("Model på PC", selection: $pcModel) {
                                 Text("Brug PC’ens tilgængelige standard").tag("")
                                 if !pcModel.isEmpty && !pcModels.contains(where: { $0.id == pcModel }) { Text(pcModel + " · gemt valg").tag(pcModel) }
                                 ForEach(pcModels) { Text($0.title).tag($0.id) }
                             }
-                            FadedDetailText("PC skal være tændt og forbundet. Når den er væk, er iPhone-modellen dit lokale alternativ. Dit PC-valg bliver gemt.")
+                            FadedDetailText(source == "Auto"
+                                ? "Auto vælger PC’en, når den valgte model er klar, og ellers iPhone."
+                                : "Hvis PC’en ikke er klar, kan du sende en enkelt besked på iPhone og beholde dit valg.")
                         }
                     }
                 }

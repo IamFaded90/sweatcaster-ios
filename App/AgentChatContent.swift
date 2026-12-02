@@ -2,49 +2,127 @@ import SwiftUI
 import UIKit
 
 extension AgentPhoneChat {
+    var routeChip: some View {
+        Menu {
+            if keepHistory {
+                routeOption(.auto)
+                routeOption(.phone)
+                routeOption(.pc)
+                if !cloudModels.isEmpty || routePreference == .cloud { routeOption(.cloud) }
+                if routePreference == .pc && !usePhoneOnce {
+                    Button("Brug iPhone denne gang", systemImage: "iphone") { choosePhoneOnce() }
+                        .disabled(!canUsePhoneOnce)
+                } else if usePhoneOnce {
+                    Button("Annuller midlertidigt valg", systemImage: "xmark.circle") { usePhoneOnce = false }
+                }
+                if api != nil && (needsPhoneAlternative || (routePreference == .auto && pcConnectionFailed)) {
+                    Button("Tjek PC igen", systemImage: "arrow.clockwise") { pcRouteReload += 1 }
+                        .disabled(checkingPCModels)
+                }
+            }
+            Button("Modeller og forbindelser", systemImage: "slider.horizontal.3") {
+                composerFocused = false
+                showRouteSettings = true
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: source.icon)
+                Text(routeChipTitle).lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(minHeight: 44)
+            .padding(.horizontal, 12)
+            .foregroundStyle(source == .pc ? palette.cyan : palette.lime)
+            .fadedGlassSurface(radius: 22, interactive: true)
+        }
+        .accessibilityLabel("Vælg hvor \(bot.name) svarer")
+        .accessibilityValue(routeChipTitle)
+        .disabled(running != nil)
+    }
+
+    private var routeChipTitle: String {
+        if usePhoneOnce { return "iPhone denne besked" }
+        if handsFreeOffline { return "iPhone · offline samtale" }
+        let destination: String
+        switch source {
+        case .pc: destination = checkingPCModels ? "PC · tjekker" : canUsePCForMessage ? "PC · klar" : "PC · utilgængelig"
+        case .phone:
+            destination = attachedPhoto != nil || chosenModelReady ? (web ? "iPhone · med netsøgning" : "iPhone · lokalt") : "iPhone · vælg model"
+        case .composio: destination = chosenModelReady ? "AI på nettet" : "AI på nettet · utilgængelig"
+        }
+        return routePreference == .auto ? "Auto · " + destination : destination
+    }
+
+    private func routeOption(_ route: RoutePreference) -> some View {
+        Button {
+            if handsFree { stopVoice() }
+            choseChatRoute = true
+            rememberedSource = route.rawValue
+            usePhoneOnce = false
+            notice = nil
+        } label: {
+            if route == routePreference { Label(route.title, systemImage: "checkmark") }
+            else { Text(route.title) }
+        }
+    }
+
+    private func choosePhoneOnce() {
+        if handsFree { stopVoice() }
+        usePhoneOnce = true
+        notice = nil
+    }
+
+    var routeSettings: some View {
+        NavigationStack {
+            ScrollView { modelCard.padding(FadedSpacing.edge) }
+                .background { FadedBackground() }
+                .navigationTitle("Modeller og forbindelser")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Luk") { showRouteSettings = false } }
+        }
+        .sheet(isPresented: $showModels, onDismiss: {
+            loadModels(preferSetting: preferredModel != modelBeforeSettings)
+        }) { PhoneModelsView() }
+    }
+
     var modelCard: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 8) {
-                Picker("Svar fra", selection: Binding(get: { source }, set: { selected in
-                    source = selected
-                    if selected == .composio && !cloudModels.contains(where: { $0.id == selectedComposioModel }) {
-                        selectedComposioModel = cloudModels.first?.id ?? ""
-                    }
-                    rememberedSource = selected.rawValue
-                })) {
-                    Text("iPhone").tag(Source.phone)
-                    if !pcModels.isEmpty { Text("PC").tag(Source.pc) }
-                    if !cloudModels.isEmpty { Text("Cloud").tag(Source.composio) }
+                if routePreference == .auto {
+                    FadedDetailText("Auto bruger PC’en, når den valgte model er klar, og ellers iPhone.")
                 }
-                .pickerStyle(.segmented)
-                .disabled(running != nil)
-                if source == .composio {
+                if routePreference == .cloud {
                     Picker("Cloudmodel", selection: $selectedComposioModel) {
                         ForEach(cloudModels) { Text($0.title).tag($0.id) }
                     }.disabled(running != nil)
                     FadedDetailText("Virker over internet med PC’en slukket. Forbrug afhænger af kontoen.")
-                } else if source == .pc {
+                }
+                if routePreference == .pc || routePreference == .auto {
                     Picker("PC-model", selection: Binding(get: { selectedPCModel }, set: { id in
                         selectedPCModel = id
                         rememberedPCModel = id
                         notice = nil
                     })) {
+                        if pcModels.isEmpty && selectedPCModel.isEmpty { Text("Ingen PC-model klar").tag("") }
                         if !selectedPCModel.isEmpty, !pcModels.contains(where: { $0.id == selectedPCModel }) {
                             Text(selectedPCModel + " · ikke tilgængelig").tag(selectedPCModel)
                         }
                         ForEach(pcModels) { model in Text(model.title).tag(model.id) }
                     }
-                    .disabled(running != nil)
-                } else if models.isEmpty {
-                    FadedDetailText("Vælg eller hent en telefonmodel, før du chatter offline.")
-                } else {
-                    Picker("Telefonmodel", selection: Binding(get: { selectedModel }, set: { id in
-                        selectedModel = id
-                        rememberedModel = id
-                    })) {
-                        ForEach(models) { model in Text(model.title).tag(model.id) }
+                    .disabled(running != nil || !pcCatalogReady || pcModels.isEmpty)
+                }
+                if routePreference != .cloud {
+                    if models.isEmpty {
+                        FadedDetailText("Vælg eller hent en telefonmodel, før du chatter offline.")
+                    } else {
+                        Picker("Telefonmodel", selection: Binding(get: { selectedModel }, set: { id in
+                            selectedModel = id
+                            rememberedModel = id
+                        })) {
+                            ForEach(models) { model in Text(model.title).tag(model.id) }
+                        }.disabled(running != nil)
                     }
-                    .disabled(running != nil)
                 }
                 FadedSecondaryButton("Lokale modeller", icon: "arrow.down.circle") {
                     modelBeforeSettings = preferredModel
@@ -52,7 +130,9 @@ extension AgentPhoneChat {
                 }
                     .disabled(running != nil)
                 FadedSecondaryButton("Klar uden PC · chat, billeder og stemmer", icon: "iphone") {
-                    stopVoice(); showOfflineSetup = true
+                    stopVoice()
+                    showOfflineSetupAfterRouteSettings = true
+                    showRouteSettings = false
                 }.disabled(running != nil)
                 if keepHistory {
                     ComposioCloudSetup(api: api).disabled(running != nil)
@@ -76,7 +156,9 @@ extension AgentPhoneChat {
                             }.disabled(running != nil)
                         }
                         Button("Redigér besked", systemImage: "pencil") { edit(turn) }.disabled(running != nil)
-                        if !turn.reply.isEmpty && sentPhotos[turn.id] == nil && turn.documentSources == nil { retryMenu(turn) }
+                        if !turn.reply.isEmpty && turn.imageName == nil && sentPhotos[turn.id] == nil && turn.documentSources == nil {
+                            retryMenu(turn)
+                        }
                     }
             }
             if !turn.reply.isEmpty {
@@ -163,6 +245,15 @@ extension AgentPhoneChat {
         VStack(alignment: .leading, spacing: 4) {
             if keepHistory { AssistantJobsView(owner: bot.id, api: api) }
             if keepHistory, nextDocument == nil, attachedPhoto == nil, imageRevision == nil, !web { AssistantContextBadge() }
+            if running == nil { routeChip }
+            if needsPhoneAlternative && running == nil && !checkingPCModels {
+                if canUsePhoneOnce {
+                    Button("Brug iPhone denne gang", systemImage: "iphone") { choosePhoneOnce() }
+                        .font(.subheadline).frame(minHeight: 44)
+                } else {
+                    FadedDetailText("Hent en iPhone-model under Modeller og forbindelser for at svare lokalt.")
+                }
+            }
             if let notice { FadedDetailText(notice) }
             if running != nil {
                 ChatWorkStatus(title: activity, detail: activityRoute) { running?.cancel() }
@@ -203,7 +294,7 @@ extension AgentPhoneChat {
                 }
                 HStack {
                     Button(web ? "Nettet er valgt" : "Brug nettet", systemImage: "globe") {
-                        if api == nil && !composioCloud.enabled { showPhoneConnections = true }
+                        if (api == nil || source == .phone) && !composioCloud.enabled { showPhoneConnections = true }
                         else {
                             web.toggle()
                             if web { nextDocument = nil }
@@ -219,10 +310,13 @@ extension AgentPhoneChat {
                 }
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Skriv til \(bot.name)…", text: $draft, axis: .vertical)
-                    .lineLimit(1...4).frame(minHeight: 44)
-                    .textFieldStyle(.plain).padding(.horizontal, 12)
+                TextField("Besked til \(bot.name)", text: $draft,
+                          prompt: Text("Skriv til \(bot.name)…").foregroundStyle(palette.secondary), axis: .vertical)
+                    .textFieldStyle(.plain).lineLimit(1...4).foregroundStyle(palette.text)
                     .focused($composerFocused)
+                    .padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 44)
+                    .fadedGlassSurface(radius: FadedRadius.small, tint: palette.raised,
+                                       border: composerFocused ? palette.lime : palette.border)
                 if running != nil {
                     Button("Stop svar", systemImage: "stop.fill") { running?.cancel() }
                         .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
@@ -231,7 +325,8 @@ extension AgentPhoneChat {
                         .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                         .buttonStyle(FadedButtonStyle(kind: .primary))
                         .disabled((attachedPhoto == nil && (cleanDraft.isEmpty || cleanDraft.count > (web ? 500 : 1_200) ||
-                                  (imageRevision == nil && currentModel.isEmpty && !hasStandaloneAgentCommand && !shouldCheckGmail(cleanDraft) && chatIntent(cleanDraft) == nil &&
+                                  (imageRevision == nil && !chosenModelReady && !hasStandaloneAgentCommand && !canStartWorkspaceTask(cleanDraft) &&
+                                   !shouldCheckGmail(cleanDraft) && chatIntent(cleanDraft) == nil &&
                                    !canAskAboutSharedCalendar(cleanDraft) && !canAskAboutDocumentDeadline(cleanDraft)))) ||
                                   (attachedPhoto != nil && cleanDraft.count > 1_200) ||
                                   loadingPhoto || whisper.active || whisper.processing)

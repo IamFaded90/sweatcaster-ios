@@ -18,11 +18,40 @@ enum AgentReplyQuality {
         }
         return false
     }
+
+    /// Catch a model stuck emitting the same passage in a single answer.
+    /// Three adjacent copies avoid flagging a normal repeated phrase or chorus.
+    static func hasLoopingTail(_ text: String) -> Bool {
+        let tokens = Array(words(text).suffix(144))
+        let longest = min(48, tokens.count / 3)
+        guard longest >= 8 else { return false }
+        for width in 8...longest {
+            let end = tokens.count
+            let last = tokens[(end - width)..<end]
+            if last.elementsEqual(tokens[(end - 2 * width)..<(end - width)]),
+               last.elementsEqual(tokens[(end - 3 * width)..<(end - 2 * width)]) { return true }
+        }
+        return false
+    }
     static func requestsRepeat(_ prompt: String) -> Bool {
         prompt.trimmingCharacters(in: .whitespacesAndNewlines).range(
             of: #"^(?:(?:kan|vil) du (?:lige )?)?(?:gentag(?! ikke)|repeat(?! not)|sig det igen|skriv det igen)\b"#,
             options: [.regularExpression, .caseInsensitive]) != nil
     }
+    enum Failure: LocalizedError {
+        case repeated
+        var errorDescription: String? {
+            "Modellen gentog sig. Prøv at omformulere beskeden eller vælge en anden model."
+        }
+    }
+
+    static func needsRepair(_ reply: String, previous: [String], prompt: String, previousPrompt: String?) -> Bool {
+        if hasLoopingTail(reply) { return true }
+        let current = words(prompt)
+        let sameQuestion = !current.isEmpty && previousPrompt.map(words) == current
+        return !sameQuestion && !requestsRepeat(prompt) && repeats(reply, previous: previous)
+    }
+
     static func distinctHistoryIndices(_ replies: [String], limit: Int) -> [Int] {
         guard limit > 0 else { return [] }
         var selected: [Int] = []

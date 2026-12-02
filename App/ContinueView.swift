@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor struct FadedContinueView: View {
     let api: LiveAPI?
     let open: (EveningPlan.Kind) -> Void
+    @Environment(\.fadedPalette) private var palette
     @ObservedObject private var player = MusicPlayer.shared
     @ObservedObject private var library = MusicLibrary.shared
     @ObservedObject private var arcade = ArcadeLibrary.shared
@@ -33,10 +34,9 @@ import SwiftUI
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    Text("Tilbage til det, du var i gang med.").font(.title2.bold())
                     NavigationLink { UnifiedTasksView(api: api) } label: {
-                        Label("Alle opgaver og resultater", systemImage: "checklist").frame(minHeight: 44)
-                    }.buttonStyle(FadedButtonStyle(kind: .secondary))
+                        continuationLabel("Opgaver og resultater", detail: "Se status og åbn det færdige arbejde", icon: "checklist")
+                    }.buttonStyle(.plain)
                     SongActivityLink(api: api, includeFinished: true)
                     GamingContinuations()
                     if let villageStory, !villageStory.beat.finished {
@@ -45,25 +45,27 @@ import SwiftUI
                         row(mystery.title, detail: "Landsbyens mysterium · \(mystery.clues.count)/3 spor", icon: "moon.stars") { showMystery = true }
                     }
                     if let cast {
-                        row(cast.title, detail: cast.route + " · \(Int(max(0, cast.position))) sek.", icon: "tv") {
+                        row(cast.title, detail: cast.route + " · " + AudioTranscript.clock(cast.position), icon: "tv") {
                             CastLibraryBridge.showControls(); open(.film)
                         }
                     }
                     if let current = player.current {
-                        row(current.title, detail: "Din aktuelle kø · \(Int(player.position)) sek.", icon: "music.note") {
+                        row(current.title, detail: "Din aktuelle kø · " + AudioTranscript.clock(player.position), icon: "music.note") {
                             player.resume(); open(.music)
                         }
                     }
                     if !pages.isEmpty {
-                        Text("Film og serier").font(.headline)
-                        ForEach(pages.prefix(6)) { page in
-                            row(page.title, detail: "Åbn filmsiden · din gemte afspilning tilbydes i afspilleren", icon: "play.tv") {
-                                CastLibraryBridge.open(page.page); open(.film)
+                        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                            FadedSectionLabel("Film og serier")
+                            ForEach(pages.prefix(6)) { page in
+                                row(page.title, detail: "Åbn filmsiden", icon: "play.tv") {
+                                    CastLibraryBridge.open(page.page); open(.film)
+                                }
                             }
                         }
                     }
                     if !bots.isEmpty {
-                        Text("Samtaler og opgaver").font(.headline)
+                        FadedSectionLabel("Samtaler og opgaver")
                         ForEach(bots) { bot in
                             AgentLocalContinuations(bot: bot)
                             ForEach((trackedCases[bot.id] ?? []).filter { $0.completedAt == nil }.prefix(4)) { record in
@@ -81,20 +83,20 @@ import SwiftUI
                         }
                     }
                     if !projects.isEmpty {
-                        Text("Dine projekter").font(.headline)
+                        FadedSectionLabel("Dine projekter")
                         ForEach(projects.prefix(6)) { item in
                             row(item.title.isEmpty ? "Projekt uden navn" : item.title,
                                 detail: item.updatedAt.formatted(date: .abbreviated, time: .shortened), icon: "doc.text") { project = item }
                         }
                     }
                     if !creativeProjects.isEmpty {
-                        Text("Dit kreative hold").font(.headline)
+                        FadedSectionLabel("Dit kreative hold")
                         ForEach(creativeProjects.prefix(6)) { item in
                             row(item.title.isEmpty ? item.kind.rawValue : item.title, detail: item.kind.rawValue, icon: "paintbrush.pointed") { creative = item }
                         }
                     }
                     if player.current == nil && !library.recent.isEmpty {
-                        Text("Hør igen").font(.headline)
+                        FadedSectionLabel("Hør igen")
                         ForEach(library.recent.prefix(4)) { track in
                             row(track.title, detail: track.artist, icon: "music.note") { player.play(track); open(.music) }
                         }
@@ -105,8 +107,9 @@ import SwiftUI
                     }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(FadedSpacing.edge)
+                .frame(maxWidth: 640, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { FadedBackground() }
@@ -156,17 +159,31 @@ import SwiftUI
     }
     private func row(_ title: String, detail: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            FadedCard {
-                HStack(spacing: 14) {
-                    Image(systemName: icon).font(.title2).foregroundStyle(FadedBrand.gradient).frame(width: 38)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(title).font(.headline).foregroundStyle(.primary).lineLimit(2)
-                        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    }
-                    Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-            }
+            continuationLabel(title, detail: detail, icon: icon)
         }.buttonStyle(.plain)
+    }
+
+    private func continuationLabel(_ title: String, detail: String, icon: String) -> some View {
+        FadedCard {
+            HStack(spacing: FadedSpacing.m) {
+                Image(systemName: icon)
+                    .font(.headline)
+                    .foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
+                    .frame(width: 40, height: 40)
+                    .background(palette.raised, in: RoundedRectangle(cornerRadius: FadedRadius.small))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(FadedTypography.action).foregroundStyle(palette.text).lineLimit(2)
+                    FadedDetailText(detail)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.medium)).foregroundStyle(palette.secondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
     }
     private func refresh() {
         bots = ((try? MigratedAppData.shared.loadBots().get()) ?? []).filter { $0.id != VillageBot.lumiID }

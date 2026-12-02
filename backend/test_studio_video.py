@@ -2,6 +2,7 @@ import base64
 import json
 from contextlib import contextmanager
 from io import BytesIO
+from struct import pack
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -35,13 +36,41 @@ class Response:
         pass
 
 
+def test_motion_check_ignores_a_still_segment_if_the_clip_resumes():
+    log = b"lavfi.freezedetect.freeze_start: 0.5\nlavfi.freezedetect.freeze_end: 1.5\n"
+    assert studio_video._trailing_freeze(log, 4) is None
+    assert studio_video._trailing_freeze(log + b"lavfi.freezedetect.freeze_start: 2.7\n", 4) == pytest.approx(1.3)
+    assert studio_video._trailing_freeze(log + b"lavfi.freezedetect.freeze_start: 3.8\n", 4) is None
+
+
+def video_bytes(*, handler=b"vide", extended_duration=False):
+    def box(kind, data):
+        return pack(">I4s", len(data) + 8, kind) + data
+
+    if extended_duration:
+        media_header = b"\x01" + bytes(19) + pack(">IQ", 24, 97)
+    else:
+        media_header = bytes(12) + pack(">II", 24, 97)
+    media = box(b"mdhd", media_header) + box(b"hdlr", bytes(8) + handler)
+    return box(b"ftyp", b"mp42\x00\x00\x00\x00") + box(b"mdat", b"encoded sample") + (
+        box(b"moov", box(b"trak", box(b"mdia", media)))
+    )
+
+
 class ComfyFixture:
     def __init__(self):
         self.submitted = {}
+        self.submission_payloads = []
         self.completed = {}
         self.requests = []
         self.decline = False
         self.animation_server = False
+        self.video = video_bytes()
+        self.pending = []
+        self.running = []
+        self.queue_available = True
+        self.quality_export = False
+        self.timeout_after_acceptance = False
         self.models = {("CheckpointLoaderSimple", "ckpt_name"): ["ltx-video-2b-v0.9.5.safetensors"],
                        ("CLIPLoader", "clip_name"): ["t5xxl_fp16.safetensors"]}
 
@@ -65,13 +94,18 @@ class ComfyFixture:
             if animation and node == "ADE_AnimateDiffLoaderGen1":
                 fields["model_name"] = ["COMBO", {"options": ["mm_sd_v15_v2.fp16.safetensors"]}]
             if node == "SaveVideo":
-                fields["format"] = ["COMFY_DYNAMICCOMBO_V3"]
+                fields["format"] = dynamic_format_schema() if self.quality_export else ["COMFY_DYNAMICCOMBO_V3"]
             return Response({node: {"input": {"required": fields}}})
         if method == "POST" and path == "/prompt":
             if self.decline:
                 return Response({"error": "invalid"}, status=400)
-            job = kwargs["json"]["prompt_id"]
-            self.submitted[job] = kwargs["json"]["prompt"]
+            self.submission_payloads.append(kwargs["json"])
+            job = kwargs["json"]["prompt_id"] if not self.timeout_after_acceptance else str(uuid4())
+            graph = kwargs["json"]["prompt"]
+            self.submitted[job] = graph
+            self.pending.append([0, job, graph, {}, ["save"]])
+            if self.timeout_after_acceptance:
+                raise ConnectionError("Fixture lost submit response")
             return Response({"prompt_id": job})
         if path == "/upload/image":
             return Response({"name": kwargs["files"]["image"][0], "type": "temp", "subfolder": studio_video.FOLDER})
@@ -80,6 +114,10 @@ class ComfyFixture:
             if animation:
                 assert self.animation_server
             return Response({job: self.completed[job]} if job in self.completed else {})
+        if path == "/queue":
+            if self.queue_available:
+                return Response({"queue_running": self.running, "queue_pending": self.pending})
+            return Response({}, status=503)
         raise AssertionError(path)
 
     def get(self, url, **kwargs):
@@ -87,11 +125,24 @@ class ComfyFixture:
         assert url == base + "/view"
         assert kwargs["params"]["type"] == "output"
         assert kwargs["params"]["subfolder"] == studio_video.FOLDER
-        return Response(b"\x00\x00\x00\x18ftypmp42")
+        return Response(self.video)
+
+
+def dynamic_format_schema():
+    encoding = ["COMFY_DYNAMICCOMBO_V3", {"options": [
+        {"key": "re-encode", "inputs": {"required": {"crf": ["FLOAT"]}}},
+    ]}]
+    codec = ["COMFY_DYNAMICCOMBO_V3", {"options": [
+        {"key": "h264", "inputs": {"optional": {"encoding": encoding}}},
+    ]}]
+    return ["COMFY_DYNAMICCOMBO_V3", {"options": [
+        {"key": "mp4", "inputs": {"required": {"codec": codec}}},
+    ]}]
 
 
 def app_client(tmp_path, monkeypatch, fixture):
     monkeypatch.setattr(studio_video, "_comfy", fixture.connect)
+    monkeypatch.setattr(studio_video, "_read_live_progress", lambda *_: None)
     app = FastAPI()
 
     @app.exception_handler(ApiError)
@@ -182,6 +233,153 @@ def test_declined_recipe_can_retry_with_new_id(tmp_path, monkeypatch):
     assert client.put(path, json=request | {"id": str(uuid4())}).status_code == 200
 
 
+def test_studio_reports_real_queue_and_recovers_lost_response_without_resubmitting(tmp_path, monkeypatch):
+    fixture = ComfyFixture()
+    fixture.timeout_after_acceptance = True
+
+    @contextmanager
+    def failed_connection():
+        try:
+            yield fixture
+        except ConnectionError as error:
+            raise studio_video._unavailable(str(error)) from error
+
+    client = app_client(tmp_path, monkeypatch, fixture)
+    monkeypatch.setattr(studio_video, "_comfy", failed_connection)
+    client.headers["Authorization"] = "Bearer fixture"
+    path = "/api/modules/v1/studio-video"
+    job = str(uuid4())
+    request = {"id": job, "mode": "ltx-text", "prompt": "Båd på havet", "photos": []}
+    assert client.put(path, json=request).status_code == 503
+    assert ("GET", "/object_info/Wan22ImageToVideoLatent") not in fixture.requests
+    assert ("GET", "/object_info/ADE_AnimateDiffLoaderGen1") not in fixture.requests
+    recovered = client.put(path, json=request).json()
+    assert recovered["phase"] == "queued"
+    actual_job = next(iter(fixture.submitted))
+    assert actual_job != job
+    fixture.running.append(fixture.pending.pop())
+    monkeypatch.setattr(studio_video, "time", SimpleNamespace(time=lambda: recovered["createdAt"] + 2_800))
+    assert client.get(f"{path}/{job}").json()["phase"] == "rendering"
+    assert client.put(path, json=request | {"id": str(uuid4())}).status_code == 409
+    assert fixture.requests.count(("POST", "/prompt")) == 1
+    fixture.running.clear()
+    fixture.completed[actual_job] = {"status": {"status_str": "error", "messages": [
+        ["execution_error", {"exception_type": "OutOfMemoryError", "exception_message": "C:/secret/data"}],
+    ]}}
+    failure = client.get(f"{path}/{job}").json()
+    assert failure["state"] == failure["phase"] == "failed"
+    assert "hukommelse" in failure["message"] and "secret" not in failure["message"]
+    assert failure["createdAt"] == recovered["createdAt"]
+
+
+def test_studio_waits_for_queue_confirmation_before_expiring_lost_jobs(tmp_path, monkeypatch):
+    fixture = ComfyFixture()
+    client = app_client(tmp_path, monkeypatch, fixture)
+    client.headers["Authorization"] = "Bearer fixture"
+    path = "/api/modules/v1/studio-video"
+    job = str(uuid4())
+    request = {"id": job, "mode": "ltx-text", "prompt": "Båd på havet", "photos": []}
+    created = client.put(path, json=request).json()["createdAt"]
+    monkeypatch.setattr(studio_video, "time", SimpleNamespace(time=lambda: created + studio_video.JOB_TIMEOUT + 1))
+    fixture.pending.clear()
+    fixture.queue_available = False
+    assert client.get(f"{path}/{job}").json()["state"] == "working"
+    assert client.put(path, json=request | {"id": str(uuid4())}).status_code == 409
+    fixture.queue_available = True
+    assert client.get(f"{path}/{job}").json()["state"] == "failed"
+    assert client.put(path, json=request | {"id": str(uuid4())}).status_code == 200
+
+
+def test_studio_adds_only_real_stage_for_the_running_job(tmp_path, monkeypatch):
+    fixture = ComfyFixture()
+    client = app_client(tmp_path, monkeypatch, fixture)
+    client.headers["Authorization"] = "Bearer fixture"
+    path = "/api/modules/v1/studio-video"
+    job = str(uuid4())
+    assert client.put(path, json={"id": job, "mode": "ltx-text", "prompt": "Båd på havet", "photos": []}).status_code == 200
+    assert fixture.submission_payloads[0]["client_id"] == job
+    assert fixture.submission_payloads[0]["extra_data"]["preview_method"] == "none"
+    seen = []
+
+    def progress(base, provider, client_id):
+        seen.append((base, provider, client_id))
+        return studio_video.LiveProgress("sampling", 3, 8)
+
+    monkeypatch.setattr(studio_video, "_read_live_progress", progress)
+    assert "stage" not in client.get(f"{path}/{job}").json()
+    assert not seen
+    fixture.running.append(fixture.pending.pop())
+    current = client.get(f"{path}/{job}").json()
+    assert (current["state"], current["phase"], current["stage"]) == ("working", "rendering", "sampling")
+    assert current["step"] == 3 and current["steps"] == 8
+    assert seen == [(studio_video.COMFY, job, job)]
+    monkeypatch.setattr(studio_video, "_read_live_progress", lambda *_: None)
+    fallback = client.get(f"{path}/{job}").json()
+    assert fallback["phase"] == "rendering" and "stage" not in fallback
+
+
+def test_comfy_progress_decoder_skips_mismatched_prompts_and_previews():
+    provider = str(uuid4())
+    decoding = {"type": "executing", "data": {"prompt_id": provider, "node": "decode"}}
+    assert studio_video._progress_message(json.dumps(decoding), provider) == studio_video.LiveProgress("decoding")
+    reconnect = {"type": "executing", "data": {"node": "CLIPLoader"}}
+    assert studio_video._progress_message(json.dumps(reconnect), provider) == studio_video.LiveProgress("loading")
+    sampling = {"type": "progress", "data": {"prompt_id": provider, "node": "sample", "value": 4, "max": 8}}
+    assert studio_video._progress_message(json.dumps(sampling), provider) == studio_video.LiveProgress("sampling", 4, 8)
+    assert studio_video._progress_message(json.dumps(sampling), str(uuid4())) is None
+    sampling["data"]["value"] = 9
+    assert studio_video._progress_message(json.dumps(sampling), provider) is None
+    assert studio_video._progress_message(b"binary preview", provider) is None
+    assert studio_video._progress_message("malformed", provider) is None
+
+
+def test_studio_preserves_portrait_reference_and_negotiates_detail_export(tmp_path, monkeypatch):
+    fixture = ComfyFixture()
+    fixture.quality_export = True
+    mode = next(mode for mode in MODES if mode.id == "wan22-image")
+    for node, field, name in mode.models:
+        fixture.models.setdefault((node, field), []).append(name)
+    client = app_client(tmp_path, monkeypatch, fixture)
+    client.headers["Authorization"] = "Bearer fixture"
+    image = BytesIO()
+    Image.new("RGB", (270, 480), "blue").save(image, "PNG")
+    job = str(uuid4())
+    prompt = "To både sejler langsomt forbi kameraet i klare, mættede farver."
+    data = {"id": job, "mode": mode.id, "prompt": prompt, "photos": [base64.b64encode(image.getvalue()).decode()]}
+    assert client.put("/api/modules/v1/studio-video", json=data).json()["phase"] == "queued"
+    graph = fixture.submitted[job]
+    assert graph["positive"]["inputs"]["text"] == prompt
+    assert "oversaturated" not in graph["negative"]["inputs"]["text"]
+    assert graph["reference"]["inputs"]["start_image"] == ["fit-0", 0]
+    canvas = graph["fit-0"]["inputs"]
+    assert canvas["width"] < canvas["height"]
+    assert canvas["width"] == graph["reference"]["inputs"]["width"]
+    assert canvas["height"] == graph["reference"]["inputs"]["height"]
+    assert graph["save"]["inputs"]["format.codec.encoding.crf"] == 15
+
+
+def test_studio_rejects_bad_video_and_reads_duration_from_local_output(tmp_path, monkeypatch):
+    fixture = ComfyFixture()
+    client = app_client(tmp_path, monkeypatch, fixture)
+    client.headers["Authorization"] = "Bearer fixture"
+    path = "/api/modules/v1/studio-video"
+    job = str(uuid4())
+    assert client.put(path, json={"id": job, "mode": "ltx-text", "prompt": "Båd på havet", "photos": []}).status_code == 200
+    name = f"{job}_00001_.mp4"
+    fixture.completed[job] = {"status": {"status_str": "success"}, "outputs": {
+        "save": {"images": [{"type": "output", "filename": name, "subfolder": studio_video.FOLDER}]}}}
+    fixture.video = b"\x00\x00\x00\x18ftypmp42"
+    assert client.get(f"{path}/{job}/file").status_code == 502
+    fixture.video = video_bytes(handler=b"soun")
+    assert client.get(f"{path}/{job}/file").status_code == 502
+    folder = tmp_path / studio_video.FOLDER
+    folder.mkdir()
+    monkeypatch.setenv("FADEDAI_COMFY_OUTPUT_DIR", str(tmp_path))
+    (folder / name).write_bytes(video_bytes(extended_duration=True))
+    status = client.get(f"{path}/{job}").json()
+    assert status["phase"] == "complete" and status["seconds"] == 4.042
+
+
 def test_animatediff_can_use_the_secondary_comfy_engine(tmp_path, monkeypatch):
     fixture = ComfyFixture()
     fixture.animation_server = True
@@ -226,6 +424,41 @@ def test_distilled_video_is_selected_only_when_all_new_files_are_installed():
     assert available["ltx-text"] == []
     assert selected["ltx-text"].distilled
     assert "0.9.8" in selected["ltx-text"].title
+
+
+def test_studio_preview_uses_shorter_distilled_graph_and_keeps_default_digest(tmp_path, monkeypatch):
+    fixture = ComfyFixture()
+    client = app_client(tmp_path, monkeypatch, fixture)
+    client.headers["Authorization"] = "Bearer fixture"
+    path = "/api/modules/v1/studio-video"
+    modes = {mode["id"]: mode for mode in client.get(path).json()["modes"]}
+    assert modes["ltx-text"]["ready"] and not modes["ltx-text"]["quickPreview"]
+    job = str(uuid4())
+    request = {"id": job, "mode": "ltx-text", "prompt": "Båd på havet", "photos": []}
+    assert client.put(path, json=request | {"preview": True}).status_code == 503
+    assert not fixture.submitted
+
+    for node, field, name in MODES[0].models:
+        fixture.models.setdefault((node, field), []).append(name)
+    modes = {mode["id"]: mode for mode in client.get(path).json()["modes"]}
+    assert modes["ltx-text"]["quickPreview"] and modes["ltx-image"]["quickPreview"]
+    assert not modes["wan22-text"]["quickPreview"]
+    assert client.put(path, json=request | {"preview": "true"}).status_code == 422
+    assert client.put(path, json=request | {"preview": True, "mode": "wan22-text"}).status_code == 422
+    assert client.put(path, json=request).status_code == 200
+    assert fixture.submitted[job]["latent"]["inputs"]["length"] == 97
+    assert client.put(path, json=request | {"preview": False}).json()["id"] == job
+    assert client.put(path, json=request | {"preview": True}).status_code == 409
+
+    fixture.completed[job] = {"status": {"status_str": "error"}}
+    preview_job = str(uuid4())
+    preview_request = request | {"id": preview_job, "preview": True}
+    assert client.put(path, json=preview_request).status_code == 200
+    graph = fixture.submitted[preview_job]
+    assert graph["latent"]["inputs"]["length"] == 49
+    assert graph["video"]["inputs"]["fps"] == 24
+    assert client.put(path, json=preview_request).json()["id"] == preview_job
+    assert fixture.requests.count(("POST", "/prompt")) == 2
 
 
 def test_distilled_graph_keeps_the_request_and_uses_its_own_sampling_schedule():

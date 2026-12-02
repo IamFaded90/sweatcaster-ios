@@ -1,12 +1,38 @@
 import SwiftUI
 import AVFAudio
 
+public enum CastFilmCompanionPrompt: String, Identifiable {
+    case question, cast, actor, scene
+
+    public var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .question: "Spørg filmvennen"
+        case .cast: "Rolleliste"
+        case .actor: "Hvem er det?"
+        case .scene: "Hvad skete der?"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .question: "bubble.left.and.text.bubble.right"
+        case .cast: "person.2"
+        case .actor: "person.crop.circle.badge.questionmark"
+        case .scene: "film"
+        }
+    }
+}
+
 struct FilmCompanionView: View {
     @ObservedObject var model: CastAppModel
+    var initialPrompt: CastFilmCompanionPrompt = .question
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var question = ""
-    @State private var showPhoneHelp = false
+    @State private var phonePrompt: CastFilmCompanionPrompt?
+    @State private var openedPrompt = false
     @State private var result: (FilmReceiverFrame, String, [FilmCue], String?)?
     @State private var notice: String?
     @State private var job: Task<Void, Never>?
@@ -23,10 +49,12 @@ struct FilmCompanionView: View {
                         Label("På TV · \(frame.position.clockString)", systemImage: "play.tv")
                             .font(.subheadline.monospacedDigit()).foregroundStyle(Style.muted)
                     }
-                    Text("Lyt med iPhone for hjælp uden PC og uden synlige undertekster. Med din PC kan knapperne nedenfor læse de seneste replikker og billeder frem til TV’ets tidspunkt.")
-                    if model.phoneFilmHelp != nil {
-                        Button("Lyt med iPhone · uden PC", systemImage: "ear") { showPhoneHelp = true }
-                            .buttonStyle(.borderedProminent).frame(minHeight: 44)
+                    Text("Spørg om den del af filmen, du har set. Brug replikker og billedobservationer, når de er tilgængelige.")
+                    if model.phoneFilmPrompt != nil || model.phoneFilmHelp != nil {
+                        Button("Åbn Filmven på iPhone", systemImage: "iphone") {
+                            phonePrompt = initialPrompt == .scene ? .scene : .question
+                        }
+                        .buttonStyle(.borderedProminent).frame(minHeight: 44)
                     }
                     Button { ask(nil) } label: {
                         Label("Hvad blev der lige sagt?", systemImage: "captions.bubble")
@@ -40,7 +68,7 @@ struct FilmCompanionView: View {
                         Button("Spørg") { ask(question) }.buttonStyle(.borderedProminent)
                             .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || job != nil)
                     }.padding(Style.small)
-                        .background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+                        .filmSurface(radius: Style.radius)
                     if job != nil { ProgressView("Læser scenen frem til dit tidspunkt…") }
                     if let notice { Text(notice).foregroundStyle(Style.muted) }
                     if let result, result.0.stillApplies(to: model.filmFrame) {
@@ -71,7 +99,6 @@ struct FilmCompanionView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(Style.space)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background { FilmBackground() }
             .navigationTitle("Filmven uden spoilers").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
             .onChange(of: model.filmFrame) { _, newFrame in
@@ -82,7 +109,15 @@ struct FilmCompanionView: View {
                 }
             }
             .onDisappear { job?.cancel(); stopVoice() }
-            .sheet(isPresented: $showPhoneHelp) { model.phoneFilmHelp?() }
+            .task {
+                guard !openedPrompt else { return }
+                openedPrompt = true
+                if initialPrompt == .scene { ask(initialPrompt.title, scene: true) }
+            }
+            .sheet(item: $phonePrompt) { prompt in
+                if let help = model.phoneFilmPrompt { help(prompt).filmPresentation() }
+                else if let help = model.phoneFilmHelp { help().filmPresentation() }
+            }
             .onChange(of: phase) { _, newPhase in
                 if newPhase != .active {
                     job?.cancel()
@@ -112,6 +147,7 @@ struct FilmCompanionView: View {
     }
 
     private func ask(_ text: String?, scene: Bool = false) {
+        guard job == nil else { return }
         editing = false
         stopVoice()
         notice = nil

@@ -9,10 +9,149 @@ enum WikipediaFilmReference {
         let title: String; let url: URL; let text: String; let names: [String]
         var relatedURLs: [URL] = []
     }
+    struct FilmRuntime: Sendable {
+        let minutes: Int
+        let url: URL
+    }
+
     enum Failure: LocalizedError {
         case unavailable
         var errorDescription: String? { "Filmoplysningerne kunne ikke hentes lige nu. Prøv igen eller ret navnet/titlen." }
     }
+    static func runtime(movie: String, year: Int?) async throws -> FilmRuntime {
+        guard let requested = requestedFilm(movie, year: year) else { throw Failure.unavailable }
+        let (name, year) = requested
+        let query = [name, year.map(String.init), "film"].compactMap { $0 }.joined(separator: " ")
+        let titles = try await search(query)
+        return try await resolveRuntime(movie: name, year: year, titles: titles) {
+            try await wikitextPage($0, section: "0")
+        }
+    }
+
+    static func resolveRuntime(movie: String, year: Int?, titles: [String],
+                               page: @escaping @Sendable (String) async throws -> (title: String?, text: String)) async throws -> FilmRuntime {
+        let candidates = Set(titles.filter { sameFilmTitle(movie: movie, year: year, articleTitle: $0) })
+        if year == nil && candidates.contains(where: { filmTitleParts($0).year != nil }) { throw Failure.unavailable }
+        return try await withThrowingTaskGroup(of: FilmRuntime?.self) { group in
+            for candidate in candidates {
+                group.addTask {
+                    let result = try await page(candidate)
+                    guard let title = result.title,
+                          let minutes = runtimeMinutes(movie: movie, year: year, articleTitle: title, wikitext: result.text)
+                    else { return nil }
+                    return FilmRuntime(minutes: minutes, url: article(title))
+                }
+            }
+            var matches: [URL: FilmRuntime] = [:]
+            for try await match in group {
+                if let match { matches[match.url] = match }
+            }
+            guard matches.count == 1, let match = matches.values.first else { throw Failure.unavailable }
+            return match
+        }
+    }
+
+    static func runtimeMinutes(movie: String, year: Int?, articleTitle: String, wikitext: String) -> Int? {
+        guard let (movie, year) = requestedFilm(movie, year: year),
+              sameFilmTitle(movie: movie, year: year, articleTitle: articleTitle),
+              let fields = filmInfoboxFields(wikitext) else { return nil }
+        let titleYear = filmTitleParts(articleTitle).year
+        if year == nil, titleYear != nil { return nil }
+        if let year, titleYear == nil {
+            let datedFields = fields.filter { ["released", "release_date", "release date"].contains($0.name) }
+            guard datedFields.count == 1, releaseYear(datedFields[0].value) == year else { return nil }
+        }
+        let runtimes = fields.filter { $0.name == "runtime" }
+        guard runtimes.count == 1 else { return nil }
+        let raw = runtimes[0].value
+        let value = captures(#"(?is)^\{\{\s*nowrap\s*\|\s*([^{}|]+?)\s*\}\}$"#, in: raw)?.first ?? raw
+        guard let number = captures(#"(?i)^(\d{1,3})(?:\s*min(?:utes?|s)?\.?)?$"#, in: value)?.first,
+              let minutes = Int(number), minutes > 0 else { return nil }
+        return minutes
+    }
+
+    private static func requestedFilm(_ movie: String, year: Int?) -> (title: String, year: Int?)? {
+        let title = movie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...200).contains(title.count), year.map({ (1870...2100).contains($0) }) != false else { return nil }
+        guard let parts = captures(#"^(.+?)\s+\(((?:18|19|20)\d{2}|2100)\)$"#, in: title),
+              parts.count == 2, let hintedYear = Int(parts[1]) else { return (title, year) }
+        guard year == nil || year == hintedYear else { return nil }
+        return (parts[0], hintedYear)
+    }
+
+    private static func sameFilmTitle(movie: String, year: Int?, articleTitle: String) -> Bool {
+        let parts = filmTitleParts(articleTitle)
+        guard normalizedFilmTitle(movie) == normalizedFilmTitle(parts.title) else { return false }
+        if let disambiguated = parts.year, let year { return disambiguated == year }
+        return true
+    }
+
+    private static func filmTitleParts(_ title: String) -> (title: String, year: Int?) {
+        guard let parts = captures(#"(?i)^(.+?)\s+\((?:(\d{4})\s+(?:[a-z]+\s+){0,3})?film\)$"#, in: title),
+              let base = parts.first else { return (title, nil) }
+        return (base, parts.count > 1 ? Int(parts[1]) : nil)
+    }
+
+    private static func normalizedFilmTitle(_ title: String) -> String {
+        title.replacingOccurrences(of: "’", with: "'").precomposedStringWithCanonicalMapping.lowercased()
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static func releaseYear(_ value: String) -> Int? {
+        let template = #"(?i)^\{\{\s*(?:film[ _]date|start[ _]date)(?:\s+and\s+age)?\s*\|\s*(?:df\s*=\s*[yn]\s*\|\s*)?(\d{4})\s*(?:\||\}\})"#
+        let date = #"(?i)^(?:(?:[a-z]+\s+\d{1,2},?\s+|\d{1,2}\s+[a-z]+\s+))?(\d{4})(?:-\d{2}-\d{2})?$"#
+        return (captures(template, in: value)?.first ?? captures(date, in: value)?.first).flatMap(Int.init)
+    }
+
+    private static func captures(_ pattern: String, in value: String) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) else { return nil }
+        return (1..<match.numberOfRanges).map { Range(match.range(at: $0), in: value).map { String(value[$0]) } ?? "" }
+    }
+
+    private static func filmInfoboxFields(_ wikitext: String) -> [(name: String, value: String)]? {
+        let text = wikitext.replacingOccurrences(of: #"(?is)<!--.*?-->|<ref\b[^>]*?(?:/\s*>|>.*?</ref\s*>)"#,
+                                                with: "", options: .regularExpression)
+        guard let start = text.range(of: #"(?im)^\s*\{\{\s*infobox[ _]+film(?=\s*[|}])"#,
+                                     options: .regularExpression) else { return nil }
+        let trailer = text[start.upperBound...]
+        var cursor = trailer.startIndex
+        var fieldStart = cursor
+        var templates = 0
+        var links = 0
+        var fields: [(name: String, value: String)] = []
+        func storeField(until end: String.Index) {
+            let sides = trailer[fieldStart..<end].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard sides.count == 2 else { return }
+            fields.append((sides[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                           sides[1].trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        while cursor < trailer.endIndex {
+            let next = trailer.index(after: cursor)
+            if next < trailer.endIndex {
+                switch (trailer[cursor], trailer[next]) {
+                case ("{", "{"): templates += 1
+                case ("}", "}"):
+                    if templates == 0 { storeField(until: cursor); return fields }
+                    templates -= 1
+                case ("[", "["): links += 1
+                case ("]", "]"): links = max(0, links - 1)
+                default:
+                    if trailer[cursor] == "|", templates == 0, links == 0 {
+                        storeField(until: cursor)
+                        fieldStart = next
+                    }
+                    cursor = next
+                    continue
+                }
+                cursor = trailer.index(after: next)
+            } else {
+                cursor = next
+            }
+        }
+        return nil
+    }
+
     static func cast(movie: String) async throws -> Page {
         let title = try await find(String(movie.prefix(200)) + " film")
         let section = try await section(title, matching: ["cast", "voice cast", "cast and characters"])
@@ -63,9 +202,13 @@ enum WikipediaFilmReference {
             return display
         }.prefix(20))
     }
-    private static func find(_ query: String) async throws -> String {
+    private static func search(_ query: String) async throws -> [String] {
         let value = try await get(["action": "query", "list": "search", "srsearch": query, "srnamespace": "0", "srlimit": "3"])
-        guard let rows = (value["query"] as? [String: Any])?["search"] as? [[String: Any]], let title = rows.first?["title"] as? String else { throw Failure.unavailable }
+        guard let rows = (value["query"] as? [String: Any])?["search"] as? [[String: Any]] else { throw Failure.unavailable }
+        return rows.prefix(3).compactMap { $0["title"] as? String }
+    }
+    private static func find(_ query: String) async throws -> String {
+        guard let title = try await search(query).first else { throw Failure.unavailable }
         return title
     }
     private static func section(_ title: String, matching names: [String]) async throws -> String {
@@ -76,11 +219,14 @@ enum WikipediaFilmReference {
         return index
     }
     private static func wikitext(_ title: String, section: String? = nil) async throws -> String {
+        try await wikitextPage(title, section: section).text
+    }
+    private static func wikitextPage(_ title: String, section: String?) async throws -> (title: String?, text: String) {
         var arguments = ["action": "parse", "page": title, "prop": "wikitext", "redirects": "1"]
         if let section { arguments["section"] = section }
         let value = try await get(arguments)
         guard let result = value["parse"] as? [String: Any], let item = result["wikitext"] as? [String: Any], let text = item["*"] as? String else { throw Failure.unavailable }
-        return String(text.prefix(20_000))
+        return (result["title"] as? String, String(text.prefix(20_000)))
     }
     private static func article(_ title: String) -> URL { URL(string: "https://en.wikipedia.org/wiki/")!.appendingPathComponent(title.replacingOccurrences(of: " ", with: "_")) }
     private static func get(_ input: [String: String]) async throws -> [String: Any] {

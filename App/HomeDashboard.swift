@@ -51,6 +51,10 @@ extension Home {
     @ViewBuilder var header: some View {
         FadedDashboardHero(openAssistant: { showAgentAssistant = true }, openVillage: openDashboardVillage,
                            openEvening: { showEvening = true }, openContinue: { selectSpace(.resume) })
+        if !model.isDemo {
+            PhoneAIHomeCard(openChat: openPhoneChat, openModels: { showPhoneModels = true },
+                            openPrivate: { openStudio(.chat) })
+        }
         FadedSecondaryButton("Spil et mysterium i landsbyen", icon: "moon.stars") { showMystery = true }
         FadedSecondaryButton("Skab noget med dit kreative hold", icon: "paintbrush.pointed") { showCreativeHub = true }
         DisclosureGroup("Værktøjer og genveje") {
@@ -224,7 +228,9 @@ extension Home {
             quickAction("Video Studio", icon: "video", accent: palette.cyan, action: openVideoClips)
             quickAction("Billeder", icon: "photo", accent: palette.cyan) { openStudio(.images) }
             quickAction("Ny bot", icon: "person.crop.circle.badge.plus", accent: palette.purple) { showNewBot = true }
-            quickAction("Privat Studio", icon: "lock.shield", accent: palette.purple) { openStudio(.chat) }
+            if model.isDemo {
+                quickAction("Privat chat", icon: "lock.shield", accent: palette.purple) { openStudio(.chat) }
+            }
         }
     }
 
@@ -234,7 +240,7 @@ extension Home {
         Button(action: action) {
             FadedCard(size: .compact) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Image(systemName: icon).foregroundStyle(FadedColors.deep).frame(width: 32, height: 32)
+                    Image(systemName: icon).foregroundStyle(palette.isDark ? FadedColors.deep : .white).frame(width: 32, height: 32)
                         .background(accent, in: Circle()).accessibilityHidden(true)
                     if let eyebrow { Text(eyebrow).font(.caption).foregroundStyle(palette.secondary) }
                     Text(title).font(FadedTypography.action)
@@ -488,7 +494,7 @@ extension Home {
                     .toolbar { Button("Luk") { searchBot = nil } }
             }
         case .chat(let bot):
-            AgentPhoneChat(bot: bot, api: studioAPI, startsOnPhone: true, opensAction: selection.opensAction)
+            AgentPhoneChat(bot: bot, api: studioAPI, opensAction: selection.opensAction)
         case .harperSetup:
             HarperShortcutSetup(api: studioAPI)
         }

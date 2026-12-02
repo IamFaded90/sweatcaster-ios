@@ -21,12 +21,14 @@ import SwiftUI
     @Published private(set) var result: URL?
     @Published private(set) var playing: URL?
     @Published private(set) var importedSourceURL: URL?
+    private(set) var playbackID: UUID?
     private var comparisonKey: String?
     private var comparisonOffset = 0.0
     private var stemKey: StemCacheKey?
     private var task: Task<Void, Never>?
     private var playback: AVAudioPlayer?
     private var playbackEnd: Task<Void, Never>?
+    private var playbackNotifications: [NSObjectProtocol] = []
     private var operation = UUID()
     private let root: URL
     var sourceURL: URL? { source.map { root.appendingPathComponent($0.folder.uuidString).appendingPathComponent($0.filename) } }
@@ -49,6 +51,23 @@ import SwiftUI
             source = saved; length = min(30, saved.seconds)
         }
         restoreCachedStems()
+        let center = NotificationCenter.default
+        playbackNotifications = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                guard note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue else { return }
+                Task { @MainActor in self?.stopPlayback() }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+                guard note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+                Task { @MainActor in self?.stopPlayback() }
+            },
+            center.addObserver(forName: Notification.Name("FadedAIMusicPlaying"), object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.stopPlayback() }
+            },
+            center.addObserver(forName: Notification.Name("FadedAILocalVideoPlaying"), object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.stopPlayback() }
+            },
+        ]
     }
     func cancel() { task?.cancel(); status = "Stopper…" }
     func invalidateMix() { result = nil; stopPlayback(); restoreCachedStems() }
@@ -68,39 +87,74 @@ import SwiftUI
         notice = modelReady ? "Modellen kunne ikke slettes. Prøv igen." : quality.modelName + " er slettet. Dine lydfiler og færdige spor er bevaret."
     }
     func background() { if busy { cancel() }; stopPlayback() }
-    func stopPlayback() { playbackEnd?.cancel(); playback?.stop(); playback = nil; playing = nil }
-    func preview(_ file: URL, excerpt: Bool = false) {
+    func stopPlayback() {
+        playbackEnd?.cancel()
+        playbackEnd = nil
+        playback?.stop()
+        playback = nil
+        playbackID = nil
+        playing = nil
+    }
+
+    func stopPlayback(ifCurrent id: UUID) {
+        if playbackID == id { stopPlayback() }
+    }
+
+    @discardableResult
+    func preview(_ file: URL, excerpt: Bool = false, maximumSeconds: Double? = nil, togglesCurrent: Bool = true) -> UUID? {
         comparisonKey = nil
-        if playing == file { stopPlayback(); return }
-        stopPlayback(); MusicPlayer.shared.pause()
+        if playing == file, togglesCurrent { stopPlayback(); return nil }
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try AVAudioSession.sharedInstance().setActive(true)
             let player = try AVAudioPlayer(contentsOf: file)
             player.currentTime = excerpt ? start : 0
-            guard player.play() else { throw WorkbenchError.invalidAudio }
-            playback = player; playing = file
-            let seconds = excerpt ? clipSeconds : player.duration
-            playbackEnd = Task { do { try await Task.sleep(for: .seconds(seconds)); stopPlayback() } catch {} }
-        } catch { notice = "Lyden kunne ikke afspilles. " + error.localizedDescription }
+            let remaining = player.duration - player.currentTime
+            let duration = excerpt ? min(clipSeconds, remaining) : remaining
+            if let maximumSeconds, !maximumSeconds.isFinite || maximumSeconds <= 0 { throw WorkbenchError.invalidAudio }
+            let seconds = maximumSeconds.map { min(duration, $0) } ?? duration
+            return try startPlayback(player, file: file, seconds: seconds)
+        } catch {
+            notice = "Lyden kunne ikke afspilles. " + error.localizedDescription
+            return nil
+        }
     }
+
     /// Switch at the same relative time, so A/B is useful for judging a remix.
-    func compare(original: URL, version: URL, originalStart: Double = 0, seconds: Double, playOriginal: Bool) {
+    @discardableResult
+    func compare(original: URL, version: URL, originalStart: Double = 0, seconds: Double, playOriginal: Bool) -> UUID? {
         let key = original.absoluteString + "|" + version.absoluteString + "|\(originalStart)|\(seconds)"
         let position = comparisonKey == key ? SongComparison.position(current: playback?.currentTime ?? comparisonOffset, offset: comparisonOffset, seconds: seconds) : 0
-        stopPlayback(); MusicPlayer.shared.pause()
-        comparisonKey = key; comparisonOffset = playOriginal ? originalStart : 0
+        let offset = playOriginal ? originalStart : 0
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try AVAudioSession.sharedInstance().setActive(true)
             let file = playOriginal ? original : version
             let player = try AVAudioPlayer(contentsOf: file)
-            player.currentTime = min(comparisonOffset + position, max(0, player.duration - 0.05))
-            guard player.play() else { throw WorkbenchError.invalidAudio }
-            playback = player; playing = file
+            player.currentTime = min(offset + position, max(0, player.duration - 0.05))
             let remaining = min(max(0.05, seconds - position), max(0.05, player.duration - player.currentTime))
-            playbackEnd = Task { do { try await Task.sleep(for: .seconds(remaining)); stopPlayback() } catch {} }
-        } catch { notice = "Sammenligningen kunne ikke afspilles. " + error.localizedDescription }
+            let id = try startPlayback(player, file: file, seconds: remaining)
+            comparisonKey = key
+            comparisonOffset = offset
+            return id
+        } catch {
+            notice = "Sammenligningen kunne ikke afspilles. " + error.localizedDescription
+            return nil
+        }
+    }
+
+    private func startPlayback(_ player: AVAudioPlayer, file: URL, seconds: Double) throws -> UUID {
+        guard seconds.isFinite, seconds > 0 else { throw WorkbenchError.invalidAudio }
+        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try AVAudioSession.sharedInstance().setActive(true)
+        stopPlayback()
+        if MusicPlayer.shared.canPause { MusicPlayer.shared.pause() }
+        guard player.play() else { throw WorkbenchError.invalidAudio }
+        let id = UUID()
+        playback = player
+        playbackID = id
+        playing = file
+        playbackEnd = Task {
+            do { try await Task.sleep(for: .seconds(seconds)); stopPlayback(ifCurrent: id) }
+            catch {}
+        }
+        return id
     }
     private func begin(_ title: String, work: @escaping @MainActor (UUID) async throws -> Void) {
         guard !busy else { return }
@@ -154,6 +208,8 @@ import SwiftUI
     func importAudio(_ selection: Result<URL, Error>) {
         switch selection {
         case .success(let file): importFile(file, title: file.deletingPathExtension().lastPathComponent)
+        case .failure(let error) where error is CancellationError || (error as? CocoaError)?.code == .userCancelled:
+            break
         case .failure(let error): notice = "Lydfilen kunne ikke åbnes. " + error.localizedDescription
         }
     }
@@ -168,6 +224,7 @@ import SwiftUI
             let safeSuffix = suffix.range(of: #"^[a-z0-9]{1,8}$"#, options: .regularExpression) != nil ? suffix : "audio"
             let target = directory.appendingPathComponent("source." + safeSuffix)
             let copy = Task.detached {
+                try Task.checkCancellation()
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
@@ -258,11 +315,14 @@ import SwiftUI
         let from = useMix ? 0 : start, seconds = useMix ? clipSeconds / mix.effectiveTempo : clipSeconds
         let title = (source?.title ?? "YouTube") + (useMix ? " · mit mix" : "")
         begin("Klargør reference til sangstudiet…") { [self] _ in
-            let directory = try folder(); var accepted = false
-            defer { if !accepted { try? FileManager.default.removeItem(at: directory) } }
+            let directory = try folder()
+            defer { try? FileManager.default.removeItem(at: directory) }
             let excerpt = directory.appendingPathComponent("reference.wav")
-            let actualSeconds = try await WorkbenchAudio.excerpt(file, start: from, seconds: seconds, to: excerpt)
-            let data = onPhone ? nil : try await SongReferenceAudio.prepare(excerpt, seconds: seconds)
+            _ = try await WorkbenchAudio.excerpt(file, start: from, seconds: seconds, to: excerpt)
+            let imported = try await SongReferenceAudio.importPhone(excerpt, voice: false)
+            var accepted = false
+            defer { if !accepted { SongReferenceAudio.discardPhoneCopy(imported.url) } }
+            let data = onPhone ? nil : try await SongReferenceAudio.prepare(imported.url, seconds: imported.seconds)
             try Task.checkCancellation()
             guard !SongStudioSession.shared.busy, !PhoneSongStudio.shared.busy, !PhoneSongStudio.shared.referenceBusy else {
                 notice = "Der er startet en sang. Din lyd er klar; vælg den som reference, når sangen er færdig."
@@ -270,10 +330,10 @@ import SwiftUI
             }
             let session = SongStudioSession.shared
             session.onPhone = onPhone; session.draft.mode = mode; session.draft.favorite = title
-            session.draft.seconds = min(session.draft.seconds, max(10, actualSeconds.rounded(.down)))
+            session.draft.seconds = min(session.draft.seconds, max(10, imported.seconds.rounded(.down)))
             session.clearPhoneMusic()
-            session.phoneMusicURL = excerpt; session.phoneMusicName = title
-            session.phoneMusicSeconds = actualSeconds
+            session.phoneMusicURL = imported.url; session.phoneMusicName = title
+            session.phoneMusicSeconds = imported.seconds
             session.draft.source = data; session.sourceName = onPhone ? "" : title
             session.notice = "Dit valgte lyduddrag bruges som reference."
             accepted = true; completion()

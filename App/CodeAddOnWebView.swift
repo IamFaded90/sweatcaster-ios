@@ -163,3 +163,281 @@ private struct CodeAddOnLocalBrowser: UIViewRepresentable {
         }
     }
 }
+
+/// Runs a single, self-contained Code Bot draft. Generated documents never receive a
+/// base directory, a persistent web data store, or a bridge to the FadedAI app.
+@MainActor struct CodeBotTabBrowser: View {
+    let html: String
+    let onReadyChanged: (Bool) -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var page: Page?
+    @State private var state: LoadState = .loading
+    @State private var attempt = 0
+
+    private struct Request: Equatable {
+        let html: String
+        let attempt: Int
+    }
+
+    private struct Page: Identifiable {
+        let id = UUID()
+        let request: Request
+        let filter: WKContentRuleList
+    }
+
+    private enum LoadState: Equatable {
+        case loading, ready, failure(String)
+    }
+
+    init(html: String, onReadyChanged: @escaping (Bool) -> Void = { _ in }) {
+        self.html = html
+        self.onReadyChanged = onReadyChanged
+    }
+
+    private var validHTML: Bool {
+        html.utf8.count <= 48 * 1024 && !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        let request = Request(html: html, attempt: attempt)
+        ZStack {
+            if !validHTML {
+                FadedEmptyState(icon: "doc.badge.xmark", title: "Fanen kan ikke vises",
+                                detail: "Forhåndsvisningen er tom eller for stor. Lav en ny version i Code Bot.")
+                    .padding(FadedSpacing.edge)
+            } else {
+                if let page, page.request == request {
+                    CodeBotTabWebView(html: html, filter: page.filter, pauseMedia: phase != .active) { error in
+                        guard self.page?.id == page.id else { return }
+                        if let error {
+                            self.page = nil
+                            state = .failure(error)
+                        } else {
+                            state = .ready
+                        }
+                    }
+                    .id(page.id)
+                    .opacity(state == .ready ? 1 : 0)
+                    .allowsHitTesting(state == .ready)
+                    .accessibilityHidden(state != .ready)
+                }
+                switch state {
+                case .loading:
+                    ProgressView("Åbner fanen…")
+                case .ready:
+                    EmptyView()
+                case .failure(let detail):
+                    FadedEmptyState(icon: "doc.badge.xmark", title: "Fanen kunne ikke åbnes",
+                                    detail: detail, actionTitle: "Prøv igen") {
+                        state = .loading
+                        attempt += 1
+                    }
+                    .padding(FadedSpacing.edge)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { FadedBackground() }
+        .task(id: request) { await open(request) }
+        .onChange(of: page?.request == request && state == .ready, initial: true) { _, ready in
+            onReadyChanged(ready)
+        }
+        .onDisappear {
+            page = nil
+            state = .loading
+            onReadyChanged(false)
+        }
+    }
+
+    private func open(_ request: Request) async {
+        page = nil
+        state = .loading
+        guard validHTML else { return }
+        do {
+            let filter = try await CodeBotTabWebView.networkFilter()
+            try Task.checkCancellation()
+            let opening = Page(request: request, filter: filter)
+            page = opening
+            try await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled, page?.id == opening.id, state == .loading else { return }
+            page = nil
+            state = .failure("Fanen svarede ikke ved åbning. Prøv igen, eller lav en enklere version i Code Bot.")
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            state = .failure("iPhone kunne ikke klargøre den lokale forhåndsvisning. Prøv igen.")
+        }
+    }
+}
+
+private struct CodeBotTabWebView: UIViewRepresentable {
+    let html: String
+    let filter: WKContentRuleList
+    let pauseMedia: Bool
+    let onLoad: (String?) -> Void
+
+    // The trusted head is parsed before the generated document. No URL can load
+    // scripts or styles. A chosen File can be read locally or used as a blob URL.
+    private static let protectedHead = """
+    <!doctype html>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="x-dns-prefetch-control" content="off">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+
+    """
+
+    // Peer connections are not ordinary fetches. Disable their constructors in
+    // the page world before inline scripts run, along with speech recognition.
+    private static let initializePage = """
+    (() => {
+      for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "SpeechRecognition", "webkitSpeechRecognition"]) {
+        Object.defineProperty(globalThis, name, { value: undefined, configurable: false, writable: false });
+      }
+      let failed = false;
+      window.addEventListener("error", event => {
+        if (event instanceof ErrorEvent) failed = true;
+      });
+      window.addEventListener("unhandledrejection", () => { failed = true; });
+      Object.defineProperty(globalThis, "__fadedTabStartupHealthy", { get: () => !failed });
+    })();
+    """
+
+    static func networkFilter() async throws -> WKContentRuleList {
+        let store: WKContentRuleListStore? = WKContentRuleListStore.default()
+        guard let store else { throw APIError.malformed }
+        let rules = """
+        [
+          {"trigger":{"url-filter":"^https?:"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^wss?:"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^ftp:"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^file:"},"action":{"type":"block"}}
+        ]
+        """
+        return try await withCheckedThrowingContinuation { continuation in
+            store.compileContentRuleList(forIdentifier: "FadedAICodeBotTabOfflineV1", encodedContentRuleList: rules) { list, error in
+                if let list {
+                    continuation.resume(returning: list)
+                } else {
+                    continuation.resume(throwing: error ?? APIError.malformed)
+                }
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onLoad: onLoad) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.allowsInlineMediaPlayback = true
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        configuration.allowsAirPlayForMediaPlayback = false
+        configuration.allowsPictureInPictureMediaPlayback = false
+        configuration.dataDetectorTypes = []
+        configuration.userContentController.add(filter)
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: Self.initializePage, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
+        view.allowsLinkPreview = false
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.scrollView.keyboardDismissMode = .interactive
+        context.coordinator.navigation = view.loadHTMLString(Self.protectedHead + html, baseURL: URL(string: "about:blank"))
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {
+        guard context.coordinator.pauseMedia != pauseMedia else { return }
+        context.coordinator.pauseMedia = pauseMedia
+        if pauseMedia { view.pauseAllMediaPlayback(completionHandler: nil) }
+    }
+
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+        view.pauseAllMediaPlayback(completionHandler: nil)
+        view.stopLoading()
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        private let onLoad: (String?) -> Void
+        private var admittedInitialPage = false
+        private var finishedLoading = false
+        var pauseMedia = false
+        var navigation: WKNavigation?
+
+        init(onLoad: @escaping (String?) -> Void) { self.onLoad = onLoad }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+            guard action.targetFrame?.isMainFrame == true,
+                  let target = action.request.url?.absoluteString else {
+                decisionHandler(.cancel)
+                return
+            }
+            if !admittedInitialPage, action.navigationType == .other, target == "about:blank" {
+                admittedInitialPage = true
+                decisionHandler(.allow)
+            } else if admittedInitialPage, target.hasPrefix("about:blank#") {
+                // In-page anchors can jump between sections without leaving the local document.
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard !finishedLoading, navigation === self.navigation else { return }
+            admittedInitialPage = true
+            webView.evaluateJavaScript("globalThis.__fadedTabStartupHealthy === true") { [weak self] value, error in
+                guard let self, !self.finishedLoading else { return }
+                self.finishedLoading = true
+                if error == nil, value as? Bool == true {
+                    self.onLoad(nil)
+                } else {
+                    self.onLoad("Fanen kunne ikke starte korrekt. Bed Code Bot om at rette eller forenkle fanen.")
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+            reportFailure(navigation)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+            reportFailure(navigation)
+        }
+
+        private func reportFailure(_ failed: WKNavigation?) {
+            guard !finishedLoading, failed === navigation else { return }
+            finishedLoading = true
+            onLoad("iPhone kunne ikke indlæse fanens indhold.")
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            finishedLoading = true
+            onLoad("iOS lukkede fanens webvisning. Prøv at åbne den igen.")
+        }
+
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
+
+        func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                     initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                     decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+            decisionHandler(.deny)
+        }
+
+        func webView(_ webView: WKWebView, requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
+                     initiatedByFrame frame: WKFrameInfo,
+                     decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+            decisionHandler(.deny)
+        }
+    }
+}

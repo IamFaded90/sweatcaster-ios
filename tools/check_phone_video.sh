@@ -14,5 +14,6 @@ let package = Package(name: "PhoneVideoChecks", targets: [
 ], swiftLanguageModes: [.v5])
 SWIFT
 cp /src/App/PhoneVideoMemory.swift Sources/SweatCaster/
+cp /src/App/StudioVideoCamera.swift Sources/SweatCaster/
 cp /src/Tests/PhoneVideoMemoryTests.swift Tests/VideoTests/
 swift test --disable-sandbox

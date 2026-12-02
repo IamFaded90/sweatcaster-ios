@@ -35,7 +35,7 @@ struct SettingsSheet: View {
                 Section("Udseende") {
                     if typeSize.isAccessibilitySize { themePicker.pickerStyle(.menu) }
                     else { themePicker.pickerStyle(.segmented) }
-                }.listRowBackground(Style.card)
+                }.listRowBackground(Rectangle().fill(Style.card))
                 Section("Browser") {
                     Toggle("Blokér reklamer", isOn: Binding(get: { browser.adBlockingEnabled }, set: browser.setAdBlocking))
                         .disabled(browser.settingAdBlocking)
@@ -46,11 +46,11 @@ struct SettingsSheet: View {
                             Button("Genindlæs siden") { browser.reload() }.disabled(browser.settingAdBlocking)
                         }
                     }
-                }.listRowBackground(Style.card)
+                }.listRowBackground(Rectangle().fill(Style.card))
                 Section("Afspilning på TV") {
                     Text("Find filmen i Browser, start afspilningen, og vælg den under Videoer.")
                     Text("iPhone og Chromecast skal være på samme Wi-Fi.")
-                }.font(Style.body).listRowBackground(Style.card)
+                }.font(Style.body).listRowBackground(Rectangle().fill(Style.card))
                 Section {
                     DisclosureGroup("Fejlfinding") {
                         Button(model.is404TestRunning ? "Tester videokilden…" : "Test og kopiér videokildens fejllog") {
@@ -66,14 +66,16 @@ struct SettingsSheet: View {
                             .font(Style.meta).foregroundStyle(Style.muted)
                     }
                     LabeledContent("Version", value: version).font(Style.meta)
-                }.listRowBackground(Style.card)
+                }.listRowBackground(Rectangle().fill(Style.card))
             }
-            .scrollContentBackground(.hidden).background { FilmBackground() }
+            .scrollContentBackground(.hidden)
             .navigationTitle("Indstillinger · Film").navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Færdig") { dismiss() } } }
         }
-        .sheet(isPresented: $showingDirectDiagnostics) { DirectCastDiagnosticsView(sourceURL: directSourceURL) }
-        .presentationDetents([.large]).presentationBackground { FilmBackground() }
+        .sheet(isPresented: $showingDirectDiagnostics) {
+            DirectCastDiagnosticsView(sourceURL: directSourceURL).filmPresentation()
+        }
+        .presentationDetents([.large])
     }
 }

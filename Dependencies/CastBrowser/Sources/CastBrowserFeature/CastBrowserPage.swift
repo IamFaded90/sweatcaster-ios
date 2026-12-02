@@ -35,7 +35,7 @@ struct BrowserScreen: View {
                     }.accessibilityLabel("Gem siden som favorit")
                 }
                 .padding(.leading, Style.space)
-                .background(Style.card, in: RoundedRectangle(cornerRadius: 16))
+                .filmSurface(radius: 16)
 
                 if let notice = browser.siteSearchNotice {
                     HStack(alignment: .top) {
@@ -50,8 +50,8 @@ struct BrowserScreen: View {
                 if let page = browser.webView.url, page.host?.hasSuffix("themoviedb.org") == true,
                    VidoraReference(input: page.absoluteString) != nil {
                     Button("Afspil i FadedAI", systemImage: "play.circle.fill") { showVidora = true }
-                        .frame(maxWidth: .infinity, minHeight: 44).buttonStyle(.borderedProminent).tint(Style.accent)
-                        .foregroundStyle(Style.heroInk)
+                        .frame(maxWidth: .infinity, minHeight: 44).buttonStyle(.borderedProminent)
+                        .foregroundStyle(Style.actionInk)
                 }
 
                 VStack(alignment: .leading, spacing: Style.small) {
@@ -65,10 +65,10 @@ struct BrowserScreen: View {
                     }
                 }
                 .padding(.horizontal, Style.space)
-                .background(Style.card, in: RoundedRectangle(cornerRadius: 16))
+                .filmSurface(radius: 16)
 
                 if browser.isLoading {
-                    ProgressView().progressViewStyle(.linear).tint(Style.accent)
+                    ProgressView().progressViewStyle(.linear)
                         .accessibilityLabel("Indlæser hjemmeside")
                 }
 
@@ -87,7 +87,7 @@ struct BrowserScreen: View {
                                     Image(systemName: "arrow.up.right")
                                 }
                                 .font(Style.body.weight(.semibold)).padding(Style.space)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Style.actionInk)
                                 .background(Style.accent, in: RoundedRectangle(cornerRadius: 16))
                             }.buttonStyle(.plain).padding(Style.small)
                         } else if !model.displayVideos.isEmpty {
@@ -99,7 +99,7 @@ struct BrowserScreen: View {
                                     Image(systemName: "arrow.right")
                                 }
                                 .font(Style.body.weight(.semibold)).padding(Style.space)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Style.actionInk)
                                 .background(Style.accent, in: RoundedRectangle(cornerRadius: 16))
                             }.buttonStyle(.plain).padding(Style.small)
                         }
@@ -111,9 +111,10 @@ struct BrowserScreen: View {
                     BrowserAction(icon: "star", label: "Favoritsider") { showBookmarks = true }
                     BrowserAction(icon: "clock", label: "Historik") { showHistory = true }
                 }
+                .padding(.horizontal, Style.small)
+                .filmSurface(radius: 18, glass: true)
             }
             .padding(.horizontal, Style.space).padding(.top, Style.small)
-            .background { FilmBackground() }
             .onChange(of: isVisible) { _, visible in if !visible { addressFocused = false } }
             .toolbar {
                 if isVisible { ToolbarItem(placement: .topBarTrailing) {
@@ -130,14 +131,16 @@ struct BrowserScreen: View {
             .onAppear { model.openHome() }
             .sheet(isPresented: $showBookmarks) {
                 LinkListSheet(title: "Favoritsider", links: model.bookmarks, onOpen: model.open, onDelete: model.removeBookmark)
+                    .filmPresentation()
             }
             .sheet(isPresented: $showVidora) {
                 VidoraOpenSheet(input: browser.webView.url?.absoluteString ?? "") {
                     model.open(BrowserLink(title: "Afspiller", url: $0.absoluteString))
-                }
+                }.filmPresentation()
             }
             .sheet(isPresented: $showHistory) {
                 LinkListSheet(title: "Historik", links: model.history, onOpen: model.open, onDelete: { _ in }, allowsDelete: false)
+                    .filmPresentation()
             }
             .alert("Lille videovindue", isPresented: $pictureInPictureUnavailable) {
                 Button("OK", role: .cancel) {}
@@ -169,7 +172,7 @@ struct BrowserAction: View {
                 .frame(maxWidth: .infinity).frame(minHeight: 44).contentShape(Rectangle())
         }
         .disabled(disabled)
-        .foregroundStyle(disabled ? Style.muted.opacity(0.4) : Color.primary)
+        .foregroundStyle(Color.primary)
         .accessibilityLabel(label)
     }
 }

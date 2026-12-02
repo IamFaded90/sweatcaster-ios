@@ -2,6 +2,12 @@ import XCTest
 @testable import SweatCaster
 
 final class BrowserWorkTests: XCTestCase {
+    func testBrowserUsesTheSameCanonicalRequestForExecutionAndStorage() {
+        let value = String(repeating: "ø", count: BrowserWork.maximumRequestLength - 1)
+        XCTAssertEqual(BrowserWork.requestText(" \n" + value + " fortsættelse"), value)
+        XCTAssertEqual(BrowserWork.requestText("    \n"), "")
+    }
+
     func testProofMustCiteActuallyObservedText() throws {
         let valid = #"{"verified":true,"reason":"Titlen og tiden er på siden.","quote":"Open daily 10 to 18"}"#
         XCTAssertTrue(try BrowserWork.Proof.decode(valid, observed: "Shop\nOpen daily 10 to 18\nContact").verified)

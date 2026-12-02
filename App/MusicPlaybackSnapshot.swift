@@ -9,7 +9,7 @@ struct MusicPlaybackSnapshot: Codable, Equatable {
     var valid: Bool {
         !queue.isEmpty && queue.count <= 200 && queue.indices.contains(index)
             && position.isFinite && position >= 0 && position < 86_400
-            && queue.allSatisfy { $0.id.range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil }
+            && queue.allSatisfy { Self.validTrackID($0.id) && $0.duration.isFinite && $0.duration >= 0 }
     }
     var resumePosition: Double {
         guard valid else { return 0 }
@@ -31,6 +31,14 @@ struct MusicPlaybackSnapshot: Codable, Equatable {
         guard valid else { return }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(self).write(to: file, options: .atomic)
+    }
+
+    private static func validTrackID(_ id: String) -> Bool {
+        let localPrefix = "faded-song-"
+        if id.hasPrefix(localPrefix) {
+            return UUID(uuidString: String(id.dropFirst(localPrefix.count))) != nil
+        }
+        return id.range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil
     }
 }
 

@@ -25,6 +25,9 @@ extension Home {
         NavigationStack {
             videoPageContent
                 .navigationTitle(openVideoFolder?.title ?? "Video Studio")
+                .navigationBarTitleDisplayMode(.inline)
+                .navigationBarBackButtonHidden(true)
+                .toolbarBackground(.hidden, for: .navigationBar)
                 .background { FadedBackground(variant: .standard) }
                 .safeAreaInset(edge: .top, spacing: 0) { videoPageBar }
                 .safeAreaInset(edge: .bottom, spacing: 0) { videoBottomBar }
@@ -38,12 +41,14 @@ extension Home {
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink { VeoCloudVideo(api: model.api as? LiveAPI) } label: {
-                            Label("Veo", systemImage: "video.badge.plus").frame(minHeight: 44)
+                            Label("Veo", systemImage: "video.badge.plus").labelStyle(.titleOnly)
+                                .frame(minWidth: 44, minHeight: 44)
                         }
                     }
                 }
                 .onChange(of: model.selected) { if !model.selected.isEmpty { videoStartNotice = nil } }
         }
+        .navigationBarBackButtonHidden(true)
         .task(id: videoFolderScope) {
             guard let server = videoFolderScope, videoFolderServer != server else { return }
             await loadGameFolders(for: server)
@@ -65,9 +70,6 @@ extension Home {
             .refreshable { await refreshVideoStudio() }
         case .recipe:
             videoSection {
-                if !model.selected.isEmpty {
-                    FadedDetailText("\(model.selected.count) klip valgt")
-                }
                 moodSection
             }
             .refreshable { await model.refresh() }
@@ -88,7 +90,7 @@ extension Home {
 
     private func videoSection<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FadedSpacing.section) {
+            VStack(alignment: .leading, spacing: FadedSpacing.l) {
                 videoFeedback
                 content()
             }
@@ -99,7 +101,9 @@ extension Home {
 
     private var videoPageBar: some View {
         Group {
-            if videoTypeSize.isAccessibilitySize { videoPagePicker.pickerStyle(.menu).frame(minHeight: 44) }
+            if videoTypeSize.isAccessibilitySize {
+                videoPagePicker.pickerStyle(.menu).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
             else {
                 HStack(spacing: FadedSpacing.xs) {
                     ForEach(VideoPage.allCases) { page in
@@ -115,11 +119,13 @@ extension Home {
                         .accessibilityAddTraits(videoPage == page ? .isSelected : [])
                     }
                 }
-                .padding(FadedSpacing.xs).background(palette.card, in: RoundedRectangle(cornerRadius: FadedRadius.card))
+                .padding(FadedSpacing.xs)
+                .fadedGlassSurface(radius: FadedRadius.card, tint: palette.raised)
             }
         }
-        .frame(maxWidth: 640).padding(FadedSpacing.edge).frame(maxWidth: .infinity)
-        .background(palette.background)
+        .frame(maxWidth: 640)
+        .padding(.horizontal, FadedSpacing.edge).padding(.bottom, FadedSpacing.s)
+        .frame(maxWidth: .infinity)
     }
 
     private var videoPagePicker: some View {
@@ -188,17 +194,36 @@ extension Home {
         if target == nil { jobsFocus = true }
     }
     private var videoStudioHeader: some View {
-        FadedCard(accent: palette.cyan) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) { clipLibraryTitle; Spacer(minLength: 0); refreshClipLibrary }
-                VStack(alignment: .leading, spacing: 8) { clipLibraryTitle; refreshClipLibrary }
+        VStack(alignment: .leading, spacing: FadedSpacing.m) {
+            HStack(alignment: .center, spacing: 16) {
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    FadedBadge(model.isDemo ? "Prøvevisning" : model.connected ? "PC tilsluttet" : "PC offline",
+                               tone: model.connected && !model.isDemo ? .success : .info)
+                    Text("Klip eller skab")
+                        .font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    FadedDetailText("Klip dine spilvideoer, eller skab en ny video med AI.")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !videoTypeSize.isAccessibilitySize {
+                    Image(systemName: "film")
+                        .font(.system(size: 32, weight: .medium))
+                        .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
+                        .frame(width: 72, height: 72)
+                        .background(palette.cyan.opacity(0.16), in: .rect(cornerRadius: 22))
+                        .accessibilityHidden(true)
+                }
             }
+            NavigationLink {
+                PCVideoGenerationView(api: model.api as? LiveAPI, initialPrompt: "", showsVeoLink: false)
+            } label: {
+                Label("Skab med AI", systemImage: "video.badge.plus").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(FadedButtonStyle(kind: .primary))
         }
-    }
-
-    private var clipLibraryTitle: some View {
-        Label("Dine klip", systemImage: "film").font(FadedTypography.title)
-            .foregroundStyle(palette.text).accessibilityAddTraits(.isHeader)
+        .foregroundStyle(palette.text)
+        .padding(FadedSpacing.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fadedGlassSurface(radius: FadedRadius.hero, tint: palette.raised, border: palette.cyan.opacity(0.28))
     }
 
     private var refreshClipLibrary: some View {
@@ -229,65 +254,91 @@ extension Home {
         return model.connected ? [] : Mood.allCases
     }
     private var moodSection: some View {
-        FadedCard {
-            VStack(alignment: .leading, spacing: 12) { videoRecipeContents }
+        VStack(alignment: .leading, spacing: FadedSpacing.m) {
+            FadedCard {
+                VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                    FadedSectionLabel("Stil")
+                    if !model.selected.isEmpty {
+                        Label("\(model.selected.count) klip valgt", systemImage: "film")
+                            .font(.caption).foregroundStyle(palette.secondary)
+                    }
+                    if !videoMoods.isEmpty { videoMoodChoices }
+                    if model.capabilities?.moods.isEmpty == true { FadedDetailText("PC’en tilbyder ingen stilarter lige nu.") }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            FadedCard { framingSection.frame(maxWidth: .infinity, alignment: .leading) }
+            FadedCard(size: .compact) {
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    if !model.isDemo { commentaryOptions }
+                    Toggle("Fjern støj", isOn: Binding(get: { model.options.denoise }, set: { model.options.denoise = $0 }))
+                        .tint(palette.lime).disabled(model.busy)
+                        .frame(minHeight: 44)
+                }
+            }
+            FadedCard(size: .compact) {
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    if let caps = model.capabilities {
+                        if model.blocked {
+                            Label("PC’en er ikke klar til at lave videoer.", systemImage: "exclamationmark.circle")
+                                .font(.headline)
+                        }
+                        if !caps.dependencies.isEmpty {
+                            DisclosureGroup("Status på PC’en") {
+                                ForEach(caps.dependencies, id: \.name) { dependency in FadedDetailText(dependency.message) }
+                            }.frame(minHeight: 44, alignment: .leading)
+                        }
+                    }
+                    advanced(Binding(get: { model.options }, set: { model.options = $0 }))
+                        .frame(minHeight: 44, alignment: .leading)
+                        .disabled(model.busy)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
-    @ViewBuilder private var videoRecipeContents: some View {
-            FadedSectionLabel("Opskrift")
-            Text("Vælg din energi").font(FadedTypography.title).foregroundStyle(palette.text)
-            if !videoMoods.isEmpty {
-                let columns = videoTypeSize.isAccessibilitySize ? [GridItem(.flexible(), alignment: .leading)] :
-                    [GridItem(.adaptive(minimum: 118), alignment: .leading)]
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-                    ForEach(Mood.allCases.filter(videoMoods.contains)) { mood in
-                        FadedChip(mood.title, accent: palette.lime, selected: availableVideoMood == mood) {
-                            if model.isDemo { selectedVideoMood = mood }
-                            else { model.rememberVideoMood(mood) }
-                        }.disabled(model.busy)
-                    }
+    private var videoMoodChoices: some View {
+        let columns = videoTypeSize.isAccessibilitySize ? [GridItem(.flexible(), alignment: .leading)] :
+            [GridItem(.adaptive(minimum: 118), alignment: .leading)]
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: FadedSpacing.s) {
+            ForEach(Mood.allCases.filter(videoMoods.contains)) { mood in
+                FadedChip(mood.title, accent: palette.lime, selected: availableVideoMood == mood) {
+                    if model.isDemo { selectedVideoMood = mood }
+                    else { model.rememberVideoMood(mood) }
+                }.disabled(model.busy)
+            }
+        }
+    }
+
+    private var commentaryOptions: some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+            Toggle("Kommentator", isOn: Binding(
+                get: { model.options.commentary != false },
+                set: { model.options.commentary = $0 ? nil : false }
+            ))
+            .tint(palette.lime).disabled(model.busy)
+            .frame(minHeight: 44)
+            FadedDetailText(model.options.commentary == false ? "Video uden tale og undertekster" : "Engelsk kommentarspor med undertekster")
+            commentaryPreviewLink
+        }
+    }
+
+    @ViewBuilder private var commentaryPreviewLink: some View {
+        if model.connected, !model.isDemo, model.selected.count == 1,
+           let api = model.api as? LiveAPI, let mood = availableVideoMood,
+           model.options.commentary != false, !model.blocked, let clip = model.selected.first {
+            NavigationLink {
+                VideoReviewScreen(api: api, batch: Batch(clip_ids: [clip], mood: mood, options: model.options)) {
+                    videoPage = .jobs
+                    Task { await model.refresh() }
                 }
+            } label: {
+                Label("Gennemgå speak og se prøve", systemImage: "play.rectangle")
             }
-            framingSection
-            if model.connected, !model.isDemo, model.selected.count == 1,
-               let api = model.api as? LiveAPI, let mood = availableVideoMood,
-               model.options.commentary != false, !model.blocked, let clip = model.selected.first {
-                NavigationLink {
-                    VideoReviewScreen(api: api, batch: Batch(clip_ids: [clip], mood: mood, options: model.options)) {
-                        videoPage = .jobs
-                        Task { await model.refresh() }
-                    }
-                } label: {
-                    Label("Gennemgå speak og se prøve", systemImage: "play.rectangle")
-                        .frame(minHeight: 44)
-                }
-                .disabled(!model.options.roi.valid || model.busy)
-            }
-            if !model.isDemo {
-                Toggle("Kommentator", isOn: Binding(
-                    get: { model.options.commentary != false },
-                    set: { model.options.commentary = $0 ? nil : false }
-                ))
-                .tint(palette.lime).disabled(model.busy)
-                Text(model.options.commentary == false ? "Video uden tale og undertekster" : "Engelsk reaktion med stemme og undertekster")
-                    .font(.caption).foregroundStyle(palette.secondary)
-            }
-            Toggle("Fjern støj", isOn: Binding(get: { model.options.denoise }, set: { model.options.denoise = $0 }))
-                .tint(palette.lime).disabled(model.busy)
-            if let caps = model.capabilities {
-                if model.blocked { Label("PC’en er ikke klar til at lave videoer.", systemImage: "exclamationmark.circle").font(.headline) }
-                if !caps.dependencies.isEmpty {
-                    DisclosureGroup("Status på PC’en") {
-                        ForEach(caps.dependencies, id: \.name) { dependency in
-                            Text(dependency.message)
-                        }
-                    }
-                }
-                if caps.moods.isEmpty { Text("PC’en tilbyder ingen stilarter lige nu.") }
-            }
-            advanced(Binding(get: { model.options }, set: { model.options = $0 }))
-                .disabled(model.busy)
+            .buttonStyle(FadedButtonStyle(kind: .secondary))
+            .disabled(!model.options.roi.valid || model.busy)
+        }
     }
 
     private var framingSection: some View {
@@ -351,8 +402,8 @@ extension Home {
     private var clipSection: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 12) {
-                FadedSectionLabel("Vælg klip")
-                clipSelectionSummary
+                FadedSectionLabel("Dine klip")
+                if !model.selected.isEmpty { clipSelectionSummary }
                 if model.connected || model.isDemo {
                     videoFolderCatalog
                 } else {
@@ -364,6 +415,7 @@ extension Home {
                     }
                 }
                 if let folderNotice { Text(folderNotice).font(.caption).foregroundStyle(palette.secondary) }
+                refreshClipLibrary
             }
         }
         .id("clips")

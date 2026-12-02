@@ -26,16 +26,9 @@ extension Home {
             if !privateStudioPresented { SongActivityLink(api: studioAPI) }
             if space != .music && !privateStudioPresented { MusicMiniPlayer { selectSpace(.music) } }
             tabButtons
-            .padding(4)
-            .fadedGlassSurface(radius: FadedRadius.media, tint: v0LookPreset?.cardColor(in: palette),
-                               border: v0LookPreset?.borderColor(in: palette))
-            .shadow(color: .black.opacity(palette.isDark ? 0.14 : 0.06), radius: 18, y: 7)
         }
         .frame(maxWidth: 570)
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background { Rectangle().fill(.ultraThinMaterial).mask {
-            LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
-        }.ignoresSafeArea(edges: .bottom) }
+        .padding(.horizontal, FadedSpacing.m).padding(.bottom, FadedSpacing.xs)
         .sheet(isPresented: $showMoreDestinations, onDismiss: openMoreDestination) {
             FadedMoreScreen(modules: visibleModuleTarget == nil ? [] : moduleTabs,
                             api: studioAPI, lookPreset: lookPresetBinding,
@@ -51,30 +44,40 @@ extension Home {
     }
 
     private var tabButtons: some View {
-        let fixed = dockSpaces.map { FadedWheelItem(id: $0.rawValue, title: spaceTitle($0), icon: spaceIcon($0)) }
+        let fixed = dockSpaces.map {
+            FadedWheelItem(id: $0.rawValue, title: spaceTitle($0), icon: spaceIcon($0), canPin: $0 != .brain)
+        }
         let modules = (visibleModuleTarget == nil ? [] : moduleTabs).map {
-            FadedWheelItem(id: "module:" + $0.id, title: $0.title, icon: "info.circle")
+            FadedWheelItem(id: "module:" + $0.id, title: $0.title, icon: "info.circle", canPin: false)
+        }
+        let personalTabs = codeBotTabs.map {
+            FadedWheelItem(id: $0.wheelID, title: $0.page.title, icon: "square.stack")
         }
         let shortcuts = [
             FadedWheelItem(id: "images", title: "Billeder", icon: "photo.stack"),
+            FadedWheelItem(id: "phone-ai", title: "iPhone AI", icon: "iphone"),
             FadedWheelItem(id: "attention", title: "Afventer dig", icon: "tray.full")
         ]
-        return FadedNavigationWheel(items: fixed + shortcuts + modules + [.init(id: "more", title: "Mere", icon: "ellipsis")],
+        return FadedNavigationWheel(items: fixed + shortcuts + personalTabs + modules + [.init(id: "more", title: "Mere", icon: "ellipsis", canPin: false)],
                                     selectedID: dockSelection,
-                                    reduceMotion: reduceMotion || calmMotion) { id in
+                                    homeID: Space.brain.rawValue,
+                                    reduceMotion: reduceMotion || calmMotion,
+                                    surfaceTint: palette.theme == .faded ? v0LookPreset?.cardColor(in: palette) : nil) { id in
             if id == "more" { showMoreDestinations = true }
             else if id == "images" { openStudio(.images) }
+            else if id == "phone-ai" { showPhoneModels = true }
             else if id == "attention" { showAttentionQueue = true }
             else if let destination = Space(rawValue: id) { selectTab(destination) }
-            else { selectModule(id) }
+            else { selectDynamicTab(id) }
         }
     }
 
     private var dockSelection: String {
         if showMoreDestinations { return "more" }
         if showOfflineStudio { return "images" }
+        if showPhoneModels { return "phone-ai" }
         if showAttentionQueue { return "attention" }
-        return selectedModuleTab ?? space.rawValue
+        return selectedCodeBotWheelID ?? selectedModuleTab ?? space.rawValue
     }
 
     private func openMoreDestination() {
@@ -146,17 +149,20 @@ extension Home {
     }
 }
 
-/// Leave the transcript and composer room while the keyboard is open.
+/// Leave the transcript and composer room only while this window has a docked keyboard.
 struct FadedDockKeyboardVisibility: ViewModifier {
-    @State private var typing = false
+    @State private var obscured = false
 
     func body(content: Content) -> some View {
         content
-            .frame(height: typing ? 0 : nil).clipped()
-            .allowsHitTesting(!typing)
-            .accessibilityHidden(typing)
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in typing = true }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in typing = false }
+            .frame(height: obscured ? 0 : nil).clipped()
+            .allowsHitTesting(!obscured)
+            .accessibilityHidden(obscured)
+            .background {
+                FadedDockKeyboardProbe { obscured = $0 }
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
     }
 }
 
@@ -274,17 +280,10 @@ private struct FadedMoreScreen: View {
                 Section("Hjælp") {
                     link("Hvad kan jeg?", "Find din egen vej ind", "questionmark.circle", .help)
                 }
-                Section("Genveje") {
-                    NavigationLink(value: Page.creativeStudio) {
-                        rowLabel("Skab noget", "Dit kreative Studio", "film")
-                    }
-                    .listRowBackground(lookPreset?.cardColor(in: palette) ?? palette.card)
-                    row("Saml idéerne", "Dine projektkladder", "folder", .projects)
-                }
                 Section("Skab og saml") {
                     row("Holdchat", "Flere perspektiver i én samtale", "bubble.left.and.bubble.right", .holdchat)
                     link("Kreativt Studio", "Klargør en brief, eller åbn video og billeder", "film", .creativeStudio)
-                    row("Privat Studio", "Åbn dit private rum", "lock.shield", .privateStudio)
+                    row("Privat chat", "Åbn med Face ID eller Touch ID", "lock.shield", .privateStudio)
                     row("Noter", "Skriv og genfind noter", "note.text", .notes)
                     row("Projekter", "Find og redigér dine kladder", "folder", .projects)
                     row("Gemte videoer", "Afspil dine færdige videoer", "film.stack", .savedVideos)
@@ -326,7 +325,6 @@ private struct FadedMoreScreen: View {
                 Section {
                     VStack(spacing: FadedSpacing.s) {
                         Text("fadedai").font(FadedTypography.action).foregroundStyle(palette.text)
-                        FadedDetailText("Premium Dark · Supreme Sky · UI-preview")
                         if let url = URL(string: "https://ui.aceternity.com/components") {
                             Link(destination: url) {
                                 Label("Lys og detaljer med gratis Aceternity UI", systemImage: "arrow.up.right")

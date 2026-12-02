@@ -18,6 +18,7 @@ cp /src/App/AssistantToolCatalog.swift /src/App/AssistantToolLoop.swift Sources/
 cp /src/App/AssistantSpecialistHandoff.swift Sources/SweatCaster/
 cp /src/App/AssistantPreferenceSemantics.swift /src/App/AgentPersonalPreferences.swift /src/App/AgentReplyQuality.swift Sources/SweatCaster/
 cp /src/App/AssistantRevisionIntent.swift /src/App/AgentWorkspace.swift /src/App/AgentWorkReview.swift Sources/SweatCaster/
+cp /src/App/BrowserWork.swift Sources/SweatCaster/
 cp /src/App/AssistantResultCheck.swift Sources/SweatCaster/
 cp /src/App/AssistantCapabilities.swift Sources/SweatCaster/
 cp /src/App/AssistantJobRecord.swift Sources/SweatCaster/
@@ -40,4 +41,5 @@ cp /src/Tests/AssistantAudioMetricsTests.swift Tests/IntegrationTests/
 cp /src/Tests/AssistantVisualReportTests.swift Tests/IntegrationTests/
 cp /src/Tests/AssistantWatchTests.swift Tests/IntegrationTests/
 cp /src/Tests/AgentWorkspaceTests.swift /src/Tests/AgentWorkReviewTests.swift Tests/IntegrationTests/
+cp /src/Tests/BrowserWorkTests.swift Tests/IntegrationTests/
 swift test --disable-sandbox

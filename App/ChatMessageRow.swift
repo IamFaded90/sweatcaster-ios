@@ -117,7 +117,6 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
 
 struct ChatGlassSurface: View {
     @Environment(\.fadedPalette) private var palette
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let radius: CGFloat
     let colors: [Color]
 
@@ -125,12 +124,7 @@ struct ChatGlassSurface: View {
         let shape = RoundedRectangle(cornerRadius: radius)
         let gradient = LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
         ZStack {
-            if #available(iOS 26.0, *), !reduceTransparency {
-                Color.clear.glassEffect(.regular.tint(colors.first?.opacity(0.18)), in: shape)
-                shape.fill(palette.card.opacity(0.42))
-            } else {
-                shape.fill(palette.card)
-            }
+            FadedContentMaterial(radius: radius, tint: palette.card)
             shape.fill(gradient).opacity(palette.isDark ? 0.06 : 0.04)
             shape.strokeBorder(gradient).opacity(palette.isDark ? 0.20 : 0.16)
         }
@@ -239,7 +233,7 @@ private struct ChatReadAlong: View {
         let after = text[range.upperBound...].prefix(context + 1)
         var excerpt = AttributedString((before.count > context ? "…" : "") + String(before.suffix(context)))
         var word = AttributedString(String(text[range]))
-        word.backgroundColor = palette.lime
+        word.backgroundColor = palette.actionFill
         word.foregroundColor = FadedColors.deep
         excerpt.append(word)
         excerpt.append(AttributedString(String(after.prefix(context)) + (after.count > context ? "…" : "")))
@@ -423,15 +417,14 @@ extension ChatView {
     }
 
     private func retryOnPhone(_ turn: ChatTurn) {
-        guard task == nil, canRetryOnPhone(turn) else { return }
-        restoreDraft(turn)
-        chooseSource(.phone)
-        send()
+        guard canRetryOnPhone(turn) else { return }
+        let model = turn.replyModelID ?? PhoneModels.effectiveModelID(phoneModel)
+        retryWithModel(turn, route: .init(source: .phone, modelID: model, automatic: nil))
     }
 
     private func retryWithModel(_ turn: ChatTurn, route: ResolvedRoute) {
         guard task == nil, !isQueued(turn), draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              canSend(to: route) else { return }
+              canSend(to: route, explicit: true) else { return }
         restoreDraft(turn)
         composerFocused = false
         send(via: route)

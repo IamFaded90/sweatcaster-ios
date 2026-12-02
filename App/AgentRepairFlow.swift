@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
     var initialReport = ""
     var onResult: (String) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
     @State private var catalog: AgentRepairData.Catalog?
     @State private var job: AgentRepairData.Job?
     @State private var project = ""
@@ -23,42 +24,42 @@ import UniformTypeIdentifiers
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    FadedCard {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label("Fejl → bevis → rettelse", systemImage: "hammer.circle").font(.title2.bold())
-                            Text("Agenten gentager først fejlen i en separat kopi. Du ser den faktiske kontrol og godkender ændringen, før den får sin egen lokale gren.")
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: FadedSpacing.edge) {
+                        repairHeader
+                        if let notice { FadedToast(notice) }
+                        if let job { details(job).id(job.id) }
+                        if let catalog { intake(catalog) }
+                        if api != nil && busy && job?.active != true {
+                            ProgressView("Kontakter PC’en…").frame(maxWidth: .infinity, minHeight: 44)
                         }
+                        recentJobs
                     }
-                    if api == nil {
-                        ContentUnavailableView("Forbind din PC", systemImage: "desktopcomputer",
-                            description: Text("Åbn FadedAI på PC’en for at undersøge kode og gemme reparationsopgaver."))
+                    .padding(FadedSpacing.edge)
+                    .frame(maxWidth: 680)
+                    .frame(maxWidth: .infinity)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: job?.id) { _, next in
+                    removeBundle()
+                    if let next { reader.scrollTo(next, anchor: .top) }
+                }
+            }
+            .background { FadedBackground(variant: .terminal) }
+            .navigationTitle("Ret en fejl")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar {
+                if api != nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Opdatér", systemImage: "arrow.clockwise", action: reload)
+                            .labelStyle(.iconOnly)
+                            .disabled(busy)
                     }
-                    if let catalog {
-                        intake(catalog)
-                        if let job { details(job) }
-                        if !catalog.jobs.isEmpty {
-                            Text("Tidligere reparationsopgaver").font(.headline)
-                            ForEach(catalog.jobs.filter { $0.id != job?.id }) { previous in
-                                Button { open(previous) } label: {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(previous.repository).font(.headline)
-                                        Text(previous.stateTitle).font(.subheadline)
-                                    }.frame(maxWidth: .infinity, alignment: .leading)
-                                }.buttonStyle(FadedButtonStyle(kind: .secondary)).disabled(busy)
-                            }
-                        }
-                    }
-                    if busy { ProgressView(job?.active == true ? "PC’en arbejder i den separate kopi…" : "Henter fra PC’en…") }
-                    if let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
-                    if api != nil {
-                        FadedSecondaryButton("Opdatér", icon: "arrow.clockwise") { reload() }.disabled(busy)
-                    }
-                }.padding(FadedSpacing.edge)
-            }.background { FadedBackground() }
-                .navigationTitle("Agenten retter fejl").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } }
+            }
         }
         .task {
             if report.isEmpty { report = initialReport }
@@ -71,106 +72,233 @@ import UniformTypeIdentifiers
             if report.isEmpty, value == "fadedai/repair-demo" { report = "20 procent rabat på 100 kroner skal give 80 kroner. Nu giver funktionen et forkert beløb." }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .json, .data]) { result in importLog(result) }
-        .confirmationDialog("Godkend den testede ændring?", isPresented: $confirmApproval, titleVisibility: .visible) {
+        .confirmationDialog("Godkend ændringen?", isPresented: $confirmApproval, titleVisibility: .visible) {
             Button(job?.state == "reviewOnMac" ? "Godkend forslag til Mac-test" : "Godkend på separat lokal gren") { approve() }
             Button("Annuller", role: .cancel) {}
         } message: {
-            Text("Ændringen får sin egen lokale gren. En Apple-bygning og en IPA kræver stadig en Mac.")
+            Text(job?.state == "reviewOnMac"
+                 ? "Forslaget gemmes på en separat lokal gren til kontrol på Mac."
+                 : "Ændringen får sin egen lokale gren med de kontroller, der er kørt.")
+        }
+    }
+
+    private var repairHeader: some View {
+        FadedCard(size: .hero, accent: palette.cyan) {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                FadedBadge(api == nil ? "PC kræves til projektet" : "PC forbundet", tone: api == nil ? .info : .success)
+                Text("Fra fejl til rettelse").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                FadedDetailText(api == nil
+                    ? "Forbind din PC for at undersøge et projekt og gemme reparationsresultatet."
+                    : "Beskriv fejlen eller tilføj en log. Se grundlaget for rettelsen og de kontroller, der er kørt.")
+            }
+        }
+    }
+
+    @ViewBuilder private var recentJobs: some View {
+        let previous = catalog?.jobs.filter { $0.id != job?.id } ?? []
+        if !previous.isEmpty {
+            FadedSectionLabel("Tidligere reparationer")
+            ForEach(previous) { item in
+                Button { open(item) } label: {
+                    FadedCard(size: .compact) {
+                        HStack(spacing: FadedSpacing.m) {
+                            Image(systemName: "tray.full").foregroundStyle(palette.secondary).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.repository).font(.subheadline.weight(.semibold))
+                                FadedDetailText(item.stateTitle)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(palette.secondary).accessibilityHidden(true)
+                        }.frame(minHeight: 44)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+            }
         }
     }
 
     private func intake(_ catalog: AgentRepairData.Catalog) -> some View {
         FadedCard {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                FadedSectionLabel("Ny reparationsopgave")
                 Picker("Projekt", selection: $project) {
                     ForEach(catalog.projects) { value in Text(value.title).tag(value.id) }
-                }.disabled(busy)
-                Picker("Kontrol", selection: $profile) {
-                    Text("Automatisk").tag("auto")
-                    Text("Python-test").tag("python")
-                    Text("iPhone / Mac").tag("ios")
-                }.disabled(busy)
-                Text("Hvad sker der, og hvad skulle der ske?").font(.headline)
-                TextEditor(text: $report).frame(minHeight: 140, maxHeight: 230).padding(8).fadedGlassSurface().disabled(busy)
-                FadedSecondaryButton("Importér iPhone-log eller byggelog", icon: "doc.badge.plus") { importing = true }.disabled(busy)
-                Text("Vælg en .ips-, .log- eller .txt-fil. Mulige adgangsnøgler fjernes på PC’en, før rapporten gemmes.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if let current = catalog.projects.first(where: { $0.id == project }) {
-                    DisclosureGroup("Kildefiler og tests · \(selected.count) valgt") {
-                        TextField("Find fil · fx PhoneModels eller StudioImage", text: $sourceSearch)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().padding(10).fadedGlassSurface()
-                        ForEach(current.files.filter { sourceSearch.isEmpty || $0.id.localizedCaseInsensitiveContains(sourceSearch) }) { source in
-                            Toggle(isOn: Binding(get: { selected.contains(source.id) }, set: { yes in
-                                if yes { selected.insert(source.id) } else { selected.remove(source.id) }
-                            })) {
-                                Label(source.id, systemImage: source.test ? "checkmark.square" : "doc.text")
-                            }.font(.caption).disabled(busy || selected.count >= 5 && !selected.contains(source.id))
-                        }
-                    }
                 }
-                Text(catalog.runner.detail).font(.footnote).foregroundStyle(.secondary)
-                Text(catalog.detail).font(.footnote).foregroundStyle(.secondary)
-                FadedPrimaryButton("Undersøg og ret i en kopi", icon: "hammer") { start() }
-                    .disabled(busy || project.isEmpty || report.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || report.count > 48000)
+                .frame(minHeight: 44)
+                .disabled(busy)
+                reportField
+                if let current = catalog.projects.first(where: { $0.id == project }) { sourceOptions(current) }
+                checkOptions(catalog)
+                FadedPrimaryButton("Undersøg fejlen", icon: "hammer") { start() }.disabled(intakeBlocker != nil)
+                if let intakeBlocker { FadedDetailText(intakeBlocker) }
             }
         }
     }
 
-    @ViewBuilder private func details(_ job: AgentRepairData.Job) -> some View {
-        FadedCard {
-            VStack(alignment: .leading, spacing: 12) {
-                Label(job.stateTitle, systemImage: job.state == "review" || job.state == "approved" ? "checkmark.seal" : "wrench.and.screwdriver")
-                    .font(.headline)
-                Text(job.summary).textSelection(.enabled)
-                Text(job.evidence.title).font(.subheadline.bold())
-                if let build = job.evidence.build { Text("iPhone-build: " + build).font(.caption) }
+    private var intakeBlocker: String? {
+        if busy { return "Vent på PC’en." }
+        if project.isEmpty { return "Vælg et projekt." }
+        if report.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Beskriv fejlen, eller importér en log." }
+        if report.count > 48_000 { return "Forkort rapporten til 48.000 tegn." }
+        return nil
+    }
+
+    private var reportField: some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+            FadedSectionHeader("Beskriv fejlen", detail: "Hvad sker der, og hvad forventede du?")
+            TextEditor(text: $report)
+                .scrollContentBackground(.hidden)
+                .padding(FadedSpacing.s)
+                .frame(minHeight: 140, maxHeight: 230)
+                .fadedGlassSurface(radius: FadedRadius.medium)
+                .accessibilityLabel("Fejlbeskrivelse")
+                .disabled(busy)
+            FadedSecondaryButton("Importér log", icon: "doc.badge.plus") { importing = true }.disabled(busy)
+            FadedDetailText("Vælg en .ips-, .log-, .txt- eller .json-fil. PC’en fjerner mulige adgangsnøgler, før den gemmer rapporten.")
+        }
+    }
+
+    private func sourceOptions(_ current: AgentRepairData.Project) -> some View {
+        DisclosureGroup("Kildefiler og tests · \(selected.count) valgt") {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                TextField("Find en fil", text: $sourceSearch)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.fadedTask)
+                FadedDetailText("Vælg op til fem filer.")
+                ForEach(current.files.filter { sourceSearch.isEmpty || $0.id.localizedCaseInsensitiveContains(sourceSearch) }) { source in
+                    Toggle(isOn: Binding(get: { selected.contains(source.id) }, set: { yes in
+                        if yes { selected.insert(source.id) } else { selected.remove(source.id) }
+                    })) {
+                        Label(source.id, systemImage: source.test ? "checkmark.square" : "doc.text")
+                    }
+                    .font(FadedTypography.code)
+                    .frame(minHeight: 44)
+                    .disabled(busy || selected.count >= 5 && !selected.contains(source.id))
+                }
+            }.padding(.top, FadedSpacing.s)
+        }.frame(minHeight: 44)
+    }
+
+    private func checkOptions(_ catalog: AgentRepairData.Catalog) -> some View {
+        DisclosureGroup("Kontrol og testmiljø") {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                Picker("Kontrol", selection: $profile) {
+                    Text("Automatisk").tag("auto")
+                    Text("Python-test").tag("python")
+                    Text("iPhone / Mac").tag("ios")
+                }.frame(minHeight: 44).disabled(busy)
+                FadedDetailText(catalog.runner.detail)
+                FadedDetailText(catalog.detail)
+            }.padding(.top, FadedSpacing.s)
+        }.frame(minHeight: 44)
+    }
+
+    private func details(_ job: AgentRepairData.Job) -> some View {
+        FadedCard(accent: statusTone(job).color(in: palette)) {
+            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                FadedBadge(job.stateTitle, tone: statusTone(job))
+                    .accessibilityAddTraits(.updatesFrequently)
+                Text(job.repository).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(job.summary).font(.subheadline).textSelection(.enabled)
+                if job.active {
+                    ProgressView("Arbejder i en separat kopi").font(.footnote)
+                    FadedDetailText("Opgaven fortsætter på PC’en, hvis du lukker siden.")
+                }
+                verification(job)
+                evidence(job)
+                if let diff = job.diff, !diff.isEmpty { diffDetails(diff) }
+                jobActions(job)
+            }
+        }
+    }
+
+    private func statusTone(_ job: AgentRepairData.Job) -> FadedStatusTone {
+        switch job.state {
+        case "review", "approved": .success
+        case "needsMac", "reviewOnMac", "approvedForMac", "needsEvidence", "needsInput", "interrupted": .warning
+        case "failed": .error
+        default: .info
+        }
+    }
+
+    @ViewBuilder private func verification(_ job: AgentRepairData.Job) -> some View {
+        if job.before != nil || job.after != nil {
+            Divider()
+            FadedSectionLabel("Kontroller kørt på PC’en")
+            if let before = job.before { check("Før rettelsen", before) }
+            if let after = job.after { check("Efter rettelsen", after) }
+        }
+        if let handoff = job.handoff { macHandoff(handoff) }
+    }
+
+    private func evidence(_ job: AgentRepairData.Job) -> some View {
+        DisclosureGroup("Beviser og arbejdstrin") {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                FadedSectionLabel(job.evidence.title)
+                if let build = job.evidence.build {
+                    Label("iPhone-build \(build)", systemImage: "iphone").font(.subheadline)
+                }
                 ForEach(Array(job.evidence.lines.enumerated()), id: \.offset) { _, line in
-                    Text(line).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    Text(verbatim: line).font(FadedTypography.code).textSelection(.enabled)
                 }
-                ForEach(Array(job.steps.enumerated()), id: \.offset) { _, step in Text(step).font(.footnote) }
-                if let before = job.before { check("Før rettelsen", before) }
-                if let after = job.after { check("Efter rettelsen", after) }
-                if let diff = job.diff, !diff.isEmpty {
-                    DisclosureGroup("Se den præcise ændring") {
-                        ScrollView(.horizontal) { Text(diff).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
-                    }
+                ForEach(Array(job.steps.enumerated()), id: \.offset) { _, step in FadedDetailText(step) }
+                LabeledContent("Grundrevision") {
+                    Text(verbatim: job.baseRevision).font(FadedTypography.code).textSelection(.enabled)
                 }
-                Text("Grundrevision: " + job.baseRevision).font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
-                if job.state == "review" || job.state == "reviewOnMac" {
-                    FadedPrimaryButton(job.state == "reviewOnMac" ? "Godkend forslag til Mac-test" : "Godkend den testede ændring", icon: "checkmark.seal") { confirmApproval = true }.disabled(busy)
+            }.padding(.top, FadedSpacing.s)
+        }.frame(minHeight: 44)
+    }
+
+    private func diffDetails(_ diff: String) -> some View {
+        DisclosureGroup("Se ændringer i koden") {
+            FadedDiff(diff: diff)
+                .padding(.top, FadedSpacing.s)
+        }.frame(minHeight: 44)
+    }
+
+    private func macHandoff(_ handoff: AgentRepairData.Handoff) -> some View {
+        DisclosureGroup(handoff.state == "waitingForMac" ? "Afventer bygning og test på Mac" : "Rapport modtaget fra Mac") {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                FadedDetailText(handoff.detail)
+                ForEach(Array(handoff.steps.enumerated()), id: \.offset) { _, step in FadedDetailText(step) }
+                FadedSecondaryButton("Hent opgaven til Mac", icon: "square.and.arrow.down") { download() }.disabled(busy)
+                if let bundleURL {
+                    ShareLink("Del reparationspakken", item: bundleURL).frame(minHeight: 44)
                 }
-                if job.state == "interrupted" {
-                    FadedPrimaryButton("Genoptag samme kontrol", icon: "play.circle") { resume(job) }.disabled(busy)
-                }
-                if let handoff = job.handoff {
-                    DisclosureGroup("Opgaven til Mac") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(handoff.detail)
-                            ForEach(Array(handoff.steps.enumerated()), id: \.offset) { _, step in Text(step) }
-                            Text("Mac-status: " + (handoff.state == "waitingForMac" ? "Afventer bygning og test" : "Rapport modtaget fra Mac"))
-                            FadedSecondaryButton("Hent opgaven til Mac", icon: "square.and.arrow.down") { download() }.disabled(busy)
-                            if let bundleURL { ShareLink("Del reparationspakken", item: bundleURL) }
-                        }.font(.footnote)
-                    }
-                }
-                if job.active { Text("Du kan lukke siden. Arbejdet fortsætter på PC’en; opdatér for at se resultatet.").font(.footnote) }
-                else {
-                    Button(role: .destructive) { remove(job) } label: { Label("Slet rapport og arbejdskopier", systemImage: "trash") }
-                        .disabled(busy)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(.top, FadedSpacing.s)
+        }.frame(minHeight: 44)
+    }
+
+    @ViewBuilder private func jobActions(_ job: AgentRepairData.Job) -> some View {
+        if job.state == "review" || job.state == "reviewOnMac" {
+            FadedPrimaryButton(job.state == "reviewOnMac" ? "Godkend forslag til Mac-test" : "Godkend den testede ændring",
+                               icon: "checkmark.seal") { confirmApproval = true }
+                .disabled(busy)
+        }
+        if job.state == "interrupted" {
+            FadedPrimaryButton("Genoptag samme kontrol", icon: "play.circle") { resume(job) }.disabled(busy)
+        }
+        if !job.active {
+            FadedSecondaryButton("Slet rapport og arbejdskopier", icon: "trash", role: .destructive) { remove(job) }
+                .disabled(busy)
         }
     }
 
     private func check(_ title: String, _ run: AgentRepairData.TestRun) -> some View {
         DisclosureGroup(title + " · " + (run.passed ? "Bestod" : "Fejlede")) {
-            VStack(alignment: .leading, spacing: 7) {
-                Text("\(run.testsRun) tests · \(run.failures) fejlede checks · \(run.errors) fejl")
-                Text(run.command).textSelection(.enabled)
-                Text("Testhash: " + run.testDigest).textSelection(.enabled)
-                ScrollView(.horizontal) { Text(run.log).font(.system(.caption2, design: .monospaced)).textSelection(.enabled) }
-            }.font(.footnote)
-        }
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                FadedDetailText("\(run.testsRun) tests · \(run.failures) fejlede · \(run.errors) fejl · \(run.skipped) sprunget over")
+                Text(verbatim: run.command).font(FadedTypography.code).textSelection(.enabled)
+                LabeledContent("Testhash") {
+                    Text(verbatim: run.testDigest).font(FadedTypography.code).textSelection(.enabled)
+                }
+                ScrollView(.horizontal) {
+                    Text(verbatim: run.log).font(FadedTypography.code).textSelection(.enabled)
+                }
+            }.padding(.top, FadedSpacing.s)
+        }.frame(minHeight: 44)
     }
 
     private func reload() {

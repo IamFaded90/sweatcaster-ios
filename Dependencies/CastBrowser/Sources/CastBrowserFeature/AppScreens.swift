@@ -5,67 +5,45 @@ import WebKit
 // Presentation only: media discovery, authentication and HLS proxying stay in CastAppModel.
 struct HomeScreen: View {
     @ObservedObject var model: CastAppModel
+    var openFilmAdvisor: (() -> Void)? = nil
     @State private var showAddFavorite = false
     @State private var showVidora = false
     @State private var filmQuery = ""
+    @FocusState private var filmSearchFocused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("castbrowser.filmSearchSite") private var searchSite = "https://cinejoy.pk/"
-    private let columns = [GridItem(.flexible(), spacing: Style.space), GridItem(.flexible(), spacing: Style.space)]
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 250 : 146), spacing: Style.space)]
+    }
 
     var body: some View {
         Group {
             ScrollView {
                 VStack(alignment: .leading, spacing: Style.space) {
-                    HStack(alignment: .center, spacing: Style.space) {
-                        VStack(alignment: .leading, spacing: Style.small) {
-                            Text("Din næste filmaften")
-                                .font(.system(.title, design: .default, weight: .bold))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityAddTraits(.isHeader)
-                            Text("På din iPhone eller dit TV")
-                                .font(Style.body).foregroundStyle(Style.heroInk.opacity(0.8))
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "play.rectangle.on.rectangle")
-                            .font(.system(size: 40, weight: .light))
-                            .frame(width: 66, height: 66)
-                            .clipShape(RoundedRectangle(cornerRadius: 20))
-                            .accessibilityHidden(true)
+                    filmSearch
+                    if let openFilmAdvisor {
+                        Button(action: openFilmAdvisor) {
+                            HStack(spacing: 14) {
+                                Image(systemName: "sparkles").font(.title2).foregroundStyle(Style.accent)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Find noget med Film-AI").font(.headline)
+                                    Text("Få filmforslag ud fra din stemning").font(Style.meta).foregroundStyle(Style.muted)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right").foregroundStyle(Style.muted)
+                            }.padding(16).filmSurface(radius: Style.radius)
+                        }.buttonStyle(.plain)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
-                    .foregroundStyle(Style.heroInk)
-                    .background(LinearGradient(colors: [Style.heroStart, Style.heroEnd],
-                                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                                in: RoundedRectangle(cornerRadius: Style.radius))
-
-                    HStack(spacing: 12) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(Style.accent)
-                        TextField("Find en film eller serie", text: $filmQuery).textFieldStyle(.plain)
-                            .submitLabel(.search).onSubmit(searchFilm)
-                        Button("Søg", systemImage: "arrow.right", action: searchFilm)
-                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
-                            .disabled(filmQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }.padding(.leading, 16).background(Style.card, in: RoundedRectangle(cornerRadius: 20))
-                    Menu {
-                        ForEach(model.bookmarks) { link in
-                            Button(link.title) { searchSite = link.url }
-                        }
-                    } label: {
-                        Label("Søg hos " + selectedSearchSite.title, systemImage: "globe")
-                            .font(Style.meta).frame(minHeight: 44)
-                    }
-                    Text("Søg på din valgte favoritside. Siden og resultaterne bliver i Film.")
-                        .font(Style.meta).foregroundStyle(Style.muted)
                     Button { showVidora = true } label: {
                         HStack(spacing: 14) {
                             Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(Style.accent)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Har du et filmlink?").font(.headline)
-                                Text("Åbn direkte i Film · afspiller fra Vidora").font(Style.meta).foregroundStyle(Style.muted)
+                                Text("Åbn filmlink").font(.headline)
+                                Text("Afspil direkte i Film").font(Style.meta).foregroundStyle(Style.muted)
                             }
                             Spacer(minLength: 0)
                             Image(systemName: "chevron.right")
-                        }.padding(16).background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+                        }.padding(16).filmSurface(radius: Style.radius)
                     }.buttonStyle(.plain)
                     ConnectionCard(model: model)
                     if model.hasActiveMedia {
@@ -84,7 +62,7 @@ struct HomeScreen: View {
                                 Image(systemName: "chevron.right").foregroundStyle(Style.muted)
                             }
                             .padding(Style.space)
-                            .background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+                            .filmSurface(radius: Style.radius)
                         }.buttonStyle(.plain)
                     }
 
@@ -118,25 +96,69 @@ struct HomeScreen: View {
                             RecentCastRow(item: item) { model.castRecent(item) }
                         }
                     }
-                }.padding(Style.space)
+                }
+                .padding(Style.space)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
             }
-            .background { FilmBackground() }
-            .sheet(isPresented: $showAddFavorite) { AddFavoriteSheet(model: model) }
+            .scrollDismissesKeyboard(.interactively)
+            .sheet(isPresented: $showAddFavorite) { AddFavoriteSheet(model: model).filmPresentation() }
             .sheet(isPresented: $showVidora) {
                 VidoraOpenSheet { model.open(BrowserLink(title: "Afspiller", url: $0.absoluteString)) }
+                    .filmPresentation()
             }
         }
+    }
+
+    private var filmSearch: some View {
+        VStack(alignment: .leading, spacing: Style.small) {
+            HStack(spacing: Style.small) {
+                Text("Din næste filmaften")
+                    .font(Style.title)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: "play.rectangle.on.rectangle").font(.title2).accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(Style.heroInk)
+            HStack(spacing: Style.small) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Style.muted).accessibilityHidden(true)
+                TextField("Find en film eller serie", text: $filmQuery)
+                    .textFieldStyle(.plain)
+                    .focused($filmSearchFocused)
+                    .submitLabel(.search).onSubmit(searchFilm)
+                Button("Søg", systemImage: "arrow.right", action: searchFilm)
+                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    .disabled(filmQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.leading, 12).frame(minHeight: 50)
+            .filmSurface(radius: 14)
+            Menu {
+                ForEach(model.bookmarks) { link in
+                    Button(link.title) { searchSite = link.url }
+                }
+            } label: {
+                Label("Søg hos " + selectedSearchSite.title, systemImage: "globe")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Style.heroInk)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+        }
+        .padding(Style.space)
+        .background(LinearGradient(colors: [Style.heroStart, Style.heroEnd], startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: Style.radius))
     }
 
     private func searchFilm() {
         let text = filmQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        filmSearchFocused = false
         if let reference = VidoraReference(input: text) {
             model.open(BrowserLink(title: "Afspiller", url: reference.playerURL.absoluteString))
         } else {
-            guard let url = URL(string: selectedSearchSite.url) else { return }
-            model.selectedTab = .browser
-            model.browser.searchFilm(text, on: url)
+            model.filmLaunch.begin(.init(title: text))
         }
     }
 
@@ -163,7 +185,7 @@ struct FavoriteTile: View {
                             .scaledToFill()
                     } else {
                         ZStack {
-                            Style.canvas
+                            Rectangle().fill(Style.canvas)
                             Image(systemName: "globe")
                                 .font(.system(size: 30))
                                 .foregroundStyle(Style.accent)
@@ -183,7 +205,7 @@ struct FavoriteTile: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Style.space)
             }
-            .background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+            .filmSurface(radius: Style.radius)
             .clipShape(RoundedRectangle(cornerRadius: Style.radius))
         }
         .buttonStyle(.plain)
@@ -216,7 +238,7 @@ struct RecentCastRow: View {
                 Image(systemName: "play.fill").foregroundStyle(Style.accent)
             }
             .padding(Style.space)
-            .background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+            .filmSurface(radius: Style.radius)
         }.buttonStyle(.plain).accessibilityLabel("Cast " + item.video.title + " igen")
     }
 }
@@ -245,7 +267,7 @@ struct ConnectionCard: View {
                 Image(systemName: "chevron.right").foregroundStyle(Style.muted)
             }
             .padding(Style.space)
-            .background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+            .filmSurface(radius: Style.radius)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(model.connectionTitle + ". " + (model.deviceName ?? "Vælg enhed"))
@@ -274,7 +296,6 @@ struct VideosScreen: View {
                     }
                 }.padding(Style.space)
             }
-            .background { FilmBackground() }
         }
     }
 }
@@ -320,15 +341,15 @@ struct VideoCard: View {
                 }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!video.isDirect)
             }.padding(Style.space)
         }
-        .background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+        .filmSurface(radius: Style.radius)
         .clipShape(RoundedRectangle(cornerRadius: Style.radius))
-        .overlay(RoundedRectangle(cornerRadius: Style.radius).stroke(active ? Style.accent : Color.primary.opacity(0.06), lineWidth: active ? 2 : 1))
+        .overlay(RoundedRectangle(cornerRadius: Style.radius).strokeBorder(Style.accent.opacity(active ? 1 : 0.10), lineWidth: active ? 2 : 1))
     }
 }
 
 struct RemoteScreen: View {
     @ObservedObject var model: CastAppModel
-    @State private var showsFilmCompanion = false
+    @State private var filmPrompt: CastFilmCompanionPrompt?
 
     var body: some View {
         Group {
@@ -338,32 +359,46 @@ struct RemoteScreen: View {
                     if model.castFeedback != nil || model.canRetryCast {
                         VStack(alignment: .leading, spacing: Style.small) {
                             HStack(spacing: Style.space) {
-                                if model.castFeedback != nil { ProgressView().tint(Style.accent) }
+                                if model.castFeedback != nil { ProgressView() }
                                 Text(model.playbackMessage).font(Style.body)
                             }
                             if model.canRetryCast {
-                                Button("Prøv igen") { model.retryCast() }
+                                Button(model.retryPlaybackTitle, systemImage: "play.circle") { model.retryCast() }
                                     .buttonStyle(.borderedProminent).controlSize(.large)
+                                if let video = model.retryTarget?.video, let url = URL(string: video.pageURL),
+                                   CastMediaRoute.referringPage(url) != nil {
+                                    Button("Åbn filmsiden igen", systemImage: "safari") {
+                                        model.open(.init(title: video.title, url: video.pageURL))
+                                    }.buttonStyle(.bordered).frame(minHeight: 44)
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).padding(Style.space)
-                        .background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+                        .filmSurface(radius: Style.radius)
                     }
                     RemoteArtworkCard(model: model)
+                    if !model.hasActiveMedia, !model.canRetryCast, model.castFeedback == nil,
+                       let last = model.lastResumableCast {
+                        VStack(alignment: .leading, spacing: Style.small) {
+                            Text(last.item.video.title).font(Style.body.weight(.semibold))
+                            Button("Fortsæt fra " + last.position.clockString, systemImage: "play.circle") {
+                                model.castRecent(last.item)
+                            }.buttonStyle(.borderedProminent).controlSize(.large)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(Style.space)
+                        .filmSurface(radius: Style.radius)
+                    }
                     RemoteTransport(model: model)
-                    Button { showsFilmCompanion = true } label: {
-                        Label("Spørg filmvennen", systemImage: "bubble.left.and.text.bubble.right")
-                            .frame(maxWidth: .infinity).padding(.vertical, Style.small)
-                    }.buttonStyle(.bordered).controlSize(.large)
+                    filmCompanionActions
                     RemoteVolume(model: model)
                     Text(model.screenOffMessage)
                         .font(Style.meta).foregroundStyle(Style.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if let target = model.pcSwitchTarget {
+                    if model.pcSwitchTarget != nil {
                         Button { Task { await model.switchPlaybackToPC() } } label: {
-                            Label(model.pcSwitchID == nil ? "Prøv via PC" : "Tjekker filmen på PC…", systemImage: "desktopcomputer")
+                            Label(model.pcSwitchID == nil ? "Skift til PC ved samme tidspunkt" : "Tjekker filmen på PC…", systemImage: "desktopcomputer")
                         }.buttonStyle(.bordered).controlSize(.large).disabled(model.pcSwitchID != nil)
-                        if model.pcSwitchFailure == target.frame.source {
+                        if model.pcSwitchFailedForCurrentFilm {
                             Text("PC’en kunne ikke klargøre filmen. Du kan fortsætte via iPhone og prøve igen.")
                                 .font(Style.meta).foregroundStyle(Style.muted)
                         }
@@ -388,8 +423,42 @@ struct RemoteScreen: View {
                     }
                 }.padding(Style.space)
             }
-            .background { FilmBackground() }
-            .sheet(isPresented: $showsFilmCompanion) { FilmCompanionView(model: model) }
+            .sheet(item: $filmPrompt) { prompt in
+                if let help = model.phoneFilmPrompt, prompt == .cast || prompt == .actor ||
+                    (prompt == .scene && model.filmAnalysis == nil) {
+                    help(prompt).filmPresentation()
+                } else {
+                    FilmCompanionView(model: model, initialPrompt: prompt).filmPresentation()
+                }
+            }
+        }
+    }
+
+    private var filmCompanionActions: some View {
+        VStack(alignment: .leading, spacing: Style.small) {
+            if model.hasActiveMedia {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Style.small) { filmQuickPrompts }
+                    VStack(alignment: .leading, spacing: Style.small) { filmQuickPrompts }
+                }
+            }
+            Button { filmPrompt = .question } label: {
+                Label(CastFilmCompanionPrompt.question.title, systemImage: CastFilmCompanionPrompt.question.icon)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 44)
+            }.buttonStyle(.bordered).controlSize(.regular)
+        }
+    }
+
+    @ViewBuilder private var filmQuickPrompts: some View {
+        let prompts: [CastFilmCompanionPrompt] = model.phoneFilmPrompt == nil ? [.scene] : [.cast, .actor, .scene]
+        ForEach(prompts) { prompt in
+            Button { filmPrompt = prompt } label: {
+                Label(prompt.title, systemImage: prompt.icon)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityHint(prompt == .actor ? "Vælg en person fra rollelisten, eller skriv et navn." : "")
         }
     }
 }
@@ -402,11 +471,15 @@ struct RemoteArtworkCard: View {
                 .frame(height: 192).clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 16))
             Text(model.nowPlayingTitle).font(Style.title).multilineTextAlignment(.center).lineLimit(3)
+            if let route = model.playbackRouteTitle {
+                Label(route, systemImage: "arrow.triangle.branch")
+                    .font(Style.meta.weight(.semibold)).foregroundStyle(Style.accent)
+            }
             Text(model.playbackMessage).font(Style.meta).foregroundStyle(Style.muted)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity).padding(Style.space)
-        .background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+        .filmSurface(radius: Style.radius)
     }
 }
 
@@ -420,12 +493,15 @@ struct RemoteTransport: View {
             VStack(spacing: Style.small) {
                 Slider(value: Binding(
                     get: { scrubbing ? draftPosition : min(model.playbackPosition, max(model.playbackDuration, 1)) },
-                    set: { draftPosition = $0 }
+                    set: {
+                        draftPosition = $0
+                        if !scrubbing { model.seek(to: $0) }
+                    }
                 ), in: 0...max(model.playbackDuration, 1), onEditingChanged: { editing in
                     if editing { draftPosition = model.playbackPosition; scrubbing = true }
                     else { scrubbing = false; model.seek(to: draftPosition) }
                 })
-                .tint(Style.accent).disabled(!model.hasSession || model.playbackDuration <= 0)
+                .disabled(!model.canControlConfirmedPlayback || model.playbackDuration <= 0)
                 .accessibilityLabel("Afspilningsposition")
                 HStack {
                     Text((scrubbing ? draftPosition : model.playbackPosition).clockString)
@@ -441,7 +517,7 @@ struct RemoteTransport: View {
                 Button { model.togglePlayback() } label: {
                     Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 28)).frame(width: 80, height: 80)
-                        .background(Style.accent, in: Circle()).foregroundStyle(Style.heroInk)
+                        .background(Style.accent, in: Circle()).foregroundStyle(Style.actionInk)
                 }.accessibilityLabel(model.isPlaying ? "Pause" : "Afspil")
                 Spacer(minLength: 0)
                 Button {
@@ -450,10 +526,10 @@ struct RemoteTransport: View {
                 } label: {
                     Image(systemName: "goforward.10").font(.system(size: 28)).frame(width: 56, height: 56)
                 }.accessibilityLabel("10 sekunder frem")
-            }.buttonStyle(.plain).disabled(!model.hasSession).foregroundStyle(Color.primary)
+            }.buttonStyle(.plain).disabled(!model.canControlConfirmedPlayback).foregroundStyle(Color.primary)
         }
         .padding(Style.space)
-        .background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+        .filmSurface(radius: Style.radius)
     }
 }
 
@@ -474,12 +550,12 @@ struct RemoteVolume: View {
                 }
                 .accessibilityLabel(model.receiverMuted ? "Slå TV-lyd til" : "Slå TV-lyd fra")
                 Slider(value: Binding(get: { model.receiverVolume }, set: { model.setVolume($0) }), in: 0...1)
-                    .tint(Style.accent).accessibilityLabel("TV-lydstyrke")
+                    .accessibilityLabel("TV-lydstyrke")
                 Image(systemName: "speaker.wave.3.fill").foregroundStyle(Style.muted).accessibilityHidden(true)
             }.disabled(!model.hasSession)
         }
         .padding(Style.space)
-        .background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+        .filmSurface(radius: Style.radius)
     }
 }
 
@@ -510,7 +586,7 @@ struct EmptyCard: View {
             Text(message).font(Style.body).foregroundStyle(Style.muted).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity).padding(Style.space)
-        .background(Style.card, in: RoundedRectangle(cornerRadius: Style.radius))
+        .filmSurface(radius: Style.radius)
     }
 }
 
@@ -534,7 +610,7 @@ struct LinkListSheet: View {
                                 .font(Style.meta).foregroundStyle(Style.muted).lineLimit(1)
                         }.padding(.vertical, Style.small)
                     }
-                    .listRowBackground(Style.card)
+                    .listRowBackground(Rectangle().fill(Style.card))
                     .swipeActions {
                         if allowsDelete {
                             Button(role: .destructive) { onDelete(link) } label: { Label("Fjern", systemImage: "trash") }
@@ -542,11 +618,11 @@ struct LinkListSheet: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden).background { FilmBackground() }
+            .scrollContentBackground(.hidden)
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Færdig") { dismiss() } } }
-        }.presentationDetents([.medium, .large]).presentationBackground { FilmBackground() }
+        }.presentationDetents([.medium, .large])
     }
 }
 
@@ -564,10 +640,10 @@ struct AddFavoriteSheet: View {
                     TextField("Navn", text: $title)
                     TextField("Webadresse", text: $address)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                }.listRowBackground(Style.card)
+                }.listRowBackground(Rectangle().fill(Style.card))
                 if invalidAddress { Text("Indtast en gyldig webadresse, fx example.com.").foregroundStyle(Style.accent) }
             }
-            .scrollContentBackground(.hidden).background { FilmBackground() }
+            .scrollContentBackground(.hidden)
             .navigationTitle("Ny favorit").navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
@@ -579,6 +655,6 @@ struct AddFavoriteSheet: View {
                     }.disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-        }.presentationDetents([.medium, .large]).presentationBackground { FilmBackground() }
+        }.presentationDetents([.medium, .large])
     }
 }

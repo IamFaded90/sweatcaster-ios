@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 @MainActor struct VillageMapView: View {
+    @Environment(\.fadedPalette) private var palette
     @AppStorage(AppStorageKeys.villageMapNames) private var showNames = true
     @AppStorage("village.map.navigationLocked.v2") private var navigationLocked = true
     @AppStorage(VillageCamera.Focus.storageKey) private var focus = VillageCamera.Focus.center
@@ -28,10 +29,11 @@ import UIKit
         GeometryReader { geometry in
             let size = geometry.size
             let scale = CGFloat(VillageCamera.clampZoom(zoom * Double(magnification)))
-            let followed = botPlacements(size: size).first { $0.id == followingID }
+            let placements = botPlacements(size: size)
+            let followed = placements.first { $0.id == followingID }
             let pan = cameraOffset(followed: followed, scale: scale, size: size)
             ZStack {
-                mapContent(size: size)
+                mapContent(size: size, placements: placements)
                     .scaleEffect(scale)
                     .offset(pan)
                     .animation(reduceMotion || paused ? nil : .linear(duration: 0.25), value: pan)
@@ -78,8 +80,7 @@ import UIKit
                                                  startPoint: .topLeading, endPoint: .bottomTrailing))
                     .allowsHitTesting(false)
             }
-            .overlay(alignment: .topLeading) { villageHUD.padding(10).allowsHitTesting(false) }
-            .overlay(alignment: .bottomLeading) {
+            .overlay(alignment: .bottom) {
                 HStack(spacing: 8) {
                     Button { navigationLocked.toggle() } label: {
                         Image(systemName: navigationLocked ? "lock.fill" : "hand.draw")
@@ -94,32 +95,34 @@ import UIKit
                             focus = VillageCamera.Focus(offset: pan, zoom: scale, frame: size)
                             followingID = nil
                         } label: {
-                            Label(followed.bot.displayName, systemImage: "xmark.circle.fill")
-                                .font(.caption).lineLimit(1).padding(.horizontal, 10)
-                                .frame(minHeight: 44).fadedGlassSurface()
+                            ViewThatFits(in: .horizontal) {
+                                Label(followed.bot.displayName, systemImage: "xmark.circle.fill")
+                                    .font(.caption).lineLimit(1).fixedSize()
+                                    .padding(.horizontal, 10).frame(minHeight: 44)
+                                Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                            }
+                            .fadedGlassSurface()
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Stop med at følge " + followed.bot.displayName)
                     }
+                    Spacer(minLength: 0)
+                    if zoom > 1.001 {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                                zoom = 1
+                                followingID = nil
+                            }
+                        } label: {
+                            Label(VillageCopy.cameraReset, systemImage: "arrow.up.left.and.down.right.magnifyingglass")
+                                .labelStyle(.iconOnly)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .fadedGlassSurface()
+                        }
+                        .accessibilityLabel(VillageCopy.cameraReset)
+                    }
                 }
                 .padding(10)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if zoom > 1.001 {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                            zoom = 1
-                            followingID = nil
-                        }
-                    } label: {
-                        Label(VillageCopy.cameraReset, systemImage: "arrow.up.left.and.down.right.magnifyingglass")
-                            .labelStyle(.iconOnly)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .fadedGlassSurface()
-                    }
-                    .padding(10)
-                    .accessibilityLabel(VillageCopy.cameraReset)
-                }
             }
         }
         .frame(height: cinematic ? 520 : 420)
@@ -138,9 +141,9 @@ import UIKit
             }
             Label(paused ? "På pause" : night ? "Aften" : "Dag", systemImage: paused ? "pause.fill" : night ? "moon.stars.fill" : "sun.max.fill")
         }
-        .font(.caption.weight(.semibold)).foregroundStyle(.white)
+        .font(.caption.weight(.semibold)).foregroundStyle(palette.text)
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .fadedGlassSurface(tint: FadedBrand.panel)
+        .fadedGlassSurface(tint: palette.card)
     }
 
     private var placesMenu: some View {
@@ -171,9 +174,8 @@ import UIKit
         .accessibilityLabel("Find et sted eller en beboer")
     }
 
-    private func mapContent(size: CGSize) -> some View {
-        let placements = botPlacements(size: size)
-        return ZStack {
+    private func mapContent(size: CGSize, placements: [BotPlacement]) -> some View {
+        ZStack {
             if let map = ambience.image("village") ?? VillageProductionArt.image(night ? "map-night" : "map-day") {
                 Image(uiImage: map)
                     .resizable().scaledToFit()
@@ -220,18 +222,20 @@ import UIKit
 
     private var mapStatus: some View {
         VStack(spacing: 8) {
+            villageHUD.frame(maxWidth: .infinity, alignment: .leading)
             if offline && banner != VillageCopy.speech("offline_rest") {
                 Text(VillageCopy.pcUnavailable)
                     .font(.caption2.weight(.semibold))
                     .padding(8)
-                    .fadedGlassSurface(tint: FadedBrand.panel)
+                    .foregroundStyle(palette.text)
+                    .fadedGlassSurface(tint: palette.card)
             }
             if let banner, !banner.isEmpty {
                 Text(banner)
                     .font(.caption2.weight(.semibold))
                     .padding(8)
-                    .fadedGlassSurface(tint: FadedBrand.panel)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(palette.text)
+                    .fadedGlassSurface(tint: palette.card)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

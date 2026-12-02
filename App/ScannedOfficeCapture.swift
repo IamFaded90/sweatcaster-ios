@@ -8,6 +8,7 @@ import UIKit
 @MainActor struct ScannedOfficeCapture: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.fadedPalette) private var palette
     let onSaved: (ScannedOfficeRoom) -> Void
     @State private var finish = false
     @State private var failure: String?
@@ -42,7 +43,8 @@ import UIKit
                             }
                         }
                         .padding(FadedSpacing.edge)
-                        .fadedGlassSurface(radius: FadedRadius.card, tint: FadedBrand.panel)
+                        .foregroundStyle(palette.text)
+                        .fadedGlassSurface(radius: FadedRadius.card, tint: palette.card)
                     }
                 }
             }

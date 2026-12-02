@@ -1,0 +1,240 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from check_asset_compiler import asset_command
+from run_xcode import available_budget, cpu_seconds, main, process_snapshot, run, stalled
+from xcode_cache import cache_key, restore, snapshot, tracked_inputs
+
+
+class BuildProcessTests(unittest.TestCase):
+    def execute(self, script, **kwargs):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            defaults = dict(timeout=4, quiet_seconds=3, interval=0.02, poll=0.01,
+                            snapshot=lambda pid: ("ps unavailable", {}, False),
+                            collect=lambda *args: None)
+            defaults.update(kwargs)
+            with contextlib.redirect_stdout(io.StringIO()), patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+                code = run([sys.executable, "-u", "-c", script], root / "build.log", root / "health", **defaults)
+            status = json.loads((root / "health/status.json").read_text())
+            return code, status, (root / "build.log").read_text()
+
+    def test_command_error_is_preserved_instead_of_reporting_success(self):
+        code, status, log = self.execute("print('compiler error', flush=True); raise SystemExit(17)")
+        self.assertEqual(code, 17)
+        self.assertEqual(status["reason"], "command_failed")
+        self.assertIn("compiler error", log)
+
+    def test_idle_child_is_stopped_and_diagnosed(self):
+        idle = lambda pid: ("idle compiler", {pid: {"cpu": 0, "rss_kib": 1024, "name": "compiler"}}, True)
+        code, status, _ = self.execute("import time; time.sleep(30)", snapshot=idle,
+                                       quiet_seconds=0.25, cpu_idle_seconds=0.1)
+        self.assertEqual(code, 124)
+        self.assertEqual(status["reason"], "no_output_and_no_cpu_progress")
+
+    def test_quiet_but_cpu_active_child_is_allowed_to_finish(self):
+        def active(pid):
+            return "active compiler", {pid: {"cpu": time.monotonic(), "rss_kib": 1024, "name": "compiler"}}, True
+        code, status, _ = self.execute("import time; time.sleep(0.5)", snapshot=active,
+                                       quiet_seconds=0.1, cpu_idle_seconds=0.08)
+        self.assertEqual(code, 0)
+        self.assertEqual(status["reason"], "completed")
+
+    def test_missing_process_metrics_do_not_falsely_abort(self):
+        code, _, _ = self.execute("import time; time.sleep(0.35)", quiet_seconds=0.1, cpu_idle_seconds=0.08)
+        self.assertEqual(code, 0)
+
+    def test_total_deadline_still_bounds_an_active_or_unknown_process(self):
+        code, status, _ = self.execute("import time; time.sleep(30)", timeout=0.2)
+        self.assertEqual(code, 124)
+        self.assertEqual(status["reason"], "time_budget_exhausted")
+
+    def test_collection_error_does_not_replace_deadline_exit_or_status(self):
+        def unavailable(*args):
+            raise OSError("Diagnostics destination unavailable")
+
+        code, status, _ = self.execute("import time; time.sleep(30)", timeout=0.2, collect=unavailable)
+        self.assertEqual(code, 124)
+        self.assertEqual(status["reason"], "time_budget_exhausted")
+
+    def test_wrapper_records_exhausted_job_budget_without_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "build.log"
+            diagnostics = root / "health"
+            argv = ["run_xcode.py", "--log", str(log), "--diagnostics", str(diagnostics),
+                    "--", sys.executable, "-c", "raise SystemExit(17)"]
+            env = {"FADEDAI_JOB_STARTED": "1", "GITHUB_STEP_SUMMARY": ""}
+            with contextlib.redirect_stdout(io.StringIO()), patch.dict(os.environ, env), patch("sys.argv", argv):
+                self.assertEqual(main(), 124)
+            self.assertFalse(log.exists())
+            status = json.loads((diagnostics / "status.json").read_text())
+            self.assertEqual(status["reason"], "time_budget_exhausted")
+
+    def test_cpu_and_deadline_units(self):
+        self.assertEqual(cpu_seconds("03:12.50"), 192.5)
+        self.assertEqual(cpu_seconds("01:03:12"), 3792)
+        self.assertEqual(cpu_seconds("2-01:03:12"), 176592)
+        self.assertEqual(available_budget(9000, 1000, 1000 + 220*60), 300)
+        self.assertEqual(available_budget(9000, 1000, 1000 + 226*60), 0)
+        self.assertEqual(available_budget(9000, 0, 12345), 9000)
+        self.assertFalse(stalled(1800, 0, 1750))
+        self.assertFalse(stalled(1800, 1700, 0))
+        self.assertTrue(stalled(1800, 0, 0))
+
+    def test_snapshot_includes_detached_services_and_their_children_without_arguments(self):
+        raw = (" 501 1 00:01.25 42000 /usr/bin/xcodebuild\n"
+               " 502 501 02:10.00 64000 /usr/bin/swift-frontend\n"
+               " 503 1 01:02.30 4096 /usr/libexec/AssetCatalogSimulatorAgent\n"
+               " 504 1 00:10.00 9000 /usr/bin/unrelated\n"
+               " 505 1 00:15.00 9000 /Xcode/Support/XCBBuildService\n"
+               " 506 505 00:20.00 9000 /usr/bin/swift-frontend\n"
+               " 507 504 00:30.00 9000 /usr/bin/unrelated-child\n")
+        with patch("run_xcode.command_output", return_value=raw) as diagnostic:
+            _, rows, valid = process_snapshot(501)
+        self.assertTrue(valid)
+        self.assertEqual(set(rows), {501, 502, 503, 505, 506})
+        self.assertEqual(rows[502]["cpu"], 130)
+        self.assertEqual(diagnostic.call_args.args[0], ["ps", "-axo", "pid=,ppid=,time=,rss=,comm="])
+
+    @unittest.skipUnless(os.name == "posix", "Mac/Linux process groups")
+    def test_real_process_snapshot_finds_current_process(self):
+        _, rows, valid = process_snapshot(os.getpid())
+        self.assertTrue(valid)
+        self.assertIn(os.getpid(), rows)
+
+    @unittest.skipUnless(os.name == "posix", "Mac/Linux cancellation semantics")
+    def test_cancellation_stops_child_without_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root / "activity"
+            grandchild = "import pathlib,time; p=pathlib.Path('activity'); " \
+                         "\nwhile True: p.write_text(str(time.time())); time.sleep(0.03)"
+            child = "import subprocess,sys,time; subprocess.Popen([sys.executable, '-c', " \
+                    + repr(grandchild) + "]); time.sleep(30)"
+            command = [sys.executable, str(Path(__file__).with_name("run_xcode.py")),
+                       "--log", str(root / "build.log"), "--diagnostics", str(root / "health"),
+                       "--", sys.executable, "-u", "-c", child]
+            process = subprocess.Popen(command, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                       env=dict(os.environ, GITHUB_STEP_SUMMARY="", FADEDAI_JOB_STARTED="0"))
+            try:
+                deadline = time.monotonic() + 5
+                while not marker.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(marker.exists(), "build child did not start")
+                process.send_signal(signal.SIGTERM)
+                _, error = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 130, error.decode())
+                stamp = marker.read_text()
+                time.sleep(0.15)
+                self.assertEqual(marker.read_text(), stamp, "child survived cancellation")
+                self.assertEqual(json.loads((root / "health/status.json").read_text())["reason"], "cancelled")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate(timeout=5)
+
+
+class CompiledCacheTests(unittest.TestCase):
+    def test_restore_changes_only_identical_tracked_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "App").mkdir()
+            paths = [Path("App/Stable.swift"), Path("App/Changed.swift")]
+            for path in paths:
+                (root / path).write_text("old content")
+                os.utime(root / path, ns=(1000000000, 1000000000))
+            manifest = root / "cache/inputs.json"
+            snapshot(root, manifest, paths)
+            # A fresh checkout refreshes timestamps even for unchanged sources.
+            for path in paths:
+                os.utime(root / path, ns=(2000000000, 2000000000))
+            (root / paths[1]).write_text("new content")
+            changed_time = (root / paths[1]).stat().st_mtime_ns
+            data = json.loads(manifest.read_text())
+            data["files"]["../outside"] = data["files"][paths[0].as_posix()]
+            manifest.write_text(json.dumps(data))
+            self.assertEqual(restore(root, manifest, paths), 1)
+            self.assertEqual((root / paths[0]).stat().st_mtime_ns, 1000000000)
+            self.assertEqual((root / paths[1]).stat().st_mtime_ns, changed_time)
+
+    def test_restore_ignores_invalid_manifest_shape_and_timestamps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            relative = Path("BroadcastExtension/SampleHandler.swift")
+            source = root / relative
+            source.parent.mkdir()
+            source.write_text("unchanged")
+            manifest = root / "cache/inputs.json"
+            snapshot(root, manifest, [relative])
+            document = json.loads(manifest.read_text())
+            stable_time = source.stat().st_mtime_ns
+            for corrupted in ("[]", "{", "null"):
+                manifest.write_text(corrupted)
+                self.assertEqual(restore(root, manifest, [relative]), 0)
+            for mtime in (True, 2 ** 128):
+                document["files"][relative.as_posix()]["mtime_ns"] = mtime
+                manifest.write_text(json.dumps(document))
+                self.assertEqual(restore(root, manifest, [relative]), 0)
+                self.assertEqual(source.stat().st_mtime_ns, stable_time)
+
+    def test_incompatible_graph_toolchain_platform_or_native_code_cannot_share_cache(self):
+        # Isolate this throwaway repository from the host's injected Git config.
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0"}):
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / "Dependencies/Engine").mkdir(parents=True)
+            native = root / "Dependencies/Engine/source.c"
+            native.write_text("original")
+            (root / "App").mkdir()
+            app = root / "App/Chat.swift"
+            app.write_text("first")
+            for extension in ("ShareExtension", "BroadcastExtension"):
+                (root / extension).mkdir()
+                (root / extension / "Info.plist").write_text("first")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            packages = root / "packages"
+            packages.mkdir()
+            state = packages / "workspace-state.json"
+            state.write_text('{"dependencies": ["revision-A"]}')
+            env = {"ImageVersion": "one", "RUNNER_ARCH": "X64"}
+            def key(platform="iphoneos", toolchain="Xcode 26.3"):
+                return cache_key(root, packages, platform, env, toolchain)
+            original = key()
+            self.assertNotEqual(original, key(platform="iphonesimulator"))
+            self.assertNotEqual(original, key(toolchain="Xcode 26.4"))
+            app.write_text("changed UI")
+            self.assertEqual(original, key(), "UI edit should reuse dependency compilation")
+            state.write_text('{"dependencies": ["revision-B"]}')
+            self.assertNotEqual(original, key())
+            state.write_text('{"dependencies": ["revision-A"]}')
+            native.write_text("changed native code")
+            self.assertNotEqual(original, key())
+            tracked = set(tracked_inputs(root))
+            for path in ("App/Chat.swift", "ShareExtension/Info.plist", "BroadcastExtension/Info.plist"):
+                self.assertIn(Path(path), tracked)
+            state.unlink()
+            with self.assertRaises(FileNotFoundError):
+                key()
+
+    def test_asset_probe_exercises_real_catalog_for_each_destination(self):
+        for platform in ("iphoneos", "iphonesimulator"):
+            command = asset_command(platform, Path("isolated-output"))
+            self.assertIn("App/Assets.xcassets", command)
+            self.assertEqual(command[command.index("--platform") + 1], platform)
+            self.assertEqual(command[command.index("--compile") + 1], "isolated-output")
+            self.assertIn("AppIcon", command)
+
+
+if __name__ == "__main__":
+    unittest.main()

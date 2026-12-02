@@ -14,12 +14,19 @@ enum KeyboardDismissPlacement {
         let visible = keyboard.intersection(bounds)
         let safe = safeBounds.intersection(bounds)
         guard !visible.isNull, visible.width >= 44, visible.height > 1,
-              !safe.isNull, safe.width >= 60, visible.minY - safe.minY >= 44 else { return nil }
+              !safe.isNull, safe.width >= 60, visible.minY < safe.maxY, visible.maxY > safe.minY else { return nil }
+
         let width = min(size.width, safe.width - 16)
-        let height = min(size.height, visible.minY - safe.minY)
         let right = min(safe.maxX - 8, visible.maxX - 8)
         let x = max(safe.minX + 8, right - width)
-        // Touching the top edge keeps the control attached to a moving keyboard.
-        return CGRect(x: x, y: visible.minY - height, width: width, height: height)
+        let roomAbove = visible.minY - safe.minY
+        if roomAbove >= 44 {
+            let height = min(size.height, roomAbove)
+            return CGRect(x: x, y: visible.minY - height, width: width, height: height)
+        }
+        // A floating keyboard near the top can leave room only below its keys.
+        let roomBelow = safe.maxY - visible.maxY
+        guard visible.width < safe.width * 0.85, roomBelow >= 44 else { return nil }
+        return CGRect(x: x, y: visible.maxY, width: width, height: min(size.height, roomBelow))
     }
 }

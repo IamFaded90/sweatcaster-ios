@@ -2,8 +2,12 @@ import CastBrowserFeature
 import SwiftUI
 
 @MainActor struct PhoneFilmCompanionView: View {
+    var initialPrompt: CastFilmCompanionPrompt? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var filmScheme
+    @Environment(\.fadedPalette) private var hostPalette
+    @AppStorage(FilmAppearance.storageKey) private var appearance = FilmAppearance.followApp.rawValue
     @AppStorage(AppStorageKeys.phoneModel) private var model = "apple"
     @AppStorage(AppStorageKeys.chatVoiceIdentifier) private var voiceID = ""
     @State private var whisper = AgentWhisperCapture()
@@ -15,6 +19,8 @@ import SwiftUI
     @State private var filmTitle = ""
     @State private var observedPlaybackID: String?
     @State private var castNames: [String] = []
+    @State private var castReferenceTitle: String?
+    @State private var appliedInitialPrompt = false
     @State private var castSources: [AgentWebSources.Source] = []
     @State private var sources: [AgentWebSources.Source] = []
     @State private var answer = ""
@@ -35,12 +41,27 @@ import SwiftUI
     }
     @State private var showModels = false
     @State private var showVoices = false
+    private var palette: FadedPalette {
+        let followsApp = FilmAppearance(storedValue: appearance) == .followApp
+        let theme: FadedTheme = filmScheme == .light ? .day : (followsApp && hostPalette.theme == .oled ? .oled : .faded)
+        return FadedPalette(theme: theme)
+    }
+
+    private var navigationTitle: String {
+        switch initialPrompt {
+        case .cast?: "Filmens rolleliste"
+        case .actor?: "Om skuespilleren"
+        case .scene?: "Det du har set"
+        default: "Spørg filmvennen"
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Filmvennen på din iPhone").font(.title2.bold())
-                    Text("Spørg om handlingen, en joke, skuespillerne eller noget, du missede. Forklaringer af handlingen holder sig til det tilgængelige filmforløb og dit tidspunkt.")
+                    Text("Find skuespillerne, eller spørg om det, du allerede har set.")
                         .foregroundStyle(.secondary)
                     if let current = CastLibraryBridge.nowPlaying { Label(current.title, systemImage: "tv").font(.headline) }
                     FadedCard {
@@ -51,11 +72,20 @@ import SwiftUI
                             }.buttonStyle(.bordered)
                             if busy || whisper.starting || whisper.processing { ProgressView(actorMode ? "Finder filmoplysninger…" : "Arbejder på telefonen…") }
                             if actorMode {
-                                TextField("Filmens titel", text: $filmTitle).textFieldStyle(.roundedBorder).disabled(busy)
+                                if initialPrompt == .actor { actorNameField }
+                                TextField("Filmens titel", text: Binding(get: { filmTitle }, set: { value in
+                                    guard filmTitle != value else { return }
+                                    filmTitle = value
+                                    clearCast()
+                                    clearAnswer()
+                                })).textFieldStyle(.fadedTask).disabled(busy)
                                 Button("Find filmens rolleliste", systemImage: "person.2") { lookupCast() }
                                     .frame(minHeight: 44).disabled(busy || filmTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 if !castNames.isEmpty {
-                                    Text("Vælg en skuespiller").font(.caption).foregroundStyle(.secondary)
+                                    if let castReferenceTitle {
+                                        Text(castReferenceTitle).font(.subheadline.weight(.semibold))
+                                    }
+                                    Text("Vælg, hvem du vil vide mere om.").font(.caption).foregroundStyle(.secondary)
                                     ScrollView(.horizontal) {
                                         HStack(spacing: 10) {
                                             ForEach(castNames, id: \.self) { name in
@@ -67,12 +97,13 @@ import SwiftUI
                                     }
                                 }
                                 if !castSources.isEmpty { DisclosureGroup("Kilde til rollelisten") { ForEach(castSources, id: \.url) { source in Link(source.title, destination: source.url).font(.caption) } } }
-                                TextField("Skuespillerens navn", text: $actor).textFieldStyle(.roundedBorder).disabled(busy)
+                                if initialPrompt != .actor { actorNameField }
                                 Text("Vælg fra listen eller skriv et navn. Jeg finder, hvem det er, og andre film og serier vedkommende har medvirket i.").font(.caption).foregroundStyle(.secondary)
                                 Text("Skuespilleropslag bruger internettet og virker også uden PC.").font(.caption).foregroundStyle(.secondary)
                             }
                             if !actorMode {
-                            Button("Brug tilgængeligt filmforløb", systemImage: "film.stack") { loadDialogue() }.disabled(busy || whisper.active)
+                            Button("Brug tilgængeligt filmforløb", systemImage: "film.stack") { loadDialogue() }
+                                .disabled(busy || whisper.active || whisper.starting || whisper.processing)
                             DisclosureGroup("Tilføj et lyduddrag fra TV’et, hvis der mangler kontekst") {
                             if AgentWhisper.availableModels(for: "en-US").isEmpty {
                                 Button("Hent engelsk lytning · 60 MB", systemImage: "arrow.down.circle") { install() }.disabled(busy)
@@ -85,11 +116,19 @@ import SwiftUI
                             }
                             Text("Filmforløb · du kan også skrive, hvad du så").font(.caption)
                             ZStack(alignment: .topLeading) {
-                                TextEditor(text: $transcript).frame(minHeight: 100).disabled(busy)
-                                if transcript.isEmpty { Text("Beskriv scenen, eller hent filmforløbet ovenfor…").font(.subheadline).foregroundStyle(.secondary).padding(8).allowsHitTesting(false) }
+                                TextEditor(text: $transcript)
+                                    .scrollContentBackground(.hidden).frame(minHeight: 100).disabled(busy)
+                                    .accessibilityLabel("Filmforløb")
+                                if transcript.isEmpty {
+                                    Text("Beskriv scenen, eller hent filmforløbet ovenfor…")
+                                        .font(.subheadline).foregroundStyle(palette.secondary)
+                                        .padding(8).allowsHitTesting(false).accessibilityHidden(true)
+                                }
                             }
+                            .padding(8).fadedGlassSurface(radius: 16)
                             }
                             TextField("Dit spørgsmål", text: $question, axis: .vertical).lineLimit(1...4)
+                                .textFieldStyle(.fadedTask)
                             FadedSecondaryButton("Spørg filmvennen", icon: "bubble.left") { explain() }
                                 .disabled(busy || whisper.active || (FilmPlaybackRequest.parse(question) == nil &&
                                     (actorMode ? actor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
@@ -116,29 +155,44 @@ import SwiftUI
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                     if let notice = speech.notice { Text(notice).foregroundStyle(.secondary) }
                 }.padding()
-            }.background { FadedBackground() }.navigationTitle("Spørg filmvennen")
+            }.scrollDismissesKeyboard(.interactively).navigationTitle(navigationTitle)
                 .toolbar { Button("Luk") { dismiss() } }
                 .sheet(isPresented: $showModels) { PhoneModelsView() }
                 .sheet(isPresented: $showVoices) { NavigationStack { SettingsDownloadedVoices() } }
                 .onAppear {
                     contextVisible = true
+                    guard !appliedInitialPrompt else { return }
+                    appliedInitialPrompt = true
                     filmTitle = CastLibraryBridge.nowPlaying?.title ?? ""
                     observedPlaybackID = CastLibraryBridge.nowPlaying?.id
+                    switch initialPrompt {
+                    case .cast?, .actor?: selectActorMode()
+                    case .scene?:
+                        question = "Hvad skete der i den sidste scene, jeg så?"
+                        loadDialogue(answerWhenReady: true)
+                    default: break
+                    }
                 }
-                .onChange(of: filmTitle) { _, _ in castNames = []; castSources = []; actor = "" }
                 .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playbackChanged)) { _ in
                     let current = CastLibraryBridge.nowPlaying
                     if current?.id != observedPlaybackID {
                         stop(); transcript = ""; answer = ""; context = nil
-                        sources = []; castNames = []; castSources = []; actor = ""
+                        sources = []; clearCast()
                         filmTitle = current?.title ?? ""
                         observedPlaybackID = current?.id
                         notice = current == nil ? "Der er ingen aktiv film lige nu." : "Filmvennen følger nu den nye film."
                         return
                     }
-                    if let context, !context.stillApplies(to: currentContext()) {
-                        stop(); transcript = ""; answer = ""; self.context = nil
-                        sources = []; notice = "Filmen eller tidspunktet er ændret. Hent det aktuelle filmforløb."
+                    let playbackContext = currentContext()
+                    if let context, !context.stillApplies(to: playbackContext) {
+                        transcript = ""; self.context = nil
+                        if !actorMode {
+                            stop(); clearAnswer()
+                            notice = "Filmen eller tidspunktet er ændret. Hent det aktuelle filmforløb."
+                        }
+                    } else if (whisper.starting || whisper.active), let playbackContext,
+                              playbackContext.position > (context?.position ?? 0) {
+                        context = playbackContext
                     }
                 }
                 .onChange(of: phase) { _, value in if value != .active { stop() } }
@@ -147,24 +201,49 @@ import SwiftUI
                 }
                 .onDisappear { contextVisible = false; stop() }
         }
+        .foregroundStyle(palette.text).tint(palette.lime)
+        .environment(\.fadedPalette, palette)
     }
+    private var actorNameField: some View {
+        TextField("Skuespillerens navn", text: $actor)
+            .textFieldStyle(.fadedTask)
+            .disabled(busy)
+    }
+
     @ViewBuilder private var questionButtons: some View {
         Button("Inden pausen") { actorMode = false; question = "Hvad skete der inden pausen?"; answer = ""; sources = [] }.disabled(busy || whisper.active)
         Button("Joken") { actorMode = false; question = "Forklar joken i scenen, uden at oversætte replikkerne."; answer = ""; sources = [] }.disabled(busy || whisper.active)
-        Button("Skuespillere") { actorMode = true; question = "Hvem er skuespilleren, og hvor kender jeg vedkommende fra?"; answer = ""; sources = [] }.disabled(busy || whisper.active)
+        Button("Skuespillere", action: selectActorMode).disabled(busy || whisper.active)
     }
+
+    private func clearAnswer() {
+        answer = ""; sources = []; notice = nil; speech.stop()
+    }
+
+    private func clearCast() {
+        castNames = []; castSources = []; castReferenceTitle = nil; actor = ""
+    }
+
+    private func selectActorMode() {
+        actorMode = true
+        question = "Hvilke andre film og serier har skuespilleren medvirket i?"
+        clearAnswer()
+        let title = filmTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if castNames.isEmpty && !title.isEmpty { lookupCast() }
+    }
+
     private func lookupCast() {
         guard !busy else { return }
         let title = filmTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title.count <= 200 else { notice = "Skriv en kort filmtitel."; return }
-        busy = true; notice = nil; castNames = []; castSources = []
+        busy = true; notice = nil; castNames = []; castSources = []; castReferenceTitle = nil
         operation = Task {
-            defer { busy = false }
+            defer { if !Task.isCancelled { busy = false } }
             do {
                 if let page = try? await WikipediaFilmReference.cast(movie: title) {
                     try Task.checkCancellation()
                     guard title == filmTitle.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-                    castNames = page.names; castSources = [.init(title: "Wikipedia · " + page.title, url: page.url, readPage: true)]
+                    castNames = page.names; castReferenceTitle = page.title; castSources = [.init(title: "Wikipedia · " + page.title, url: page.url, readPage: true)]
                     return
                 }
                 try Task.checkCancellation()
@@ -182,29 +261,42 @@ import SwiftUI
             } catch { if !Task.isCancelled { notice = error.localizedDescription } }
         }
     }
-    private func loadDialogue() {
-        guard !busy else { return }
-        busy = true; notice = nil; let captured = currentContext()
+    private func loadDialogue(answerWhenReady: Bool = false) {
+        guard !busy, !whisper.active, !whisper.starting, !whisper.processing else { return }
+        guard let captured = currentContext() else {
+            notice = "Der er ingen aktiv film. Skriv, hvad du så, for at spørge om scenen."
+            return
+        }
+        busy = true
+        notice = nil
         operation = Task {
-            defer { busy = false }
-            do {
-                let text = try await CastLibraryBridge.recentDialogue()
-                try Task.checkCancellation()
-                if let captured, !captured.stillApplies(to: currentContext()) { throw CancellationError() }
-                context = captured
-                if let captured { PhoneFilmHistory.remember(text, context: captured); transcript = PhoneFilmHistory.seen(through: captured) }
-                else { transcript = text }
-                if transcript.isEmpty { notice = "Jeg har endnu ingen scener at bruge. Beskriv det, du så, eller tilføj et kort lyduddrag." }
-            } catch { if !Task.isCancelled { notice = "Filmforløbet kunne ikke hentes. Du kan beskrive scenen eller tilføje et lyduddrag." } }
+            let recent = try? await CastLibraryBridge.recentDialogue(through: captured.position, filmID: captured.id)
+            guard !Task.isCancelled else { return }
+            operation = nil
+            busy = false
+            guard captured.stillApplies(to: currentContext()) else {
+                notice = "Filmen eller tidspunktet er ændret. Prøv igen ved den nye scene."
+                return
+            }
+            if let recent { PhoneFilmHistory.remember(recent, context: captured) }
+            let seen = PhoneFilmHistory.seen(through: captured)
+            if seen.isEmpty {
+                notice = "Jeg har ikke et uddrag frem til dit tidspunkt. Beskriv scenen, eller vælg selv at optage et kort lyduddrag."
+                return
+            }
+            context = captured
+            transcript = seen
+            if answerWhenReady { explain() }
         }
     }
+
     private func currentContext() -> PhoneFilmContext? {
         CastLibraryBridge.nowPlaying.map { .init(id: $0.id, title: $0.title, position: $0.position) }
     }
     private func install() {
         busy = true; notice = nil
         operation = Task {
-            defer { busy = false }
+            defer { if !Task.isCancelled { busy = false } }
             do { try await whisper.install(.base) }
             catch { if !Task.isCancelled { notice = error.localizedDescription } }
         }
@@ -224,7 +316,7 @@ import SwiftUI
         guard whisper.active, !busy else { return }
         limit?.cancel(); let captured = currentContext(); busy = true
         operation = Task {
-            defer { busy = false }
+            defer { if !Task.isCancelled { busy = false } }
             do {
                 let text = try await whisper.finish(language: "en-US")
                 try Task.checkCancellation()
@@ -242,11 +334,17 @@ import SwiftUI
             CastLibraryBridge.play(request)
             return
         }
-        guard !busy, PhoneModels.isReady(model) else { notice = "Vælg først en klar telefonmodel."; return }
-        let captured = context; let input = transcript; let prompt = question; let person = actor; let lookup = actorMode; let movie = filmTitle
+        guard !busy else { return }
+        let lookup = actorMode
+        let person = actor.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !lookup || !person.isEmpty else { return }
+        guard lookup || PhoneModels.isReady(model) else { notice = "Vælg først en klar telefonmodel."; return }
+        let captured = lookup ? nil : context
+        let input = transcript; let prompt = question
+        let movie = CastLibraryBridge.nowPlaying?.title ?? filmTitle
         busy = true; answer = ""; notice = nil; sources = []; speech.stop()
         operation = Task {
-            defer { busy = false }
+            defer { if !Task.isCancelled { busy = false } }
             do {
                 let driver = AgentReplyDriver(provider: .phone, model: model)
                 let evidence: String
@@ -254,9 +352,14 @@ import SwiftUI
                     if let page = try? await WikipediaFilmReference.actor(person) {
                         try Task.checkCancellation(); sources = [.init(title: "Wikipedia · " + page.title, url: page.url, readPage: true)]
                         sources += page.relatedURLs.map { .init(title: "Filmografi · " + page.title, url: $0, readPage: true) }
+                        if !PhoneModels.isReady(model) {
+                            answer = page.title + "\n\nSe biografi og tidligere roller i kilden. Vælg en telefonmodel for at få en kort opsummering her."
+                            return
+                        }
                         evidence = FilmCastExtraction.instructions(person: person, evidence: page.text, currentFilm: movie)
                     } else {
                         try Task.checkCancellation()
+                        guard PhoneModels.isReady(model) else { throw WikipediaFilmReference.Failure.unavailable }
                         let research = try await AgentInternetTools.research(query: String(person.prefix(120)) + " actor biography films television roles filmography", api: nil)
                         try Task.checkCancellation(); sources = research.sources
                         evidence = FilmCastExtraction.instructions(person: person, evidence: research.context, currentFilm: movie)
@@ -278,6 +381,7 @@ import SwiftUI
         speech.playDownloaded(text: answer, voice: voice, agentID: nil, language: LocalSpeechVoice.detectedReplyLanguage(answer) ?? "da-DK", rate: 1)
     }
     private func stop() {
-        limit?.cancel(); operation?.cancel(); whisper.cancel(); whisper.cancelInstallation(); speech.stop(); busy = false
+        limit?.cancel(); operation?.cancel(); operation = nil
+        whisper.cancel(); whisper.cancelInstallation(); speech.stop(); busy = false
     }
 }

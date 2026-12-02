@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 /// App-wide keyboard dismissal, including sheets and UIKit/SwiftUI editors.
@@ -10,6 +11,7 @@ import UIKit
     private weak var sourceWindow: UIWindow?
     private var overlay: KeyboardDismissWindow?
     private var keyboardFrame: CGRect?
+    private weak var keyboardScreen: UIScreen?
 
     func start() {
         guard !started else { return }
@@ -21,18 +23,18 @@ import UIKit
         for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification] {
             center.addObserver(self, selector: #selector(keyboardChanged(_:)), name: name, object: nil)
         }
-        center.addObserver(self, selector: #selector(keyboardHidden), name: UIResponder.keyboardDidHideNotification, object: nil)
+        center.addObserver(self, selector: #selector(keyboardHidden(_:)), name: UIResponder.keyboardDidHideNotification, object: nil)
         center.addObserver(self, selector: #selector(deactivate), name: UIApplication.willResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(refresh), name: UIApplication.didBecomeActiveNotification, object: nil)
-        center.addObserver(self, selector: #selector(deactivate), name: UIScene.willDeactivateNotification, object: nil)
+        center.addObserver(self, selector: #selector(sceneWillDeactivate(_:)), name: UIScene.willDeactivateNotification, object: nil)
         center.addObserver(self, selector: #selector(refresh), name: UIScene.didActivateNotification, object: nil)
         center.addObserver(self, selector: #selector(refresh), name: UIWindow.didBecomeKeyNotification, object: nil)
     }
 
     @objc private func editingBegan(_ notification: Notification) {
         guard let editor = notification.object as? UIView else { return }
-        installAccessory(on: editor)
         sourceWindow = editor.window
+        installAccessory(on: editor)
         refresh()
     }
 
@@ -50,20 +52,28 @@ import UIKit
 
     @objc private func keyboardChanged(_ notification: Notification) {
         guard notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false,
-              let window = editingWindow(), let scene = window.windowScene,
-              scene.activationState == .foregroundActive else { deactivate(); return }
-        // Since iOS 16.1 UIKit identifies the screen in the notification object.
-        if let screen = notification.object as? UIScreen, screen !== window.screen { return }
-        guard let value = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else { return }
+              let value = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else { return }
+        // UIKit supplies a screen separately from the editor, which can still be changing.
+        let screen = notification.object as? UIScreen
+        let editing = editingWindow()
+        if let screen, let editing, screen !== editing.screen { return }
         keyboardFrame = value.cgRectValue
-        sourceWindow = window
+        keyboardScreen = screen ?? editing?.screen ?? sourceWindow?.screen
         let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
         let curve = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue ?? 0
         update(duration: UIAccessibility.isReduceMotionEnabled ? 0 : duration, curve: curve)
     }
 
-    @objc private func keyboardHidden() {
+    @objc private func keyboardHidden(_ notification: Notification) {
+        guard notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
+        if let screen = notification.object as? UIScreen, let keyboardScreen, screen !== keyboardScreen { return }
         keyboardFrame = nil
+        keyboardScreen = nil
+        deactivate()
+    }
+
+    @objc private func sceneWillDeactivate(_ notification: Notification) {
+        guard let scene = notification.object as? UIWindowScene, scene === overlay?.windowScene else { return }
         deactivate()
     }
 
@@ -92,6 +102,7 @@ import UIKit
               let scene = window.windowScene, let editor = Self.firstResponder(in: window) else {
             deactivate(); return
         }
+        guard keyboardScreen == nil || keyboardScreen === window.screen else { deactivate(); return }
         sourceWindow = window
         if editor.inputAccessoryView is KeyboardDismissAccessory {
             deactivate(); return
@@ -145,6 +156,14 @@ import UIKit
     button.accessibilityLabel = "Skjul tastatur"
     button.accessibilityHint = "Lukker tastaturet og beholder din tekst."
     button.accessibilityIdentifier = "faded.keyboard.dismiss"
+    button.configurationUpdateHandler = { button in
+        let compact = button.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+            || (button.bounds.width > 0 && button.bounds.width < 136)
+        let title: String? = compact ? nil : "Skjul tastatur"
+        guard var config = button.configuration, config.title != title else { return }
+        config.title = title
+        button.configuration = config
+    }
     return button
 }
 
@@ -166,7 +185,11 @@ import UIKit
     override var canBecomeKey: Bool { false }
     var controlFrame: CGRect {
         get { surface.frame }
-        set { surface.frame = newValue; button.frame = surface.bounds }
+        set {
+            surface.frame = newValue
+            button.frame = surface.bounds
+            button.setNeedsUpdateConfiguration()
+        }
     }
     init(windowScene: UIWindowScene, action: @escaping () -> Void) {
         button = keyboardDismissButton(action: action)
@@ -187,5 +210,72 @@ import UIKit
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0, controlFrame.contains(point) else { return nil }
         return button.hitTest(convert(point, to: button), with: event)
+    }
+}
+
+/// A zero-width observer uses the actual owning window's keyboard guide.
+@MainActor struct FadedDockKeyboardProbe: UIViewRepresentable {
+    let visibilityChanged: (Bool) -> Void
+
+    func makeUIView(context: Context) -> Host {
+        let view = Host()
+        view.isUserInteractionEnabled = false
+        view.visibilityChanged = visibilityChanged
+        return view
+    }
+
+    func updateUIView(_ uiView: Host, context: Context) {
+        uiView.visibilityChanged = visibilityChanged
+    }
+
+    final class Host: UIView {
+        var visibilityChanged: ((Bool) -> Void)?
+        private var measurement: Measurement?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            measurement?.removeFromSuperview()
+            measurement = nil
+            guard let window else { return }
+            let measurement = Measurement()
+            measurement.isUserInteractionEnabled = false
+            measurement.translatesAutoresizingMaskIntoConstraints = false
+            measurement.visibilityChanged = { [weak self] in self?.visibilityChanged?($0) }
+            window.addSubview(measurement)
+            // The default guide follows a docked keyboard and returns to the bottom safe area when undocked.
+            NSLayoutConstraint.activate([
+                measurement.topAnchor.constraint(equalTo: window.keyboardLayoutGuide.topAnchor),
+                measurement.bottomAnchor.constraint(equalTo: window.bottomAnchor),
+                measurement.leadingAnchor.constraint(equalTo: window.leadingAnchor),
+                measurement.widthAnchor.constraint(equalToConstant: 0)
+            ])
+            self.measurement = measurement
+        }
+    }
+
+    private final class Measurement: UIView {
+        var visibilityChanged: ((Bool) -> Void)?
+        private var obscured: Bool?
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            report()
+        }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            report()
+        }
+
+        private func report() {
+            guard let window else { return }
+            let next = bounds.height > window.safeAreaInsets.bottom + 1
+            guard obscured != next else { return }
+            obscured = next
+            Task { @MainActor [weak self] in
+                guard let self, self.window != nil, obscured == next else { return }
+                visibilityChanged?(next)
+            }
+        }
     }
 }

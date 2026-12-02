@@ -15,12 +15,15 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import sys
+from typing import TYPE_CHECKING
 
-import torch
-from safetensors import safe_open
+if TYPE_CHECKING:
+    import torch
 
 
 def tokenizer_weights(path: Path) -> dict[str, torch.Tensor]:
+    from safetensors import safe_open
+
     with safe_open(str(path), framework="pt", device="cpu") as archive:
         return {
             key.removeprefix("tokenizer."): archive.get_tensor(key)
@@ -50,6 +53,7 @@ def main() -> None:
 
     # Some installed Transformers versions fail their optional auto-docstring
     # generation on the custom ACE-Step class; it doesn't affect inference.
+    import torch
     import transformers.utils
     original_docstring = transformers.utils.auto_docstring
     transformers.utils.auto_docstring = lambda obj=None, **kwargs: (lambda item: item) if obj is None else obj

@@ -580,6 +580,7 @@ struct ResourceMonitor: View {
         GGUFModelDownloads.shared.cancel()
         StudioGalleryThumbnailCache.shared.clear()
         try deleteOwnedData(documents: .documentsDirectory, support: .applicationSupportDirectory, temporary: FileManager.default.temporaryDirectory)
+        CodeBotTabLibrary.shared.reloadAfterReset()
         try Pairing.removeAll()
         CloudModelKey.remove()
         ComposioCloudAccount.shared.remove()

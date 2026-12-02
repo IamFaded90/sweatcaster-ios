@@ -55,6 +55,7 @@ final class CastMediaRouteTests: XCTestCase {
         model.retryTarget = (film, 1200)
         model.recordPlaybackPosition(reported: 1200, estimate: 1210, duration: 3600, confirmedTarget: true)
         XCTAssertEqual(model.playbackPosition, 1210)
+        XCTAssertEqual(model.retryTarget?.position, 1200, "Retry only uses the position reported by the receiver")
         model.recordPlaybackPosition(reported: 180, estimate: nil, duration: 3600, confirmedTarget: true)
         XCTAssertEqual(model.retryTarget?.position, 180)
         model.recordPlaybackPosition(reported: 180, estimate: 0, duration: 3600, confirmedTarget: true)
@@ -81,5 +82,45 @@ final class CastMediaRouteTests: XCTestCase {
         XCTAssertEqual(CastMediaRoute.referringPage(embed)?.absoluteString, "https://watch.example:443/embed/42")
         XCTAssertNil(CastMediaRoute.referringPage(URL(string: "https://person:secret@watch.example/film")))
         XCTAssertNil(CastMediaRoute.referringPage(URL(string: "data:text/html,film")))
+    }
+
+    func testResumePointDistinguishesEquallyNamedEpisodesAndPreservesReceiverTime() throws {
+        let earlier = try XCTUnwrap(CastResumePoint.identity(title: "Prøve", page: "https://film.example/watch?episode=1#player", media: ""))
+        let same = CastResumePoint.identity(title: " PRØVE ", page: "https://film.example/watch?episode=1", media: "")
+        let later = CastResumePoint.identity(title: "Prøve", page: "https://film.example/watch?episode=2", media: "")
+        XCTAssertEqual(earlier, same)
+        XCTAssertNotEqual(earlier, later)
+        XCTAssertNil(CastResumePoint.identity(title: "Prøve", page: "https://user:pass@film.example", media: ""))
+        XCTAssertEqual(CastResumePoint.confirmedTime(124, duration: 7200), 124)
+        XCTAssertEqual(CastResumePoint.confirmedTime(200, duration: 195), 195)
+        XCTAssertNil(CastResumePoint.confirmedTime(.nan, duration: 195))
+        XCTAssertNil(CastResumePoint.savedTime(14, duration: 195))
+        XCTAssertNil(CastResumePoint.savedTime(175, duration: 195))
+        XCTAssertEqual(CastResumePoint.savedTime(165, duration: 195), 165)
+    }
+
+    func testHandoffKeepsPauseAndMatchesTracksWithoutAssumingReceiverIDsStayEqual() {
+        let audioEnglish = CastTrack(id: 1, kind: .audio, language: "en", name: nil)
+        let subtitleDanish = CastTrack(id: 2, kind: .text, language: "da", name: nil)
+        let handoff = CastLoadPreferences.handoff(playing: false, tracks: [audioEnglish, subtitleDanish], active: [1, 2])
+        XCTAssertFalse(handoff.autoplay)
+        XCTAssertTrue(handoff.keepVolume)
+        let available: [CastTrack] = [
+            .init(id: 1, kind: .audio, language: "de", name: nil),
+            .init(id: 2, kind: .text, language: "en", name: nil),
+            .init(id: 5, kind: .audio, language: "en", name: nil),
+            .init(id: 6, kind: .text, language: "da", name: nil)
+        ]
+        XCTAssertEqual(Set(handoff.trackIDs(in: available, active: [1, 2, 9])), [5, 6, 9])
+        XCTAssertEqual(handoff.trackIDs(in: Array(available.prefix(2)), active: [1, 2, 9]), [1, 2, 9])
+
+        let captionsOff = CastLoadPreferences.handoff(playing: true, tracks: [audioEnglish, subtitleDanish], active: [1])
+        XCTAssertTrue(captionsOff.autoplay)
+        XCTAssertEqual(Set(captionsOff.trackIDs(in: available, active: [1, 2, 9])), [5, 9])
+        let unknown = CastLoadPreferences.handoff(playing: true, tracks: [audioEnglish, subtitleDanish], active: nil)
+        XCTAssertEqual(unknown.trackIDs(in: available, active: [1, 2]), [1, 2])
+        let anonymousAudio = CastTrack(id: 1, kind: .audio, language: nil, name: nil)
+        let unidentified = CastLoadPreferences.handoff(playing: true, tracks: [anonymousAudio], active: [1])
+        XCTAssertEqual(unidentified.trackIDs(in: available, active: [5, 2]), [5, 2])
     }
 }

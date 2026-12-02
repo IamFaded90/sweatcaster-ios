@@ -12,6 +12,7 @@ public typealias CastPCRelayWithContext = @MainActor (URL, URL?, String?) async 
 final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSessionManagerListener {
     @Published var recentCasts: [RecentCast] = []
     var phoneFilmHelp: (@MainActor () -> AnyView)?
+    var phoneFilmPrompt: (@MainActor (CastFilmCompanionPrompt) -> AnyView)?
     private var recordedRecentAttempt: UUID?
     @Published var selectedTab: AppTab = .home
     @Published var videos: [VideoCandidate] = []
@@ -75,6 +76,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     var pendingAutoCastDate: Date?
     var pendingAutoCastPosition: Double = 0
     private var resumePositions: [String: Double] = [:]
+    private var confirmedPlayback: (video: VideoCandidate, position: Double, duration: Double)?
     private var lastPersistedProgressKey: String?
     private var lastPersistedProgressPosition: Double = 0
     var receiverErrorLogged = false
@@ -94,6 +96,8 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     var attemptID = UUID()
     var loadStarted: Date?
     var loadDelegate: CastRequestStatus?
+    var castLoadPreferences = CastLoadPreferences()
+    private var restoredTrackAttempt: UUID?
 
     func observeCastSession() {
         guard !observingCast else { return }
@@ -130,8 +134,11 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
 
     func retryCast() {
         guard let target = retryTarget else { return }
+        var preferences = castLoadPreferences
+        preferences.autoplay = true
+        preferences.keepVolume = true
         prepareRoutes(for: target.video)
-        startCast(target.video, initialPosition: target.position)
+        startCast(target.video, initialPosition: target.position, preferences: preferences)
     }
 
     func recoverCast(_ id: UUID) {
@@ -143,7 +150,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
             case .pc: addDiagnostic("Prøver at lade PC’en levere filmen.")
             case .phone: addDiagnostic("TV og PC kunne ikke afspille kilden. Prøver via iPhone.")
             }
-            startCast(target.video, initialPosition: target.position)
+            startCast(target.video, initialPosition: target.position, preferences: castLoadPreferences)
             return
         }
         loadStarted = nil
@@ -160,7 +167,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         addDiagnostic("Automatisk Cast-genforsøg \(retryCount) af 2.")
         DispatchQueue.main.asyncAfter(deadline: .now() + Double(retryCount)) {
             guard self.attemptID == retryID else { return }
-            self.startCast(target.video, initialPosition: target.position)
+            self.startCast(target.video, initialPosition: target.position, preferences: self.castLoadPreferences)
         }
     }
 
@@ -169,6 +176,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         pcSwitchFailure = nil
         attemptID = UUID()
         retryTarget = nil
+        castLoadPreferences = CastLoadPreferences()
         pendingAutoCast = nil
         pendingAutoCastDate = nil
         loadStarted = nil
@@ -182,16 +190,16 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     }
 
     func commitPCSwitch(video: VideoCandidate, relay: URL, session: GCKCastSession, formats: HLSFormats?,
-                        position: Double, playing: Bool) {
+                        position: Double, preferences: CastLoadPreferences) {
         attemptID = UUID()
+        castLoadPreferences = preferences
         retryTarget = (video, position)
         remainingRoutes = [.phone]
         retryCount = 0
         receiverErrorLogged = false
         mediaRoute = .pc
         castFeedback = "Skifter til PC…"
-        load(video, from: relay, on: session, hlsFormats: formats, initialPosition: position,
-             autoplay: playing, keepVolume: true)
+        load(video, from: relay, on: session, hlsFormats: formats, initialPosition: position)
     }
 
     override init() {
@@ -295,9 +303,17 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     func clearQueue() { queue.removeAll() }
 
     func castRecent(_ item: RecentCast) {
+        cancelResumePrompt()
         prepareRoutes(for: item.video)
-        let position = resumePositions[resumeKey(for: item.video.title)] ?? 0
-        startCast(item.video, initialPosition: position)
+        let position = savedCastPosition(for: item.video) ?? 0
+        startCast(item.video, initialPosition: position, preferences: .init(keepVolume: position > 0))
+    }
+
+    var lastResumableCast: (item: RecentCast, position: Double)? {
+        for item in recentCasts {
+            if let position = savedCastPosition(for: item.video) { return (item, position) }
+        }
+        return nil
     }
 
     private func rememberSuccessfulCast() {
@@ -317,8 +333,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
             return
         }
         prepareRoutes(for: video)
-        let key = resumeKey(for: video.title)
-        if let saved = resumePositions[key], saved >= 15 {
+        if let saved = savedCastPosition(for: video) {
             resumePromptVideo = video
             resumePromptPosition = saved
             return
@@ -329,10 +344,10 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     func chooseResume(continueFromSaved: Bool) {
         guard let video = resumePromptVideo else { return }
         let position = continueFromSaved ? resumePromptPosition : 0
-        if !continueFromSaved { clearResume(for: video.title) }
+        if !continueFromSaved { clearResume(for: video) }
         resumePromptVideo = nil
         resumePromptPosition = 0
-        startCast(video, initialPosition: position)
+        startCast(video, initialPosition: position, preferences: .init(keepVolume: position > 0))
     }
 
     func cancelResumePrompt() {
@@ -358,32 +373,48 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
                 pendingAutoCast = nil
                 pendingAutoCastPosition = 0
                 pendingAutoCastDate = nil
-                startCast(pending, initialPosition: position)
+                startCast(pending, initialPosition: position, preferences: castLoadPreferences)
                 return
             }
             receiverVolume = Double(session.currentDeviceVolume)
             receiverMuted = session.currentDeviceMuted
             if let client = session.remoteMediaClient, let media = client.mediaStatus {
                 hasSubtitleTracks = media.mediaInformation?.mediaTracks?.contains(where: { $0.type == .text }) ?? false
-                let receivedAttempt = (media.mediaInformation?.customData as? [String: String])?["fadedaiAttempt"]
-                let matchesAttempt = retryTarget == nil || receivedAttempt == attemptID.uuidString
+                let receivedAttempt = ((media.mediaInformation?.customData as? [String: String])?["fadedaiAttempt"])
+                    .flatMap(UUID.init(uuidString:))
+                let matchesAttempt = retryTarget == nil || receivedAttempt == attemptID
                 isPlaying = media.playerState == .playing
-                currentAttemptIsPlaying = retryTarget != nil && receivedAttempt == attemptID.uuidString && isPlaying
-                if matchesAttempt, isPlaying, let target = retryTarget,
+                let confirmedState = isPlaying || media.playerState == .paused
+                currentAttemptIsPlaying = retryTarget != nil && receivedAttempt == attemptID && isPlaying
+                if matchesAttempt, confirmedState, let target = retryTarget,
                    media.mediaInformation?.metadata?.string(forKey: kGCKMetadataKeyTitle) == target.video.title {
                     rememberSuccessfulCast()
                 }
                 let title = media.mediaInformation?.metadata?.string(forKey: kGCKMetadataKeyTitle)
-                let confirmedTarget = matchesAttempt && (isPlaying || media.playerState == .paused)
-                    && retryTarget?.video.title == title
+                let verifiedVideo = media.adBreakStatus == nil && matchesAttempt
+                    ? receivedAttempt.flatMap(videoConfirmed(by:)).flatMap { $0.title == title ? $0 : nil } : nil
                 recordPlaybackPosition(reported: media.streamPosition,
                                        estimate: isPlaying ? client.approximateStreamPosition() : nil,
                                        duration: media.mediaInformation?.streamDuration ?? 0,
-                                       confirmedTarget: confirmedTarget)
-                if matchesAttempt && (media.playerState == .playing || media.playerState == .paused) {
+                                       confirmedTarget: confirmedState && verifiedVideo != nil && receivedAttempt == attemptID)
+                if let verifiedVideo {
+                    if confirmedState, let position = CastResumePoint.confirmedTime(media.streamPosition, duration: playbackDuration) {
+                        confirmedPlayback = (verifiedVideo, position, playbackDuration)
+                        savePlaybackProgress()
+                    } else if media.playerState == .idle, media.idleReason == .finished {
+                        clearResume(for: verifiedVideo)
+                    }
+                }
+                if matchesAttempt && confirmedState {
                     if loadStarted != nil || castFeedback == "Bufferer…" || castFeedback == "Forbinder til TV…" { castFeedback = nil }
                     loadStarted = nil
-                } else if media.playerState == .buffering {
+                    if receivedAttempt == attemptID {
+                        canRetryCast = false
+                        castLoadPreferences.autoplay = isPlaying
+                        castLoadPreferences.keepVolume = true
+                        if verifiedVideo != nil { restorePreferredTracks(client, media: media) }
+                    }
+                } else if matchesAttempt && media.playerState == .buffering {
                     castFeedback = "Bufferer…"
                 }
                 if matchesAttempt && media.playerState == .idle && media.idleReason == .error {
@@ -397,9 +428,6 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
                 if let title = media.mediaInformation?.metadata?.string(forKey: kGCKMetadataKeyTitle), !title.isEmpty {
                     nowPlayingTitle = title
                 }
-                if media.playerState == .playing || media.playerState == .paused || media.playerState == .buffering {
-                    savePlaybackProgress()
-                }
             }
             if let started = loadStarted, Date().timeIntervalSince(started) > 45 {
                 addDiagnostic("TV’et bekræftede ikke afspilningen inden for 45 sekunder.")
@@ -407,7 +435,12 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
             }
         } else {
             savePlaybackProgress(force: true)
-            if retryTarget != nil && pendingAutoCast == nil && !canRetryCast { castFeedback = "Forbinder til TV…" }
+            if retryTarget != nil && pendingAutoCast == nil && !canRetryCast {
+                loadStarted = nil
+                castFeedback = nil
+                canRetryCast = true
+                status = "Forbindelsen til TV’et blev afbrudt."
+            }
             if let since = pendingAutoCastDate, Date().timeIntervalSince(since) > 120 {
                 pendingAutoCast = nil
                 pendingAutoCastDate = nil
@@ -429,35 +462,72 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         let time = advancing ?? reported
         guard time.isFinite, time >= 0 else { return }
         playbackPosition = playbackDuration > 0 ? min(time, playbackDuration) : time
-        if confirmedTarget, let target = retryTarget {
-            retryTarget = (target.video, playbackPosition)
+        if confirmedTarget, let target = retryTarget,
+           let confirmed = CastResumePoint.confirmedTime(reported, duration: playbackDuration) {
+            retryTarget = (target.video, confirmed)
         }
     }
 
-    private func resumeKey(for title: String) -> String {
+    private func legacyResumeKey(for title: String) -> String {
         title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private func clearResume(for title: String) {
-        resumePositions.removeValue(forKey: resumeKey(for: title))
-        persist(resumePositions, key: "resumePositions")
+    private func resumeKey(for video: VideoCandidate) -> String? {
+        CastResumePoint.identity(title: video.title, page: video.pageURL, media: video.url)
+    }
+
+    private func savedCastPosition(for video: VideoCandidate) -> Double? {
+        guard let key = resumeKey(for: video) else { return nil }
+        if let saved = resumePositions[key] { return CastResumePoint.savedTime(saved, duration: video.duration) }
+        let legacy = legacyResumeKey(for: video.title)
+        let candidates = recentCasts.filter { legacyResumeKey(for: $0.video.title) == legacy }
+        guard candidates.count == 1, resumeKey(for: candidates[0].video) == key else { return nil }
+        return CastResumePoint.savedTime(resumePositions[legacy], duration: video.duration)
+    }
+
+    private func clearResume(for video: VideoCandidate) {
+        var changed = false
+        if let key = resumeKey(for: video) {
+            changed = resumePositions.removeValue(forKey: key) != nil
+            if lastPersistedProgressKey == key { lastPersistedProgressKey = nil }
+            if let confirmedPlayback, resumeKey(for: confirmedPlayback.video) == key {
+                self.confirmedPlayback = nil
+            }
+        }
+        if resumePositions.removeValue(forKey: legacyResumeKey(for: video.title)) != nil || changed {
+            persist(resumePositions, key: "resumePositions")
+        }
     }
 
     func savePlaybackProgress(force: Bool = false) {
-        let key = resumeKey(for: nowPlayingTitle)
-        guard !key.isEmpty, key != resumeKey(for: "Intet afspilles"),
-              playbackPosition.isFinite, playbackPosition >= 15 else { return }
-        if playbackDuration > 0, playbackPosition >= playbackDuration - 20 {
-            resumePositions.removeValue(forKey: key)
-            persist(resumePositions, key: "resumePositions")
+        guard let checkpoint = confirmedPlayback, let key = resumeKey(for: checkpoint.video) else { return }
+        guard let position = CastResumePoint.savedTime(checkpoint.position, duration: checkpoint.duration) else {
+            let old = resumePositions.removeValue(forKey: key)
+            let legacy = resumePositions.removeValue(forKey: legacyResumeKey(for: checkpoint.video.title))
+            if old != nil || legacy != nil { persist(resumePositions, key: "resumePositions") }
+            if lastPersistedProgressKey == key { lastPersistedProgressKey = nil }
             return
         }
+        guard resumePositions[key] != position else { return }
         if !force, lastPersistedProgressKey == key,
-           abs(playbackPosition - lastPersistedProgressPosition) < 5 { return }
-        resumePositions[key] = playbackPosition
+           abs(position - lastPersistedProgressPosition) < 5 { return }
+        resumePositions[key] = position
+        resumePositions.removeValue(forKey: legacyResumeKey(for: checkpoint.video.title))
         persist(resumePositions, key: "resumePositions")
         lastPersistedProgressKey = key
-        lastPersistedProgressPosition = playbackPosition
+        lastPersistedProgressPosition = position
+    }
+
+    private func restorePreferredTracks(_ client: GCKRemoteMediaClient, media: GCKMediaStatus) {
+        guard restoredTrackAttempt != attemptID, castLoadPreferences.hasTrackPreferences,
+              let tracks = media.mediaInformation?.mediaTracks?.compactMap(CastTrack.init),
+              !tracks.isEmpty else { return }
+        let active = media.activeTrackIDs?.map(\.intValue) ?? []
+        let preferred = castLoadPreferences.trackIDs(in: tracks, active: active)
+        restoredTrackAttempt = attemptID
+        if Set(active) != Set(preferred) {
+            _ = client.setActiveTrackIDs(preferred.map { NSNumber(value: $0) })
+        }
     }
 
     func addDiagnostic(_ message: String) {
@@ -501,10 +571,14 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
 struct CastButton: UIViewRepresentable {
     func makeUIView(context: Context) -> GCKUICastButton {
         let button = GCKUICastButton(frame: .zero)
-        button.tintColor = UIColor(Style.accent)
+        updateUIView(button, context: context)
         return button
     }
-    func updateUIView(_ uiView: GCKUICastButton, context: Context) { }
+    func updateUIView(_ uiView: GCKUICastButton, context: Context) {
+        let scheme = context.environment.colorScheme
+        uiView.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+        uiView.tintColor = UIColor(Style.accent.color(in: scheme))
+    }
 }
 
 final class CastRequestStatus: NSObject, GCKRequestDelegate {

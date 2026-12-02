@@ -123,13 +123,9 @@ import SwiftUI
         do {
             let source = try await MusicCatalog.audio(track)
             try Task.checkCancellation()
-            var request = URLRequest(url: source)
-            request.timeoutInterval = 90
-            let (temporary, response) = try await URLSession.shared.download(for: request)
+            let temporary = folder.appendingPathComponent(".download-" + UUID().uuidString + ".m4a")
             defer { try? FileManager.default.removeItem(at: temporary) }
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                  size > 100 else { throw MusicCatalog.Failure.unavailable }
+            try await YouTubeSongDownload.downloadAudio(source, to: temporary, maximumBytes: nil, minimumBytes: 101)
             let handle = try FileHandle(forReadingFrom: temporary)
             defer { try? handle.close() }
             let header = try handle.read(upToCount: 32) ?? Data()

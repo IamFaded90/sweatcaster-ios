@@ -9,22 +9,48 @@ import Foundation
         let discovery = try await cloud.discover("Read Gmail messages and reply to an existing Gmail thread.")
         return try AgentPhoneMailClient(cloud: cloud, accountID: AgentPhoneMail.account(discovery))
     }
-    private func prepare(_ slug: String) async throws -> [String: Any] {
+    private func prepare(_ slug: String, requires arguments: Set<String> = []) async throws -> [String: Any] {
         let discovery = try await cloud.discover("Use Gmail tool \(slug).")
         guard try AgentPhoneMail.account(discovery) == accountID else { throw AgentPhoneMail.Failure.changed }
         guard let schemas = discovery["tool_schemas"] as? [String: [String: Any]], let schema = schemas[slug],
               let session = discovery["session"] as? [String: Any], let id = session["id"] as? String else { throw AgentPhoneMail.Failure.target }
-        if schema["input_schema"] == nil {
+        var inputSchema = schema["input_schema"]
+        if inputSchema == nil {
             let result = try await cloud.call("COMPOSIO_GET_TOOL_SCHEMAS", ["tool_slugs": [slug], "session_id": id])
             guard let data = result["data"] as? [String: Any], let tools = data["tool_schemas"] as? [String: [String: Any]],
-                  tools[slug]?["input_schema"] != nil else { throw AgentPhoneMail.Failure.target }
+                  let fallbackSchema = tools[slug]?["input_schema"] else { throw AgentPhoneMail.Failure.target }
+            inputSchema = fallbackSchema
+        }
+        if !arguments.isEmpty {
+            guard let definition = inputSchema as? [String: Any], let properties = definition["properties"] as? [String: Any],
+                  arguments.isSubset(of: Set(properties.keys)) else {
+                throw AgentPhoneGmailCleanup.Failure.unavailable
+            }
         }
         return discovery
     }
-    func call(_ slug: String, _ arguments: [String: Any]) async throws -> [String: Any] {
+    func call(_ slug: String, _ arguments: [String: Any], pinAccount: Bool = false) async throws -> [String: Any] {
         let discovery = try await prepare(slug)
-        return try await cloud.execute(slug, arguments: arguments, discovery: discovery)
+        return try await cloud.execute(slug, arguments: arguments, discovery: discovery, accountID: pinAccount ? accountID : nil)
     }
+    func inboxArchiver() async throws -> (@MainActor (String) async throws -> Void) {
+        let slug = "GMAIL_ADD_LABEL_TO_EMAIL"
+        let discovery: [String: Any]
+        do { discovery = try await prepare(slug, requires: ["user_id", "message_id", "remove_label_ids"]) }
+        catch AgentPhoneMail.Failure.changed { throw AgentPhoneGmailCleanup.Failure.accountChanged }
+        catch {
+            try Task.checkCancellation()
+            throw AgentPhoneGmailCleanup.Failure.unavailable
+        }
+        return { id in
+            try Task.checkCancellation()
+            guard AgentInternetPayload.identifier(id) != nil else { throw AgentPhoneGmailCleanup.Failure.selection }
+            _ = try await self.cloud.execute(slug, arguments: [
+                "user_id": "me", "message_id": id, "remove_label_ids": ["INBOX"]
+            ], discovery: discovery, accountID: self.accountID)
+        }
+    }
+
     func message(_ id: String) async throws -> [String: Any] {
         try await call("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", ["user_id": "me", "message_id": id, "format": "full"])
     }

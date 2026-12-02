@@ -42,6 +42,15 @@ enum GGUFHub {
     static let dolphin8B = File(repository: Dolphin8B.repository, revision: Dolphin8B.revision,
                                name: Dolphin8B.filename, bytes: Dolphin8B.bytes, sha256: Dolphin8B.sha256)
 
+    static func catalogFile(in folder: UUID) -> File? {
+        switch folder {
+        case GGUFPhoneModel.miniCPMFolder: miniCPM
+        case Qwen35HauhauCS.folder: qwenHauhau
+        case Dolphin8B.folder: dolphin8B
+        default: nil
+        }
+    }
+
     enum Failure: Error {
         case request, credentials, invalidHash
 
@@ -196,7 +205,9 @@ enum GGUFHubKey {
     struct Pending: Codable, Equatable, Sendable {
         let uuid: UUID
         let file: GGUFHub.File
+        let attemptID: UUID?
         var installationID: UUID { file.catalogFolder ?? uuid }
+        var taskDescription: String { ModelTransferPolicy.taskDescription(downloadID: uuid, attemptID: attemptID) }
     }
 
     private(set) var pending: Pending?
@@ -232,10 +243,10 @@ enum GGUFHubKey {
         let downloadSession = session
         Task {
             let items = await downloadSession.allTasks
-            guard self.pending == pending, preparing == nil else { return }
-            if GGUFPhoneModel.installed(pending.installationID) != nil || GGUFPhoneModel.installed(pending.uuid) != nil {
+            guard self.pending == pending, preparing == nil, !isPausing else { return }
+            if isInstalled(pending) {
                 clear(pending, notice: "Modellen er klar på iPhone.")
-            } else if !items.contains(where: { $0.taskDescription == pending.uuid.uuidString }) {
+            } else if !items.contains(where: { $0.taskDescription == pending.taskDescription }) {
                 interrupted = true
             }
         }
@@ -248,30 +259,28 @@ enum GGUFHubKey {
             notice = "Modellen er allerede hentet."
             return
         }
-        guard PhoneModels.hasDownloadSpace(bytes: file.bytes + 100_000_000) else {
+        guard canStartFresh(file) else {
             notice = "Der er for lidt ledig plads til modellen."
             return
         }
-        let entry = Pending(uuid: UUID(), file: file)
-        pending = entry
-        delegate.track(entry)
-        UserDefaults.standard.set(try? JSONEncoder().encode(entry), forKey: Self.pendingKey)
-        enqueue(entry)
+        enqueue(file, downloadID: UUID())
     }
 
     func resume() {
         guard interrupted, !isPausing, preparing == nil, let pending else { return }
-        enqueue(pending)
+        enqueue(pending.file, downloadID: pending.uuid)
     }
 
     func pause() {
         guard let pending, !isPausing, !interrupted else { return }
         isPausing = true; preparing?.cancel(); notice = "Gemmer downloadposition…"
         Task {
-            for task in await session.allTasks where task.taskDescription == pending.uuid.uuidString {
+            for task in await session.allTasks where task.taskDescription == pending.taskDescription {
                 if let download = task as? URLSessionDownloadTask {
                     let data: Data? = await withCheckedContinuation { continuation in download.cancel { continuation.resume(returning: $0) } }
-                    if let data { delegate.saveResumeData(data, id: pending.uuid) }
+                    if let data {
+                        delegate.saveResumeData(data, from: pending, status: (download.response as? HTTPURLResponse)?.statusCode)
+                    }
                 } else { task.cancel() }
             }
             guard self.pending == pending else { return }
@@ -287,14 +296,33 @@ enum GGUFHubKey {
         let downloadSession = session
         clear(pending, notice: "Download stoppet.")
         Task {
-            for task in await downloadSession.allTasks where task.taskDescription == pending.uuid.uuidString {
+            for task in await downloadSession.allTasks where task.taskDescription == pending.taskDescription {
                 task.cancel()
             }
         }
     }
 
-    private func enqueue(_ entry: Pending) {
+    private func canStartFresh(_ file: GGUFHub.File) -> Bool {
+        PhoneModels.hasDownloadSpace(bytes: file.bytes + 100_000_000)
+    }
+
+    private func isInstalled(_ entry: Pending) -> Bool {
+        GGUFPhoneModel.installed(entry.installationID) != nil ||
+            (entry.installationID != entry.uuid && GGUFPhoneModel.installed(entry.uuid) != nil)
+    }
+
+    private func enqueue(_ file: GGUFHub.File, downloadID: UUID) {
+        let entry = Pending(uuid: downloadID, file: file, attemptID: UUID())
+        pending = entry
+        delegate.track(entry)
+        // The previous attempt can finish installing just before it loses the delegate slot.
+        if isInstalled(entry) {
+            clear(entry, notice: "Modellen er klar på iPhone.")
+            return
+        }
+        UserDefaults.standard.set(try? JSONEncoder().encode(entry), forKey: Self.pendingKey)
         interrupted = false
+        progress = nil
         noticeFile = entry.file
         notice = nil
         preparing = Task {
@@ -305,19 +333,24 @@ enum GGUFHubKey {
                     task = session.downloadTask(withResumeData: data)
                 } else {
                     progress = 0
+                    guard canStartFresh(entry.file) else { throw CocoaError(.fileWriteOutOfSpace) }
                     let url = try await GGUFHub.signedLink(for: entry.file)
                     try Task.checkCancellation()
                     task = session.downloadTask(with: url)
                 }
                 guard pending == entry, !Task.isCancelled else { task.cancel(); return }
-                task.taskDescription = entry.uuid.uuidString
+                task.taskDescription = entry.taskDescription
                 task.resume()
             } catch is CancellationError {
                 return
             } catch {
-                guard pending == entry else { return }
+                guard pending == entry, !Task.isCancelled else { return }
                 interrupted = true
-                notice = (error as? GGUFHub.Failure)?.message ?? GGUFHub.Failure.request.message
+                if (error as? CocoaError)?.code == .fileWriteOutOfSpace {
+                    notice = "Der er for lidt ledig plads til at starte hentningen forfra."
+                } else {
+                    notice = (error as? GGUFHub.Failure)?.message ?? GGUFHub.Failure.request.message
+                }
             }
         }
     }
@@ -338,11 +371,11 @@ enum GGUFHubKey {
         }
         guard let pending else { return }
         switch event {
-        case let .progress(id, value) where id == pending.uuid:
+        case let .progress(description, value) where description == pending.taskDescription && !interrupted:
             progress = max(progress ?? 0, value)
-        case let .installed(id) where id == pending.uuid:
+        case let .installed(description) where description == pending.taskDescription:
             clear(pending, notice: "Modellen er klar på iPhone.")
-        case let .failed(id, message) where id == pending.uuid:
+        case let .failed(description, message) where description == pending.taskDescription && !isPausing && !interrupted:
             interrupted = true
             notice = message
         default:
@@ -366,7 +399,7 @@ enum GGUFHubKey {
 
 private final class GGUFDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     enum Event: Sendable {
-        case progress(UUID, Double), installed(UUID), failed(UUID, String), finishedEvents
+        case progress(String, Double), installed(String), failed(String, String), finishedEvents
     }
 
     var deliver: ((Event) -> Void)?
@@ -387,24 +420,34 @@ private final class GGUFDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
         }
     }
 
-    func saveResumeData(_ data: Data, id: UUID) {
+    func saveResumeData(_ data: Data, from entry: GGUFModelDownloads.Pending, status: Int?) {
         lock.withLock {
-            guard active?.uuid == id, ModelTransferPolicy.keepResumeData(bytes: data.count, status: nil) else { return }
-            try? FileManager.default.createDirectory(at: GGUFPhoneModel.root, withIntermediateDirectories: true)
-            try? data.write(to: resumeURL(id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            guard active == entry else { return }
+            storeResumeData(data, downloadID: entry.uuid, status: status)
         }
+    }
+
+    private func storeResumeData(_ data: Data?, downloadID: UUID, status: Int?) {
+        let path = resumeURL(downloadID)
+        if let status, ModelTransferPolicy.requiresFreshRequest(status: status) {
+            try? FileManager.default.removeItem(at: path)
+        }
+        guard let data, ModelTransferPolicy.keepResumeData(bytes: data.count, status: status) else { return }
+        try? FileManager.default.createDirectory(at: GGUFPhoneModel.root, withIntermediateDirectories: true)
+        try? data.write(to: path, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard let id = UUID(uuidString: downloadTask.taskDescription ?? ""),
-              let expected = lock.withLock({ active?.uuid == id ? active?.file.bytes : nil }) else { return }
+        guard let description = downloadTask.taskDescription,
+              let expected = lock.withLock({ active?.taskDescription == description ? active?.file.bytes : nil }) else { return }
         guard let value = ModelTransferPolicy.progress(written: totalBytesWritten, expected: expected) else { downloadTask.cancel(); return }
-        deliver?(.progress(id, value))
+        deliver?(.progress(description, value))
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard let entry = lock.withLock({ active }), entry.uuid.uuidString == downloadTask.taskDescription else { return }
+        guard let description = downloadTask.taskDescription, let entry = lock.withLock({ active }),
+              entry.taskDescription == description else { return }
         do {
             guard let http = downloadTask.response as? HTTPURLResponse,
                   [200, 206].contains(http.statusCode), GGUFHub.permittedHost(http.url),
@@ -422,28 +465,23 @@ private final class GGUFDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
                 guard active == entry else { throw CancellationError() }
                 try GGUFPhoneModel.put(location, uuid: entry.installationID, filename: entry.file.name, moving: true)
             }
-            deliver?(.installed(entry.uuid))
+            deliver?(.installed(description))
         } catch is CancellationError {
             return
         } catch {
-            deliver?(.failed(entry.uuid, (error as? GGUFHub.Failure)?.message ?? "Modelfilen kunne ikke gemmes."))
+            deliver?(.failed(description, (error as? GGUFHub.Failure)?.message ?? "Modelfilen kunne ikke gemmes."))
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error, let id = UUID(uuidString: task.taskDescription ?? "") else { return }
+        guard let error, let description = task.taskDescription else { return }
         let tracked = lock.withLock {
-            guard active?.uuid == id else { return false }
-            let status = (task.response as? HTTPURLResponse)?.statusCode
-            if [401,403,416].contains(status ?? 0) { try? FileManager.default.removeItem(at: resumeURL(id)) }
-            if let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
-               ModelTransferPolicy.keepResumeData(bytes: data.count, status: status) {
-                try? FileManager.default.createDirectory(at: GGUFPhoneModel.root, withIntermediateDirectories: true)
-                try? data.write(to: resumeURL(id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            }
+            guard let active, active.taskDescription == description else { return false }
+            storeResumeData((error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
+                            downloadID: active.uuid, status: (task.response as? HTTPURLResponse)?.statusCode)
             return true
         }
-        if tracked { deliver?(.failed(id, "Download afbrudt. Tryk Fortsæt for at prøve igen.")) }
+        if tracked { deliver?(.failed(description, "Download afbrudt. Tryk Fortsæt for at prøve igen.")) }
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) { deliver?(.finishedEvents) }

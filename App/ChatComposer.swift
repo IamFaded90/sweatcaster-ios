@@ -15,7 +15,7 @@ struct ChatComposer<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.xs) { content }
             .padding(.horizontal, FadedSpacing.s).padding(.vertical, FadedSpacing.xs)
-            .background { ChatGlassSurface(radius: FadedRadius.card, colors: [palette.lime, palette.cyan]) }
+            .background { ChatGlassSurface(radius: FadedRadius.card, colors: [FadedBrand.sky, FadedBrand.blue]) }
     }
 }
 
@@ -65,7 +65,12 @@ extension ChatView {
             if !compact { composerStatus }
         }
         .padding(.horizontal, FadedSpacing.m).padding(.vertical, 6)
-        .background(.ultraThinMaterial)
+        .background {
+            Rectangle().fill(.regularMaterial)
+                .mask { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom) }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     @ViewBuilder private var composerNotices: some View {
@@ -126,26 +131,34 @@ extension ChatView {
     }
 
     @ViewBuilder private var composerStatus: some View {
-        HStack(alignment: .center) {
-            let destination = demo ? "Demo" : effectiveReplySource.rawValue
-            if demo {
-                Label(destination, systemImage: "testtube.2").font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.secondary)
+        let length = transportMessage.unicodeScalars.count
+        let liteOnPhone = effectiveReplySource == .phone && phoneBatteryLevel >= 0 && phoneBatteryLevel < 0.20
+            && PhoneModels.liteModeActive(for: phoneModel)
+            && resolvedRoute.modelID == PhoneModels.effectiveModelID(phoneModel)
+        if demo || liteOnPhone || length >= 1_800 {
+            HStack(alignment: .center) {
+                if demo || liteOnPhone {
+                    Label(demo ? "Demo" : "Let model ved lavt batteri", systemImage: demo ? "testtube.2" : "battery.25percent")
+                        .font(.caption.weight(.medium)).foregroundStyle(palette.secondary)
+                }
+                if length >= 1_800 {
+                    Spacer(minLength: 4)
+                    Text("\(length) / 2.000").font(.caption.monospacedDigit())
+                        .foregroundStyle(length > 2_000 ? palette.coralText : palette.secondary)
+                        .accessibilityLabel("\(length) af 2.000 tegn")
+                        .fixedSize()
+                }
             }
-            if effectiveReplySource == .phone, phoneBatteryLevel >= 0, phoneBatteryLevel < 0.20,
-               PhoneModels.liteModeActive(for: phoneModel), resolvedRoute.modelID == PhoneModels.effectiveModelID(phoneModel) {
-                Label("Lite Mode", systemImage: "battery.25percent").font(.caption).foregroundStyle(palette.secondary)
-            }
-            Spacer(minLength: 4)
-            Text("\(transportMessage.unicodeScalars.count) / 2.000").font(.caption.monospacedDigit())
-                .foregroundStyle(transportMessage.unicodeScalars.count > 2000 ? palette.coralText : palette.secondary)
-                .fixedSize()
         }
         if let modelRoutingNotice { FadedDetailText(modelRoutingNotice) }
         if !demo, effectiveReplySource == .phone, !PhoneModels.isReady(resolvedRoute.modelID ?? phoneModel) {
-            FadedDetailText("Telefonmodellen er ikke klar. Din kladde bliver gemt.")
-            FadedSecondaryButton("Åbn lokale modeller", icon: "iphone") { showPhoneModelSetup = true }
-                .disabled(task != nil)
+            FadedCard(size: .compact) {
+                VStack(alignment: .leading, spacing: 4) {
+                    FadedDetailText("\(PhoneModels.textModelName(resolvedRoute.modelID ?? phoneModel)) er ikke klar. Din kladde bliver gemt.")
+                    FadedSecondaryButton("Vælg iPhone-model", icon: "iphone") { showPhoneModelSetup = true }
+                        .disabled(task != nil)
+                }
+            }
         }
         if let sourceNote {
             Text(sourceNote).font(.caption).foregroundStyle(palette.secondary)
@@ -255,7 +268,7 @@ extension ChatView {
             Image(systemName: sending ? "stop.fill" : (effectiveReplySource == .pc && canQueuePC ? "tray.and.arrow.down" : "arrow.up"))
                 .font(.body.weight(.bold)).foregroundStyle(allowed ? FadedColors.deep : palette.secondary)
                 .frame(width: 38, height: 38)
-                .background(allowed ? palette.lime : palette.raised, in: RoundedRectangle(cornerRadius: FadedRadius.medium))
+                .background(allowed ? palette.actionFill : palette.raised, in: RoundedRectangle(cornerRadius: FadedRadius.medium))
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)

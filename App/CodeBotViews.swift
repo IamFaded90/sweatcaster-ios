@@ -3,25 +3,36 @@ import Foundation
 import SwiftUI
 
 private struct CodeWorkspaceHero: View {
+    let connected: Bool
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: FadedRadius.hero)
-        VStack(alignment: .leading, spacing: FadedSpacing.m) {
-            Label("DIT KODEVÆRKSTED", systemImage: "chevron.left.forwardslash.chevron.right")
-                .font(.caption.weight(.semibold)).tracking(1)
-            Text("Byg din næste idé")
-                .font(.system(.title, design: .serif, weight: .bold))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-            Label("Du godkender, før en fil ændres på PC’en.", systemImage: "checkmark.shield")
-                .font(.footnote)
-                .foregroundStyle(MusicEdition.ink.opacity(0.8))
-                .fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .center, spacing: FadedSpacing.l) {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                FadedBadge(connected ? "PC tilsluttet" : "PC offline", tone: connected ? .success : .info)
+                Text("Dit kodearbejdsrum")
+                    .font(.title.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                FadedDetailText(connected
+                    ? "Vælg et projekt, undersøg en fejl, eller åbn en fil."
+                    : "Forbind din PC for at åbne projekter og fejlretning.")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
+                    .frame(width: 72, height: 72)
+                    .background(palette.cyan.opacity(0.16), in: .rect(cornerRadius: 22))
+                    .accessibilityHidden(true)
+            }
         }
         .padding(FadedSpacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(MusicEdition.ink)
-        .background(shape.fill(LinearGradient(colors: [MusicEdition.sky, MusicEdition.lilac],
-                                               startPoint: .topLeading, endPoint: .bottomTrailing)))
+        .foregroundStyle(palette.text)
+        .fadedGlassSurface(radius: FadedRadius.hero, tint: palette.raised, border: palette.cyan.opacity(0.28))
     }
 }
 
@@ -70,6 +81,8 @@ struct CodeWorkspaceView: View {
     let api: LiveAPI?
     let onBack: () -> Void
     var initialPath: String? = nil
+    var pcConnected: Bool? = nil
+    var onConnect: (() -> Void)? = nil
     @AppStorage(AppStorageKeys.codeAutonomy) private var autonomy = Autonomy.strict.rawValue
     @State private var files: [V2CodeWorkspace.File] = []
     @State private var selected = Set<String>()
@@ -94,6 +107,8 @@ struct CodeWorkspaceView: View {
     @State private var testPlan: [String] = []
     @State private var showFileDetails = false
     @State private var showBatchReview = false
+    @State private var showRepair = false
+    @State private var fileSearch = ""
     @State private var openedFile: String?
     @State private var fileToOpen: String?
     @State private var advancedExpanded = false
@@ -139,6 +154,8 @@ struct CodeWorkspaceView: View {
                 openedFile = nil
                 showFileDetails = false
                 showBatchReview = false
+                showRepair = false
+                fileSearch = ""
                 fileToOpen = nil
                 advancedExpanded = false
                 customFeaturePath = nil
@@ -165,7 +182,7 @@ struct CodeWorkspaceView: View {
                             .navigationBarTitleDisplayMode(.inline)
                             .toolbar {
                                 ToolbarItem(placement: .cancellationAction) {
-                                    Button("Tilbage til filer") { showFileDetails = false }.disabled(loading)
+                                    Button("Luk") { showFileDetails = false }.disabled(loading)
                                 }
                             }
                     }
@@ -176,57 +193,171 @@ struct CodeWorkspaceView: View {
 
     private func fileNavigation(useSplit: Bool) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: FadedSpacing.section) {
-                CodeWorkspaceHero()
-                NavigationLink {
-                    CodeAddOnsView(api: api)
-                } label: {
-                    Label("Tilføjelser", systemImage: "square.stack.3d.up")
-                        .frame(minHeight: 44)
-                }
-                if let api {
-                    FadedSectionHeader("1. Vælg en fil", detail: "Find filen på PC’en. Derefter beskriver du ændringen og gennemgår forslaget, før du godkender.")
-                    if !useSplit, currentProposal != nil {
-                        FadedSecondaryButton("Gennemgå åbent forslag", icon: "checklist") { showFileDetails = true }
-                    }
-                    if !fileListRequested {
-                        FadedPrimaryButton("Hent fillisten fra PC’en", icon: "folder") { Task { await load() } }
-                            .disabled(loading)
-                    } else {
+            LazyVStack(alignment: .leading, spacing: FadedSpacing.edge) {
+                if api != nil {
+                    if !useSplit, let message { FadedToast(message, tone: .info) }
+                    if let contextError { FadedToast(contextError, tone: .info) }
+                    if !useSplit { openProposalCard }
+                    if fileListRequested {
+                        fileHeader
                         fileCards
+                    } else {
+                        workspaceHome(useSplit: useSplit)
                     }
-                    if !useSplit, let message { FadedDetailText(message) }
-                    if let contextError { FadedDetailText(contextError) }
-                    DisclosureGroup {
-                        VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                            FadedSecondaryButton("Ny eller manuel ændring", icon: "square.and.pencil") {
-                                advancedExpanded = true
-                                if !useSplit { showFileDetails = true }
-                            }
-                            FadedSecondaryButton("Forslag til flere filer", icon: "square.stack") { showBatchReview = true }
-                        }
-                        .padding(.top, FadedSpacing.s)
-                        .disabled(loading)
-                    } label: { FadedSectionLabel("Avanceret") }
-                    .sheet(isPresented: $showBatchReview) { BatchReviewSheet(api: api).id(api.queueTargetID) }
                 } else {
-                    FadedEmptyState(icon: "desktopcomputer", title: "Forbind til din PC",
-                                    detail: "Åbn Forbindelser på Hjem for at se filerne i Agent Workspace.",
-                                    actionTitle: "Gå til Hjem", action: onBack)
+                    CodeWorkspaceHero(connected: false)
+                    if let onConnect {
+                        FadedPrimaryButton("Åbn forbindelser", icon: "link", action: onConnect)
+                    } else {
+                        FadedDetailText("Du finder Forbindelser i menuen på Hjem.")
+                    }
+                    tabStudioLink
+                    addOnsLink
                 }
             }
-            .padding(FadedSpacing.edge).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(FadedSpacing.edge).frame(maxWidth: 680).frame(maxWidth: .infinity)
         }
-        .background(FadedBackground(variant: .terminal))
+        .scrollDismissesKeyboard(.interactively)
+        .background { FadedBackground(variant: .terminal) }
         .navigationTitle("Code Bot")
         .navigationBarBackButtonHidden(true)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button("Tilbage", systemImage: "chevron.left", action: onBack)
+                Button("Tilbage", systemImage: "chevron.left", action: returnFromWorkspace)
+                    .disabled(fileListRequested && loading && workspaceRequest == nil)
             }
         }
+        .sheet(isPresented: $showBatchReview) {
+            if let api { BatchReviewSheet(api: api).id(api.queueTargetID) }
+        }
+        .sheet(isPresented: $showRepair) {
+            if let api { AgentRepairFlow(api: api).id(api.queueTargetID) }
+        }
         .refreshable { if fileListRequested { await load() } }
+    }
+
+    @ViewBuilder private var openProposalCard: some View {
+        if let proposal = currentProposal {
+            FadedCard(accent: palette.cyan) {
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    FadedSectionLabel("Åbent forslag")
+                    Text(proposal.path).font(FadedTypography.code).foregroundStyle(palette.secondary)
+                    FadedPrimaryButton("Gennemgå ændringen", icon: "checklist") { showFileDetails = true }
+                }
+            }
+        }
+    }
+
+    private func workspaceHome(useSplit: Bool) -> some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.edge) {
+            CodeWorkspaceHero(connected: pcConnected ?? true)
+            if pcConnected == false, let onConnect {
+                FadedSecondaryButton("Åbn forbindelser", icon: "link", action: onConnect)
+            }
+            if currentProposal == nil {
+                tabStudioLink
+            }
+            FadedCard {
+                VStack(alignment: .leading, spacing: 4) {
+                    if currentProposal != nil {
+                        tabStudioLink
+                        Divider()
+                    }
+                    Button { showBatchReview = true } label: {
+                        workspaceRow("Projekt og forslag", detail: "Flere filer og tidligere kodejob", icon: "folder")
+                    }.buttonStyle(.plain)
+                    Divider()
+                    Button { showRepair = true } label: {
+                        workspaceRow("Fejlretning", detail: "Se testresultater og forslag til rettelser", icon: "wrench.and.screwdriver")
+                    }.buttonStyle(.plain)
+                    Divider()
+                    Button { Task { await load() } } label: {
+                        workspaceRow("Filer på PC’en", detail: "Find og åbn en fil til redigering", icon: "doc.text")
+                    }.buttonStyle(.plain)
+                    Divider()
+                    addOnsLink
+                }
+                .disabled(loading)
+            }
+            FadedSecondaryButton("Ny fil eller manuel ændring", icon: "square.and.pencil") {
+                advancedExpanded = true
+                if !useSplit { showFileDetails = true }
+            }
+            .disabled(loading || currentProposal != nil)
+        }
+    }
+
+    private var tabStudioLink: some View {
+        NavigationLink {
+            CodeBotTabStudio(api: pcConnected == false ? nil : api)
+        } label: {
+            workspaceRow("Byg en fane", detail: "Prøv den på iPhone, før du gemmer den", icon: "square.badge.plus")
+                .padding(.horizontal, FadedSpacing.m)
+                .fadedGlassSurface(radius: FadedRadius.card, border: palette.cyan.opacity(0.35))
+        }
+        .buttonStyle(.plain)
+        .disabled(loading)
+    }
+
+    private var addOnsLink: some View {
+        NavigationLink {
+            CodeAddOnsView(api: api)
+        } label: {
+            workspaceRow("Tilføjelser", detail: "Se dine sider og værktøjer", icon: "square.stack.3d.up")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func workspaceRow(_ title: String, detail: String, icon: String) -> some View {
+        HStack(spacing: FadedSpacing.m) {
+            Image(systemName: icon)
+                .font(.headline)
+                .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
+                .frame(width: 38, height: 38)
+                .background(palette.raised, in: .rect(cornerRadius: FadedRadius.small))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(FadedTypography.action).foregroundStyle(palette.text)
+                FadedDetailText(detail)
+            }
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right").font(.caption.weight(.medium))
+                .foregroundStyle(palette.secondary).accessibilityHidden(true)
+        }
+        .padding(.vertical, 6)
+        .frame(minHeight: 48)
+        .contentShape(Rectangle())
+    }
+
+    private var fileHeader: some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.m) {
+            FadedSectionLabel("Filer på PC’en")
+            if !files.isEmpty {
+                HStack(spacing: FadedSpacing.s) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary).accessibilityHidden(true)
+                    TextField("Søg i filnavne og stier", text: $fileSearch)
+                        .textFieldStyle(.plain).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    if !fileSearch.isEmpty {
+                        Button("Ryd søgning", systemImage: "xmark.circle.fill") { fileSearch = "" }
+                            .labelStyle(.iconOnly).buttonStyle(.plain).frame(width: 44, height: 44)
+                    }
+                }
+                .padding(.leading, FadedSpacing.m).padding(.trailing, 4)
+                .frame(minHeight: 48)
+                .fadedGlassSurface(radius: FadedRadius.medium)
+            }
+        }
+    }
+
+    private func returnFromWorkspace() {
+        guard fileListRequested else { onBack(); return }
+        fileListRequested = false
+        fileSearch = ""
+        if workspaceRequest != nil {
+            workspaceRequest = nil
+            loading = false
+        }
     }
 
     private var workspaceDetail: some View {
@@ -306,7 +437,8 @@ struct CodeWorkspaceView: View {
     }
 
     @ViewBuilder private var fileCards: some View {
-        FadedSectionHeader("Filer i Agent Workspace", detail: "Tryk på et filnavn for at vælge det.")
+        let query = fileSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visibleFiles = query.isEmpty ? files : files.filter { $0.path.localizedStandardContains(query) }
         if let workspaceError {
             RetryNotice(message: workspaceError) { Task { await load() } }
         } else if !workspaceLoaded || workspaceRequest != nil {
@@ -315,8 +447,12 @@ struct CodeWorkspaceView: View {
             FadedEmptyState(icon: "folder", title: "Ingen filer her endnu",
                             detail: "Tilføj en tekstfil i Agent Workspace på PC’en, og opdatér listen.",
                             actionTitle: "Opdatér filer") { Task { await load() } }
+        } else if visibleFiles.isEmpty {
+            FadedEmptyState(icon: "magnifyingglass", title: "Ingen matchende filer",
+                            detail: "Søg på en del af filnavnet eller stien.",
+                            actionTitle: "Ryd søgning") { fileSearch = "" }
         }
-        ForEach(files) { file in
+        ForEach(visibleFiles) { file in
             let isSelected = selected.contains(file.path)
             FadedCard(accent: openedFile == file.path ? palette.cyan : nil) {
                 HStack(spacing: FadedSpacing.s) {
@@ -370,11 +506,11 @@ struct CodeWorkspaceView: View {
     private var featureCard: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 10) {
-                FadedSectionHeader("2. Beskriv ændringen", detail: "Skriv med dine egne ord. Code Bot forbereder et forslag, du kan læse først.")
+                FadedSectionLabel("Beskriv ændringen")
                 if let featureTarget { Label(featureTarget, systemImage: "doc.text").font(FadedTypography.code) }
                 FadedFieldLabel("Hvad skal ændres?")
                 TextField("Fx: Gør fejlbeskeden nemmere at forstå", text: $featureRequest, axis: .vertical)
-                    .lineLimit(2...6).textFieldStyle(.roundedBorder).frame(minHeight: 44).disabled(loading)
+                    .lineLimit(2...6).textFieldStyle(.fadedTask).disabled(loading)
                     .accessibilityLabel("Beskriv ændringen")
                 FadedPrimaryButton(loading ? "Forbereder forslag…" : "Lav et forslag", icon: "sparkles") {
                     Task { await generateFeature() }
@@ -414,12 +550,18 @@ struct CodeWorkspaceView: View {
     private func proposalCard(_ proposal: V2CodeProposal) -> some View {
         FadedCard(accent: palette.cyan) {
             VStack(alignment: .leading, spacing: 10) {
-                FadedSectionHeader("3. Gennemgå forslaget", detail: "Linjer med plus tilføjes. Linjer med minus fjernes.")
+                FadedBadge("Afventer din godkendelse", tone: .warning)
+                FadedSectionLabel("Ændringer i filen")
                 Text(proposal.path).font(FadedTypography.code)
                 FadedDiff(diff: proposal.diff)
                 if !testPlan.isEmpty {
-                    FadedSectionLabel("Sådan kan du teste ændringen")
-                    ForEach(Array(testPlan.enumerated()), id: \.offset) { item in Text("\(item.offset + 1). \(item.element)") }
+                    DisclosureGroup("Foreslået testplan") {
+                        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                            ForEach(Array(testPlan.enumerated()), id: \.offset) { item in
+                                FadedDetailText("\(item.offset + 1). \(item.element)")
+                            }
+                        }.padding(.top, FadedSpacing.s)
+                    }.frame(minHeight: 44, alignment: .leading)
                 }
             }
         }
@@ -434,7 +576,7 @@ struct CodeWorkspaceView: View {
                     Task { await reloadUnconfirmedProposal(proposal) }
                 }
             }
-            else { FadedDetailText("4. Bekræft, hvis du vil gemme ændringen på PC’en.") }
+            else { FadedDetailText("Ved godkendelse gemmes ændringen på din PC.") }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: FadedSpacing.s) { workspaceApprovalActions(proposal) }
                 VStack(spacing: FadedSpacing.s) { workspaceApprovalActions(proposal) }

@@ -25,7 +25,10 @@ import UniformTypeIdentifiers
     @State private var prompt = ""
     @State private var kind = AgentWorkspace.Kind.document
     @State private var inputFileID: UUID?
+    @State private var secondFileID: UUID?
+    @State private var recipe: AgentWorkspace.Recipe?
     @State private var importing = false
+    @State private var documentImport: Task<Void, Never>?
     @State private var shortcutName = ""
     @State private var shortcutPurpose = ""
     @State private var shortcutInput = ""
@@ -40,7 +43,7 @@ import UniformTypeIdentifiers
          initialPrompt: String = "", useFile: ((AgentDocument) -> Void)? = nil) {
         self.bot = bot; self.api = api; self.model = model
         self.initialKind = initialKind; self.initialPrompt = initialPrompt; self.useFile = useFile
-        _runner = StateObject(wrappedValue: AgentWorkspaceRunner(botID: bot.id))
+        _runner = StateObject(wrappedValue: AgentWorkspaceRunner.shared(for: bot.id))
         _selectedModel = State(initialValue: model.isEmpty ? PhoneModels.readyTextModel(for: bot.id) : PhoneModels.selectionID(for: model))
     }
 
@@ -49,14 +52,16 @@ import UniformTypeIdentifiers
             presentedWorkspace
                 .task { prepareInitialRequest() }
                 .task(id: phase) { if phase == .active { await runner.poll(bot: bot, api: api, model: selectedModel) } }
-                .onChange(of: phase) { _, value in if value != .active { runner.pause() } }
                 .onReceive(NotificationCenter.default.publisher(for: AgentShortcutBridge.changed)) { _ in runner.refresh() }
+                .onReceive(NotificationCenter.default.publisher(for: AgentWorkspaceRunner.changed)) { event in
+                    if event.object as? UUID == bot.id { runner.refresh() }
+                }
                 .onAppear { runner.refresh(); refreshModels() }
                 .onChange(of: selectedModel) { _, value in
                     if PhoneModels.isReady(value) { UserDefaults.standard.set(value, forKey: PhoneModels.agentModelKey(bot.id)) }
                 }
                 .onChange(of: page) { _, _ in promptFocused = false }
-                .onDisappear { runner.pause() }
+                .onDisappear { documentImport?.cancel() }
         }
     }
 
@@ -70,6 +75,13 @@ import UniformTypeIdentifiers
                     FadedCard(size: .compact) {
                         Label(notice, systemImage: "info.circle").font(.subheadline)
                             .foregroundStyle(palette.text).accessibilityAddTraits(.updatesFrequently)
+                    }
+                }
+                if documentImport != nil {
+                    HStack {
+                        ProgressView("Læser dokumentet på iPhone…")
+                        Spacer()
+                        Button("Stop") { documentImport?.cancel() }.frame(minHeight: 44)
                     }
                 }
                 switch page {
@@ -128,15 +140,29 @@ import UniformTypeIdentifiers
     }
 
     private func importDocument(_ result: Result<URL, Error>) {
+        guard documentImport == nil else { return }
         do {
             let url = try result.get()
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            let document = try AgentDocumentIndex.ingest(url)
-            runner.change {
-                let file = try runner.storage.addFile(name: document.name,
-                    text: document.passages.map(\.text).joined(separator: "\n\n"))
-                if page == .work { inputFileID = file.id }
+            let forWork = page == .work
+            let asSecondFile = recipe == .compare && inputFileID != nil
+            documentImport = Task {
+                defer { documentImport = nil }
+                let reader = Task.detached(priority: .userInitiated) { try AgentDocumentIndex.ingest(url) }
+                do {
+                    let document = try await withTaskCancellationHandler { try await reader.value } onCancel: { reader.cancel() }
+                    try Task.checkCancellation()
+                    runner.change {
+                        let imported = AgentWorkspaceRunner.importedFile(document)
+                        let file = try runner.storage.addFile(name: imported.name, text: imported.text,
+                            id: imported.id, deadlines: imported.deadlines)
+                        if forWork {
+                            if asSecondFile { secondFileID = file.id }
+                            else { inputFileID = file.id }
+                        }
+                    }
+                } catch {
+                    if !Task.isCancelled { runner.notice = error.localizedDescription }
+                }
             }
         } catch let error as CocoaError where error.code == .userCancelled { }
         catch { runner.notice = error.localizedDescription }
@@ -218,11 +244,20 @@ import UniformTypeIdentifiers
                     Text("Undersøg på nettet").tag(AgentWorkspace.Kind.research)
                     Text("Arbejd på min PC").tag(AgentWorkspace.Kind.computer)
                 }.pickerStyle(.menu).frame(minHeight: 44)
+                if kind == .document {
+                    Picker("Værktøj på iPhone", selection: $recipe) {
+                        Text("Skriv og opsummér").tag(AgentWorkspace.Recipe?.none)
+                        Text("Sammenlign to filer").tag(Optional(AgentWorkspace.Recipe.compare))
+                        Text("Find frister og klargør påmindelser").tag(Optional(AgentWorkspace.Recipe.deadlines))
+                    }.pickerStyle(.menu).frame(minHeight: 44)
+                    if recipe == .compare { FadedDetailText("Vælg to filer. Agenten gemmer en sammenligning med tydelige A/B-kilder lokalt.") }
+                    if recipe == .deadlines { FadedDetailText("Finder trykte datoer med årstal. Du vælger og godkender hvert forslag i Afventer dig. Virker uden model.") }
+                }
                 TextField("Beskriv det med dine egne ord…", text: $prompt, axis: .vertical)
                     .lineLimit(3...8).textFieldStyle(.fadedTask).focused($promptFocused)
                     .accessibilityLabel("Opgave til \(bot.name)")
                 if kind != .research { inputPicker }
-                if kind == .document { modelPicker }
+                if kind == .document && recipe != .deadlines { modelPicker }
                 if kind == .research { FadedDetailText("Søger via internettet og gemmer et overblik med kilder her. Kræver internet.") }
                 if kind == .computer {
                     FadedDetailText(api == nil ? "Opgaven gemmes, indtil du forbinder din PC og åbner arbejdsrummet igen." : "Din PC udfører opgaven. Du følger status og resultat her.")
@@ -232,20 +267,38 @@ import UniformTypeIdentifiers
                     Label("En opgave er allerede i gang nedenfor.", systemImage: "hourglass").font(.subheadline)
                 }
                 FadedPrimaryButton(kind == .computer && api == nil ? "Gem til min PC" : "Lad \(bot.name) gå i gang", icon: "arrow.up") { start() }
-                    .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || prompt.count > 1_200 || runner.active != nil || (kind == .document && !PhoneModels.isReady(selectedModel)))
+                    .disabled(!canStart)
             }
         }
+    }
+
+    private var canStart: Bool {
+        guard runner.active == nil, prompt.count <= 1_200 else { return false }
+        if kind == .document {
+            if recipe == .deadlines { return inputFileID != nil }
+            if recipe == .compare {
+                return inputFileID != nil && secondFileID != nil && inputFileID != secondFileID && PhoneModels.isReady(selectedModel)
+            }
+            if !PhoneModels.isReady(selectedModel) { return false }
+        }
+        return !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var inputPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !runner.snapshot.files.isEmpty {
-                Picker("Vedhæftet fil", selection: $inputFileID) {
+                Picker(recipe == .compare && kind == .document ? "Fil A" : "Vedhæftet fil", selection: $inputFileID) {
                     Text("Ingen fil").tag(Optional<UUID>.none)
                     ForEach(runner.snapshot.files) { Text($0.name).tag(Optional($0.id)) }
                 }.pickerStyle(.menu).frame(minHeight: 44)
+                if kind == .document && recipe == .compare {
+                    Picker("Fil B", selection: $secondFileID) {
+                        Text("Vælg en anden fil").tag(Optional<UUID>.none)
+                        ForEach(runner.snapshot.files.filter { $0.id != inputFileID }) { Text($0.name).tag(Optional($0.id)) }
+                    }.pickerStyle(.menu).frame(minHeight: 44)
+                }
             }
-            Button("Tilføj et dokument", systemImage: "paperclip") { importing = true }
+            Button("Tilføj et dokument", systemImage: "paperclip") { importing = true }.disabled(documentImport != nil)
                 .frame(minHeight: 44)
             if kind == .computer && inputFileID != nil {
                 FadedDetailText("Den valgte fils tekst sendes til din parrede PC sammen med opgaven.")
@@ -264,6 +317,11 @@ import UniformTypeIdentifiers
                 }.pickerStyle(.menu).frame(minHeight: 44).disabled(runner.active != nil)
             }
             FadedDetailText(PhoneModels.isReady(selectedModel) ? "Genbruger den fælles download. Dokumenter kan laves uden PC og internet." : "Vælg eller hent en telefonmodel for at skrive og planlægge offline.")
+            if let minimum = GGUFPhoneModel.installed(id: selectedModel)?.memoryEstimateMiB,
+               minimum > LocalCompute.headroom / 1_048_576 {
+                Label("For lidt ledig RAM lige nu. Prøv en mindre model, når du starter.", systemImage: "memorychip")
+                    .font(.caption).foregroundStyle(palette.coralText)
+            }
             Button("Vælg eller hent modeller", systemImage: "cpu") { showingModels = true }
                 .font(.subheadline).frame(minHeight: 44).disabled(runner.active != nil)
         }
@@ -272,7 +330,7 @@ import UniformTypeIdentifiers
     private var files: some View {
         VStack(alignment: .leading, spacing: 16) {
             FadedSectionHeader("Mine filer · \(runner.snapshot.files.count)", detail: "Dokumenter og resultater, som \(bot.name) kan arbejde videre med.")
-            FadedPrimaryButton("Importér dokument", icon: "square.and.arrow.down") { importing = true }
+            FadedPrimaryButton("Importér dokument", icon: "square.and.arrow.down") { importing = true }.disabled(documentImport != nil)
             FadedSecondaryButton("Skriv en note", icon: "square.and.pencil") {
                 runner.change { _ = try runner.storage.addFile(name: "Ny note", text: "") }
             }
@@ -344,6 +402,7 @@ import UniformTypeIdentifiers
     private func deleteFile(_ id: UUID) {
         runner.change { try runner.storage.edit { $0.files.removeAll { $0.id == id } } }
         if inputFileID == id { inputFileID = nil }
+        if secondFileID == id { secondFileID = nil }
     }
 
     private var jobs: some View {
@@ -371,8 +430,8 @@ import UniformTypeIdentifiers
                             if job.kind == .shortcut && job.state == .checking {
                                 Text("Intet svar fra Genveje endnu. Kontrollér appen, før du starter genvejen igen.").font(.caption)
                             }
-                            if job.kind == .browser {
-                                NavigationLink("Åbn agentens browser") { AgentBrowserView(bot: bot, model: selectedModel, initialTask: job.prompt) }
+                            if job.kind == .browser, job.state != .completed, job.state != .cancelled {
+                                NavigationLink("Åbn browseropgaven") { AgentBrowserView(bot: bot, model: selectedModel, initialJobID: job.id) }
                             }
                             if job.kind == .localCode, let code = job.localCode {
                                 NavigationLink("Åbn det lokale værktøj") {
@@ -461,15 +520,21 @@ import UniformTypeIdentifiers
         return { file in openFileInChat(file) }
     }
     private func start() {
+        guard canStart else { return }
         promptFocused = false
         page = .work
         runner.change {
-            let job = try runner.storage.enqueue(prompt, kind: kind, pcID: kind == .computer ? api?.queueTargetID : nil,
-                inputFileID: kind == .research ? nil : inputFileID)
+            let selectedRecipe = kind == .document ? recipe : nil
+            let instruction = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = instruction.isEmpty ? (selectedRecipe == .compare ? "Sammenlign de to filer" : "Find frister og klargør påmindelser") : instruction
+            let job = try runner.storage.enqueue(title, kind: kind, pcID: kind == .computer ? api?.queueTargetID : nil,
+                inputFileID: kind == .research ? nil : inputFileID, recipe: selectedRecipe,
+                secondFileID: selectedRecipe == .compare ? secondFileID : nil)
             runner.refresh()
             runner.run(job.id, bot: bot, api: api, model: selectedModel)
             prompt = ""
             inputFileID = nil
+            secondFileID = nil
         }
     }
     private func launch(_ shortcut: AgentWorkspace.Shortcut) {

@@ -11,6 +11,7 @@ import SwiftUI
     @State private var working = false
     @State private var operation: Task<Void, Never>?
     @State private var notice: String?
+    @State private var reminder: AgentWorkspace.Deadline?
     @Environment(\.dismiss) private var dismiss
     private var job: AgentWorkspace.Job? { snapshot.jobs.first { $0.id == jobID } }
     private var artifact: AgentWorkspace.File? { job?.fileID.flatMap { id in snapshot.files.first { $0.id == id } } }
@@ -75,11 +76,31 @@ import SwiftUI
                         }
                     }
                 }
-                if job.state != .completed && job.state != .cancelled {
+                if let reminders = job.reminders, !reminders.isEmpty {
+                    Section("Påmindelser til godkendelse") {
+                        ForEach(reminders) { item in
+                            Button { reminder = item } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Label(item.quote, systemImage: "bell.badge")
+                                    Text(item.citation).font(.caption).foregroundStyle(.secondary)
+                                }.frame(minHeight: 44, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+                if job.kind == .browser, job.state != .completed, job.state != .cancelled {
+                    Section {
+                        NavigationLink("Åbn browseropgaven") { AgentBrowserView(bot: bot, model: model, initialJobID: job.id) }
+                    }
+                } else if job.state == .running {
+                    Section {
+                        Button("Sæt opgaven på pause", systemImage: "pause.circle") {
+                            AgentWorkspaceRunner.shared(for: bot.id).pause()
+                        }.frame(minHeight: 44)
+                    }
+                } else if job.state != .completed && job.state != .cancelled {
                     Section("Fortsæt arbejdet") {
-                        if job.kind == .browser {
-                            NavigationLink("Åbn agentens browser") { AgentBrowserView(bot: bot, model: model, initialTask: job.prompt) }
-                        } else if job.kind == .localCode, let code = job.localCode {
+                        if job.kind == .localCode, let code = job.localCode {
                             NavigationLink("Åbn script og input igen") { AgentLocalCodeView(bot: bot, model: model, initial: job.prompt, initialRecipe: .init(name: String(job.prompt.dropFirst("Lokal kode: ".count)), code: code), initialInput: job.localInput, initialJob: job.id, linux: job.runsLinux == true, initialFiles: job.localFiles ?? [], embeddedInNavigation: true, onResult: useFile) }
                         } else if job.kind != .shortcut, let resume {
                             Button(job.submitted ? "Kontrollér den eksisterende PC-opgave" : "Fortsæt den gemte opgave", systemImage: "arrow.clockwise") { resume(job.id); dismiss() }.frame(minHeight: 44).disabled(working)
@@ -92,6 +113,29 @@ import SwiftUI
         }.scrollContentBackground(.hidden).background { FadedBackground() }
             .navigationTitle("Kilder og resultat").navigationBarTitleDisplayMode(.inline)
             .onAppear { refresh() }.onDisappear { operation?.cancel() }
+            .onReceive(NotificationCenter.default.publisher(for: AgentWorkspaceRunner.changed)) { event in
+                if event.object as? UUID == storage.botID { refresh() }
+            }
+            .sheet(item: $reminder) { item in
+                BotPhoneActionReview(action: .init(kind: .reminder, title: String(("Frist · " + item.citation).prefix(120)),
+                    localDate: item.time.map { item.day + "T" + $0 }, needsDate: item.time == nil),
+                    jobID: item.id, botName: bot.name,
+                    suggestedDay: BotPhoneAction.localFormatter().date(from: item.day + "T12:00"),
+                    reminderNotes: item.citation + "\n" + item.quote, onSaved: { notice = $0 },
+                    onApplied: { recordReminder(item) })
+            }
+    }
+    private func recordReminder(_ item: AgentWorkspace.Deadline) {
+        do {
+            try storage.edit { snapshot in
+                for index in snapshot.jobs.indices {
+                    snapshot.jobs[index].reminders?.removeAll { $0.id == item.id }
+                }
+            }
+            AgentWorkspaceRunner.shared(for: bot.id).refresh()
+            refresh()
+            NotificationCenter.default.post(name: AgentWorkspaceRunner.changed, object: bot.id)
+        } catch { notice = "Påmindelsen blev behandlet, men opgavekortet kunne ikke opdateres." }
     }
     private func refresh() { do { snapshot = try storage.load() } catch { notice = error.localizedDescription } }
     private func check() {

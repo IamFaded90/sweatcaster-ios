@@ -6,6 +6,7 @@ import Observation
     private(set) var api: any SweatAPI
     private let demo = MockAPI()
     private let makePairingAPI: (Server, String) throws -> LiveAPI
+    private let loadPairingToken: (String) throws -> String
     private let storePairingToken: (String, String) throws -> Void
     let defaults: UserDefaults
     let videoStateDirectory: URL
@@ -59,10 +60,12 @@ import Observation
     init(api: (any SweatAPI)? = nil, defaults: UserDefaults = .standard,
          videoStateDirectory: URL = URL.applicationSupportDirectory.appending(path: "VideoStudio", directoryHint: .isDirectory),
          makePairingAPI: @escaping (Server, String) throws -> LiveAPI = { try LiveAPI(server: $0, token: $1) },
+         loadPairingToken: @escaping (String) throws -> String = { try Pairing.load($0) },
          storePairingToken: @escaping (String, String) throws -> Void = { try Pairing.save($0, for: $1) }) {
         self.defaults = defaults
         self.videoStateDirectory = videoStateDirectory
         self.makePairingAPI = makePairingAPI
+        self.loadPairingToken = loadPairingToken
         self.storePairingToken = storePairingToken
         self.api = api ?? UnpairedAPI()
         if defaults === UserDefaults.standard { MigratedAppData.shared.migrateUserDefaultsToFilesIfNeeded() }
@@ -81,8 +84,8 @@ import Observation
         if api == nil, !address.isEmpty {
             isDemo = false
             do {
-                let token = try Pairing.load(address)
-                self.api = try LiveAPI(server: Server(address), token: token)
+                let token = try loadPairingToken(address)
+                self.api = try makePairingAPI(Server(address), token)
                 needsPairing = false
                 pendingKey = AppStorageKeys.pendingVideo(address)
                 uncertain = defaults.object(forKey: AppStorageKeys.pendingVideo(address)) != nil
@@ -122,7 +125,6 @@ import Observation
                      pairingExpiresAt: Date? = nil) async {
         await connect(address: address, token: token, profile: profile, activateBeforeTest: false,
                       pairingExpiresAt: pairingExpiresAt)
-        await tryAlternateProfile(after: profile)
     }
 
     func selectProfile(_ profile: ConnectionProfile) async {
@@ -132,30 +134,37 @@ import Observation
     }
 
     private func connect(address: String, token input: String, profile: ConnectionProfile,
-                         activateBeforeTest: Bool, pairingExpiresAt: Date? = nil) async {
-        guard !busy, !refreshing, !checkingVideoOutbox, cancelling.isEmpty, !mediaLoading else { return }
+                         activateBeforeTest: Bool, pairingExpiresAt: Date? = nil,
+                         preserveErrorOnFailure: Bool = false) async {
+        guard !Task.isCancelled, !busy, !refreshing, !checkingVideoOutbox,
+              cancelling.isEmpty, !mediaLoading else { return }
         busy = true
         defer { busy = false }
-        error = nil
+        if !preserveErrorOnFailure { error = nil }
         do {
             let server = try Server(address)
-            if profile != server.profile {
-                error = .address
-                return
-            }
+            guard profile == server.profile else { throw APIError.address }
+            if let pairingExpiresAt, pairingExpiresAt <= .now { throw APIError.pairingExpired }
             let token: String
             if input.isEmpty {
-                token = try Pairing.load(server.address)
+                token = try loadPairingToken(server.address)
             } else { token = input.trimmingCharacters(in: .whitespacesAndNewlines) }
             let live = try makePairingAPI(server, token)
             if activateBeforeTest { activate(live) }
             let result = try await initial(live, pairingExpiresAt: pairingExpiresAt)
-            try storePairingToken(token, server.address)
+            try Task.checkCancellation()
+            if !input.isEmpty { try storePairingToken(token, server.address) }
             savedAddresses[server.profile] = server.address
             defaults.set(server.address, forKey: server.profile.storageKey)
             if !activateBeforeTest { activate(live) }
             apply(result)
-        } catch { AppDiagnostics.record(error); report(error) }
+            error = nil
+        } catch {
+            if !Task.isCancelled {
+                AppDiagnostics.record(error)
+                if !preserveErrorOnFailure { report(error) }
+            }
+        }
     }
 
     private func activate(_ live: LiveAPI) {
@@ -165,14 +174,16 @@ import Observation
     }
 
     func tryAlternateProfile(after profile: ConnectionProfile) async {
-        guard !Task.isCancelled, let error else { return }
+        guard !Task.isCancelled, !connected, let error else { return }
         switch error {
         case .offline, .localNetwork, .transport: break
         default: return
         }
         let alternate: ConnectionProfile = profile == .home ? .tailscale : .home
         guard let saved = savedAddresses[alternate] else { return }
-        await connect(address: saved, token: "", profile: alternate, activateBeforeTest: false)
+        // Keep the active route and its retryable error unless the alternate is usable.
+        await connect(address: saved, token: "", profile: alternate, activateBeforeTest: false,
+                      preserveErrorOnFailure: true)
     }
 
     func ping() async -> String {

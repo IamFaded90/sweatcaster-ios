@@ -196,7 +196,7 @@ extension AgentPhoneChat {
 
     func startHandsFree(offline: Bool) {
         let model = offline ? selectedModel : currentModel
-        guard cleanDraft.isEmpty, !model.isEmpty, running == nil else {
+        guard cleanDraft.isEmpty, !model.isEmpty, offline || chosenModelReady, running == nil else {
             notice = "Vælg en model, og send eller ryd kladden, før du starter håndfri samtale."
             return
         }
@@ -217,7 +217,7 @@ extension AgentPhoneChat {
         speech.stop()
         kokoro.stop()
         MusicPlayer.shared.pause()
-        if offline { source = .phone; web = false }
+        if offline { web = false }
         handsFreeOffline = offline
         handsFree = true
         listenHandsFree()

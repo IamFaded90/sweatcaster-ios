@@ -107,6 +107,58 @@ final class PairingQRCodeTests: XCTestCase {
         XCTAssertThrowsError(try PairingQRSession.accept(invalid, now: now))
     }
 
+    @MainActor func testNewPairingDoesNotSilentlyUseAnOlderRoute() async throws {
+        try await withRouteFixture { model in
+            await model.saveProfile(.home, address: PairingNavigationProtocol.unreachableHost, token: "new-fixture")
+            XCTAssertTrue(model.needsPairing)
+            XCTAssertFalse(model.connected)
+            XCTAssertEqual(model.address, "")
+            guard case .offline? = model.error else { return XCTFail("Expected the requested route's error") }
+        }
+    }
+
+    @MainActor func testFailedAutomaticFallbackKeepsRecoverableActiveRouteError() async throws {
+        let host = PairingNavigationProtocol.unreachableHost
+        try await withRouteFixture(activeAddress: host, alternateHasToken: false) { model in
+            await model.refresh()
+            XCTAssertFalse(model.needsPairing)
+            XCTAssertFalse(model.connected)
+            XCTAssertEqual(model.address, host)
+            guard case .offline? = model.error else { return XCTFail("Expected to keep the original recoverable error") }
+        }
+    }
+
+    @MainActor func testAutomaticFallbackActivatesVerifiedRoute() async throws {
+        try await withRouteFixture(activeAddress: PairingNavigationProtocol.unreachableHost) { model in
+            await model.refresh()
+            XCTAssertTrue(model.connected)
+            XCTAssertEqual(model.address, PairingNavigationProtocol.remoteHost)
+            XCTAssertEqual(model.activeProfile, .tailscale)
+            XCTAssertNil(model.error)
+        }
+    }
+
+    @MainActor private func withRouteFixture(activeAddress: String? = nil, alternateHasToken: Bool = true,
+                                             _ body: @MainActor (Model) async -> Void) async throws {
+        let suite = "FadedAI.Tests.QRRoutes.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        if let activeAddress { defaults.set(activeAddress, forKey: Pairing.addressKey) }
+        defaults.set(PairingNavigationProtocol.remoteHost, forKey: ConnectionProfile.tailscale.storageKey)
+        let model = Model(defaults: defaults, videoStateDirectory: directory, makePairingAPI: { server, token in
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [PairingNavigationProtocol.self]
+            return try LiveAPI(server: server, token: token, configuration: configuration)
+        }, loadPairingToken: { address in
+            guard address != PairingNavigationProtocol.remoteHost || alternateHasToken else { throw APIError.token }
+            return "existing-fixture"
+        }, storePairingToken: { _, _ in
+            XCTFail("A failed pairing or automatic reconnect must not rewrite a token")
+        })
+        await body(model)
+    }
+
     @MainActor func testAcceptedQRReachesHomeAndOpensActivityAndVideoFolder() async throws {
         let suite = "FadedAI.Tests.QRNavigation.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -207,13 +259,22 @@ final class PairingQRCodeTests: XCTestCase {
 
 private final class PairingNavigationProtocol: URLProtocol {
     static let host = "192.168.77.42"
+    static let unreachableHost = "192.168.77.43"
+    static let remoteHost = "100.64.77.42"
 
-    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == host }
+    override class func canInit(with request: URLRequest) -> Bool {
+        guard let host = request.url?.host else { return false }
+        return [Self.host, unreachableHost, remoteHost].contains(host)
+    }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         guard let url = request.url else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        if url.host == Self.unreachableHost {
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
             return
         }
         let result: (status: Int, body: String)

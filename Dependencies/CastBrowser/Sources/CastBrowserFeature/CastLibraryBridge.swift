@@ -31,9 +31,12 @@ import Foundation
     public private(set) static var nowPlaying: Playback?
     private static var wantsControls = false
     private static weak var activeModel: CastAppModel?
-    public static func recentDialogue() async throws -> String {
+    public static func recentDialogue(through position: Double? = nil, filmID: String? = nil) async throws -> String {
         guard let activeModel else { return "" }
-        let result = try await activeModel.readFilmDialogue(question: nil, scene: false)
+        if let filmID, activeModel.filmFrame.map(identity(for:)) != filmID { throw FilmCompanionError.filmChanged }
+        let result = try await activeModel.readFilmDialogue(question: nil, scene: false,
+                                                           allowComputer: false, through: position)
+        if let filmID, identity(for: result.0) != filmID { throw FilmCompanionError.filmChanged }
         return result.2.map { $0.text }.joined(separator: "\n")
     }
     private static var pending: URL?
@@ -70,12 +73,16 @@ import Foundation
     static func takeControls() -> Bool { defer { wantsControls = false }; return wantsControls }
     static func update(_ model: CastAppModel) {
         activeModel = model
-        let identity = model.filmFrame.map { "\($0.source.session)|\($0.source.mediaID)|\($0.source.itemID)" } ?? model.nowPlayingTitle
-        nowPlaying = model.hasActiveMedia ? Playback(id: identity, title: model.nowPlayingTitle,
+        let playbackID = model.filmFrame.map(identity(for:)) ?? model.nowPlayingTitle
+        nowPlaying = model.hasActiveMedia ? Playback(id: playbackID, title: model.nowPlayingTitle,
             position: model.playbackPosition.isFinite ? max(0, model.playbackPosition) : 0,
             duration: model.playbackDuration.isFinite ? max(0, model.playbackDuration) : 0, playing: model.isPlaying, route: model.connectionTitle) : nil
         NotificationCenter.default.post(name: playbackChanged, object: nil)
     }
+    private static func identity(for frame: FilmReceiverFrame) -> String {
+        "\(frame.source.session)|\(frame.source.mediaID)|\(frame.source.itemID)"
+    }
+
     private static func checked(_ text: String) -> URL? {
         guard let url = URL(string: text), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
               url.host != nil, url.user == nil, url.password == nil else { return nil }

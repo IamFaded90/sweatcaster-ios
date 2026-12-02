@@ -189,100 +189,110 @@ import SwiftUI
         let selected = bots.first { $0.id == basicBotID } ?? bots.first
         let remoteSelection = remoteAgents.first { $0.id == basicRemoteAgentID }
             ?? (selected == nil ? remoteAgents.first : nil)
-        return HStack(alignment: .top, spacing: 8) {
-            if agentListExpanded {
-            ScrollView {
-                VStack(spacing: 8) {
-                    ForEach(bots) { bot in
-                        Button {
-                            basicRemoteAgentID = nil
-                            basicBotID = bot.id
-                            agentListExpanded = false
-                        } label: {
-                            VStack(spacing: 4) {
-                                VillageBotAvatar(bot: bot, size: 34, radius: 10)
-                                Text(bot.name).font(.caption2).lineLimit(2)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 62)
-                            .background {
-                                if remoteSelection == nil && selected?.id == bot.id {
-                                    RoundedRectangle(cornerRadius: 14).fill(palette.text.opacity(0.09))
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(remoteSelection == nil && selected?.id == bot.id ? .isSelected : [])
-                    }
-                    if !remoteAgents.isEmpty {
-                        Text("PC").font(.caption.weight(.semibold)).foregroundStyle(palette.secondary)
-                        ForEach(remoteAgents) { agent in
-                            Button {
-                                basicRemoteAgentID = agent.id
-                                agentListExpanded = false
-                            } label: {
-                                VStack(spacing: 4) {
-                                    Image(systemName: icon(agent.icon))
-                                    Text(agent.name).font(.caption2).lineLimit(2)
-                                        .multilineTextAlignment(.center)
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 62)
-                                .background {
-                                    if remoteSelection?.id == agent.id {
-                                        RoundedRectangle(cornerRadius: 14).fill(palette.text.opacity(0.09))
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(remoteSelection?.id == agent.id ? .isSelected : [])
-                        }
-                    }
-                    Button {
-                        showBuilder = true
-                    } label: {
-                        Image(systemName: "plus").frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Administrér agenter")
+        return ScrollView {
+            VStack(alignment: .leading, spacing: FadedSpacing.edge) {
+                if agentListExpanded {
+                    agentSelector(bots: bots, remoteAgents: remoteAgents, selectedBot: remoteSelection == nil ? selected?.id : nil,
+                                  selectedRemote: remoteSelection?.id)
+                        .transition(.offset(y: -8).combined(with: .opacity))
                 }
-                .padding(8)
-            }
-            .frame(width: 122)
-            .fadedGlassSurface(radius: 20)
-            .transition(.move(edge: .leading).combined(with: .opacity))
-            }
-            ScrollView {
                 if let agent = remoteSelection {
-                    agentCard(agent).padding(.vertical, 8).padding(.horizontal, 4)
+                    agentCard(agent)
                 } else if let bot = selected {
-                    VStack(alignment: .leading, spacing: 20) {
+                    localAgentActions(bot)
+                } else {
+                    FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
-                            VillageBotAvatar(bot: bot, size: 88, radius: 22)
-                            Text(bot.name).font(.title.bold())
-                            if let specialty = bot.specialty, !specialty.isEmpty {
-                                Text(specialty).font(.subheadline).foregroundStyle(MusicEdition.ink.opacity(0.8))
-                            }
-                        }
-                        .padding(20).frame(maxWidth: .infinity, alignment: .leading)
-                        .foregroundStyle(MusicEdition.ink)
-                        .background(LinearGradient(colors: [MusicEdition.mint, MusicEdition.sky],
-                                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                                    in: RoundedRectangle(cornerRadius: 22))
-                        FadedPrimaryButton("Chat med \(bot.name)", icon: "bubble.left") { villageChatBot = bot }
-                        VStack(alignment: .leading, spacing: 12) {
-                            FadedSecondaryButton("Opgaver og computer", icon: "desktopcomputer") { openBotComputer(bot) }
-                            FadedSecondaryButton("Profil", icon: "person.crop.circle") { localBot = bot }
+                            FadedSectionHeader("Ingen agenter", detail: "Opret en agent, og vælg, hvad den skal hjælpe dig med.")
+                            FadedPrimaryButton("Opret en agent", icon: "person.badge.plus") { showBuilder = true }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 8).padding(.horizontal, 4)
-                } else {
-                    ContentUnavailableView("Ingen agenter", systemImage: "person.2")
                 }
             }
+            .padding(FadedSpacing.edge)
+            .frame(maxWidth: 620)
+            .frame(maxWidth: .infinity)
         }
         .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.22), value: agentListExpanded)
-        .padding(.horizontal, 16).padding(.top, 8)
+    }
+
+    private func localAgentActions(_ bot: VillageBot) -> some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.edge) {
+            HStack(alignment: .center, spacing: FadedSpacing.edge) {
+                VillageBotAvatar(bot: bot, size: 74, radius: 20).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(bot.name).font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    if let specialty = bot.specialty, !specialty.isEmpty {
+                        Text(specialty).font(.subheadline).foregroundStyle(MusicEdition.ink.opacity(0.82))
+                    }
+                }
+            }
+            .padding(FadedSpacing.l)
+            .frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
+            .foregroundStyle(MusicEdition.ink)
+            .background(LinearGradient(colors: [MusicEdition.sky, FadedBrand.blue.opacity(0.8)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: FadedRadius.hero))
+
+            FadedPrimaryButton("Chat med \(bot.name)", icon: "bubble.left") { villageChatBot = bot }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: FadedSpacing.s) { agentUtilities(bot) }
+                VStack(alignment: .leading, spacing: FadedSpacing.s) { agentUtilities(bot) }
+            }
+        }
+    }
+
+    @ViewBuilder private func agentUtilities(_ bot: VillageBot) -> some View {
+        FadedSecondaryButton("Opgaver og computer", icon: "desktopcomputer") { openBotComputer(bot) }
+        FadedSecondaryButton("Profil", icon: "person.crop.circle") { localBot = bot }
+    }
+
+    private func agentSelector(bots: [VillageBot], remoteAgents: [V2Hub.Agent], selectedBot: UUID?, selectedRemote: String?) -> some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                FadedSectionLabel("Vælg agent")
+                ForEach(bots) { bot in
+                    agentSelectionRow(bot.name, selected: selectedBot == bot.id) {
+                        VillageBotAvatar(bot: bot, size: 34, radius: 10)
+                    } action: {
+                        basicRemoteAgentID = nil
+                        basicBotID = bot.id
+                        agentListExpanded = false
+                    }
+                }
+                if !remoteAgents.isEmpty {
+                    Divider()
+                    FadedSectionLabel("På din PC")
+                    ForEach(remoteAgents) { agent in
+                        agentSelectionRow(agent.name, selected: selectedRemote == agent.id) {
+                            Image(systemName: icon(agent.icon)).frame(width: 34, height: 34)
+                        } action: {
+                            basicRemoteAgentID = agent.id
+                            agentListExpanded = false
+                        }
+                    }
+                }
+                Divider()
+                FadedSecondaryButton("Administrér agenter", icon: "person.badge.plus") { showBuilder = true }
+            }
+        }
+    }
+
+    private func agentSelectionRow<Avatar: View>(_ title: String, selected: Bool, @ViewBuilder avatar: () -> Avatar,
+                                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: FadedSpacing.m) {
+                avatar().accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.semibold))
+                Spacer(minLength: 0)
+                if selected { Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).accessibilityHidden(true) }
+            }
+            .padding(.horizontal, FadedSpacing.s).frame(minHeight: 48)
+            .background(selected ? palette.raised : Color.clear, in: RoundedRectangle(cornerRadius: FadedRadius.medium))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var hubContent: some View {

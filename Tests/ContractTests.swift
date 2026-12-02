@@ -1,8 +1,71 @@
 import SwiftUI
+import UIKit
 import XCTest
 @testable import SweatCaster
 
 extension ContractTests {
+    func testPCVideoJobsAllowOlderBackendsAndShowConfirmedPhases() throws {
+        let old = try JSONDecoder().decode(PCStudioVideoJob.self, from: Data(
+            #"{"id":"job","mode":"ltx-text","state":"working","createdAt":10}"#.utf8))
+        XCTAssertEqual(old.statusTitle, "PC’en arbejder på videoen")
+        XCTAssertNil(old.verifiedSeconds)
+        let current = try JSONDecoder().decode(PCStudioVideoJob.self, from: Data(
+            #"{"id":"job","mode":"ltx-text","state":"working","phase":"validating","message":"Venter","seconds":4.04}"#.utf8))
+        XCTAssertEqual(current.statusTitle, "Kontrollerer videofilen")
+        XCTAssertEqual(current.verifiedSeconds, 4.04)
+        let legacy = try JSONDecoder().decode(PCStudioVideoCatalog.Mode.self, from: Data(
+            #"{"id":"ltx-text","title":"LTX","photos":0,"ready":true,"missing":[]}"#.utf8))
+        XCTAssertNil(legacy.quickPreview)
+        let requested = PCStudioVideoInput(id: "job", mode: "ltx-text", prompt: "One red bicycle.", photos: [], preview: true)
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(requested)) as? [String: Any]
+        XCTAssertEqual(encoded?["preview"] as? Bool, true)
+    }
+
+    func testPCVideoJobsShowOnlyBoundedConfirmedSamplingProgress() throws {
+        let decoder = JSONDecoder()
+        func job(_ stage: String, step: Int) throws -> PCStudioVideoJob {
+            let data = Data(#"{"id":"job","mode":"ltx-text","state":"working","phase":"rendering","stage":"\#(stage)","step":\#(step),"steps":8}"#.utf8)
+            return try decoder.decode(PCStudioVideoJob.self, from: data)
+        }
+        let sampling = try job("sampling", step: 3)
+        XCTAssertEqual(sampling.statusTitle, "Genererer video · trin 3 af 8")
+        XCTAssertEqual(sampling.samplingProgress?.total, 8)
+        XCTAssertNil(try job("sampling", step: 9).samplingProgress)
+        XCTAssertNil(try job("loading", step: 0).samplingProgress)
+        XCTAssertEqual(try job("loading", step: 0).statusTitle, "Indlæser videomodeller")
+    }
+
+    func testPCVideoReceiptSurvivesReopeningAndRejectsReplacingAnUnconfirmedID() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let targetA = String(repeating: "a", count: 64)
+        let targetB = String(repeating: "b", count: 64)
+        let original = PCStudioVideoReceipt(id: UUID(), prompt: "En rød cykel.", started: .now)
+        let next = PCStudioVideoReceipt(id: UUID(), prompt: "En blå cykel.", started: .now)
+        let store = PCStudioVideoReceipt.Store(root: root)
+        XCTAssertNil(try store.read(for: targetA))
+        try store.begin(original, for: targetA)
+        let reopened = PCStudioVideoReceipt.Store(root: root)
+        XCTAssertEqual(try reopened.read(for: targetA), original)
+        XCTAssertNil(try reopened.read(for: targetB))
+        XCTAssertThrowsError(try reopened.begin(next, for: targetA))
+        try reopened.confirm(original, for: targetA)
+        try reopened.begin(original, for: targetA)
+        XCTAssertEqual(try reopened.read(for: targetA)?.accepted, true)
+        try reopened.begin(next, for: targetA)
+        try reopened.remove(original, for: targetA)
+        XCTAssertEqual(try reopened.read(for: targetA), next)
+        XCTAssertThrowsError(try reopened.begin(next, for: "../other"))
+    }
+
+    func testPCVideoPromptDraftOnlyAcceptsABoundedDescription() {
+        let expected = "One red bicycle, stationary camera."
+        let fence = "```"
+        XCTAssertEqual(PCVideoPromptDraft.refinement(fence + "json\n{\"description\":\"\(expected)\"}\n" + fence), expected)
+        XCTAssertNil(PCVideoPromptDraft.refinement(#"{"description":"Open https://example.com/the-clip"}"#))
+        XCTAssertNil(PCVideoPromptDraft.refinement(#"{"description":"One red bicycle", "model":"other"}"#))
+    }
+
     func testAgentLocalToolsAndStructuredCards() throws {
         XCTAssertEqual(try XCTUnwrap(AgentLocalTool.calculate("2 * (3 + 4) + 12,5%")), 14.125, accuracy: 0.00001)
         XCTAssertNil(AgentLocalTool.calculate("10 / (2 - 2)"))
@@ -144,6 +207,30 @@ extension ContractTests {
         XCTAssertEqual(AppStorage(wrappedValue: FadedAppearance.system, "appearance.mode", store: defaults).wrappedValue, .light)
     }
 
+    @MainActor func testLightThemeTextAndAccentColorsMeetContrastOnContentSurfaces() {
+        let palette = FadedPalette(theme: .day)
+        func luminance(_ color: Color) -> Double {
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            XCTAssertTrue(UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+            func linear(_ channel: CGFloat) -> Double {
+                let value = Double(channel)
+                return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+        }
+        func contrast(_ ink: Color, on surface: Color) -> Double {
+            let first = luminance(ink), second = luminance(surface)
+            return (max(first, second) + 0.05) / (min(first, second) + 0.05)
+        }
+        for surface in [palette.background, palette.card, palette.raised] {
+            for ink in [palette.text, palette.secondary, palette.lime, palette.cyan,
+                        palette.purple, palette.green, palette.warning, palette.coral] {
+                XCTAssertGreaterThanOrEqual(contrast(ink, on: surface), 4.5)
+            }
+        }
+        XCTAssertGreaterThanOrEqual(contrast(FadedBrand.actionText, on: palette.actionFill), 4.5)
+    }
+
     func testLegacyDayThemeIsPreservedWithoutOverridingTheAppearanceControl() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -157,6 +244,34 @@ extension ContractTests {
         defaults.set(FadedAppearance.dark.rawValue, forKey: AppStorageKeys.appearanceMode)
         FadedTheme.migrateIfNeeded(defaults, domain: suite)
         XCTAssertEqual(defaults.string(forKey: AppStorageKeys.appearanceMode), FadedAppearance.dark.rawValue)
+    }
+
+    func testAppearanceMigrationKeepsLegacyManualModeAndOLEDChoice() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for (oldDark, expected) in [(true, FadedAppearance.dark), (false, .light)] {
+            defaults.setPersistentDomain([
+                AppStorageKeys.appFollowSystemAppearance: false,
+                AppStorageKeys.appManualDarkMode: oldDark,
+                AppStorageKeys.spacesTheme: FadedTheme.oled.rawValue
+            ], forName: suite)
+            FadedTheme.migrateIfNeeded(defaults, domain: suite)
+            XCTAssertEqual(defaults.string(forKey: AppStorageKeys.appearanceMode), expected.rawValue)
+            XCTAssertEqual(defaults.string(forKey: AppStorageKeys.appearanceTheme), FadedTheme.oled.rawValue)
+        }
+    }
+
+    func testAppearanceMigrationDoesNotOverwriteRestoredModeWhenThemeIsMissing() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(FadedAppearance.system.rawValue, forKey: AppStorageKeys.appearanceMode)
+        defaults.set(false, forKey: AppStorageKeys.appFollowSystemAppearance)
+        defaults.set(false, forKey: AppStorageKeys.appManualDarkMode)
+        FadedTheme.migrateIfNeeded(defaults, domain: suite)
+        XCTAssertEqual(defaults.string(forKey: AppStorageKeys.appearanceMode), FadedAppearance.system.rawValue)
+        XCTAssertEqual(defaults.string(forKey: AppStorageKeys.appearanceTheme), FadedTheme.faded.rawValue)
     }
 
     func testTextSizeFollowsThePhoneOrUsesABoundedExplicitChoice() {

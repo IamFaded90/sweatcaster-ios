@@ -62,6 +62,11 @@ extension CastAppModel {
         return (frame, attempt, video)
     }
 
+    var pcSwitchFailedForCurrentFilm: Bool {
+        guard let failure = pcSwitchFailure, let current = pcSwitchTarget?.frame.source else { return false }
+        return current.matchesCastReceiver(failure)
+    }
+
     func switchPlaybackToPC() async {
         guard pcSwitchID == nil, let target = pcSwitchTarget, let source = URL(string: target.video.url) else { return }
         let operation = UUID()
@@ -71,7 +76,7 @@ extension CastAppModel {
         defer { if pcSwitchID == operation { pcSwitchID = nil } }
         func stillCurrent() -> Bool {
             pcSwitchID == operation && attemptID == initialAttempt && pcSwitchTarget?.attempt == target.attempt
-                && filmFrame?.source == target.frame.source
+                && filmFrame?.source.matchesCastReceiver(target.frame.source) == true
         }
         do {
             let relay = try await preparePCRelay(target.video, source: source, current: stillCurrent)
@@ -89,13 +94,39 @@ extension CastAppModel {
             // Ask the receiver again: the user may have paused, rewound, or changed movies during the checks.
             guard stillCurrent() else { return }
             let frame = try await confirmedFilmFrame()
-            guard stillCurrent(), frame.source == target.frame.source,
+            guard stillCurrent(), frame.source.matchesCastReceiver(target.frame.source),
                   let session = GCKCastContext.sharedInstance().sessionManager.currentCastSession,
                   let media = session.remoteMediaClient?.mediaStatus else { return }
+            let tracks = (media.mediaInformation?.mediaTracks ?? []).compactMap(CastTrack.init)
+            let preferences = CastLoadPreferences.handoff(playing: media.playerState == .playing,
+                tracks: tracks, active: media.activeTrackIDs?.map(\.intValue))
             commitPCSwitch(video: target.video, relay: relay, session: session, formats: formats,
-                           position: frame.position, playing: media.playerState == .playing)
+                           position: frame.position, preferences: preferences)
         } catch {
             if stillCurrent() { pcSwitchFailure = target.frame.source }
         }
+    }
+}
+
+private extension FilmReceiverFrame.Source {
+    func matchesCastReceiver(_ other: Self) -> Bool {
+        session == other.session && mediaID == other.mediaID && itemID == other.itemID &&
+            title == other.title && contentID == other.contentID
+    }
+}
+
+extension CastTrack {
+    init?(_ track: GCKMediaTrack) {
+        let kind: Kind
+        switch track.type {
+        case .audio: kind = .audio
+        case .text: kind = .text
+        default: return nil
+        }
+        func normalized(_ value: String?) -> String? {
+            let text = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return text?.isEmpty == false ? text : nil
+        }
+        self.init(id: track.identifier, kind: kind, language: normalized(track.languageCode), name: normalized(track.name))
     }
 }

@@ -36,8 +36,8 @@ WAN22 = (
 MODES = (
     VideoMode("ltx-text", "Hurtig video · LTX 0.9.8 · 4 sek.", 0, LTX_DISTILLED, distilled=True),
     VideoMode("ltx-image", "Fra billede · LTX 0.9.8 · 4 sek.", 1, LTX_DISTILLED, distilled=True),
-    VideoMode("wan22-text", "Detaljer · Wan 2.2 5B · langsommere", 0, WAN22, hybrid=True),
-    VideoMode("wan22-image", "Detaljer fra billede · Wan 2.2 5B", 1, WAN22, hybrid=True),
+    VideoMode("wan22-text", "Større video fra tekst · Wan 2.2 5B", 0, WAN22, hybrid=True),
+    VideoMode("wan22-image", "Større video fra billede · Wan 2.2 5B", 1, WAN22, hybrid=True),
     VideoMode("wan-text", "Høj kvalitet · Wan", 0,
               WAN + (("UNETLoader", "unet_name", "wan2.1_t2v_14B_fp8_e4m3fn.safetensors"),)),
     VideoMode("wan-image", "Høj kvalitet fra billede · Wan", 1,
@@ -75,6 +75,16 @@ def quality_dimensions(width, height):
     return tuple(max(480, min(832, round(side * scale / 32) * 32)) for side in (width, height))
 
 
+def studio_dimensions(mode, width, height):
+    if mode.hybrid:
+        return quality_dimensions(width, height)
+    # Keep portrait and landscape previews within the same inference budget. LTX
+    # floors its latent dimensions to 32-pixel blocks, so align the canvas first.
+    multiple = 32 if mode.id.startswith("ltx-") else 16
+    scale = min(512 / max(width, height), sqrt(512 * 320 / (width * height)))
+    return tuple(max(64, round(side * scale / multiple) * multiple) for side in (width, height))
+
+
 def _node(graph, key, kind, **inputs):
     graph[key] = {"class_type": kind, "inputs": inputs}
     return [key, 0]
@@ -105,7 +115,7 @@ def _wan_vace_control(graph, stills, size):
     return {"control_video": images, "control_masks": masks, "reference_image": anchors[0]}
 
 
-def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions=None):
+def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions=None, studio=False):
     graph = {}
     ltx = mode.id.startswith("ltx-")
     wan = mode.id.startswith(("wan-", "wan22-"))
@@ -119,16 +129,24 @@ def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions
     clip = ["CLIPLoader", 0] if ltx or wan else ["CheckpointLoaderSimple", 1]
     vae = ["VAELoader", 0] if wan else ["CheckpointLoaderSimple", 2]
     positive = _node(graph, "positive", "CLIPTextEncode", text=prompt, clip=clip)
-    negative = _node(graph, "negative", "CLIPTextEncode", clip=clip,
-        text="low quality, blurry, noisy, glitch, colorful stripes, oversaturated, duplicate objects, jitter, watermark"
-        if mode.hybrid else "blurry, jitter, watermark")
+    negative_text = ("low quality, blurry, noisy, glitch, colorful stripes, oversaturated, duplicate objects, jitter, watermark"
+                     if mode.hybrid else "blurry, jitter, watermark")
+    if studio:
+        negative_text = ("temporal flicker, jitter, colored scan lines, corrupted frames, digital noise, "
+                         "compression artifacts, watermark")
+    negative = _node(graph, "negative", "CLIPTextEncode", clip=clip, text=negative_text)
     stills = [_node(graph, f"photo-{index}", "LoadImage", image=filename)
               for index, filename in enumerate(photos)]
-    size = dict(width=512, height=320, length=25, batch_size=1)
+    width, height = dimensions or ((832, 480) if mode.hybrid else (512, 288) if mode.vace else (512, 320))
+    size = dict(width=width, height=height, length=25, batch_size=1)
+    if studio and (ltx or wan) and not mode.vace:
+        # Feed the exact same framing to the VAE and the vision encoder. The
+        # latter used to see a square crop of the unaligned source image.
+        stills = [_node(graph, f"fit-{index}", "ImageScale", image=image, width=width, height=height,
+                        upscale_method="bicubic", crop="center") for index, image in enumerate(stills)]
     fps = 12.0
     if ltx:
         fps = 24.0
-        width, height = dimensions or (512, 320)
         # LTX temporal compression expects 8n+1 frames. Never discard an explicit duration.
         length = frame_count if frame_count is not None else (97 if mode.distilled else 49)
         if length < 9 or length > 193 or (length - 1) % 8:
@@ -155,7 +173,6 @@ def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions
     elif wan:
         model = _node(graph, "shift", "ModelSamplingSD3", model=["UNETLoader", 0], shift=8.0)
         if mode.hybrid:
-            width, height = dimensions or (832, 480)
             if not all(480 <= side <= 832 and side % 32 == 0 for side in (width, height)):
                 raise ValueError("Wan 2.2 requires the validated 480-832 pixel canvas")
             length = frame_count if frame_count is not None else 97
@@ -166,7 +183,6 @@ def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions
                            vae=vae, width=width, height=height, length=length, batch_size=1,
                            **({"start_image": stills[0]} if stills else {}))
         elif mode.vace:
-            width, height = dimensions or (512, 288)
             size = dict(width=width, height=height, length=frame_count or 81, batch_size=1)
             fps = 16.0
             _node(graph, "reference", "WanVaceToVideo", positive=positive, negative=negative,
@@ -186,13 +202,16 @@ def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions
             positive, negative, latent = (["reference", index] for index in range(3))
         else:
             latent = _node(graph, "latent", "EmptyHunyuanLatentVideo", **size)
+        transition = studio and mode.id == "wan-frames" and not mode.vace
         sample = _node(graph, "sample", "KSampler", model=model, positive=positive, negative=negative,
-                       latent_image=latent, seed=seed, steps=20 if mode.hybrid else 30 if mode.vace else 24,
-                       cfg=5.0 if mode.hybrid else 6.0, sampler_name="uni_pc",
+                       latent_image=latent, seed=seed,
+                       steps=20 if mode.hybrid or transition else 30 if mode.vace else 24,
+                       cfg=5.0 if mode.hybrid else 3.0 if transition else 6.0,
+                       sampler_name="uni_pc",
                        scheduler="simple", denoise=1.0)
     else:
         fps = 8.0
-        scaled = _node(graph, "resize", "ImageScale", image=stills[0], width=512, height=320,
+        scaled = _node(graph, "resize", "ImageScale", image=stills[0], width=width, height=height,
                        upscale_method="bicubic", crop="center")
         encoded = _node(graph, "encode", "VAEEncode", pixels=scaled, vae=vae)
         latent = _node(graph, "latent", "RepeatLatentBatch", samples=encoded, amount=16)

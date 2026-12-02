@@ -21,80 +21,62 @@ struct GamingClipTransfer: Transferable {
 struct GamingClipsView: View {
     let onBack: () -> Void
     @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject private var library = GamingClipLibrary.shared
     @State private var photo: PhotosPickerItem?
     @State private var showFiles = false
     @State private var showMontage = false
-    @State private var chatClip: GamingClip?
+    @State private var chatClip: ClipChatSelection?
+    @State private var previewClip: GamingClip?
     @State private var editing: GamingClip?
     @State private var importingPhoto = false
     @State private var showCredits = false
+    @State private var loadingLibrary = true
+
+    private var busy: Bool { library.working || importingPhoto }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Image(systemName: "timeline.selection").font(.largeTitle)
-                        Text("Gør dit spiløjeblik\ntil et highlight.").font(.largeTitle.bold())
-                        Text("Klip, slowmotion og din egen speak. Direkte på iPhone.").font(.callout)
-                        HStack {
-                            PhotosPicker(selection: $photo, matching: .videos) { Label("Vælg video", systemImage: "photo.on.rectangle") }
-                                .buttonStyle(.borderedProminent)
-                            Button("Filer", systemImage: "folder") { showFiles = true }.buttonStyle(.bordered)
-                        }.disabled(library.working || importingPhoto)
-                    }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
-                        .foregroundStyle(Color(red: 0.07, green: 0.12, blue: 0.22))
-                        .background(LinearGradient(colors: [Color(red: 0.74, green: 0.78, blue: 1), Color(red: 0.61, green: 0.83, blue: 0.98)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 26))
-                    if importingPhoto { ProgressView("Henter video fra Fotos …") }
-                    if library.working { ProgressView("Arbejder med dit klip …") }
-                    if let notice = library.notice { Text(notice).font(.callout).foregroundStyle(palette.secondary) }
-                    HStack {
-                        Text("Dine klip").font(.title2.bold())
-                        Spacer()
-                        Button("Lav montage", systemImage: "rectangle.stack") { showMontage = true }.disabled(library.clips.count < 2 || library.working)
-                    }
-                    if library.clips.isEmpty {
-                        ContentUnavailableView("Plads til dine bedste øjeblikke", systemImage: "film.stack", description: Text("Vælg en video fra Fotos eller Filer. Originalen bliver bevaret, når du gemmer din redigering."))
-                    }
-                    LazyVStack(spacing: 12) {
-                        ForEach(library.clips) { clip in
-                            Button { editing = clip } label: {
-                                HStack(spacing: 16) {
-                                    ClipThumbnail(clip: clip).frame(width: 92, height: 64).clipShape(RoundedRectangle(cornerRadius: 12))
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text(clip.title).font(.headline).lineLimit(2)
-                                        Text("\(Int(clip.duration) / 60):\(String(format: "%02d", Int(clip.duration) % 60)) · \(clip.edited == nil ? "Original" : "Redigeret")").font(.caption).foregroundStyle(palette.secondary)
-                                    }
-                                    Spacer(minLength: 0)
-                                    Image(systemName: "chevron.right")
-                                }.padding(14).fadedGlassSurface(radius: 20).foregroundStyle(palette.text)
-                            }.buttonStyle(.plain).disabled(library.working)
-                            Button("Ret i chat", systemImage: "bubble.left.and.text.bubble.right") { chatClip = clip }
-                                .frame(maxWidth: .infinity, alignment: .trailing).padding(.bottom, 8).disabled(library.working)
-                        }
-                    }
-                    Text("VideoEditorKit · Alt redigeres på telefonen. Fotos i iCloud skal hentes til telefonen før offline brug.").font(.footnote).foregroundStyle(palette.secondary)
-                }.padding(FadedSpacing.edge)
-            }.background { FadedBackground() }.foregroundStyle(palette.text)
-                .navigationTitle("Klip").navigationBarBackButtonHidden(true).toolbarBackground(.hidden, for: .navigationBar)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) { Button("Tilbage", systemImage: "chevron.left", action: onBack) }
-                    ToolbarItem(placement: .topBarTrailing) { Button("Om Klip", systemImage: "info.circle") { showCredits = true } }
+                VStack(alignment: .leading, spacing: FadedSpacing.l) {
+                    clipsHero
+                    libraryStatus
+                    clipShelf
                 }
+                .frame(maxWidth: 740)
+                .padding(FadedSpacing.edge)
+                .frame(maxWidth: .infinity)
+            }
+            .background { FadedBackground() }.foregroundStyle(palette.text)
+            .navigationTitle("Klip").navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(true).toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Tilbage", systemImage: "chevron.left", action: onBack) }
+                ToolbarItem(placement: .topBarTrailing) { Button("Om Klip", systemImage: "info.circle") { showCredits = true } }
+            }
         }
-        .task { await library.refresh() }
+        .task {
+            loadingLibrary = library.clips.isEmpty
+            await library.refresh()
+            loadingLibrary = false
+        }
         .task(id: photo) {
             guard let photo else { return }
             importingPhoto = true
-            defer { importingPhoto = false }
+            defer {
+                importingPhoto = false
+                self.photo = nil
+            }
             do {
                 guard let transfer = try await photo.loadTransferable(type: GamingClipTransfer.self) else { throw GamingClipError.invalidVideo }
                 defer { try? FileManager.default.removeItem(at: transfer.url.deletingLastPathComponent()) }
                 try Task.checkCancellation()
                 await library.importClip(transfer.url)
-            } catch { library.notice = error.localizedDescription }
-            self.photo = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                library.notice = error.localizedDescription
+            }
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.movie, .video]) { result in
             switch result {
@@ -104,21 +86,175 @@ struct GamingClipsView: View {
         }
         .fullScreenCover(item: $editing) { clip in GamingClipEditor(clip: clip) }
         .sheet(isPresented: $showMontage) { GamingMontageView() }
-        .sheet(item: $chatClip) { GamingClipChat(clip: $0) }
+        .sheet(item: $chatClip) { selection in
+            GamingClipChat(clip: selection.clip, initialHighlights: selection.highlights)
+        }
+        .sheet(item: $previewClip) { clip in
+            Preview(media: Media(url: GamingClipStorage.shared.playback(clip), demo: false),
+                    inspectionTitle: clip.title,
+                    inspectionOriginal: clip.edited == nil ? nil : GamingClipStorage.shared.original(clip))
+        }
         .sheet(isPresented: $showCredits) { ArcadeCredits() }
     }
+
+    private var clipsHero: some View {
+        FadedCard(size: .hero) {
+            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 16) {
+                        heroTitle
+                        Spacer(minLength: 0)
+                        Image(systemName: "timeline.selection").font(.system(size: 34, weight: .medium))
+                            .foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
+                            .frame(width: 76, height: 76)
+                            .background { ChatGlassSurface(radius: 23, colors: [FadedBrand.blue, FadedBrand.sky]) }
+                            .accessibilityHidden(true)
+                    }
+                    heroTitle
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { importActions }
+                    VStack(alignment: .leading, spacing: 8) { importActions }
+                }
+                .disabled(busy)
+            }
+        }
+    }
+
+    private var heroTitle: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Gamingklip").font(FadedTypography.title).accessibilityAddTraits(.isHeader)
+            Text("Klip til, brug slowmotion eller læg speak på. Alt redigeres på iPhone.")
+                .font(.subheadline).foregroundStyle(palette.secondary)
+        }
+    }
+
+    @ViewBuilder private var importActions: some View {
+        PhotosPicker(selection: $photo, matching: .videos) {
+            Label("Vælg fra Fotos", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(FadedButtonStyle(kind: .primary))
+        FadedSecondaryButton("Fra Filer", icon: "folder") { showFiles = true }
+    }
+
+    @ViewBuilder private var libraryStatus: some View {
+        if loadingLibrary || busy {
+            let stage = library.working ? (library.notice ?? "Arbejder med dit klip…")
+                : importingPhoto ? "Henter video fra Fotos…" : "Åbner dit klipbibliotek…"
+            FadedCard(size: .compact) {
+                ProgressView(stage).font(.subheadline).accessibilityAddTraits(.updatesFrequently)
+            }
+        } else if let notice = library.notice {
+            FadedCard(size: .compact) {
+                HStack(spacing: 10) {
+                    Label(notice, systemImage: "info.circle").font(.subheadline)
+                    Spacer(minLength: 0)
+                    Button("Skjul besked", systemImage: "xmark.circle") { library.notice = nil }
+                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var clipShelf: some View {
+        if !loadingLibrary || !library.clips.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                ViewThatFits(in: .horizontal) {
+                    HStack { FadedSectionLabel("Dine klip"); Spacer(minLength: 8); montageAction }
+                    VStack(alignment: .leading, spacing: 6) { FadedSectionLabel("Dine klip"); montageAction }
+                }
+                if library.clips.isEmpty {
+                    FadedEmptyState(icon: "film.stack", title: "Tilføj dit første klip",
+                                    detail: "Vælg en video ovenfor. Når du gemmer en redigering, bliver originalen bevaret.")
+                } else {
+                    LazyVStack(spacing: 12) {
+                        ForEach(library.clips) { clip in clipCard(clip) }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var montageAction: some View {
+        if library.clips.count >= 2 {
+            FadedSecondaryButton("Lav montage", icon: "rectangle.stack") { showMontage = true }
+                .disabled(busy)
+        }
+    }
+
+    private func clipCard(_ clip: GamingClip) -> some View {
+        let duration = Int(clip.duration)
+        let length = "\(duration / 60):\(String(format: "%02d", duration % 60))"
+        return VStack(alignment: .leading, spacing: 0) {
+            Button { editing = clip } label: {
+                HStack(spacing: 12) {
+                    if !typeSize.isAccessibilitySize {
+                        ClipThumbnail(clip: clip).frame(width: 85, height: 58)
+                            .clipShape(.rect(cornerRadius: 12)).accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(clip.title).font(.headline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        Text("\(length) · \(clip.edited == nil ? "Original" : "Redigeret")")
+                            .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                    }
+                    .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                        .foregroundStyle(palette.secondary).accessibilityHidden(true)
+                }
+                .padding(12).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Åbn videoredigeringen")
+            Divider().padding(.horizontal, 12)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { clipActions(clip) }
+                VStack(alignment: .leading, spacing: 0) { clipActions(clip) }
+            }
+            .padding(.horizontal, 12)
+        }
+        .fadedGlassSurface(radius: 20)
+        .disabled(busy)
+    }
+
+    @ViewBuilder private func clipActions(_ clip: GamingClip) -> some View {
+        let storage = GamingClipStorage.shared
+        if [storage.playback(clip), storage.original(clip)].contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            Button("Forhåndsvis", systemImage: "play.rectangle") { previewClip = clip }
+                .buttonStyle(.plain).font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44).contentShape(Rectangle()).accessibilityHint(clip.title)
+        }
+        Button("Ret i chat", systemImage: "bubble.left.and.text.bubble.right") {
+            chatClip = ClipChatSelection(clip: clip, highlights: false)
+        }
+            .buttonStyle(.plain).font(.subheadline.weight(.semibold))
+            .frame(minHeight: 44).contentShape(Rectangle()).accessibilityHint(clip.title)
+        Button("Højdepunkter", systemImage: "sparkles") {
+            chatClip = ClipChatSelection(clip: clip, highlights: true)
+        }
+        .buttonStyle(.plain).font(.subheadline.weight(.semibold))
+        .frame(minHeight: 44).contentShape(Rectangle()).accessibilityHint("Find forslag i " + clip.title)
+    }
+}
+
+private struct ClipChatSelection: Identifiable {
+    let clip: GamingClip
+    let highlights: Bool
+    var id: UUID { clip.id }
 }
 
 private struct ClipThumbnail: View {
     let clip: GamingClip
+    @Environment(\.fadedPalette) private var palette
     @State private var image: UIImage?
     var body: some View {
         ZStack {
-            LinearGradient(colors: [.indigo.opacity(0.7), .blue.opacity(0.3)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            LinearGradient(colors: [FadedBrand.blue.opacity(0.25), palette.raised], startPoint: .topLeading, endPoint: .bottomTrailing)
             if let image { Image(uiImage: image).resizable().scaledToFill() }
-            else { Image(systemName: "play.rectangle.fill").font(.title).foregroundStyle(.white) }
+            else { Image(systemName: "play.rectangle.fill").font(.title2).foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text) }
         }.clipped().task(id: clip.thumbnail) {
-            guard let name = clip.thumbnail else { return }
+            guard let name = clip.thumbnail else { image = nil; return }
             image = UIImage(contentsOfFile: GamingClipStorage.shared.folder(clip).appendingPathComponent(name).path)
         }
     }

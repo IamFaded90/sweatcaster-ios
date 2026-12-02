@@ -106,6 +106,7 @@ struct ChatView: View {
     @State var modelsLoading = true
     @State var modelsError: String?
     @State var legacyChat = false
+    @State var activePCReplyTarget: String?
     @State var pcEngineOffline = false
     @State var completedReplies = 0
     @AppStorage(AppStorageKeys.phoneModel) var phoneModel = "apple"
@@ -449,8 +450,14 @@ struct ChatView: View {
         let lifecycle = content
             .onChange(of: effectiveReplySource) {
                 phonePromptCache = PhonePromptCache()
-                if noteDestination != effectiveReplySource { attachedNote = nil }
-                if quoteDestination != effectiveReplySource { attachedQuote = nil }
+                if attachedNote != nil && noteDestination != effectiveReplySource {
+                    attachedNote = nil
+                    chatNotice = "Noten blev fjernet, da du skiftede, hvor svaret skal laves. Du kan vedhæfte den igen."
+                }
+                if attachedQuote != nil && quoteDestination != effectiveReplySource {
+                    attachedQuote = nil
+                    chatNotice = "Citatet blev fjernet, da du skiftede, hvor svaret skal laves. Du kan vedhæfte det igen."
+                }
             }
             .onChange(of: phoneModel) { phonePromptCache = PhonePromptCache() }
             .onChange(of: draft) { _, value in if loaded { savedDraft = value } }
@@ -490,6 +497,12 @@ struct ChatView: View {
             .onReceive(NotificationCenter.default.publisher(for: PCChatOutbox.didChange)) { _ in reloadOutbox() }
         return notifications
             .onChange(of: pcQueueTargetID) { reloadOutbox() }
+            .onChange(of: (api as? LiveAPI)?.queueTargetID) { _, target in
+                if let activePCReplyTarget, activePCReplyTarget != target {
+                    task?.cancel()
+                    chatNotice = "PC-forbindelsen blev ændret. Svaret blev stoppet."
+                }
+            }
             .onChange(of: newConversationRequest) { consumeEntryRequests() }
             .onChange(of: initialSearch) { consumeEntryRequests() }
             .onChange(of: preferPhone) { consumeEntryRequests() }

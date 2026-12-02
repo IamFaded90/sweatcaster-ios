@@ -86,6 +86,30 @@ final class SongStudioTests: XCTestCase {
         draft.title = "Et andet nummer"
         XCTAssertTrue(draft.needsNewPCJob(previous: previous, knownJob: nil))
     }
+
+    func testPCUploadReceiptSurvivesReopeningAndIsScopedToPairedPC() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let targetA = String(repeating: "a", count: 64), targetB = String(repeating: "b", count: 64)
+        let attemptA = SongPCSubmissionReceipt(id: UUID(), title: "Test")
+        let attemptB = SongPCSubmissionReceipt(id: UUID(), title: "Demo")
+        let store = SongPCSubmissionReceipt.Store(root: root)
+        try store.save(attemptA, for: targetA)
+        try store.save(attemptB, for: targetB)
+        XCTAssertThrowsError(try store.save(attemptA, for: "../other"))
+
+        let reopened = SongPCSubmissionReceipt.Store(root: root)
+        XCTAssertEqual(reopened.read(for: targetA), attemptA)
+        XCTAssertEqual(reopened.read(for: targetB), attemptB)
+        let file = root.appendingPathComponent(targetA + ".json")
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["id", "title"], "No audio, prompt or lyrics are persisted for an uncertain upload")
+        try reopened.save(nil, for: targetA)
+        try reopened.save(nil, for: targetA)
+        XCTAssertNil(reopened.read(for: targetA))
+        XCTAssertEqual(reopened.read(for: targetB), attemptB)
+    }
+
     func testSongFileErrorsDoNotPretendThatAChatJobStarted() {
         XCTAssertTrue(SongAudioFailure.message(CocoaError(.fileReadNoPermission)).contains("Vælg den igen"))
         XCTAssertTrue(SongAudioFailure.message(CocoaError(.fileReadNoSuchFile)).contains("Vælg den igen"))
@@ -197,6 +221,32 @@ final class SongStudioTests: XCTestCase {
         try library.remove(id)
         XCTAssertNil(library.localURL(track.id))
         XCTAssertNil(library.storedJob(track.id))
+    }
+
+    func testRemixOriginalRemainsLinkedAfterReplacingDraftAndIsRemovedWithItsVersion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("draft.wav")
+        let header = Data("RIFF".utf8) + Data(repeating: 0, count: 4) + Data("WAVE".utf8)
+        let first = header + Data(repeating: 1, count: 64)
+        let second = header + Data(repeating: 2, count: 64)
+        try first.write(to: source)
+
+        let library = SongLibrary(root: root.appendingPathComponent("songs")), a = UUID(), b = UUID()
+        XCTAssertNil(library.remixOriginalURL(for: a))
+        try await library.preserveRemixOriginal(for: a, from: source)
+        try second.write(to: source, options: .atomic)
+        try await library.preserveRemixOriginal(for: b, bytes: second)
+        try await library.preserveRemixOriginal(for: a, bytes: second) // a resubmit must preserve its first input
+
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(library.remixOriginalURL(for: a))), first)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(library.remixOriginalURL(for: b))), second)
+        XCTAssertNil(library.localURL(SongLibrary.trackID(a)), "An original is not a finished rendered song")
+        try library.remove(a)
+        XCTAssertFalse(library.containsStoredFiles(a))
+        XCTAssertNotNil(library.remixOriginalURL(for: b))
+        XCTAssertEqual(try Data(contentsOf: source), second)
     }
 
     func testRemixNeverInventsReplacementLyricsUnlessExplicitlyChosen() throws {

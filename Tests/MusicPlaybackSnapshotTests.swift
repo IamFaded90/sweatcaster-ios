@@ -32,9 +32,28 @@ final class MusicPlaybackSnapshotTests: XCTestCase {
         XCTAssertEqual(try MusicPlaybackSnapshot.load(from: file), value)
         XCTAssertEqual(value.resumePosition, 42)
     }
+
+    func testMixedQueueKeepsGeneratedSongSelectedAfterClosingPlayer() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("player.json")
+        let online = MusicTrack(id: "abcdefghijk", title: "Søgning", artist: "Test", duration: 80)
+        try MusicPlaybackSnapshot(queue: [online], index: 0, position: 15, repeats: false).save(to: file)
+        let local = MusicTrack(id: "faded-song-" + UUID().uuidString.lowercased(),
+                               title: "Mit mix", artist: "FadedAI", duration: 60)
+        let mixed = MusicPlaybackSnapshot(queue: [online, local], index: 1, position: 22,
+                                          repeats: true, miniPlayerDismissed: true)
+        try mixed.save(to: file)
+        let restored = try XCTUnwrap(MusicPlaybackSnapshot.load(from: file))
+        XCTAssertEqual(restored, mixed, "Generated music must replace the previous saved queue")
+        XCTAssertEqual(restored.resumePosition, 22)
+    }
+
     func testBadIndexPathAndNonfinitePositionsAreRejected() {
         let track = MusicTrack(id: "../../music", title: "", artist: "")
         XCTAssertFalse(MusicPlaybackSnapshot(queue: [track], index: 0, position: 0, repeats: false).valid)
+        let malformedLocal = MusicTrack(id: "faded-song-../music", title: "", artist: "")
+        XCTAssertFalse(MusicPlaybackSnapshot(queue: [malformedLocal], index: 0, position: 0, repeats: false).valid)
         XCTAssertFalse(MusicPlaybackSnapshot(queue: [], index: 8, position: .infinity, repeats: false).valid)
     }
     func testResumeIsClampedBeforeEnd() {

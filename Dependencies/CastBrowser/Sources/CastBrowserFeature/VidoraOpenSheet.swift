@@ -32,7 +32,7 @@ struct VidoraOpenSheet: View {
                     }.pickerStyle(.segmented)
                     TextField("Indsæt link", text: $input).textFieldStyle(.plain)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        .padding(16).background(Style.card, in: RoundedRectangle(cornerRadius: 18))
+                        .padding(16).filmSurface(radius: 18)
                     PasteButton(payloadType: String.self) { values in input = String((values.first ?? "").prefix(2_000)) }
                     if (reference?.kind ?? kind) == .tv {
                         Stepper("Sæson \(season)", value: $season, in: 1...1_000)
@@ -45,7 +45,7 @@ struct VidoraOpenSheet: View {
                     } label: {
                         Label("Åbn afspilleren", systemImage: "play.fill")
                             .frame(maxWidth: .infinity, minHeight: 48)
-                    }.buttonStyle(.borderedProminent).tint(Style.accent).foregroundStyle(Style.heroInk).disabled(reference == nil)
+                    }.buttonStyle(.borderedProminent).foregroundStyle(Style.actionInk).disabled(reference == nil)
                     if !input.isEmpty && reference == nil {
                         Text("Linket skal pege på en bestemt film eller serie. Du kan finde den via søgningen i Film.")
                             .font(.caption).foregroundStyle(Style.muted)
@@ -53,7 +53,7 @@ struct VidoraOpenSheet: View {
                     Text("Afspiller leveret af Vidora. Tilgængelighed og casting afhænger af videokilden.")
                         .font(.caption).foregroundStyle(Style.muted)
                 }.padding(20)
-            }.background { FilmBackground() }
+            }
                 .navigationTitle("Åbn film").navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(.hidden, for: .navigationBar)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }

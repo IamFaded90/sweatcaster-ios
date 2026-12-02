@@ -24,13 +24,44 @@ struct AttentionQueue: Decodable {
     @State private var notice: String?
     @State private var queueTargetID: String?
     @State private var loadID = UUID()
+    @State private var local: [LocalApproval] = []
+    @State private var localReadIssue = false
+
+    private struct LocalApproval: Identifiable {
+        let bot: VillageBot
+        let job: AgentWorkspace.Job
+        var id: UUID { job.id }
+    }
 
     var body: some View {
         List {
+            if localReadIssue {
+                RetryNotice(message: "Nogle lokale godkendelser kunne ikke læses.") { reloadLocal() }
+            }
+            if !local.isEmpty {
+                Section("På denne iPhone") {
+                    ForEach(local) { item in
+                        NavigationLink {
+                            AgentWorkReviewView(bot: item.bot, model: PhoneModels.readyTextModel(for: item.bot.id),
+                                storage: AgentWorkspace(botID: item.bot.id), jobID: item.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(item.job.prompt, systemImage: "bell.badge").lineLimit(2)
+                                Text("\(item.bot.name) · \(item.job.reminders?.count ?? 0) til godkendelse")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }.frame(minHeight: 44)
+                        }
+                    }
+                }
+            }
             if let api, let queue, queueTargetID == api.queueTargetID {
                 entries(queue, api: api)
+            } else if api == nil {
+                FadedDetailText(local.isEmpty && !localReadIssue
+                    ? "Ingen lokale godkendelser. Forbind PC’en for at se dens kø."
+                    : "Forbind PC’en for også at se dens kø.")
             } else if let notice {
-                FadedDetailText(notice)
+                RetryNotice(message: notice) { Task { await reload() } }
             } else {
                 ProgressView("Tjekker godkendelser på din PC…")
             }
@@ -39,9 +70,11 @@ struct AttentionQueue: Decodable {
         .background { FadedBackground() }
         .navigationTitle("Afventer dig")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await reload() }
+        .refreshable { reloadLocal(); await reload() }
+        .onReceive(NotificationCenter.default.publisher(for: AgentWorkspaceRunner.changed)) { _ in reloadLocal() }
         .task(id: "\(api?.queueTargetID ?? ""):\(phase == .active)") {
             guard phase == .active else { return }
+            reloadLocal()
             await reload()
         }
         .privacySensitive()
@@ -49,7 +82,7 @@ struct AttentionQueue: Decodable {
 
     @ViewBuilder private func entries(_ queue: AttentionQueue, api: LiveAPI) -> some View {
         let proposals = mailEntries(queue.mail)
-        if queue.code.isEmpty && queue.video.isEmpty && proposals.isEmpty {
+        if queue.code.isEmpty && queue.video.isEmpty && proposals.isEmpty && local.isEmpty && !localReadIssue {
             ContentUnavailableView("Intet afventer dig", systemImage: "checkmark.circle")
         }
         if !queue.code.isEmpty {
@@ -93,6 +126,24 @@ struct AttentionQueue: Decodable {
         }
     }
 
+    private func reloadLocal() {
+        let bots = VillageBot.list(from: MigratedAppData.shared.villageBots).filter { $0.id != VillageBot.lumiID }
+        var approvals: [LocalApproval] = []
+        var hadIssue = false
+        for bot in bots {
+            do {
+                let jobs = try AgentWorkspace(botID: bot.id).load().jobs
+                approvals += jobs.filter { $0.state == .completed && $0.reminders?.isEmpty == false }
+                    .map { LocalApproval(bot: bot, job: $0) }
+            } catch {
+                if !localReadIssue { AppDiagnostics.record(error) }
+                hadIssue = true
+            }
+        }
+        local = approvals.sorted { $0.job.created > $1.job.created }
+        localReadIssue = hadIssue
+    }
+
     private func mailEntries(_ mail: AttentionQueue.Mail?) -> [MailAppointmentState.Appointment] {
         let handled = Set(applied.split(separator: ",").compactMap { UUID(uuidString: String($0)) })
         return mail?.appointments.filter { proposal in
@@ -108,7 +159,7 @@ struct AttentionQueue: Decodable {
         guard let api else {
             queue = nil
             queueTargetID = nil
-            notice = "Forbind din PC for at se, hvad der afventer."
+            notice = nil
             return
         }
         if queueTargetID != api.queueTargetID { queue = nil; queueTargetID = nil }
@@ -127,7 +178,7 @@ struct AttentionQueue: Decodable {
         } catch {
             guard !Task.isCancelled, loadID == request else { return }
             queue = nil
-            notice = "PC’en kunne ikke hente listen. Træk ned for at prøve igen."
+            notice = "PC’en kunne ikke hente listen."
         }
     }
 }
@@ -195,7 +246,8 @@ struct DashboardConnectionStatus: View {
         } else if !model.isDemo, !model.connected {
             FadedCard(accent: model.refreshing ? palette.cyan : palette.coral) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(model.refreshing ? "Opdaterer forbindelsen…" : (model.errorTitle ?? "Tjekker PC’en…"))
+                    Text(model.refreshing ? "Opdaterer forbindelsen…" : (model.errorTitle
+                        ?? (model.needsPairing ? "Kun iPhone lige nu" : "PC’en er offline")))
                         .font(FadedTypography.action)
                     if !model.refreshing, let error = model.errorPresentation {
                         FadedSecondaryButton("Brug Telefon", icon: "iphone", action: openPhoneChat)

@@ -90,6 +90,11 @@ struct Home: View {
         case fixed(Space)
         case video(VideoPage)
         case module(selection: String, targetID: String)
+        case codeBot(UUID)
+    }
+    private enum PrivateTabExit {
+        case destination(TabDestination)
+        case back
     }
     enum VideoPage: String, CaseIterable, Identifiable {
         case clips = "Klip", recipe = "Opskrift", jobs = "Jobs"
@@ -173,9 +178,13 @@ struct Home: View {
     @State private var moduleAddress: String?
     @State private var moduleTargetID: String?
     @State var selectedModuleTab: String?
+    @State private var codeBotTabLibrary = CodeBotTabLibrary.shared
+    @State private var selectedCodeBotTabID: UUID?
     @State var showHelp = false
     @State var showCodeWorkspace = false
     @State var showPhoneModels = false
+    @State private var privateTabUnlocked = false
+    @State private var pendingPrivateTabExit: PrivateTabExit?
     @State var showOfflineStudio = false
     @State var showBots = false
     @State var showNewBot = false
@@ -245,6 +254,12 @@ struct Home: View {
 
     var privateStudioPresented: Bool { space == .privateChat || (showOfflineStudio && studioPage == .chat) }
 
+    var codeBotTabs: [CodeBotTab] { model.isDemo ? [] : codeBotTabLibrary.tabs }
+
+    var selectedCodeBotWheelID: String? {
+        codeBotTabs.first { $0.id == selectedCodeBotTabID }?.wheelID
+    }
+
     var visibleModuleTarget: String? {
         guard !privateStudioPresented, !model.isDemo, moduleAddress == model.address,
               let live = model.api as? LiveAPI, moduleTargetID == live.queueTargetID else { return nil }
@@ -252,6 +267,7 @@ struct Home: View {
     }
 
     private var currentDestination: TabDestination {
+        if let id = selectedCodeBotTabID, selectedCodeBotWheelID != nil { return .codeBot(id) }
         if let selection = selectedModuleTab, let targetID = visibleModuleTarget {
             return .module(selection: selection, targetID: targetID)
         }
@@ -259,16 +275,16 @@ struct Home: View {
     }
 
     var homeContent: some View {
-        VStack(spacing: 0) {
-            EntertainmentView(isSelected: selectedHomeTab == Space.entertainment.rawValue,
-                              background: AnyView(homeBackground),
-                              showsPlaybackControls: !privateStudioPresented,
-                              api: model.isDemo ? nil : model.api as? LiveAPI,
-                              savedHomeAddress: model.savedAddresses[.home],
-                              onOpen: { selectTab(.entertainment) }, onBack: goBack) {
-                homeTabs
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        EntertainmentView(isSelected: selectedHomeTab == Space.entertainment.rawValue,
+                          background: AnyView(homeBackground),
+                          showsPlaybackControls: !privateStudioPresented,
+                          api: model.isDemo ? nil : model.api as? LiveAPI,
+                          savedHomeAddress: model.savedAddresses[.home],
+                          onOpen: { selectTab(.entertainment) }, onBack: goBack) {
+            homeTabs
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             spacesBar.modifier(FadedDockKeyboardVisibility())
         }
         .onChange(of: showJobs) {
@@ -279,6 +295,7 @@ struct Home: View {
         }
         .onChange(of: phase) {
             if phase == .active { PCChatBackgroundDelivery.setPrivateSession(privateStudioPresented) }
+            if phase == .active, codeBotTabLibrary.loadFailed { codeBotTabLibrary.reload() }
             if phase == .background && !model.isDemo && !privateStudioPresented {
                 PCChatBackgroundDelivery.schedule(using: model.api as? LiveAPI)
             }
@@ -295,22 +312,26 @@ struct Home: View {
         }
         .onChange(of: space) { _, value in
             if value == .brain { refreshDashboard() }
-            if rememberLastSpace { lastSpace = value.rawValue }
+            if rememberLastSpace { lastSpace = resumableSpace(value).rawValue }
             if autoRefreshTabs && !model.isDemo && !privateStudioPresented { Task { await model.refresh() } }
         }
         .onChange(of: rememberLastSpace) { _, remember in
-            lastSpace = remember ? space.rawValue : Space.brain.rawValue
+            lastSpace = remember ? resumableSpace(space).rawValue : Space.brain.rawValue
+        }
+        .onChange(of: codeBotTabs.map(\.id)) { _, ids in
+            if let id = selectedCodeBotTabID, !ids.contains(id) { selectedCodeBotTabID = nil }
         }
         .onAppear {
             if !restoredNavigation {
                 restoredNavigation = true
-                if tabHistory.isEmpty, rememberLastSpace, let saved = Space(rawValue: lastSpace) { space = saved }
+                if tabHistory.isEmpty, rememberLastSpace, let saved = Space(rawValue: lastSpace) { space = resumableSpace(saved) }
             }
             refreshDashboard()
         }
     }
 
     private var selectedHomeTab: String {
+        if let selectedCodeBotWheelID { return selectedCodeBotWheelID }
         if case .module(let selection, _) = currentDestination { return selection }
         // Both entries use one live village engine and preserve its map and selection.
         return (space == .village ? Space.tasks : space).rawValue
@@ -320,7 +341,7 @@ struct Home: View {
         TabView(selection: Binding(get: { selectedHomeTab }, set: { value in
             guard !privateStudioPresented, value != selectedHomeTab else { return }
             if let fixed = Space(rawValue: value) { selectTab(fixed) }
-            else { selectModule(value) }
+            else { selectDynamicTab(value) }
         })) {
             DeferredHomeTab(isSelected: selectedHomeTab == Space.brain.rawValue) { AnyView(homeTab) }
                 .toolbarVisibility(.hidden, for: .tabBar)
@@ -332,7 +353,8 @@ struct Home: View {
                 AnyView(OfflineStudio(api: nil, sessionUnlocked: $nsfwSessionUnlocked,
                     onPrivateSessionEnded: showPrivateSessionNotice, initialPage: .chat,
                     ephemeralOnly: true, privateImagePC: model.isDemo || model.needsPairing ? nil : model.api as? LiveAPI,
-                    onBack: goBack))
+                    onBack: leavePrivateTabAfterLock,
+                    onPrivateUnlockChanged: { privateTabUnlocked = $0 }))
             }.toolbarVisibility(.hidden, for: .tabBar)
                 .tabItem { Label("Privat chat", systemImage: "lock.shield.fill") }.tag(Space.privateChat.rawValue)
             DeferredHomeTab(isSelected: selectedHomeTab == Space.gallery.rawValue, keepAlive: false) {
@@ -351,7 +373,8 @@ struct Home: View {
                 .toolbarVisibility(.hidden, for: .tabBar)
                 .tabItem { Label("Agenter", systemImage: "person.2.fill") }.tag(Space.tasks.rawValue)
             DeferredHomeTab(isSelected: selectedHomeTab == Space.library.rawValue) {
-                AnyView(CodeWorkspaceView(api: privateStudioPresented ? nil : model.api as? LiveAPI, onBack: goBack))
+                AnyView(CodeWorkspaceView(api: privateStudioPresented ? nil : model.api as? LiveAPI, onBack: goBack,
+                                          pcConnected: model.connected, onConnect: { showConnections = true }))
             }
                 .toolbarVisibility(.hidden, for: .tabBar)
                 .tabItem { Label("Code Bot", systemImage: "chevron.left.forwardslash.chevron.right") }.tag(Space.library.rawValue)
@@ -375,6 +398,14 @@ struct Home: View {
                 AnyView(GamingClipsView(onBack: goBack))
             }.toolbarVisibility(.hidden, for: .tabBar)
                 .tabItem { Label("Klip", systemImage: "timeline.selection") }.tag(Space.clips.rawValue)
+            ForEach(codeBotTabs) { tab in
+                DeferredHomeTab(isSelected: selectedHomeTab == tab.wheelID, keepAlive: false) {
+                    AnyView(CodeBotSavedTabScreen(tab: tab, onBack: goBack))
+                }
+                .toolbarVisibility(.hidden, for: .tabBar)
+                .tabItem { Label(tab.page.title, systemImage: "square.stack") }
+                .tag(tab.wheelID)
+            }
             if visibleModuleTarget != nil, let api = model.api as? LiveAPI {
                 ForEach(moduleTabs) { tab in
                     DeferredHomeTab(isSelected: selectedHomeTab == "module:" + tab.id) {
@@ -473,8 +504,8 @@ struct Home: View {
                         Button("Indstillinger", systemImage: "gearshape") { showSettings = true }
                         Button("PC-status", systemImage: "stethoscope") { showPCStatus = true }
                         Button("Forbindelser", systemImage: "link") { showConnections = true }
-                        Button("Privat Studio", systemImage: "lock.shield") { openStudio(.chat) }
-                        Button("Lokale modeller", systemImage: "iphone") { showPhoneModels = true }
+                        Button("Privat chat", systemImage: "lock.shield") { openStudio(.chat) }
+                        Button("iPhone AI", systemImage: "iphone") { showPhoneModels = true }
                         Button("Code Bot", systemImage: "terminal") { selectSpace(.library) }
                         Button("Skift forbindelse", systemImage: "network") { showLogin = true }.disabled(switchDisabled)
                         Button("Hvad kan jeg?", systemImage: "questionmark.circle") { showHelp = true }
@@ -534,20 +565,40 @@ struct Home: View {
         if canShow(destination) { navigate(to: destination) }
     }
 
+    func selectDynamicTab(_ selection: String) {
+        if let tab = codeBotTabs.first(where: { $0.wheelID == selection }) {
+            navigate(to: .codeBot(tab.id))
+        } else {
+            selectModule(selection)
+        }
+    }
+
     private func canShow(_ destination: TabDestination) -> Bool {
-        guard case .module(let selection, let targetID) = destination else { return true }
-        return targetID == visibleModuleTarget && moduleTabs.contains { "module:" + $0.id == selection }
+        switch destination {
+        case .module(let selection, let targetID):
+            targetID == visibleModuleTarget && moduleTabs.contains { "module:" + $0.id == selection }
+        case .codeBot(let id):
+            codeBotTabs.contains { $0.id == id }
+        default:
+            true
+        }
     }
 
     private func navigate(to destination: TabDestination) {
         let origin = currentDestination
         guard origin != destination else { return }
+        if origin == .fixed(.privateChat), privateTabUnlocked {
+            pendingPrivateTabExit = .destination(destination)
+            return
+        }
         if case .video = origin, case .video = destination {
             apply(destination)
             return
         }
-        if tabHistory.count == 32 { tabHistory.removeFirst() }
-        tabHistory.append(origin)
+        if origin != .fixed(.privateChat) {
+            if tabHistory.count == 32 { tabHistory.removeFirst() }
+            tabHistory.append(origin)
+        }
         apply(destination)
     }
 
@@ -555,6 +606,10 @@ struct Home: View {
 
     func goBack() {
         let current = currentDestination
+        if current == .fixed(.privateChat), privateTabUnlocked {
+            pendingPrivateTabExit = .back
+            return
+        }
         while let previous = tabHistory.popLast() {
             if previous != current, canShow(previous) {
                 apply(previous)
@@ -564,7 +619,27 @@ struct Home: View {
         apply(.fixed(.brain))
     }
 
+    private func leavePrivateTabAfterLock() {
+        privateTabUnlocked = false
+        goBack()
+    }
+
+    private func confirmPrivateTabExit(_ exit: PrivateTabExit) {
+        guard space == .privateChat else { return }
+        pendingPrivateTabExit = nil
+        privateTabUnlocked = false
+        switch exit {
+        case .destination(let destination): navigate(to: destination)
+        case .back: goBack()
+        }
+    }
+
+    private func resumableSpace(_ value: Space) -> Space {
+        value == .privateChat ? .brain : value
+    }
+
     private func apply(_ destination: TabDestination) {
+        selectedCodeBotTabID = nil
         switch destination {
         case .fixed(let target):
             selectedModuleTab = nil
@@ -576,6 +651,10 @@ struct Home: View {
             space = .gallery
         case .module(let selection, _):
             selectedModuleTab = selection
+        case .codeBot(let id):
+            selectedModuleTab = nil
+            selectedCodeBotTabID = id
+            space = .library
         }
     }
 
@@ -585,13 +664,22 @@ struct Home: View {
 
     var body: some View {
         homeSearchPresentation
+            .confirmationDialog("Afslut privat session?", isPresented: Binding(
+                get: { pendingPrivateTabExit != nil },
+                set: { if !$0 { pendingPrivateTabExit = nil } }),
+                titleVisibility: .visible, presenting: pendingPrivateTabExit) { exit in
+                    Button("Afslut og skift fane", role: .destructive) { confirmPrivateTabExit(exit) }
+                    Button("Bliv i samtalen", role: .cancel) { pendingPrivateTabExit = nil }
+                } message: { _ in
+                    Text("Samtalen, kladden og midlertidige billeder ryddes, når du går videre.")
+                }
             .sheet(item: $media) { Preview(media: $0) }
             .sheet(isPresented: $showChat, onDismiss: refreshAfterChat) { chatSheet }
             .fontDesign(font == "Afrundet" ? .rounded : font == "Monospace" ? .monospaced : .default)
             .environment(\.fadedPalette, palette)
             .environment(\.fadedLookPreset, v0LookPreset)
             .preferredColorScheme(appearanceMode.preferredScheme(for: theme))
-            .tint(palette.isDark ? palette.lime : palette.text)
+            .tint(palette.lime)
             .foregroundStyle(palette.text)
     }
 

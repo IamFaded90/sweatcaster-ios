@@ -24,9 +24,10 @@ class Response:
 
 
 class Session:
-    def __init__(self, history, *, queue=None):
+    def __init__(self, history, *, queue=None, files=None):
         self.history = iter(history)
         self.queue = queue if queue is not None else {"queue_running": [], "queue_pending": []}
+        self.files = iter(files) if files is not None else None
         self.posts = []
 
     def get(self, url, **kwargs):
@@ -38,6 +39,11 @@ class Session:
                 raise item
             return Response({"job": item})
         if url.endswith("/view"):
+            if self.files is not None:
+                item = next(self.files)
+                if isinstance(item, Exception):
+                    raise item
+                return item
             return Response(content=PNG, content_type="image/png")
         assert url.endswith("/queue")
         return Response(self.queue)
@@ -63,6 +69,22 @@ def test_another_queued_job_keeps_its_models_loaded():
     session = Session([finished()], queue={"queue_running": [], "queue_pending": [["other-job"]]})
     assert comfy.generate_png("A blue vase", session) == PNG
     assert not any(url.endswith("/free") for url, _ in session.posts)
+
+
+def test_result_download_timeout_retries_the_same_completed_job(monkeypatch):
+    monkeypatch.setattr(comfy.time, "sleep", lambda _: None)
+    session = Session([finished(), finished()], files=[
+        requests.ReadTimeout(),
+        Response(content=PNG, content_type="Image/PNG; charset=binary"),
+    ])
+    assert comfy.generate_png("A blue vase", session) == PNG
+    assert sum(url.endswith("/prompt") for url, _ in session.posts) == 1
+
+
+def test_completed_job_without_output_reports_the_problem_immediately():
+    session = Session([{"status": {"status_str": "success"}, "outputs": {}}])
+    with pytest.raises(ConnectionError, match="uden at levere et billede"):
+        comfy.generate_png("A blue vase", session)
 
 
 def test_timeout_does_not_cancel_or_unload_running_job(monkeypatch):

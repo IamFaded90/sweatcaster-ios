@@ -56,8 +56,14 @@ enum YouTubeSongDownload {
         try Task.checkCancellation()
         status("Henter lyden…")
         let file = directory.appendingPathComponent("source.m4a")
-        try await AudioLinkTransfer().download(stream.url, to: file, progress: progress)
+        try await downloadAudio(stream.url, to: file, progress: progress)
         return Result(file: file, title: String(title.prefix(100)))
+    }
+    static func downloadAudio(_ url: URL, to file: URL, maximumBytes: Int64? = 100_000_000, minimumBytes: Int = 45,
+                              progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }) async throws {
+        guard allowedStream(url) else { throw YouTubeSongLink.Failure.unavailable }
+        try await AudioLinkTransfer(maximumBytes: maximumBytes, minimumBytes: minimumBytes).download(url, to: file, progress: progress)
+        try Task.checkCancellation()
     }
     static func allowedStream(_ url: URL) -> Bool {
         guard url.scheme == "https", url.user == nil, url.password == nil, let host = url.host?.lowercased() else { return false }
@@ -73,7 +79,14 @@ private final class AudioLinkTransfer: NSObject, URLSessionDownloadDelegate, @un
     private var session: URLSession?
     private var output: URL?
     private var report: (@Sendable (Int64, Int64) -> Void)?
-    private let limit: Int64 = 100_000_000
+    private let maximumBytes: Int64?
+    private let minimumBytes: Int
+
+    init(maximumBytes: Int64?, minimumBytes: Int) {
+        self.maximumBytes = maximumBytes
+        self.minimumBytes = minimumBytes
+    }
+
     func download(_ url: URL, to output: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -81,7 +94,8 @@ private final class AudioLinkTransfer: NSObject, URLSessionDownloadDelegate, @un
                 guard !cancelled else { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
                 self.continuation = continuation; self.output = output; report = progress
                 let config = URLSessionConfiguration.ephemeral
-                config.timeoutIntervalForRequest = 30; config.timeoutIntervalForResource = 300
+                config.timeoutIntervalForRequest = maximumBytes == nil ? 90 : 30
+                if maximumBytes != nil { config.timeoutIntervalForResource = 300 }
                 config.urlCache = nil
                 let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
                 self.session = session
@@ -94,13 +108,23 @@ private final class AudioLinkTransfer: NSObject, URLSessionDownloadDelegate, @un
         lock.lock(); cancelled = true; lock.unlock()
         finish(.failure(CancellationError()))
     }
-    private func finish(_ result: Swift.Result<Void, Error>) {
+    private func finish(_ result: Swift.Result<Void, Error>, downloaded: URL? = nil) {
         lock.lock()
-        let pending = continuation, active = session
-        continuation = nil; session = nil
+        guard let pending = continuation else { lock.unlock(); return }
+        let active = session
+        var outcome = result
+        if cancelled {
+            outcome = .failure(CancellationError())
+        } else if let downloaded {
+            do {
+                guard let output else { throw YouTubeSongLink.Failure.invalidAudio }
+                try FileManager.default.moveItem(at: downloaded, to: output)
+            } catch { outcome = .failure(error) }
+        }
+        continuation = nil; session = nil; output = nil; report = nil
         lock.unlock()
         active?.invalidateAndCancel()
-        pending?.resume(with: result)
+        pending.resume(with: outcome)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -108,21 +132,21 @@ private final class AudioLinkTransfer: NSObject, URLSessionDownloadDelegate, @un
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard totalBytesWritten <= limit, totalBytesExpectedToWrite <= limit else {
+        if let maximumBytes, totalBytesWritten > maximumBytes || totalBytesExpectedToWrite > maximumBytes {
             finish(.failure(YouTubeSongLink.Failure.tooLarge)); return
         }
-        report?(totalBytesWritten, totalBytesExpectedToWrite)
+        lock.lock(); let notify = cancelled ? nil : report; lock.unlock()
+        notify?(totalBytesWritten, totalBytesExpectedToWrite)
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         do {
-            try Task.checkCancellation()
-            lock.lock(); let stopped = cancelled, destination = output; lock.unlock()
-            guard !stopped else { throw CancellationError() }
             guard let response = downloadTask.response as? HTTPURLResponse, response.statusCode == 200,
-                  let destination, let size = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                  size > 44, size <= limit else { throw YouTubeSongLink.Failure.invalidAudio }
-            try FileManager.default.moveItem(at: location, to: destination)
-            finish(.success(()))
+                  let size = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize, size >= minimumBytes
+            else { throw YouTubeSongLink.Failure.invalidAudio }
+            if let maximumBytes, size > maximumBytes { throw YouTubeSongLink.Failure.tooLarge }
+            // Moving the result and retiring the continuation must order
+            // together; the canceled caller may clean its scratch path.
+            finish(.success(()), downloaded: location)
         } catch { finish(.failure(error)) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

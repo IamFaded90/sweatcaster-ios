@@ -2,6 +2,32 @@ import XCTest
 @testable import SweatCaster
 
 final class PhoneVideoMemoryTests: XCTestCase {
+    func testClipLengthsAcceptNormalContainerRoundingButRejectPartialAndOverlongExports() {
+        for length in PhoneVideoLength.allCases {
+            let frame = TimeInterval(1) / Double(PhoneVideoLength.framesPerSecond)
+            XCTAssertTrue(length.acceptsExportDuration(length.duration))
+            XCTAssertTrue(length.acceptsExportDuration(length.duration - frame))
+            XCTAssertFalse(length.acceptsExportDuration(length.duration - 2 * frame))
+            XCTAssertFalse(length.acceptsExportDuration(length.duration + 2 * frame))
+            XCTAssertFalse(length.acceptsExportDuration(.nan))
+            XCTAssertFalse(length.acceptsExportDuration(.infinity))
+        }
+    }
+
+    func testPhoneVideoTrimsBeforeMeasuringAndRejectsAnEmbeddedNativeTerminator() throws {
+        let prompt = String(repeating: "ø", count: 1_000)
+        XCTAssertEqual(try PhoneVideoPrompt.validate("\n \(prompt) \t").get(), prompt)
+        XCTAssertThrowsError(try PhoneVideoPrompt.validate(prompt + "a").get()) { error in
+            XCTAssertEqual(error as? PhoneVideoPrompt.Problem, .tooLong)
+        }
+        XCTAssertThrowsError(try PhoneVideoPrompt.validate("\n\t").get()) { error in
+            XCTAssertEqual(error as? PhoneVideoPrompt.Problem, .empty)
+        }
+        XCTAssertThrowsError(try PhoneVideoPrompt.validate("Dansk \0 afkortes").get()) { error in
+            XCTAssertEqual(error as? PhoneVideoPrompt.Problem, .invalidCharacter)
+        }
+    }
+
     func testNativeRGB8FramesPreserveColourAndRowPadding() {
         let rgb: [UInt8] = [255, 0, 0, 0, 64, 255]
         var buffer = [UInt8](repeating: 19, count: 16)
@@ -82,5 +108,47 @@ final class PhoneVideoMemoryTests: XCTestCase {
             })
             XCTAssertTrue(output.allSatisfy { $0 == 19 })
         }
+    }
+
+    func testStudioCameraDolliesMirrorEachOtherAndEaseAtBothEnds() throws {
+        let frame = try XCTUnwrap(StudioVideoCamera.Framing(width: 1920, height: 1080))
+        let forward = [0.0, 0.05, 0.5, 0.95, 1.0].map { frame.placement(.dollyIn, strength: .medium, fraction: $0) }
+        let reverse = [1.0, 0.95, 0.5, 0.05, 0.0].map { frame.placement(.dollyOut, strength: .medium, fraction: $0) }
+        XCTAssertEqual(forward[0].scale, 1)
+        XCTAssertEqual(forward[4].scale, 1.13, accuracy: 1e-10)
+        XCTAssertEqual(forward[2].scale, 1.065, accuracy: 1e-10)
+        XCTAssertLessThan(forward[1].scale - forward[0].scale, 0.005)
+        XCTAssertLessThan(forward[4].scale - forward[3].scale, 0.005)
+        for (inward, outward) in zip(forward, reverse) {
+            XCTAssertEqual(inward.scale, outward.scale, accuracy: 1e-10)
+        }
+    }
+
+    func testStudioCameraCropsAroundOriginalCenterWithoutEmptyEdges() throws {
+        for (width, height) in [(1920.0, 1080.0), (1080, 1920), (1079, 1919), (3840, 2160), (512, 512)] {
+            let frame = try XCTUnwrap(StudioVideoCamera.Framing(width: width, height: height))
+            XCTAssertEqual(frame.outputWidth, Int(width) - Int(width) % 2)
+            XCTAssertEqual(frame.outputHeight, Int(height) - Int(height) % 2)
+            for fraction in [0.0, 0.35, 1.0] {
+                let placement = frame.placement(.dollyIn, strength: .subtle, fraction: fraction)
+                XCTAssertLessThanOrEqual(placement.x, 1e-9)
+                XCTAssertLessThanOrEqual(placement.y, 1e-9)
+                XCTAssertEqual(placement.x + width * placement.scale / 2, Double(frame.outputWidth) / 2, accuracy: 1e-9)
+                XCTAssertEqual(placement.y + height * placement.scale / 2, Double(frame.outputHeight) / 2, accuracy: 1e-9)
+            }
+        }
+    }
+
+    func testStudioCameraRejectsInvalidSizesAndClampsProgress() throws {
+        for (width, height) in [(Double.infinity, 1080.0), (0, 1080), (1080, .nan), (8192, 8192)] {
+            XCTAssertNil(StudioVideoCamera.Framing(width: width, height: height))
+        }
+        let frame = try XCTUnwrap(StudioVideoCamera.Framing(width: 1080, height: 1920))
+        let start = frame.placement(.dollyIn, strength: .subtle, fraction: 0)
+        let end = frame.placement(.dollyIn, strength: .subtle, fraction: 1)
+        XCTAssertEqual(frame.placement(.dollyIn, strength: .subtle, fraction: -.infinity), start)
+        XCTAssertEqual(frame.placement(.dollyIn, strength: .subtle, fraction: -20), start)
+        XCTAssertEqual(frame.placement(.dollyIn, strength: .subtle, fraction: 20), end)
+        XCTAssertEqual(end.scale, 1.07, accuracy: 1e-10)
     }
 }

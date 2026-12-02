@@ -1,5 +1,10 @@
 import XCTest
 @testable import SweatCaster
+#if canImport(ArcadeZIPFoundation)
+import ArcadeZIPFoundation
+#else
+import ZIPFoundation
+#endif
 
 final class StructuredDocumentLoaderTests: XCTestCase {
     func testDanishSemicolonCSVPreservesDecimalCommaAndQuotedSeparators() throws {
@@ -26,5 +31,65 @@ final class StructuredDocumentLoaderTests: XCTestCase {
         XCTAssertThrowsError(try StructuredDocumentLoader.load(Data("{bad}".utf8), type: "json"))
         XCTAssertThrowsError(try StructuredDocumentLoader.load(Data(repeating: 65, count: 24_001), type: "csv"))
         XCTAssertThrowsError(try StructuredDocumentLoader.load(Data([255,254,0]), type: "csv"))
+    }
+
+    func testWordKeepsParagraphsAndNormalXMLCharacters() throws {
+        let word = #"<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t>Hej &amp; velkommen</w:t></w:r></w:p><w:p><w:r><w:t>Frist: 2030-01-02</w:t></w:r></w:p></w:body></w:document>"#
+        let data = try archive(["word/document.xml": word])
+        let parts = try OfficeDocumentLoader.load(data, type: "docx")
+        XCTAssertEqual(parts.map(\.location), ["Afsnit 1–2"])
+        XCTAssertEqual(parts.map(\.text), ["Hej & velkommen\nFrist: 2030-01-02"])
+    }
+
+    func testExcelKeepsSheetNameCellReferencesAndCachedFormulaValue() throws {
+        let data = try archive([
+            "xl/workbook.xml": #"<workbook xmlns:r="urn:rel"><workbookPr date1904="1"/><sheets><sheet name="Budget" r:id="rId3"/></sheets></workbook>"#,
+            "xl/_rels/workbook.xml.rels": #"<Relationships><Relationship Id="rId3" Type="urn:relationships/worksheet" Target="worksheets/sheet7.xml"/></Relationships>"#,
+            "xl/worksheets/sheet7.xml": #"<worksheet><sheetData><row r="7"><c r="A7" t="s"><v>0</v></c><c r="C7"><f>0+12</f><v>12</v></c><c r="E7" t="inlineStr"><is><t>År</t></is></c><c r="F7" s="1"><v>46023.5</v></c></row></sheetData></worksheet>"#,
+            "xl/styles.xml": #"<styleSheet><numFmts><numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="165"/></cellXfs></styleSheet>"#,
+            "xl/sharedStrings.xml": "<sst><si><r><t>Hus</t></r><r><t>leje</t></r></si></sst>"
+        ])
+        let row = try XCTUnwrap(OfficeDocumentLoader.load(data, type: "xlsx").first)
+        XCTAssertEqual(row.location, "Ark Budget · række 7")
+        XCTAssertEqual(row.text, "A7: Husleje\nC7: 12\nE7: År\nF7: 2030-01-02 12:00")
+    }
+
+    func testPowerPointCitesDeckOrderInsteadOfZipNames() throws {
+        func slide(_ text: String) -> String {
+            #"<p:sld xmlns:p="urn:powerpoint" xmlns:a="urn:drawing"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>"# +
+                text + "</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+        }
+        let data = try archive([
+            "ppt/presentation.xml": #"<p:presentation xmlns:p="urn:powerpoint" xmlns:r="urn:rel"><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/></p:sldIdLst></p:presentation>"#,
+            "ppt/_rels/presentation.xml.rels": #"<Relationships><Relationship Id="rId1" Type="urn:relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="urn:relationships/slide" Target="slides/slide2.xml"/></Relationships>"#,
+            "ppt/slides/slide1.xml": slide("Andet dias"),
+            "ppt/slides/slide2.xml": slide("Første dias")
+        ])
+        let pages = try OfficeDocumentLoader.load(data, type: "pptx")
+        XCTAssertEqual(pages.map(\.location), ["Dias 1", "Dias 2"])
+        XCTAssertEqual(pages.map(\.text), ["Første dias", "Andet dias"])
+    }
+
+    func testOfficeRejectsEntitiesAndPartsOverDecompressionBudget() throws {
+        let entity = #"<!DOCTYPE document [<!ENTITY note "Hej">]><document/>"#
+        let unsafe = try archive(["word/document.xml": entity])
+        XCTAssertThrowsError(try OfficeDocumentLoader.load(unsafe, type: "docx"))
+        let oversized = try archive(["word/document.xml": String(repeating: "a", count: 4_000_001)])
+        XCTAssertLessThan(oversized.count, 10_000)
+        XCTAssertThrowsError(try OfficeDocumentLoader.load(oversized, type: "docx")) {
+            XCTAssertEqual($0 as? OfficeDocumentLoader.Failure, .oversized)
+        }
+    }
+
+    private func archive(_ files: [String: String]) throws -> Data {
+        let zip = try Archive(accessMode: .create)
+        for (path, text) in files.sorted(by: { $0.key < $1.key }) {
+            let data = Data(text.utf8)
+            try zip.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count), compressionMethod: .deflate) { position, size in
+                let offset = Int(position)
+                return data.subdata(in: offset..<min(data.count, offset + size))
+            }
+        }
+        return try XCTUnwrap(zip.data)
     }
 }

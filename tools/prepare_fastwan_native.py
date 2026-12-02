@@ -24,12 +24,18 @@ GGML_PIN = "704429213520894e6ed9afb88003d8dc60c685f6"
 OUTPUT = ROOT / "Dependencies/OfflineVideoRuntime/Frameworks/FastWanNative.xcframework"
 
 
-def signature():
+def signature(with_vace_probe=False):
     digest = hashlib.sha256((PIN + GGML_PIN + platform.machine()).encode())
     paths = [Path(__file__), ROOT / "tools/patch_fastwan_native.py",
              ROOT / "tools/fastwan_framework_metadata.py"]
     paths += sorted((ROOT / "Dependencies/FastWanNative").glob("*"))
     paths += sorted((ROOT / "Dependencies/FastWanKernels/Sources/CFastWan").rglob("*"))
+    if with_vace_probe:
+        digest.update(b"vace-probe")
+        probe = ROOT / "tools/wan_vace_preprocess"
+        paths += [probe / name for name in (
+            "apply_sd_cpp_experiment.py", "anchor_guide.hpp", "sd_cpp_conditioning.hpp",
+        )]
     for file in paths:
         if file.is_file():
             digest.update(str(file.relative_to(ROOT)).encode())
@@ -66,8 +72,11 @@ def run(command, **kwargs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources-only", action="store_true")
+    parser.add_argument("--with-vace-probe", action="store_true",
+                        default=os.environ.get("FADEDAI_WITH_VACE_PROBE") == "1",
+                        help="Include the opt-in reference-video device probe in the native framework.")
     args = parser.parse_args()
-    stamp = signature()
+    stamp = signature(args.with_vace_probe)
     receipt = OUTPUT.parent / "fastwan-native.json"
     if OUTPUT.exists() and receipt.exists() and json.loads(receipt.read_text()).get("signature") == stamp:
         validate_xcframework(OUTPUT)
@@ -83,6 +92,9 @@ def main():
         fetch("haplollc/stable-diffusion.cpp", PIN, source, cache)
         fetch("haplollc/ggml", GGML_PIN, source / "ggml", cache)
         patch(source)
+        if args.with_vace_probe:
+            from wan_vace_preprocess.apply_sd_cpp_experiment import patch as patch_vace
+            patch_vace(source)
         (work / "source-ready.json").write_text(json.dumps({"signature": stamp}) + "\n")
     if args.sources_only:
         print(source)
@@ -94,6 +106,9 @@ def main():
         raise SystemExit("Install CMake before preparing the native video framework.")
     generator = "Ninja" if shutil.which("ninja") else "Unix Makefiles"
     packages = []
+    cpp_flags = "-DGGMLMetalClass=FadedFastWanMetalClass"
+    if args.with_vace_probe:
+        cpp_flags += " -DFADEDAI_VACE_PROBE=1"
     for sdk, architecture, variant in [("iphoneos", "arm64", "device"),
                                         ("iphonesimulator", platform.machine(), "simulator")]:
         build = work / variant
@@ -106,7 +121,7 @@ def main():
              "-DCMAKE_C_VISIBILITY_PRESET=hidden", "-DCMAKE_CXX_VISIBILITY_PRESET=hidden",
              "-DCMAKE_VISIBILITY_INLINES_HIDDEN=ON",
              "-DCMAKE_C_FLAGS=-DGGMLMetalClass=FadedFastWanMetalClass",
-             "-DCMAKE_CXX_FLAGS=-DGGMLMetalClass=FadedFastWanMetalClass",
+             f"-DCMAKE_CXX_FLAGS={cpp_flags}",
              "-DCMAKE_OBJC_FLAGS=-DGGMLMetalClass=FadedFastWanMetalClass",
              "-DCMAKE_OBJCXX_FLAGS=-DGGMLMetalClass=FadedFastWanMetalClass",
              "-DSD_BUILD_EXAMPLES=OFF", "-DSD_BUILD_SHARED_LIBS=ON", "-DSD_BUILD_SHARED_GGML_LIB=OFF",
@@ -121,8 +136,9 @@ def main():
         shutil.copyfile(build / "bin/libstable-diffusion.dylib", binary)
         run(["install_name_tool", "-id", "@rpath/FastWanNative.framework/FastWanNative", binary])
         symbols = subprocess.check_output(["nm", "-gU", binary], text=True)
-        for symbol in ["_fw_video_generate", "_fw_job_cancel", "_fw_video_prepare"]:
-            if symbol not in symbols:
+        exports = {line.split()[-1] for line in symbols.splitlines() if line.strip()}
+        for symbol in ["_fw_video_generate", "_fw_job_cancel", "_fw_video_prepare", "_fw_vace_probe_version", "_fw_vace_probe"]:
+            if symbol not in exports:
                 raise RuntimeError(f"Native video entry point missing: {symbol}")
         shutil.copyfile(ROOT / "Dependencies/FastWanNative/fastwan_engine.h", framework / "Headers/fastwan_engine.h")
         (framework / "Modules/module.modulemap").write_text('framework module FastWanNative {\n umbrella header "fastwan_engine.h"\n export *\n}\n')
@@ -152,7 +168,8 @@ def main():
         assert OUTPUT.resolve().is_relative_to((ROOT / "Dependencies/OfflineVideoRuntime/Frameworks").resolve())
         shutil.rmtree(OUTPUT)
     shutil.copytree(temporary, OUTPUT)
-    receipt.write_text(json.dumps({"signature": stamp, "sd_cpp": PIN, "ggml": GGML_PIN}, indent=2) + "\n")
+    receipt.write_text(json.dumps({"signature": stamp, "sd_cpp": PIN, "ggml": GGML_PIN,
+                                   "vace_probe": args.with_vace_probe}, indent=2) + "\n")
     print("Native FastWan framework prepared. No app/IPA was built or pushed.")
 
 

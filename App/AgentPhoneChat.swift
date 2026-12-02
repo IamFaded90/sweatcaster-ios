@@ -16,6 +16,18 @@ import UIKit
     enum Source: String, CaseIterable, Identifiable {
         case phone = "iPhone", pc = "PC", composio = "Composio"
         var id: Self { self }
+        var title: String { self == .composio ? "AI på nettet" : rawValue }
+        var icon: String {
+            switch self {
+            case .phone: "iphone"
+            case .pc: "desktopcomputer"
+            case .composio: "cloud"
+            }
+        }
+    }
+    enum RoutePreference: String {
+        case auto = "Auto", phone = "iPhone", pc = "PC", cloud = "Composio"
+        var title: String { self == .cloud ? "AI på nettet" : rawValue }
     }
     @Environment(\.dismiss) var dismiss
     @Environment(\.fadedPalette) var palette
@@ -35,7 +47,14 @@ import UIKit
     @ObservedObject var nvidiaCloud = NvidiaCloudAccount.shared
     @ObservedObject var openRouterCloud = OpenRouterCloudAccount.shared
     @State var selectedComposioModel = "deepseek-chat"
-    @State var source = Source.phone
+    @State var choseChatRoute = false
+    @State var usePhoneOnce = false
+    @State var checkingPCModels = false
+    @State private var pcCatalogTarget: String?
+    @State var activePCReplyTarget: String?
+    @State var pcConnectionFailed = false
+    @State var pcPhotoNeedsLocal = false
+    @State var pcRouteReload = 0
     @State var turns: [PrivateChatTurn] = []
     @State var draft = ""
     @State var imageRevision: ChatImageSelection?
@@ -49,6 +68,8 @@ import UIKit
     @State var activityRoute = ""
     @State var pendingPrompt: String?
     @State var showModels = false
+    @State var showRouteSettings = false
+    @State var showOfflineSetupAfterRouteSettings = false
     @State var showOfflineSetup = false
     @State var showPhoneConnections = false
     @State var startOfflineAfterSetup = false
@@ -108,6 +129,36 @@ import UIKit
     var cleanDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     var draftKey: String { AppStorageKeys.chatSession("agent-phone-\(bot.id.uuidString.lowercased())") }
     var recoverableDraft: String { draft.isEmpty ? pendingPrompt ?? "" : draft }
+    var routePreference: RoutePreference {
+        guard keepHistory, !startsOnPhone || choseChatRoute else { return .phone }
+        return RoutePreference(rawValue: rememberedSource) ?? .phone
+    }
+    var source: Source {
+        if usePhoneOnce || handsFreeOffline { return .phone }
+        switch routePreference {
+        case .auto: return canUsePCForMessage ? .pc : .phone
+        case .phone: return .phone
+        case .pc: return .pc
+        case .cloud: return .composio
+        }
+    }
+    var pcCatalogReady: Bool {
+        guard let api else { return false }
+        return pcCatalogTarget == api.queueTargetID && !checkingPCModels && !pcConnectionFailed
+    }
+    var pcTextReady: Bool { pcCatalogReady && pcModels.contains { $0.id == selectedPCModel } }
+    var pcPhotoReady: Bool { pcCatalogReady && !pcPhotoNeedsLocal }
+    var canUsePCForMessage: Bool {
+        if attachedPhoto != nil { return pcPhotoReady }
+        if imageRevision != nil { return api != nil && !pcConnectionFailed }
+        return pcTextReady
+    }
+    var needsPhoneAlternative: Bool {
+        routePreference == .pc && !usePhoneOnce && !handsFreeOffline && !canUsePCForMessage
+    }
+    var canUsePhoneOnce: Bool {
+        attachedPhoto != nil || (imageRevision != nil ? StudioImageModel.fluxKlein.isInstalled : !models.isEmpty)
+    }
     var currentModel: String {
         source == .phone ? selectedModel : source == .pc ? selectedPCModel : selectedComposioModel
     }
@@ -127,6 +178,10 @@ import UIKit
     }
 
     var sourceModels: [Model] { source == .phone ? models : source == .pc ? pcModels : cloudModels }
+    var chosenModelReady: Bool {
+        if source == .pc { return pcTextReady }
+        return sourceModels.contains { $0.id == currentModel }
+    }
 
     var body: some View {
         NavigationStack {
@@ -146,15 +201,6 @@ import UIKit
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     AgentSpeakingStage(bot: bot, listening: appleDictation.active || whisper.active, thinking: running != nil, api: api)
-                    DisclosureGroup {
-                        modelCard
-                    } label: {
-                        Label(source.rawValue + " · " + (sourceModels
-                            .first(where: { $0.id == currentModel })?.title ?? "Vælg model"),
-                              systemImage: source == .composio ? "cloud" : source == .pc ? "desktopcomputer" : "iphone")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(source == .pc ? palette.cyan : palette.lime)
-                    }
                     if turns.isEmpty && gmailCheck == nil {
                         VStack(spacing: 12) {
                             VillageBotAvatar(bot: bot, size: 64, radius: 32)
@@ -240,9 +286,12 @@ import UIKit
                 Button("Annuller", role: .cancel) {}
             }
             .sheet(isPresented: $showEverydayTools) { everydayToolsSheet }
-            .sheet(isPresented: $showModels, onDismiss: {
-                loadModels(preferSetting: preferredModel != modelBeforeSettings)
-            }) { PhoneModelsView() }
+            .sheet(isPresented: $showRouteSettings, onDismiss: {
+                if showOfflineSetupAfterRouteSettings {
+                    showOfflineSetupAfterRouteSettings = false
+                    showOfflineSetup = true
+                }
+            }) { routeSettings }
             .sheet(isPresented: $showDocuments) {
                 AgentDocumentsView(bot: bot, api: api, answersOnPC: source == .pc) { document in
                     nextDocument = document
@@ -318,7 +367,7 @@ import UIKit
         case .workspace(let kind, let prompt):
             AgentWorkspaceView(bot: bot, api: api, model: selectedModel, initialKind: kind, initialPrompt: prompt) { document in
                 nextDocument = document
-                if source == .composio { source = .phone }
+                if source == .composio { usePhoneOnce = true }
                 interactiveTool = nil
                 notice = "Filen er vedhæftet. Skriv, hvad du vil bruge den til."
             }
@@ -401,22 +450,24 @@ import UIKit
     private var loadedConversation: some View {
         conversationTools
             .onChange(of: source) { if source == .composio { nextDocument = nil } }
+            .onChange(of: api?.queueTargetID) { _, target in
+                if let activePCReplyTarget, activePCReplyTarget != target {
+                    running?.cancel()
+                    notice = "PC-forbindelsen blev ændret. Du kan fortsætte med din kladde."
+                }
+            }
             .onChange(of: rememberedModel) {
-                guard running == nil else { return }
                 let model = PhoneModels.selectionID(for: rememberedModel)
                 if PhoneModels.isReady(model) { selectedModel = model }
             }
             .onChange(of: rememberedPCModel) {
-                if running == nil, !rememberedPCModel.isEmpty { selectedPCModel = rememberedPCModel }
+                selectedPCModel = rememberedPCModel.isEmpty ? (pcModels.first?.id ?? "") : rememberedPCModel
             }
-            .onChange(of: rememberedSource) {
-                guard running == nil else { return }
-                if rememberedSource == Source.phone.rawValue { source = .phone }
-                else { restoreConfiguredRoute() }
+            .onChange(of: cloudModels.map(\.id), initial: true) { _, available in
+                if !available.contains(selectedComposioModel) { selectedComposioModel = available.first ?? "" }
             }
             .task {
                 loadModels()
-                restoreConfiguredRoute()
                 if !loaded && keepHistory {
                     turns = MigratedAppData.shared.regularStudioTurns().filter { $0.botID == bot.id }
                     draft = MigratedAppData.shared.chatDraft(draftKey)
@@ -424,7 +475,7 @@ import UIKit
                 }
                 loaded = true
             }
-            .task(id: api?.queueTargetID) {
+            .task(id: (api?.queueTargetID ?? "") + ":" + String(pcRouteReload)) {
                 await loadPCModels()
                 await selectRequestedAdamVoiceIfAvailable()
             }
@@ -492,7 +543,10 @@ import UIKit
                 saveDraft()
             }
             .onChange(of: phase) { _, value in
-                if value == .active { loadModels() }
+                if value == .active {
+                    loadModels()
+                    if pcConnectionFailed && api != nil { pcRouteReload += 1 }
+                }
                 else {
                     ChatScreenWake.hold(wakeID, whileReplying: false)
                     stopVoice()
@@ -511,57 +565,69 @@ import UIKit
     }
 
     func loadPCModels() async {
-        guard let api, keepHistory else { pcModels = []; if source == .pc { source = .phone }; return }
+        guard !Task.isCancelled else { return }
+        pcCatalogTarget = nil
+        guard let api, keepHistory else {
+            pcModels = []
+            checkingPCModels = false
+            return
+        }
+        checkingPCModels = true
         do {
             let catalog = try await api.v2Models()
             try Task.checkCancellation()
             pcModels = PCModelSelection.installed(in: catalog).filter(PCModelSelection.usable)
                 .map { Model(id: $0.id, title: $0.label) }
             selectedPCModel = rememberedPCModel.isEmpty ? (pcModels.first?.id ?? "") : rememberedPCModel
-            if !rememberedPCModel.isEmpty, !pcModels.contains(where: { $0.id == rememberedPCModel }) {
-                notice = "Din valgte PC-model er ikke tilgængelig. Vælg en anden model, eller brug iPhone. Dit valg er bevaret."
-            }
-            if !startsOnPhone, !pcModels.isEmpty, rememberedSource == Source.pc.rawValue { source = .pc }
+            pcCatalogTarget = api.queueTargetID
+            pcConnectionFailed = false
+            pcPhotoNeedsLocal = PCModelSelection.preferredVision(in: catalog) == nil
         } catch {
-            if !Task.isCancelled { pcModels = []; if source == .pc { source = .phone } }
+            if !Task.isCancelled { pcModels = []; pcConnectionFailed = true }
         }
-    }
-
-    private func restoreConfiguredRoute() {
-        guard !startsOnPhone, running == nil else { return }
-        if rememberedSource == Source.composio.rawValue, !cloudModels.isEmpty {
-            source = .composio
-            if !cloudModels.contains(where: { $0.id == selectedComposioModel }) { selectedComposioModel = cloudModels.first?.id ?? "" }
-        } else if rememberedSource == Source.pc.rawValue, !pcModels.isEmpty { source = .pc }
+        if !Task.isCancelled { checkingPCModels = false }
     }
 
     func edit(_ turn: PrivateChatTurn) {
         guard running == nil else { return }
-        guard cleanDraft.isEmpty || cleanDraft == turn.prompt else {
-            notice = "Gem eller send din nuværende kladde, før du redigerer en tidligere besked."
+        let photo = sentPhotos[turn.id]
+        guard cleanDraft.isEmpty || cleanDraft == turn.prompt,
+              !loadingPhoto, attachedPhoto == nil || attachedPhoto == photo,
+              nextDocument == nil, imageRevision == nil else {
+            notice = "Send din nuværende kladde, eller fjern de vedhæftede filer, før du redigerer en tidligere besked."
             return
         }
         draft = turn.prompt
-        if let photo = sentPhotos[turn.id] { attachedPhoto = photo }
+        attachedPhoto = photo
         composerFocused = true
+    }
+
+    private var canRetryTurn: Bool {
+        running == nil && cleanDraft.isEmpty && !loadingPhoto && attachedPhoto == nil
+            && nextDocument == nil && imageRevision == nil
+    }
+
+    private func retry(_ turn: PrivateChatTurn, source: Source, model: String) {
+        guard canRetryTurn, turn.imageName == nil, turn.documentSources == nil, sentPhotos[turn.id] == nil else { return }
+        send(message: turn.prompt, source: source, model: model)
     }
 
     @ViewBuilder func retryMenu(_ turn: PrivateChatTurn) -> some View {
         Menu("Prøv med en anden model", systemImage: "arrow.clockwise") {
             Section("iPhone") {
                 ForEach(models) { model in
-                    Button(model.title) { send(message: turn.prompt, source: .phone, model: model.id) }
+                    Button(model.title) { retry(turn, source: .phone, model: model.id) }
                 }
             }
-            if !pcModels.isEmpty {
+            if pcCatalogReady && !pcModels.isEmpty {
                 Section("PC") {
                     ForEach(pcModels) { model in
-                        Button(model.title) { send(message: turn.prompt, source: .pc, model: model.id) }
+                        Button(model.title) { retry(turn, source: .pc, model: model.id) }
                     }
                 }
             }
         }
-        .disabled(running != nil || !cleanDraft.isEmpty)
+        .disabled(!canRetryTurn)
     }
 
 }

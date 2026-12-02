@@ -44,6 +44,22 @@ def install_launcher_status(package: Path) -> None:
     path.write_bytes(code.encode("utf-8"))
 
 
+def stage_image_launcher(root: Path):
+    batch = read_source(root / "Start-FadedAI.bat", root)
+    hook = b'"%~dp0scripts\\start_pc_images.py"'
+    if batch is None or not any(hook in line and not line.lstrip().startswith((b"rem ", b"::"))
+                               for line in batch.lower().splitlines()):
+        return {}
+    folder = root / "scripts"
+    if folder.is_symlink() or folder.resolve(strict=True) != folder or not folder.is_dir():
+        raise ValueError("Unexpected FadedAI launcher scripts folder.")
+    path = folder / "start_pc_images.py"
+    original = read_source(path, folder)
+    updated = (Path(__file__).parent / path.name).read_bytes()
+    compile(updated, str(path), "exec")
+    return {path: (original, updated)} if updated != original else {}
+
+
 def install_roest_location(package: Path, root: Path) -> None:
     """Point the installed backend at the tested local Røst runtime when available."""
     destination = package / "roest_location.py"
@@ -104,21 +120,22 @@ def install(root: Path, *, apply: bool = True) -> list[Path]:
             original = originals.get(path.name)
             if updated != original:
                 changes[package / path.name] = original, updated
+        changes.update(stage_image_launcher(root))
 
     if not apply:
         return list(changes)
 
     for path, (original, _) in changes.items():
-        if read_source(path, package) != original:
+        if read_source(path, path.parent) != original:
             raise ValueError(f"Checkpoint changed during update: {path.name}.")
         backup = path.with_suffix(".py.before-fadedai-update")
-        if original is not None and read_source(backup, package) is None:
+        if original is not None and read_source(backup, path.parent) is None:
             atomic_write(backup, original)
 
     written = []
     try:
         for path, (original, updated) in changes.items():
-            if read_source(path, package) != original:
+            if read_source(path, path.parent) != original:
                 raise ValueError(f"Checkpoint changed during update: {path.name}.")
             atomic_write(path, updated)
             written.append(path)
