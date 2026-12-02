@@ -23,7 +23,7 @@ def macho(rpaths=(), dependencies=()):
     return struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, len(commands), sum(map(len, commands)), 0, 0) + b"".join(commands)
 
 
-def fixture(dependency, rpaths=("/usr/lib/swift",), minimum_os="18.0", native_info=None):
+def fixture(dependency, rpaths=("/usr/lib/swift",), minimum_os="18.0", native_info=None, native_notices="Licenses"):
     buffer = io.BytesIO()
     root = verify_ipa.ROOT
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -37,6 +37,7 @@ def fixture(dependency, rpaths=("/usr/lib/swift",), minimum_os="18.0", native_in
             native = root + "Frameworks/FastWanNative.framework/"
             archive.writestr(native + "Info.plist", plistlib.dumps(native_info))
             archive.writestr(native + "FastWanNative", macho())
+            archive.writestr(native + native_notices + "/sd-cpp-LICENSE", b"Upstream license")
         for product, point in [("FadedAIWidgets", "com.apple.widgetkit-extension"),
                                ("FadedAIShare", "com.apple.share-services"),
                                ("FadedAIBroadcast", "com.apple.broadcast-services-upload")]:
@@ -88,6 +89,11 @@ class VerifyIPADependencyTests(unittest.TestCase):
         for metadata in [LEGACY_METADATA, framework_metadata("iphonesimulator", "26.2")]:
             with self.subTest(metadata=metadata), self.assertRaisesRegex(ValueError, "FastWanNative Info.plist"):
                 self.verify(dependency="@rpath/libswiftCore.dylib", native_info=metadata)
+
+    def test_final_ipa_rejects_build117_reserved_resources_folder(self):
+        with self.assertRaisesRegex(ValueError, "flat iOS framework layout"):
+            self.verify(dependency="@rpath/libswiftCore.dylib", native_info=framework_metadata("iphoneos", "26.2"),
+                        native_notices="Resources")
 
 
 if __name__ == "__main__":

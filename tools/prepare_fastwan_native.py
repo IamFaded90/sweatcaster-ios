@@ -131,7 +131,9 @@ def main():
         (framework / "Info.plist").write_bytes(plistlib.dumps(metadata))
         validate_framework(framework, sdk)
         # Preserve upstream notices in every binary distribution.
-        notices = framework / "Resources"; notices.mkdir(exist_ok=True)
+        # iOS frameworks are flat. A top-level Resources directory makes CFBundle
+        # look for Resources/Info.plist instead of our root Info.plist.
+        notices = framework / "Licenses"; notices.mkdir(exist_ok=True)
         for name, file in [("sd-cpp-LICENSE", source / "LICENSE"), ("ggml-LICENSE", source / "ggml/LICENSE"),
                             ("FastVideo-LICENSE", ROOT / "Dependencies/FastWanKernels/LICENSE")]:
             if not file.exists():

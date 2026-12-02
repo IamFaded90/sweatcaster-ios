@@ -4,6 +4,15 @@ import plistlib
 import re
 
 PLATFORMS = {"iphoneos": "iPhoneOS", "iphonesimulator": "iPhoneSimulator"}
+RESERVED_LAYOUT_DIRECTORIES = {"resources", "contents", "versions", "support files"}
+
+
+def validate_flat_layout(directories):
+    # CFBundle classifies Resources/Contents/Support Files before looking up the
+    # plist. Reading the plist directly cannot detect this installation failure.
+    for name in directories:
+        if name.casefold() in RESERVED_LAYOUT_DIRECTORIES:
+            raise ValueError(f"FastWanNative must use a flat iOS framework layout, not {name}/")
 
 
 def framework_metadata(sdk, sdk_version):
@@ -38,6 +47,7 @@ def validate_metadata(metadata, sdk):
 
 
 def validate_framework(framework: Path, sdk):
+    validate_flat_layout(child.name for child in framework.iterdir() if child.is_dir() or child.is_symlink())
     validate_metadata(plistlib.loads((framework / "Info.plist").read_bytes()), sdk)
     binary = framework / "FastWanNative"
     if not binary.is_file() or binary.stat().st_size == 0:

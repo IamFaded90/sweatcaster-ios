@@ -45,6 +45,11 @@ jobs:
       - name: Prepare pinned native FastWan runtime
         timeout-minutes: 45
         run: python3 tools/prepare_fastwan_native.py
+      - name: Install native framework in a small simulator probe
+        timeout-minutes: 8
+        run: |
+          set -o pipefail
+          python3 tools/check_fastwan_install.py 2>&1 | tee "$RUNNER_TEMP/FadedAI-NativeInstall.log"
       - name: Save prepared native framework before later tests
         if: steps.native-cache.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -116,6 +121,7 @@ jobs:
           path: |
             ${{ runner.temp }}/FadedAI-Packages.log
             ${{ runner.temp }}/FadedAI-XCTest.log
+            ${{ runner.temp }}/FadedAI-NativeInstall.log
           if-no-files-found: ignore
           retention-days: 3
 

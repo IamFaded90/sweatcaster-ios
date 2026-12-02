@@ -63,6 +63,22 @@ class FrameworkMetadataTests(unittest.TestCase):
             (framework / "FastWanNative").write_bytes(b"binary fixture")
             validate_framework(framework, "iphoneos")
 
+    def test_build117_layout_is_rejected_despite_complete_metadata(self):
+        for directory in ("Resources", "resources", "Contents", "Versions", "Support Files"):
+            with self.subTest(directory=directory), tempfile.TemporaryDirectory() as temporary:
+                framework = Path(temporary)
+                (framework / "Info.plist").write_bytes(plistlib.dumps(framework_metadata("iphoneos", "26.2")))
+                (framework / "FastWanNative").write_bytes(b"binary fixture")
+                reserved = framework / directory
+                reserved.mkdir()
+                license_file = reserved / "sd-cpp-LICENSE"
+                license_file.write_text("License content is preserved")
+                with self.assertRaisesRegex(ValueError, "flat iOS framework layout"):
+                    validate_framework(framework, "iphoneos")
+                reserved.rename(framework / "Licenses")
+                validate_framework(framework, "iphoneos")
+                self.assertEqual((framework / "Licenses/sd-cpp-LICENSE").read_text(), "License content is preserved")
+
     def xcframework(self, root):
         items = []
         for sdk, architecture, variant in [("iphoneos", "arm64", None), ("iphonesimulator", "x86_64", "simulator")]:

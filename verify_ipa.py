@@ -9,6 +9,7 @@ import sys
 import zipfile
 
 from tools.fastwan_framework_metadata import validate_metadata as validate_fastwan_metadata
+from tools.fastwan_framework_metadata import validate_flat_layout as validate_fastwan_layout
 
 ROOT = "Payload/FadedAI.app/"
 VILLAGE = Path(__file__).resolve().parent / "App" / "Assets" / "Village"
@@ -135,6 +136,8 @@ def verify(archive):
     # linked successfully but could not install because this metadata was absent.
     native_root = root + "Frameworks/FastWanNative.framework/"
     if any(path.startswith(native_root) for path in files):
+        validate_fastwan_layout(path[len(native_root):].split("/", 1)[0] for path in files
+                               if path.startswith(native_root) and "/" in path[len(native_root):])
         if native_root + "Info.plist" not in files:
             raise ValueError("Missing FastWanNative Info.plist")
         validate_fastwan_metadata(plistlib.loads(archive.read(native_root + "Info.plist")), "iphoneos")
