@@ -1,4 +1,4 @@
-"""Install the three local Office converters without changing the PC server's packages."""
+"""Install local Office and PDF converters in the isolated document runtime."""
 
 import subprocess
 import sys
@@ -14,7 +14,7 @@ def install_document_reader(checkpoint: Path) -> None:
     if not python.is_file():
         subprocess.run([sys.executable, "-m", "venv", str(environment)], **options)
     subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check",
-                    "markitdown[docx,pptx,xlsx]==0.1.9"], timeout=600, **options)
+                    "markitdown[docx,pptx,xlsx]==0.1.9", "pypdfium2==5.15.0"], timeout=600, **options)
 
 
 if __name__ == "__main__":

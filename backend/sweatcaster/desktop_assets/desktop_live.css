@@ -1,0 +1,81 @@
+.arian-live-panel {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: clamp(14px, 2vw, 21px);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--surface-strong) 72%, transparent);
+  box-shadow: inset 0 1px 0 var(--soft), 0 14px 36px var(--quiet-shadow);
+}
+.arian-live-header, .arian-live-selection, .arian-live-window-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.arian-live-header { justify-content: space-between; }
+.arian-live-window-title { color: var(--muted); font-size: .85rem; }
+.arian-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: .76rem;
+  white-space: nowrap;
+}
+.arian-live-badge::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+.arian-live-badge[data-tone="active"] { color: var(--green); }
+.arian-live-badge[data-tone="waiting"] { color: var(--yellow); }
+.arian-live-badge[data-tone="error"] { color: var(--red); }
+.arian-live-frame {
+  position: relative;
+  display: grid;
+  min-height: 135px;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: radial-gradient(ellipse at 60% 0%, var(--soft), transparent), var(--input);
+}
+.arian-live-placeholder {
+  display: grid;
+  place-items: center;
+  padding: 13px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: .88rem;
+  text-align: center;
+}
+.arian-live-picture {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #101927;
+}
+.arian-live-selection select { flex: 1 1 150px; min-width: min(100%, 150px); }
+.arian-live-panel > button { justify-self: start; }
+.arian-live-detail:empty { display: none; }
+.arian-live-steps {
+  margin: 0;
+  padding-inline-start: 1.15rem;
+  color: var(--muted);
+  font-size: .82rem;
+}
+.arian-live-steps li { padding-block: 4px; }
+.button.arian-live-stop {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, var(--input));
+  border-color: color-mix(in srgb, var(--red) 40%, var(--border));
+}

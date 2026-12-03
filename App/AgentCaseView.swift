@@ -30,6 +30,11 @@ import SwiftUI
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let api {
+                        NavigationLink { ArianSharedCases(api: api) } label: {
+                            Label("Arians sager fra PC", systemImage: "macwindow.on.rectangle")
+                        }
+                    }
                     FadedCard {
                         VStack(alignment: .leading, spacing: 10) {
                             Label("Få det ordnet med \(bot.name)", systemImage: "checkmark.bubble")

@@ -47,6 +47,8 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_xcode_build_support.py' -v
           python3 -m unittest discover -s tools -p 'test_check_fastwan_install.py' -v
           python3 -m unittest discover -s tools -p 'test_wan_reference_native.py' -v
+      - name: Check chat model status typing before expensive dependencies
+        run: python3 tools/check_chat_model_hint.py
       - name: Check song tempo and reference import before heavy compilation
         timeout-minutes: 5
         run: |
@@ -160,7 +162,7 @@ jobs:
           ')"
           python3 tools/run_xcode.py --log "$RUNNER_TEMP/FadedAI-XCTest.log" \
             --diagnostics "$RUNNER_TEMP/FadedAI-Compile" --minutes 150 -- \
-            xcodebuild -project SweatCaster.xcodeproj -scheme SweatCaster -showBuildTimingSummary \
+            xcodebuild -project SweatCaster.xcodeproj -scheme SweatCaster -showBuildTimingSummary -jobs 2 \
             -configuration Release ENABLE_TESTABILITY=YES \
             -derivedDataPath "$RUNNER_TEMP/SweatCasterTests" \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/FadedAISourcePackages" \
@@ -232,6 +234,8 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_verify_ipa.py' -v
           python3 -m unittest discover -s tools -p 'test_report_xcode_errors.py' -v
           python3 -m unittest discover -s tools -p 'test_xcode_build_support.py' -v
+      - name: Check chat model status typing before expensive dependencies
+        run: python3 tools/check_chat_model_hint.py
       - name: Check asset compiler before expensive dependencies
         timeout-minutes: 12
         run: python3 tools/check_asset_compiler.py --platform iphoneos --directory "$RUNNER_TEMP/FadedAI-Assets"
@@ -309,7 +313,7 @@ jobs:
           set -o pipefail
           python3 tools/run_xcode.py --log "$RUNNER_TEMP/FadedAI-Device.log" \
             --diagnostics "$RUNNER_TEMP/FadedAI-Compile" --minutes 150 -- \
-            xcodebuild -project SweatCaster.xcodeproj -scheme SweatCaster -showBuildTimingSummary \
+            xcodebuild -project SweatCaster.xcodeproj -scheme SweatCaster -showBuildTimingSummary -jobs 2 \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/FadedAISourcePackages" \
             -disableAutomaticPackageResolution -skipPackageUpdates -scmProvider system \

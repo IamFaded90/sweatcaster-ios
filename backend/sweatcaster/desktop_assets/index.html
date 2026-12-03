@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="da" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="faded-session" content="__FADED_SESSION__">
+  <title>FadedAI · Windows</title>
+  <link rel="icon" href="/assets/faded-logo.png">
+  <link rel="stylesheet" href="/assets/desktop.css">
+  <link rel="stylesheet" href="/assets/desktop_live.css">
+  <link rel="stylesheet" href="/assets/desktop_studio_flow.css">
+  <script defer src="/assets/desktop_live.js"></script>
+  <script defer src="/assets/desktop_studio_flow.js"></script>
+  <script defer src="/assets/desktop_companion.js"></script>
+  <script defer src="/assets/desktop_performance.js"></script>
+  <script defer src="/assets/desktop_cases.js"></script>
+  <script defer src="/assets/desktop_work.js"></script>
+  <script defer src="/assets/desktop_helpers.js"></script>
+  <script defer src="/assets/desktop_microphone.js"></script>
+  <script defer src="/assets/desktop_agenda.js"></script>
+  <script defer src="/assets/desktop_turn.js"></script>
+  <script defer src="/assets/desktop.js"></script>
+</head>
+<body>
+  <a class="skip" href="#content">Gå til indhold</a>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" aria-label="FadedAI – overblik">
+        <span class="brand-icon" aria-hidden="true">F<img src="/assets/faded-logo.png" alt=""></span>
+        <span><strong>FadedAI</strong><small>Windows</small></span>
+      </a>
+      <nav class="navigation" aria-label="Hovedmenu">
+        <a href="#overview" data-page="overview" aria-current="page"><span class="icon" aria-hidden="true">⌂</span>Hjem</a>
+        <a href="#repair" data-page="repair"><span class="icon" aria-hidden="true">◉</span>Arian · Din assistent</a>
+        <a href="#chat" data-page="chat"><span class="icon" aria-hidden="true">◫</span>Agenter og chat</a>
+        <a href="#private" data-page="private"><span class="icon" aria-hidden="true">◇</span>Privat chat</a>
+        <a href="#image" data-page="image"><span class="icon" aria-hidden="true">▧</span>Billedstudie</a>
+        <a href="#video" data-page="video"><span class="icon" aria-hidden="true">▷</span>Videostudie</a>
+        <a href="#song" data-page="song"><span class="icon" aria-hidden="true">♫</span>Sangstudie</a>
+        <div class="nav-divider" aria-hidden="true"></div>
+        <a href="#pc" data-page="pc"><span class="icon" aria-hidden="true">▣</span>PC-center</a>
+        <details id="pc-navigation" class="nav-details">
+          <summary>Værktøjer til PC’en</summary>
+          <a href="#voices" data-page="voices">Stemmer</a>
+          <a href="#models" data-page="models">Modelcenter</a>
+          <a href="#builds" data-page="builds">GitHub-builds</a>
+        </details>
+      </nav>
+      <div class="side-footer">
+        <span class="side-device"><span class="signal" id="side-signal" data-tone="idle"></span><span id="side-status">Forbinder til denne PC</span></span>
+        <button id="theme" class="button subtle theme-button" type="button" aria-pressed="false"><span aria-hidden="true">☼</span> <span id="theme-label">Lyst udseende</span></button>
+      </div>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <span>FadedAI <span aria-hidden="true">/</span> <strong id="breadcrumb">Hjem</strong></span>
+        <div class="top-actions">
+          <button type="button" class="button secondary call-control" id="call-shortcut" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.6 15.6a15 15 0 0 0 3.8 2.8l1.8-1.8a1.6 1.6 0 0 1 1.7-.4l3.2 1.1a1.3 1.3 0 0 1 .9 1.3V20a1.5 1.5 0 0 1-1.7 1.5A19 19 0 0 1 2.5 4.7 1.5 1.5 0 0 1 4 3h1.4a1.3 1.3 0 0 1 1.3.9l1.1 3.2a1.6 1.6 0 0 1-.4 1.7l-1.8 1.8a15 15 0 0 0 4 5Z"/></svg>
+            <span class="call-control-copy"><span id="call-shortcut-label">Ring til FadedAI</span><small id="call-shortcut-status" hidden></small></span>
+          </button>
+          <button type="button" class="button subtle command-shortcut" id="command-shortcut" aria-haspopup="dialog">Find <kbd>Ctrl K</kbd></button>
+          <span class="tag" id="backend-status"><span class="signal" data-tone="idle"></span>Forbinder</span>
+          <button type="button" class="button secondary" id="power" aria-pressed="false" disabled><span aria-hidden="true">⏻</span><span id="power-label">Tænd FadedAI</span></button>
+          <button type="button" class="button subtle reload-button" id="reload"><span aria-hidden="true">↻</span><span>Opdatér status</span></button>
+        </div>
+      </header>
+      <main id="content" tabindex="-1">
+        <div id="connection-notice" class="notice warning" role="status" hidden></div>
+        <section id="overview-page" aria-labelledby="overview-title">
+          <div class="hero arian-hero">
+            <div class="hero-content">
+              <p class="eyebrow"><span class="signal" data-tone="sky"></span> Arians arbejdsrum</p>
+              <h1 id="overview-title">Hvad skal vi <span>lave?</span></h1>
+              <p class="hero-copy">Tal med Arian, eller giv hende en fil og fortæl, hvad du vil have ud af den.</p>
+              <div class="button-row">
+                <button class="button primary" id="home-call" type="button" disabled>Ring til Arian</button>
+                <button class="button secondary" id="home-write" type="button">Skriv en opgave</button>
+              </div>
+            </div>
+          </div>
+          <div id="home-workspace"></div>
+        </section>
+        <section id="pc-page" aria-labelledby="pc-title" hidden>
+          <div class="section-heading page-heading"><div><h1 id="pc-title">PC-center</h1><p class="muted">Tjek forbindelser, motorer og din computers ressourcer.</p></div></div>
+          <div class="pc-overview-grid">
+            <section class="device-card surface" aria-labelledby="this-pc-title">
+              <div class="split">
+                <h2 id="this-pc-title">Denne PC</h2>
+                <span class="tile-icon" aria-hidden="true">▣</span>
+              </div>
+              <div id="overview-hardware" class="hardware-list"><p class="muted">Henter computerens ressourcer…</p></div>
+              <div id="overview-device" class="device-link"><span class="muted">Henter iPhone-status…</span></div>
+            </section>
+            <section class="surface utility-panel" aria-labelledby="pc-tools-title">
+              <h2 id="pc-tools-title">Værktøjer og opsætning</h2>
+              <div class="pc-tool-list">
+                <a href="#models" class="button secondary">Modelcenter</a>
+                <a href="#voices" class="button secondary">Stemmer</a>
+                <a href="#builds" class="button secondary">GitHub-builds</a>
+                <a href="#repair" class="button secondary">Fiks det</a>
+              </div>
+              <p id="model-overview-updates" class="muted model-overview-updates" hidden><a href="#models" id="model-overview-link"></a></p>
+            </section>
+          </div>
+          <section aria-labelledby="engines-title" class="section">
+            <div class="section-heading"><div><h2 id="engines-title">Dine motorer</h2><p class="muted">Se hvad der er klar, og åbn dit studie.</p></div><a class="button subtle" href="#models">Se alle modeller <span aria-hidden="true">›</span></a></div>
+            <div id="overview-engines" class="engine-grid"><p class="empty">Henter motorernes status…</p></div>
+          </section>
+          <section aria-labelledby="activity-title" class="section">
+            <div class="section-heading"><div><h2 id="activity-title">Aktivitet</h2><p class="muted">Opgaver fra denne PC og tilsluttede enheder.</p></div></div>
+            <div id="overview-jobs" class="stack"><p class="empty">Henter opgaver…</p></div>
+          </section>
+          <div id="pc-maintenance" class="pc-overview-grid section"></div>
+        </section>
+        <section id="models-page" aria-labelledby="models-title" hidden>
+          <div class="section-heading page-heading"><h1 id="models-title">Modelcenter</h1><button id="discover" class="button secondary" type="button"><span aria-hidden="true">↻</span> Tjek efter nyere modeller</button></div>
+          <section class="surface model-auto" aria-labelledby="model-auto-title">
+            <div><h2 id="model-auto-title">Automatisk modelvalg</h2><p>Lad Auto vælge en lokal chatmodel til din opgave. Ved svaret kan du se, hvilken model der blev brugt.</p></div>
+            <div class="button-row"><a href="#chat" id="models-auto-chat" class="button primary">Chat med Auto</a><button type="button" class="button secondary" id="improve-models">Forbedr modelvalg</button></div>
+          </section>
+          <details class="model-resources"><summary>Computerens ressourcer</summary><div id="model-hardware" class="surface model-hardware" aria-label="Computerens ressourcer"></div></details>
+          <div id="model-discovery" class="notice" role="status" hidden></div>
+          <div class="list-tools">
+            <label class="sr-only" for="model-search">Find model</label>
+            <input id="model-search" type="search" placeholder="Find en model eller et formål" autocomplete="off">
+            <label class="sr-only" for="model-filter">Vis modeller</label>
+            <select id="model-filter"><option value="all">Alle modeller</option><option value="installed">På denne PC</option><option value="new">Nye eller opdaterede</option></select>
+          </div>
+          <div id="model-cards" class="model-groups"><p class="empty">Henter modelkatalog…</p></div>
+          <div id="model-jobs" class="stack"></div>
+        </section>
+        <section id="voices-page" aria-labelledby="voices-title" hidden>
+          <div class="section-heading page-heading">
+            <div><h1 id="voices-title">Stemmer</h1><p class="muted">Lyt til stemmerne på din PC, og vælg, hvem der skal bruge dem.</p></div>
+            <button type="button" class="button secondary" id="reload-voices"><span aria-hidden="true">↻</span> Opdatér stemmer</button>
+          </div>
+          <div class="surface voice-assignment">
+            <div class="voice-context field">
+              <label for="voice-scope">Vælg stemme til</label>
+              <select id="voice-scope"><option value="default">Standardstemme</option></select>
+            </div>
+            <div class="voice-selection">
+              <p id="voice-choice" role="status">Automatisk stemmevalg</p>
+              <button type="button" class="button subtle" id="reset-voice" hidden>Brug standard</button>
+            </div>
+          </div>
+          <p id="voice-feedback" class="muted voice-feedback" role="status" hidden></p>
+          <div id="voice-cards" class="voice-grid" aria-label="Lokale stemmer" aria-busy="true">
+            <p class="empty">Henter lokale stemmer…</p>
+          </div>
+        </section>
+        <section id="repair-page" aria-labelledby="repair-title" hidden>
+          <div class="section-heading page-heading"><div><h1 id="repair-title">Sammen med Arian</h1><p class="muted">Din samtale, dit arbejdsområde og næste skridt.</p></div><a href="#builds" class="button secondary">GitHub-builds <span aria-hidden="true">›</span></a></div>
+          <div id="repair-workspace"></div>
+          <div class="repair-layout arian-workspace" id="arian-workspace">
+            <div class="arian-conversation-home" id="arian-conversation-home">
+            <section class="surface repair-chat" id="arian-conversation" aria-labelledby="repair-chat-title">
+              <div class="panel-heading split">
+                <div><h2 id="repair-chat-title">Samtale med Arian</h2><p id="voice-status" class="muted" role="status">Forbinder til stemmemotoren…</p></div>
+                <div class="button-row"><a href="#voices" class="button subtle" id="repair-voice-link">Vælg stemme</a><button id="voice-resume" class="button subtle" type="button" hidden>Tal igen</button><button id="voice-call" class="button secondary" type="button" disabled>Start stemmesamtale</button></div>
+              </div>
+              <div class="repair-thread chat-log" id="repair-thread" role="log" aria-live="polite">
+                <p class="muted chat-empty">Skriv eller sig, hvad du gerne vil have hjælp til.</p>
+              </div>
+              <form id="repair-form" class="composer">
+                <label class="sr-only" for="repair-input">Beskriv en opgave</label>
+                <textarea id="repair-input" rows="2" placeholder="Forklar din idé, eller fortæl hvad der driller…" required maxlength="1600"></textarea>
+                <button type="submit" class="button primary">Send <span aria-hidden="true">↑</span></button>
+              </form>
+              <div class="suggestions" aria-label="Forslag til opgaver">
+                <button class="button secondary" type="button" data-task-draft="Undersøg ">Undersøg noget</button>
+                <button class="button secondary" type="button" data-task-draft="Sammenlign dokumenterne i min valgte sag og ">Sammenlign mine dokumenter</button>
+                <button class="button secondary" type="button" data-task-draft="Installér ">Find et program</button>
+                <button class="button secondary" type="button" data-task-draft="Styr et vindue på min PC for at ">Tag over</button>
+                <button class="button secondary" type="button" data-repair="Min PC er langsom. Find ud af hvorfor.">Min PC er langsom</button>
+                <button class="button secondary" type="button" id="improve-desktop">Forbedr FadedAI</button>
+              </div>
+              <div id="arian-files"></div>
+              <details id="arian-tools" class="utility-panel"><summary>Mine forbindelser og værktøjer</summary>
+              <details id="desktop-agenda" class="utility-panel"><summary>Kalender og påmindelser på iPhone</summary></details>
+              <div id="desktop-companion"></div>
+              <details id="desktop-cases" class="utility-panel"><summary>Mine sager og dokumenter</summary></details>
+              <details id="desktop-memory" class="utility-panel"><summary>Min hukommelse</summary></details>
+              <details id="desktop-followups" class="utility-panel"><summary>Opfølgninger</summary></details>
+              <details id="desktop-helpers" class="utility-panel"><summary>Mine tekstværktøjer</summary></details>
+              <details id="desktop-performance" class="utility-panel"><summary>Mål en langsom PC</summary></details>
+              </details>
+            </section>
+            </div>
+            <div class="stack workspace-inspector">
+              <section class="surface utility-panel" id="desktop-work" aria-label="Arians arbejdsområde"></section>
+              <section class="surface utility-panel" id="assistant-work" aria-labelledby="assistant-work-title" hidden>
+                <h2 id="assistant-work-title">Arian arbejder</h2>
+                <div id="assistant-jobs" class="stack"></div>
+              </section>
+              <section class="surface utility-panel continue-panel" aria-labelledby="continue-title">
+                <div class="split"><h2 id="continue-title">Fortsæt</h2><div class="button-row continue-pages"><button class="button subtle" id="continue-back" type="button" hidden>Nyere</button><button class="button subtle" id="continue-more" type="button" hidden>Ældre</button></div></div>
+                <div id="continue-list" class="continue-list"><p class="empty">Dine gemte opgaver vises her.</p></div>
+              </section>
+              <div id="arian-live"></div>
+              <section class="surface utility-panel" id="pc-startup-tools" aria-labelledby="helper-title">
+                <div class="split"><div><h2 id="helper-title">Opstart og gendannelse</h2><p id="helper-status" class="muted" role="status">Henter opstartsstatus…</p></div><span class="tile-icon sky" aria-hidden="true">⏻</span></div>
+                <div class="button-row"><button type="button" class="button secondary" data-start="start">Start</button><button type="button" class="button primary" data-start="repair">Reparér FadedAI</button><button type="button" class="button subtle" data-start="rollback">Rul tilbage</button></div>
+              </section>
+              <section class="surface utility-panel" id="pc-window-tools" aria-labelledby="windows-title">
+                <h2 id="windows-title">Arbejd i et PC-vindue</h2>
+                <p id="windows-status" class="muted">Følg de udførte trin, og stop opgaven undervejs.</p>
+                <form id="windows-form" class="stack">
+                  <div class="window-select">
+                    <label class="sr-only" for="window-picker">Tilladt vindue</label>
+                    <select id="window-picker" required><option value="">Vælg et vindue</option></select>
+                    <button class="button secondary" type="button" id="load-windows">Hent vinduer</button>
+                  </div>
+                  <label class="sr-only" for="window-goal">Hvad skal FadedAI gøre?</label>
+                  <textarea id="window-goal" rows="2" placeholder="Hvad skal FadedAI gøre i vinduet?" required maxlength="3000"></textarea>
+                  <button class="button primary" id="start-window" type="submit">Start opgave</button>
+                </form>
+                <div id="window-jobs" class="stack"></div>
+              </section>
+              <details class="surface utility-panel" id="code-repair">
+                <summary>Undersøg en kodefejl</summary>
+                <p id="code-repair-status" class="muted" role="status">Gentag fejlen og test rettelsen i en isoleret kopi.</p>
+                <form id="code-repair-form" class="stack">
+                  <label for="code-project">Projekt fra dit kodebibliotek</label>
+                  <select id="code-project" required><option value="">Henter projekter…</option></select>
+                  <label for="code-files">Python-filer til prøven</label>
+                  <select id="code-files" multiple size="4" required></select>
+                  <label for="code-report">Fejlbeskrivelse eller relevante loglinjer</label>
+                  <textarea id="code-report" rows="3" maxlength="40000" required></textarea>
+                  <button type="submit" class="button secondary">Find og test en rettelse</button>
+                </form>
+                <pre id="code-diff" class="empty" hidden></pre>
+                <button type="button" class="button primary" id="code-approve" hidden>Godkend på lokal gren</button>
+              </details>
+            </div>
+          </div>
+        </section>
+        <section id="builds-page" aria-labelledby="builds-title" hidden>
+          <div class="section-heading page-heading">
+            <div><h1 id="builds-title">GitHub-builds</h1><p class="muted" id="ci-repository">Find fejlen, og gennemgå rettelsen før næste build.</p></div>
+            <button type="button" class="button secondary" id="ci-refresh"><span aria-hidden="true">↻</span> Opdatér buildstatus</button>
+          </div>
+          <div class="ci-layout">
+            <div class="stack">
+              <section class="surface utility-panel ci-build" aria-labelledby="ci-latest-title">
+                <div class="split"><h2 id="ci-latest-title">Seneste build</h2><span id="ci-build-state" class="tag">Henter status…</span></div>
+                <p id="ci-build-detail" class="muted"></p>
+                <ul id="ci-build-failures" class="ci-checks" hidden></ul>
+                <div id="ci-build-links" class="button-row"></div>
+              </section>
+              <section class="surface utility-panel" aria-labelledby="ci-form-title">
+                <h2 id="ci-form-title">Undersøg et build</h2>
+                <form id="ci-form" class="stack">
+                  <label class="field">Kodeværktøj
+                    <select id="ci-engine">
+                      <option value="auto">Auto · brug OpenCode, når det er installeret</option>
+                      <option value="opencode">OpenCode med lokal kodemodel</option>
+                      <option value="local">Direkte med Ollama</option>
+                    </select>
+                  </label>
+                  <div class="field"><label for="ci-run">Buildnummer eller GitHub-link</label><input id="ci-run" type="text" maxlength="240" autocomplete="off" placeholder="Seneste build, hvis feltet er tomt"></div>
+                  <div class="field"><label for="ci-request">Hvad skal FadedAI undersøge?</label><textarea id="ci-request" rows="3" maxlength="1600" placeholder="Valgfrit"></textarea></div>
+                  <button type="submit" class="button primary" id="ci-submit">Undersøg og foreslå rettelse</button>
+                </form>
+              </section>
+            </div>
+            <section id="ci-review" class="surface utility-panel ci-review" aria-labelledby="ci-review-title">
+              <div class="split"><h2 id="ci-review-title" tabindex="-1">Rettelse og kontroller</h2><span id="ci-state" class="tag" hidden></span></div>
+              <p id="ci-feedback" class="muted" role="status">Vælg et build for at se fejl, kontroller og forslag.</p>
+              <div id="ci-evidence" class="stack" hidden></div>
+              <details id="ci-patch" class="ci-patch" hidden>
+                <summary>Se ændringer i koden</summary>
+                <pre id="ci-diff" tabindex="0" aria-label="Forslag til ændringer"></pre>
+              </details>
+              <details id="ci-diagnostics" class="ci-patch" hidden>
+                <summary>Se diagnostik fra GitHub</summary>
+                <pre id="ci-diagnostics-log" tabindex="0" aria-label="Log og diagnostik fra GitHub"></pre>
+              </details>
+              <div id="ci-result" class="button-row"></div>
+              <button type="button" class="button primary ci-push" id="ci-push" hidden>Push og byg</button>
+            </section>
+          </div>
+        </section>
+        <section id="studio-page" aria-labelledby="studio-title" hidden>
+          <div class="section-heading page-heading studio-heading">
+            <div class="studio-heading-copy"><h1 id="studio-title">Agenter og chat</h1><p class="muted" id="studio-description">Skriv til en agent på denne PC.</p></div>
+            <button type="button" class="button secondary" id="studio-open-arian" aria-controls="studio-arian" aria-expanded="false" hidden>Vis Arian</button>
+            <span class="tag" id="studio-context"><span class="signal" data-tone="sky"></span>Denne PC</span>
+            <div id="chat-header" class="chat-header" hidden>
+              <span class="chat-device"><span class="signal" data-tone="sky" aria-hidden="true"></span>Denne PC</span>
+              <details id="chat-route" class="chat-route">
+                <summary><span id="chat-route-title">Chat</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+                <nav aria-label="Skift chattype">
+                  <a href="#chat" data-page="chat">Agenter og chat</a>
+                  <a href="#private" data-page="private">Privat chat</a>
+                </nav>
+              </details>
+              <div class="chat-header-actions">
+                <button class="button secondary chat-icon-button" type="button" id="clear-chat" aria-label="Ny samtale" title="Ny samtale">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5H6a2 2 0 0 0-2 2v12a1 1 0 0 0 1 1h12a2 2 0 0 0 2-2v-6M11 13l1-4 6-6 3 3-6 6z"/></svg>
+                  <span>Ny samtale</span>
+                </button>
+                <button class="button secondary chat-icon-button" type="button" id="clear-private" aria-label="Ryd privat samtale" title="Ryd privat samtale" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>
+                  <span>Ryd samtalen</span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="studio-layout">
+            <section class="surface studio-panel" aria-label="Arbejd med FadedAI">
+              <div id="chat-body" class="conversation-body" hidden>
+                <div id="chat-welcome" class="chat-welcome">
+                  <div class="chat-emblem" aria-hidden="true">
+                    <img src="/assets/faded-logo.png" alt="">
+                    <svg viewBox="0 0 24 24"><path d="M17 10a6 6 0 0 1-6 6H5l-3 3v-6a6 6 0 0 1 6-6h6a3 3 0 0 1 3 3ZM17 12a5 5 0 0 1 4 5v4l-3-3h-5a5 5 0 0 1-4-2"/></svg>
+                  </div>
+                  <h2 id="chat-welcome-title">Hvad skal vi finde på?</h2>
+                  <p class="muted" id="chat-welcome-detail">Stil et spørgsmål, skriv en kladde, eller få hjælp til noget i hverdagen.</p>
+                  <button class="button secondary" type="button" id="chat-start" hidden>Start en samtale</button>
+                </div>
+                <div id="studio-thread" class="studio-thread chat-log" role="log" aria-label="Samtale" aria-live="polite" hidden></div>
+                <button class="button secondary" id="chat-latest" type="button" hidden>↓ Seneste besked</button>
+              </div>
+              <form class="stack" id="studio-form">
+                <p id="chat-work-status" class="chat-work-status" role="status" hidden></p>
+                <div class="studio-selectors">
+                  <div id="studio-agent-field" class="field"><label for="studio-agent">Agent</label><select id="studio-agent"><option value="">Standardassistent</option></select></div>
+                  <div class="field" id="studio-model-field"><label for="studio-model">Model</label><select id="studio-model" aria-describedby="studio-model-help"><option value="auto">Auto</option></select></div>
+                  <div id="studio-mode-field" class="field" hidden><label for="studio-mode">Videotype</label><select id="studio-mode"><option value="">Standard</option></select></div>
+                  <a class="chat-voice-link voice-icon" href="#voices" id="chat-voice-link" aria-label="Vælg stemme" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4"/></svg><span>Stemme</span></a>
+                </div>
+                <small class="muted" id="studio-model-help" hidden></small>
+                <div class="field studio-input-field"><label for="studio-input" id="studio-input-label">Besked</label><textarea id="studio-input" rows="4" required maxlength="2000"></textarea></div>
+                <div id="studio-media" hidden></div>
+                <div class="button-row studio-actions">
+                  <button class="button primary" type="submit" id="studio-submit">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+                    <span id="studio-submit-label">Send besked</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+            <section class="surface utility-panel" id="studio-library" aria-labelledby="studio-jobs-title">
+              <h2 id="studio-jobs-title">Opgaver og resultater</h2>
+              <div id="studio-previous" class="studio-previous" hidden></div>
+              <div id="studio-jobs" class="stack"></div>
+              <button class="button secondary" id="more-results" type="button" hidden>Vis flere</button>
+            </section>
+            <div id="studio-arian" hidden></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <dialog id="confirmation" aria-labelledby="confirmation-title" aria-describedby="confirmation-detail">
+    <form method="dialog" class="stack">
+      <h2 id="confirmation-title"></h2>
+      <p class="muted" id="confirmation-detail"></p>
+      <div class="button-row"><button class="button secondary" value="cancel" autofocus>Annullér</button><button class="button primary" id="confirmation-action" value="confirm">Godkend</button></div>
+    </form>
+  </dialog>
+  <dialog id="command-dialog" aria-labelledby="command-title">
+    <div class="stack">
+      <div class="split"><h2 id="command-title">Find i FadedAI</h2><button class="button subtle" id="command-close" type="button">Luk</button></div>
+      <label class="sr-only" for="command-search">Find et studie, en opgave eller en indstilling</label>
+      <input id="command-search" type="search" placeholder="Prøv sang, video eller PC-center…" autocomplete="off">
+      <div id="command-results" class="command-results" aria-label="Genveje"></div>
+    </div>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

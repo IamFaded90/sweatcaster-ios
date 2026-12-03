@@ -287,6 +287,8 @@ struct Home: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             spacesBar.modifier(FadedDockKeyboardVisibility())
         }
+        .modifier(PhoneAgendaDelivery(api: model.isDemo || privateStudioPresented || !model.connected ? nil : model.api as? LiveAPI))
+        .modifier(ArianCaseDelivery(api: model.isDemo || privateStudioPresented || !model.connected ? nil : model.api as? LiveAPI))
         .onChange(of: showJobs) {
             navigate(to: .video(.jobs))
         }

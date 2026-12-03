@@ -19,10 +19,11 @@ def collect_modules(source: Path) -> dict[str, str]:
                  "remote_desktop.py", "remote_native.py", "remote_media.py",
                  "phone_screen.py", "film_companion.py", "film_media.py", "film_reasoning.py", "film_speech_install.py", "agent_recording.py", "agent_tool_builder.py", "agent_tool_runtime.py",
                  "sales_models.py", "sales_provider.py", "sales_service.py", "sales_mail.py", "sales_draft.py", "village_surprises.py",
-                 "agent_rooms.py", "agent_room_scene.py", "agent_room_art.py", "agent_conversation.py", "assistant_watches.py", "music_analysis.py",
+                 "agent_rooms.py", "agent_room_scene.py", "agent_room_art.py", "agent_conversation.py", "assistant_watches.py", "phone_agenda.py", "music_analysis.py",
                  "song_routes.py", "song_studio.py", "song_engine.py", "song_audio.py", "song_remix.py", "song_stem_worker.py",
                  "agent_repair.py", "agent_repair_store.py", "agent_repair_runner.py", "agent_repair_evidence.py",
-                 "agent_cases.py", "agent_case_gmail.py", "agent_case_models.py", "github_build_report.py", "docs_gateway.py",
+                 "agent_cases.py", "agent_case_gmail.py", "agent_case_models.py", "arian_case_store.py", "arian_case_routes.py",
+                 "github_build_report.py", "docs_gateway.py",
                  "searxng_search.py", "web_research.py", "google_desktop.py", "youtube_connection.py", "google_drive.py"):
         path = source.parent / name
         module = path.read_text(encoding="utf-8")

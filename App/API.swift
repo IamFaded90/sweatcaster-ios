@@ -75,6 +75,8 @@ struct LumiVideoJob: Decodable {
 struct LiveAPI: SweatAPI, ChatAPI {
     let server: Server
     let queueTargetID: String
+    // The same paired computer can be reached over Wi-Fi at home and Tailscale away from home.
+    let phoneAgendaPairID: String
     private let token: String
     private let session: URLSession
     init(server: Server, token: String, configuration: URLSessionConfiguration = .ephemeral) throws {
@@ -83,6 +85,8 @@ struct LiveAPI: SweatAPI, ChatAPI {
         self.token = token
         let target = Data("\(server.origin.absoluteString)\n\(token)".utf8)
         queueTargetID = SHA256.hash(data: target).map { String(format: "%02x", $0) }.joined()
+        phoneAgendaPairID = SHA256.hash(data: Data("phone-agenda\n\(token)".utf8))
+            .map { String(format: "%02x", $0) }.joined()
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 300
         configuration.allowsCellularAccess = server.profile == .tailscale

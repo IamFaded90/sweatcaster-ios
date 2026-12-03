@@ -214,7 +214,9 @@ def labels(window):
         pid = wt.DWORD()
         user.GetWindowThreadProcessId(handle, ctypes.byref(pid))
         user.GetClassNameW(handle, kind, len(kind))
-        if pid.value == window.pid and kind.value == "Static" and user.IsWindowVisible(handle):
+        native_class = kind.value.casefold()
+        if (pid.value == window.pid and (native_class == "static" or native_class.startswith("windowsforms10.static."))
+                and user.IsWindowVisible(handle)):
             label = ctypes.create_unicode_buffer(240)
             result = ctypes.c_size_t()
             ok = user.SendMessageTimeoutW(handle, 13, len(label), ctypes.byref(label), 2, 60, ctypes.byref(result))

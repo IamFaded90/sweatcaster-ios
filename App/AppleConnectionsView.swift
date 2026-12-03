@@ -12,11 +12,13 @@ import AlarmKit
 
 struct AppleConnectionsView: View {
     let onChooseNote: ((String) -> Void)?
+    var api: LiveAPI? = nil
     @Environment(\.openURL) private var openURL
     @State private var composer: Composer?
 
     var body: some View {
         List {
+            PhoneAgendaSetup(api: api)
             Section("Planlægning") {
                 NavigationLink {
                     AppleScheduleView(kind: .calendar, onChooseNote: onChooseNote)

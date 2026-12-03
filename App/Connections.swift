@@ -310,7 +310,7 @@ struct ConnectionsView: View {
                     .buttonStyle(.plain)
                 }
                 NavigationLink {
-                    AppleConnectionsView(onChooseNote: onChooseNote)
+                    AppleConnectionsView(onChooseNote: onChooseNote, api: pcAPI)
                 } label: {
                     FadedCard {
                         Label("Apple og iPhone", systemImage: "iphone")

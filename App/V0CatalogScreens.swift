@@ -406,7 +406,7 @@ struct EverydayToolsView: View {
                 }
                 if showAppleApps {
                     NavigationLink {
-                        AppleConnectionsView(onChooseNote: nil)
+                        AppleConnectionsView(onChooseNote: nil, api: api)
                     } label: {
                         Label("Kalender, påmindelser og alarmer", systemImage: "calendar")
                             .frame(minHeight: 44, alignment: .leading)

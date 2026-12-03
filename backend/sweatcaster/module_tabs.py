@@ -121,6 +121,8 @@ def collection_answer(settings, message: str) -> str | None:
 
 def register_modules(app: FastAPI, settings, authorize) -> None:
     from sweatcaster.document_routes import register_documents
+    from sweatcaster.phone_agenda import register_phone_agenda
+    from sweatcaster.arian_case_routes import register_arian_cases
     from sweatcaster.cast_relay import register_cast_relay
     from sweatcaster.window_help import register_window_help
     from sweatcaster.phone_screen import register_phone_screen
@@ -165,6 +167,8 @@ def register_modules(app: FastAPI, settings, authorize) -> None:
     register_cast_relay(app, settings, authorize)
     register_window_help(app, settings, authorize)
     register_documents(app, settings, authorize)
+    register_phone_agenda(app, settings, authorize)
+    register_arian_cases(app, settings, authorize)
     register_phone_screen(app, settings, authorize)
     register_film_companion(app, settings, authorize)
     register_recording(app, settings, authorize)

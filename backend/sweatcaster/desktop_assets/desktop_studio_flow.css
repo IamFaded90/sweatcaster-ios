@@ -1,0 +1,59 @@
+.studio-reference-drop {
+  display: grid;
+  min-width: 0;
+  gap: .55rem;
+  padding: .8rem 1rem;
+  border: 1px dashed var(--border);
+  border-radius: 15px;
+  background: var(--soft);
+}
+.studio-reference-drop[data-dragging="true"] { border-color: var(--accent); background: var(--hover); }
+.studio-reference-heading, .studio-preview-header, .studio-options, .studio-song-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: .65rem;
+}
+.studio-reference-heading, .studio-preview-header { justify-content: space-between; }
+.studio-reference-label { font-weight: 635; }
+.studio-reference-grid, .studio-comparison {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: .7rem;
+}
+.studio-reference-card, .studio-comparison-cell {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: .45rem;
+  padding: .65rem;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--input);
+}
+.studio-reference-name { min-width: 0; overflow-wrap: anywhere; font-weight: 590; }
+.studio-reference-picture img, .studio-comparison-cell img, .studio-comparison-cell video {
+  display: block;
+  width: 100%;
+  max-height: 38vh;
+  border-radius: 8px;
+  object-fit: contain;
+  background: var(--base);
+}
+.studio-reference-picture img { height: min(14vh, 118px); }
+.studio-reference-card audio, .studio-comparison-cell audio { width: 100%; }
+.studio-comparison-cell h4 { margin: 0; font-size: .86rem; font-weight: 640; }
+.studio-comparison { padding-bottom: .35rem; }
+.studio-options { padding-top: .75rem; }
+.studio-option { display: grid; gap: .35rem; font-size: .87rem; font-weight: 600; }
+.studio-option input { width: 7rem; }
+.studio-check { display: flex; align-items: center; gap: .45rem; font-size: .88rem; cursor: pointer; }
+.studio-check input { accent-color: var(--accent); }
+.studio-lyrics { color: var(--muted); font-size: .88rem; min-width: 7rem; }
+.studio-lyrics summary { cursor: pointer; }
+.studio-lyrics[open] { flex: 1 1 100%; }
+.studio-lyrics textarea { width: 100%; margin-top: .35rem; }
+#arian-files { margin-block: .2rem .55rem; }
+#arian-files .studio-reference-drop { padding: .55rem .7rem; }
+#arian-files .studio-reference-grid:empty { display: none; }

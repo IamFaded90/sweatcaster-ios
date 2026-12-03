@@ -35,6 +35,33 @@ def check_sheet(xml: bytes) -> None:
 
 
 def convert(data: bytes, kind: str) -> str:
+    if kind == "pdf":
+        import pypdfium2
+        text = []
+        size = 0
+        if not data.startswith(b"%PDF-"):
+            raise ValueError("Invalid PDF")
+        pdf = pypdfium2.PdfDocument(data)
+        try:
+            if len(pdf) > 64:
+                raise OverflowError
+            for index in range(len(pdf)):
+                page = pdf[index]
+                try:
+                    parsed = page.get_textpage()
+                    size += parsed.count_chars()
+                    if size > 24_000:
+                        raise OverflowError
+                    value = parsed.get_text_bounded().strip()
+                    if value:
+                        text.append(f"Side {index + 1}\n{value}")
+                finally:
+                    page.close()
+        finally:
+            pdf.close()
+        if not text:
+            raise ValueError("PDF has no text layer")
+        return "\n\n".join(text)
     main, converter = FORMATS[kind]
     stream = io.BytesIO(data)
     with ZipFile(stream) as package:
@@ -68,5 +95,7 @@ if __name__ == "__main__":
         sys.stdout.buffer.write(convert(payload, sys.argv[1]).encode("utf-8"))
     except OverflowError:
         sys.exit(3)
+    except ImportError:
+        sys.exit(1)
     except Exception:
         sys.exit(2)

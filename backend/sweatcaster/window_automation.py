@@ -20,9 +20,34 @@ Add-Type -AssemblyName UIAutomationTypes
 $inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][long]$inputData.hwnd)
 if ($null -eq $root -or $root.Current.ProcessId -ne [int]$inputData.pid) { throw 'Vinduet er ændret.' }
-$elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
 $allowed = @('Button','Edit','Hyperlink','ComboBox','ListItem','TabItem','CheckBox','RadioButton','MenuItem')
+if ($inputData.action -eq 'describe') { $allowed += 'Text' }
+if ($inputData.action -eq 'point') {
+    Add-Type -AssemblyName WindowsBase
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    $point = [System.Windows.Point]::new([double]$inputData.x, [double]$inputData.y)
+    $element = [System.Windows.Automation.AutomationElement]::FromPoint($point)
+    $item = $null
+    for ($i=0; $i -lt 50 -and $null -ne $element; $i++) {
+        if ([System.Windows.Automation.Automation]::Compare($element,$root)) {
+            if ($null -eq $item) { throw 'Peg på en kontrol.' }
+            ConvertTo-Json -Compress -InputObject $item
+            exit
+        }
+        $c = $element.Current
+        if ($c.IsPassword) { throw 'Beskyttet felt.' }
+        $role = $c.ControlType.ProgrammaticName.Replace('ControlType.','')
+        if ($null -eq $item -and $c.IsEnabled -and -not $c.IsOffscreen -and $role -in $allowed) {
+            $item = [ordered]@{ id=($element.GetRuntimeId() -join '-'); role=$role; name=$c.Name; automationId=$c.AutomationId }
+        }
+        $element = $walker.GetParent($element)
+    }
+    throw 'Peg inden for det valgte vindue.'
+}
+$elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
 $items = @()
+$limit = if ($inputData.action -eq 'selectors') { 1000 } else { 100 }
+$truncated = $false
 $target = $null
 foreach ($element in $elements) {
     try {
@@ -37,9 +62,10 @@ foreach ($element in $elements) {
         $id = ($element.GetRuntimeId() -join '-')
         $name = [string]$c.Name
         if ($name.Length -gt 140) { $name = $name.Substring(0,140) }
-        if ($inputData.action -in @('read', 'tabs')) {
-            if ($items.Count -lt 100) {
+        if ($inputData.action -in @('read', 'tabs', 'describe', 'selectors')) {
+            if ($items.Count -lt $limit) {
                 $item = [ordered]@{id=$id; role=$role; name=$name}
+                if ($inputData.action -eq 'selectors') { $item['automationId'] = $c.AutomationId }
                 $selection = $null
                 if ($role -eq 'TabItem' -and $element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)) {
                     $item['selected'] = ([System.Windows.Automation.SelectionItemPattern]$selection).Current.IsSelected
@@ -49,18 +75,40 @@ foreach ($element in $elements) {
                     $item['value'] = if (([System.Windows.Automation.TogglePattern]$toggle).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) {'Markeret'} else {'Ikke markeret'}
                 }
                 $items += $item
-            }
+            } else { $truncated = $true; break }
         } elseif ($id -eq [string]$inputData.target) {
             $target = $element
             break
         }
     } catch {}
 }
-if ($inputData.action -in @('read', 'tabs')) {
+if ($inputData.action -in @('read', 'tabs', 'describe', 'selectors')) {
+    if ($inputData.action -eq 'selectors' -and $truncated) { throw 'Vinduet har for mange kontroller.' }
     ConvertTo-Json -Depth 5 -Compress -InputObject ([ordered]@{controls=@($items)})
     exit
 }
 if ($null -eq $target) { throw 'Kontrollen er ændret. Hent en ny plan.' }
+if ($null -ne $inputData.expected) {
+    $current = $target.Current
+    $expected = $inputData.expected
+    $name = ([string]$current.Name -replace '\s+',' ').Trim()
+    if ($name.Length -gt 140) { $name = $name.Substring(0,140) }
+    if ($current.IsPassword -or $current.IsOffscreen -or -not $current.IsEnabled -or
+        $current.ControlType.ProgrammaticName -cne ('ControlType.' + $expected.role) -or
+        ($expected.name -and $expected.name -cne $name) -or
+        ($expected.automationId -and $expected.automationId -cne $current.AutomationId)) { throw 'Kontrollen er ændret.' }
+    if ($null -ne $expected.state) {
+        $toggle = $null
+        if (-not $target.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)) { throw 'Kontrollen er ændret.' }
+        $checked = ([System.Windows.Automation.TogglePattern]$toggle).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On
+        if ($checked -ne ($expected.state -eq 'Markeret')) { throw 'Markeringen er ændret.' }
+    }
+    if ($null -ne $expected.selected) {
+        $selection = $null
+        if (-not $target.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection) -or
+            ([System.Windows.Automation.SelectionItemPattern]$selection).Current.IsSelected -ne $expected.selected) { throw 'Fanen er ændret.' }
+    }
+}
 $pattern = $null
 $verified = $false
 switch ($inputData.action) {
@@ -140,6 +188,43 @@ def tabs(window):
     return _call(window, "tabs")["controls"]
 
 
+def describe(window):
+    """Read accessible visible text and control names, without collecting field values."""
+    try:
+        rows = _call(window, "describe")["controls"]
+        if rows:
+            return rows
+    except OSError:
+        pass
+    return [{"role": "Text", "name": label} for label in window_capture.labels(window)] + _native_controls(window)
+
+
+def selectors(window):
+    return _call(window, "selectors")["controls"]
+
+
+def pointed_control(window, x, y):
+    try:
+        return _call(window, "point", x=x, y=y)
+    except OSError:
+        if os.name != "nt":
+            raise
+        # Some Windows Forms programs publish only generic UIA panes.
+        # Require the actual child HWND under the pointer to belong to this window.
+        at_point = ctypes.windll.user32.WindowFromPhysicalPoint
+        at_point.argtypes, at_point.restype = [wt.POINT], wt.HWND
+        child = at_point(wt.POINT(x, y))
+        if child:
+            found = next((r for r in native_selectors(window) if r["id"].split(":")[1] == str(child)), None)
+            if found:
+                return found
+        raise
+
+
+def native_selectors(window):
+    return _native_controls(window)
+
+
 def select_tab(window, target):
     return _call(window, "selectTab", target=target)
 
@@ -156,25 +241,32 @@ def _native_controls(window):
     def visit(child, _):
         if monotonic() >= deadline:
             return False
-        kind = ctypes.create_unicode_buffer(40)
+        kind = ctypes.create_unicode_buffer(256)
         user.GetClassNameW(child, kind, len(kind))
         pid = wt.DWORD()
         user.GetWindowThreadProcessId(child, ctypes.byref(pid))
         if pid.value != window.pid or not user.IsWindowVisible(child) or not user.IsWindowEnabled(child):
             return True
         styles = user.GetWindowLongW(child, -16)
-        if kind.value == "Edit" and not (styles & 0x20) and not (styles & 0x800):
+        family = kind.value.casefold()
+        if family.startswith("windowsforms10."):
+            family = family.split(".")[1]
+        if family == "edit" and not (styles & 0x20) and not (styles & 0x800):
             role, label = "Edit", "Tekstfelt"
-        elif kind.value == "Button":
+        elif family == "button":
             role = "CheckBox" if (styles & 0xF) in {2, 3, 5, 6} else "Button"
             text = ctypes.create_unicode_buffer(141)
-            user.GetWindowTextW(child, text, len(text))
+            result = ctypes.c_size_t()
+            user.SendMessageTimeoutW(child, 13, len(text), ctypes.byref(text), 2, 100, ctypes.byref(result))
             label = text.value
-        elif kind.value == "ComboBox":
+        elif family == "combobox":
             role, label = "ComboBox", "Valgliste"
         else:
             return True
         item = {"id": f"native:{int(child)}:{pid.value}:{kind.value}", "role": role, "name": label}
+        control_id = user.GetDlgCtrlID(wt.HWND(child))
+        if 0 < control_id <= 65535:
+            item["automationId"] = str(control_id)
         if role == "CheckBox":
             result = ctypes.c_size_t()
             if user.SendMessageTimeoutW(child, 0xF0, 0, 0, 2, 100, ctypes.byref(result)):
@@ -189,6 +281,12 @@ def _native_perform(window, action):
     matching = next((c for c in _native_controls(window) if c["id"] == action["target"]), None)
     if matching is None:
         raise ValueError("Kontrollen er ændret. Hent en ny plan.")
+    expected = action.get("expected")
+    if expected and (matching["role"] != expected["role"] or
+                     (expected["name"] and " ".join(matching["name"].split()) != expected["name"]) or
+                     (expected["automationId"] and matching.get("automationId") != expected["automationId"]) or
+                     ("state" in expected and matching.get("value") != expected["state"])):
+        raise ValueError("Kontrollen har skiftet navn eller rolle.")
     hwnd = wt.HWND(int(action["target"].split(":")[1]))
     user = ctypes.windll.user32
     result = ctypes.c_size_t()
@@ -226,5 +324,8 @@ def perform(window, action):
     if kind in {"click", "type"} and action.get("target"):
         if action["target"].startswith("native:"):
             return _native_perform(window, action)
-        return _call(window, kind, target=action["target"], text=action.get("text", ""))
+        fields = {"target": action["target"], "text": action.get("text", "")}
+        if "expected" in action:
+            fields["expected"] = action["expected"]
+        return _call(window, kind, **fields)
     return window_capture.interact(window, action)

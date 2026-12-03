@@ -28,6 +28,8 @@ def read_office(data: bytes, kind: str, runtime: Path) -> dict:
         raise ApiError(413, "TOO_LARGE", "Dokumentet er for stort. Del det op i mindre filer.")
     if result.returncode == 1:
         raise ApiError(503, "NOT_READY", "Dokumentlæseren skal opdateres på PC’en.")
+    if result.returncode and kind == "pdf":
+        raise ApiError(422, "INVALID_INPUT", "PDF-filen kunne ikke læses. Vælg en PDF med markerbar tekst uden adgangskode.")
     if result.returncode or len(result.stdout) > 96_000:
         raise ApiError(422, "INVALID_INPUT", "PC’en kunne ikke læse dokumentet. Prøv at gemme en lokal kopi som PDF.")
     return {"text": result.stdout.decode("utf-8")}
@@ -43,8 +45,8 @@ def register_documents(app, settings, authorize, *, runtime=None):
     async def read_document(kind: str, request: Request, response: Response):
         authorize(request, settings)
         response.headers["Cache-Control"] = "no-store"
-        if kind not in {"docx", "pptx", "xlsx"}:
-            raise ApiError(422, "INVALID_INPUT", "Vælg en Word-, Excel- eller PowerPoint-fil.")
+        if kind not in {"docx", "pptx", "xlsx", "pdf"}:
+            raise ApiError(422, "INVALID_INPUT", "Vælg en Word-, Excel-, PowerPoint- eller PDF-fil.")
         if busy.locked():
             raise ApiError(409, "NOT_READY", "PC’en læser allerede et dokument. Prøv igen om lidt.")
         async with busy:

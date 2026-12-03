@@ -3,6 +3,9 @@
 import Foundation
 
 enum AppStorageKeys {
+    static let phoneAgendaTarget = "phone-agenda.target"
+    static let phoneAgendaDevice = "phone-agenda.device"
+    static let phoneAgendaReceipt = "phone-agenda.receipt."
     static let videoHiddenUnavailableJobs = "video.hidden-unavailable-jobs"
     static let aiActions = "ai.actions"
     static let aiAssumptions = "ai.assumptions"

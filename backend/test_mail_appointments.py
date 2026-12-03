@@ -107,6 +107,9 @@ def test_gmail_appointments_require_pairing(tmp_path):
     settings = make_settings(tmp_path)
     with TestClient(create_app(settings)) as client:
         url = f"/api/modules/v1/mail-appointments/{uuid4()}"
+        overview = "/api/modules/v1/mail-appointments"
+        assert client.get(overview).status_code == 401
+        assert client.get(overview, headers={"Authorization": "Bearer " + settings.token}).json() == {"enabled": False, "appointments": []}
         assert client.get(url).status_code == 401
         assert client.put(url, json={"enabled": True, "zone": "Europe/Copenhagen"}).status_code == 401
         response = client.get(url, headers={"Authorization": "Bearer " + settings.token})

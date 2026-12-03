@@ -1,5 +1,29 @@
 # FadedAI PC backend extensions
 
+## FadedAI til Windows
+
+Brug **FadedAI på PC** på skrivebordet. Windows-vinduet bruger din eksisterende FadedAI-installation, forbindelse til iPhone og hentede modeller. Det starter den almindelige PC-tjeneste i baggrunden, når den mangler. Den tidligere genvej kan stadig bruges til den normale terminalbaserede opstart.
+
+Brug **Tænd FadedAI** eller **Sluk FadedAI** øverst i vinduet. Før slukning kontrolleres den fælles opgavekø. Knappen lukker selve PC-tjenesten, så iPhone er offline over for PC’en, indtil du tænder igen. Lukker du kun vinduet med **X**, kører tjenesten videre. Brug **FadedAI – Reserveopstart** ved behov for terminalopstart.
+
+- **Hjem** samler Arian, dine igangværende opgaver og **Fortsæt**. Brug **Ctrl+K** til at åbne studier og indstillinger. Ét klik i Fortsæt åbner gemte projektindstillinger, kilder og resultater fra denne PC.
+- Træk billed- eller lydfiler ind hos **Arian** eller i et studie. Resultater med referencer kan åbnes side om side. Sangstudiet kan skifte mellem original og resultat ved samme tidspunkt. **Windows live** følger det valgte vindue med opdaterede billeder. Brug **Jeg tager over** for at afslutte styringen og lukke visningen.
+- Åbn **PC-center** for at se iPhone-forbindelsen, modeller og motorer, GitHub-builds samt opstart og gendannelse.
+- **Modelcenter** viser modeller, motorer og målt plads, RAM og grafikhukommelse. **Tjek efter nyere modeller** bruger Ollamas offentlige katalog. Der vises anvendelse og et hardwareestimat. Modelopdateringer kræver godkendelse, bruger en reel prøve og bevarer den tidligere modelversion, når en opdatering kan rulles tilbage.
+- **Auto** i chatvælgeren vælger blandt egnede modeller, der er hentet på PC’en. Du kan også vælge en bestemt model og læse, hvad den egner sig til. **Forbedr modelvalg** i Modelcenter afprøver én model ad gangen. Windows gemmer prøveresultater og udfald fra almindelig Auto-chat pr. modelversion. Privat chat bidrager ikke til historikken.
+- **Forbedr FadedAI** hos Arian gennemgår PC-tjenesten og motorerne. Ved en fejl kan den foreslå en konkret reparation ud fra diagnosen og tidligere efterkontroller på denne PC. Når kontrollerne er i orden, bruger den en ledig PC til at afprøve et modelvalg. Du kan også sige **Forbedr dig selv** under et opkald.
+- **Fiks det** kan måle, hvad der bruger ressourcer, kontrollere og afprøve billedmotoren og bruge et konkret Windows-vindue efter dit valg. Du kan tale dansk med FadedAI med **Start stemmesamtale**, når PC’ens lokale talegenkendelse er klar.
+- Skriv fx **Installér Git fra GitHub** i **Fiks det**. Godkend den konkrete version og kilde i vinduet. Installationen bruger det præcise, verificerede WinGet-program til din Windows-bruger. Hvis FadedAI ikke har et verificeret program til linket, viser den projektets officielle udgivelser.
+- **Reparér FadedAI** starter den eksisterende installation og kontrollerer den lokale forbindelse. **Rul tilbage** vælger den foregående Windows-app fra skrivebordsgenvejen. Parring, porte og PC-tjenestens indstillinger bruges som hidtil. Vinduesstyring, modelhentning og lokale motorer bruger den almindelige Windows-bruger.
+- **Undersøg en kodefejl** bruger det eksisterende kodebibliotek og reparationsværktøj. Gennemgå forskellen og gem en gennemprøvet ændring på en separat lokal gren.
+- **Billedstudie**, **Videostudie** og **Sangstudie** gemmer færdige resultater på PC’en, så de stadig vises efter genstart. Brug **Slet** ved resultatet og bekræft. Eksporterede kopier kan administreres i den mappe, hvor du gemte dem.
+- **Agenter og chat** og **Privat chat** har agent- og modelvalg ved skrivefeltet. Brug **Ny samtale** til at begynde forfra eller **Ryd samtalen** i Privat chat.
+- Åbn **Stemmer** for at høre de danske og engelske stemmer, der er klar på PC’en. Vælg først, hvem stemmen er til, og tryk **Lyt** eller **Vælg** ved stemmen. Valget bruges til **Læs højt** i Windows-chat eller til reparationssamtaler og gemmes lokalt i Windows-appen.
+- Brug **Ring til FadedAI** for at forklare en opgave på dansk. Du kan spørge videre, mens FadedAI søger kilder, laver medier eller arbejder i et Windows-vindue. Samtalen viser og læser de vigtigste fremskridt op. Ved vinduesstyring vælger du vinduet og godkender opgaven. En installation viser WinGet-pakken, udgiverens GitHub-udgivelse og version, før du godkender.
+- Åbn **GitHub-builds**, eller sig fx **Ret build 125**. FadedAI undersøger det valgte builds fejllog. Ved en entydig fejl i en understøttet Python- eller Swift-fil kan den foreslå en lille rettelse og vise forskellen. **Push og byg** godkender den viste version på den valgte FadedAI-gren. GitHub kører den fulde iPhone-test, og Windows-appen følger den nye commit frem til resultatet og eventuelle IPA-downloads.
+
+Installer eller opdatér genvejen fra repoet på Windows med `backend/Install-FadedAI-Desktop.ps1`. Installationen kopierer skrivebordsappen til din brugermappe og registrerer en separat genvej. Appens lokale kontrolflade lytter kun på `127.0.0.1:48766`.
+
 ## Composio
 
 Åbn **Forbind Composio** i Windows-opdateringsvinduet, og gem din projektnøgle fra Composio Dashboard. FadedAI finder eller opretter loginopsætningen til Google Drive og GitHub, når du vælger **Log ind**. Dine egne login-id’er er valgfrie. Windows krypterer nøglen under den bruger, der kører FadedAI. Miljøvariablerne `COMPOSIO_API_KEY`, `FADEDAI_COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG` og `FADEDAI_COMPOSIO_GITHUB_AUTH_CONFIG` går forud for den gemte opsætning.

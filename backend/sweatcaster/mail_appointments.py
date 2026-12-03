@@ -460,6 +460,12 @@ def register_mail_appointments(app, settings, authorize, library, propose):
 
     router = APIRouter(prefix="/api/modules/v1/mail-appointments", dependencies=[Depends(paired)], include_in_schema=False)
 
+    @router.get("")
+    def desktop_status():
+        with closing(service.db()) as db:
+            row = db.execute("SELECT bot FROM setup WHERE singleton=1").fetchone()
+        return service.status(row[0]) if row else {"enabled": False, "appointments": []}
+
     @router.get("/{bot_id}")
     def status(bot_id: str):
         return service.status(wire(bot_id))
