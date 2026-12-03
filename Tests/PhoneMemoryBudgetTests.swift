@@ -30,15 +30,18 @@ final class StudioImageSamplingTests: XCTestCase {
 final class MiniCPMCatalogTests: XCTestCase {
     func testRetryKeepsOneModelWhileTransfersRemainIndependent() throws {
         let file = GGUFHub.miniCPM
-        let first = GGUFModelDownloads.Pending(uuid: UUID(), file: file)
-        let second = GGUFModelDownloads.Pending(uuid: UUID(), file: file)
+        let first = GGUFModelDownloads.Pending(uuid: UUID(), file: file, attemptID: UUID())
+        let second = GGUFModelDownloads.Pending(uuid: UUID(), file: file, attemptID: UUID())
         XCTAssertNotEqual(first.uuid, second.uuid)
         XCTAssertEqual(first.installationID, second.installationID)
-        XCTAssertEqual(try JSONDecoder().decode(GGUFModelDownloads.Pending.self,
-                                                 from: JSONEncoder().encode(first)).installationID, first.installationID)
+        let retry = GGUFModelDownloads.Pending(uuid: first.uuid, file: file, attemptID: UUID())
+        XCTAssertEqual(retry.installationID, first.installationID)
+        XCTAssertNotEqual(retry.taskDescription, first.taskDescription)
+        let restored = try JSONDecoder().decode(GGUFModelDownloads.Pending.self, from: JSONEncoder().encode(retry))
+        XCTAssertEqual(restored, retry)
         let other = GGUFHub.File(repository: file.repository, revision: file.revision, name: file.name,
                                  bytes: file.bytes, sha256: String(repeating: "0", count: 64))
-        let changed = GGUFModelDownloads.Pending(uuid: UUID(), file: other)
+        let changed = GGUFModelDownloads.Pending(uuid: UUID(), file: other, attemptID: UUID())
         XCTAssertEqual(changed.installationID, changed.uuid)
     }
 
