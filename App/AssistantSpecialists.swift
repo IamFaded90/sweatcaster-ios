@@ -17,7 +17,7 @@ import Foundation
         switch provider {
         case .phone: source = "iPhone"; label = PhoneModels.textModelName(model)
         case .computer: source = "PC"; label = model
-        case .cloud: source = "Cloud"; label = model
+        case .cloud, .chatCloud: source = "Cloud"; label = model
         }
         return .init(text: text, source: source, model: label + " · billedanalyse: " + observation.model)
     }
@@ -53,9 +53,9 @@ extension ChatView {
         case .pc:
             guard let pc = api as? LiveAPI else { return nil }
             provider = .computer(pc); model = route.modelID ?? pcDefaultModelID
-        case .openrouter, .nvidia, .composio:
+        case .openrouter, .nvidia, .composio, .openAI, .anthropic:
             guard let id = route.modelID else { return nil }
-            provider = .cloud; model = id
+            provider = .chatCloud(route.source, api as? LiveAPI); model = id
         case .grok: return nil
         }
         let instructions = PhonePromptCache.instructions + (aiLanguage.lowercased().hasPrefix("en") ? "\nReply in English." : "\nSvar på dansk.")

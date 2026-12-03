@@ -6,6 +6,7 @@ import Foundation
         case phone
         case computer(LiveAPI)
         case cloud
+        case chatCloud(ChatView.ReplySource, LiveAPI?)
     }
 
     let provider: Provider
@@ -114,7 +115,7 @@ import Foundation
                          update: @escaping @MainActor (String) -> Void) async throws -> String {
         try Task.checkCancellation()
         let route: AgentModelContract.Route
-        switch provider { case .phone: route = .phone; case .computer: route = .computer; case .cloud: route = .cloud }
+        switch provider { case .phone: route = .phone; case .computer: route = .computer; case .cloud, .chatCloud: route = .cloud }
         try AgentModelContract.validate(prompt: prompt, instructions: instructions, route: route)
         let boundedHistory = AgentModelContract.history(history.map { ($0.prompt, $0.reply) })
             .map { PhoneModels.ChatExchange(prompt: $0.prompt, reply: $0.reply) }
@@ -128,14 +129,19 @@ import Foundation
             }
         case .computer(let api):
             text = try await api.agentChat(model: model, prompt: prompt, instructions: instructions, history: boundedHistory)
-        case .cloud:
+        case .cloud, .chatCloud:
             var messages = [["role": "system", "content": instructions]]
             for item in boundedHistory {
                 messages.append(["role": "user", "content": item.prompt])
                 messages.append(["role": "assistant", "content": item.reply])
             }
             messages.append(["role": "user", "content": prompt])
-            if OpenRouterCloud.preferredModels.contains(model) {
+            if case .chatCloud(let source, let live) = provider {
+                let result = try await source.cloudReply(model: model, messages: messages, live: live)
+                try Task.checkCancellation()
+                text = result.text
+                if let id = result.modelID { onModel?(id) }
+            } else if OpenRouterCloud.preferredModels.contains(model) {
                 let result = try await OpenRouterCloud.reply(model: model, messages: messages)
                 try Task.checkCancellation()
                 text = result.text

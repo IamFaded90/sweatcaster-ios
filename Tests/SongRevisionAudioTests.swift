@@ -1,5 +1,4 @@
 import AVFAudio
-import AudioToolbox
 import XCTest
 import OfflineSongRuntime
 import MusicWorkbenchRuntime
@@ -156,25 +155,28 @@ final class SongRevisionAudioTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         for compressed in [false, true] {
-            let rate = compressed ? 44_100.0 : 48_000.0
             let source = directory.appendingPathComponent(compressed ? "source.m4a" : "source.wav")
-            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
-            let samples = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate)))
-            samples.frameLength = samples.frameCapacity
-            let channels = try XCTUnwrap(samples.floatChannelData)
-            for index in 0..<Int(samples.frameLength) {
-                channels[0][index] = Float(sin(Double(index) * 2 * .pi * 440 / rate)) * 0.2
-                channels[1][index] = Float(sin(Double(index) * 2 * .pi * 900 / rate)) * 0.3
+            if compressed {
+                // Exercise decoding a real download independently of AAC encoder
+                // availability on the test runner.
+                let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reference-stereo",
+                    withExtension: "m4a", subdirectory: "Fixtures"))
+                try FileManager.default.copyItem(at: fixture, to: source)
+            } else {
+                let rate = 48_000.0
+                let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+                let samples = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate)))
+                samples.frameLength = samples.frameCapacity
+                let channels = try XCTUnwrap(samples.floatChannelData)
+                for index in 0..<Int(samples.frameLength) {
+                    channels[0][index] = Float(sin(Double(index) * 2 * .pi * 440 / rate)) * 0.2
+                    channels[1][index] = Float(sin(Double(index) * 2 * .pi * 900 / rate)) * 0.3
+                }
+                let disk = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 2, interleaved: true))
+                let writer = try AVAudioFile(forWriting: source, settings: disk.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+                try writer.write(from: samples)
+                if #available(iOS 18, macOS 15, *) { writer.close() }
             }
-            let disk = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 2, interleaved: true))
-            let settings: [String: Any] = compressed
-                ? [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 128_000]
-                : disk.settings
-            var writer: AVAudioFile? = try AVAudioFile(forWriting: source, settings: settings,
-                commonFormat: .pcmFormatFloat32, interleaved: false)
-            try writer?.write(from: samples)
-            if #available(iOS 18, macOS 15, *) { writer?.close() }
-            writer = nil
             let original = try Data(contentsOf: source)
             // Reproduce an AAC/MP4 download incorrectly named .mp3, as reported
             // by the user. Both the original and the mislabeled copy must survive.

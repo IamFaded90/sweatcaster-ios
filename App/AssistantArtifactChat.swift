@@ -139,7 +139,9 @@ extension ChatView {
             let model: String
             if route.source == .phone { provider = .phone; model = route.modelID ?? phoneModel }
             else if route.source == .pc, let pc = api as? LiveAPI { provider = .computer(pc); model = route.modelID ?? pcDefaultModelID }
-            else if [.openrouter, .nvidia, .composio].contains(route.source), let id = route.modelID { provider = .cloud; model = id }
+            else if route.source.location == .cloud, route.source != .grok, let id = route.modelID {
+                provider = .chatCloud(route.source, api as? LiveAPI); model = id
+            }
             else { throw APIError.offline }
             let turn = ChatTurn(prompt: message, createdAt: .now)
             turns.append(turn); draft = ""; savedDraft = ""; composerFocused = false

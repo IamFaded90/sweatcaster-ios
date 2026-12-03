@@ -220,6 +220,7 @@ struct SavedAgentSession: Codable, Sendable {
     let turns: [ChatTurn]
     let toolSteps: [String]
     let pending: Bool
+    var routeChoice: ChatRouteChoice? = nil
 }
 
 enum ChatArchive {
@@ -255,7 +256,8 @@ enum ChatArchive {
         let session = sessions().first { $0.id == sessionID }
         var turns = session?.turns ?? []
         ChatTurn.upsertOutbox(turn, in: &turns)
-        return append(SavedAgentSession(id: sessionID, turns: turns, toolSteps: session?.toolSteps ?? [], pending: false))
+        return append(SavedAgentSession(id: sessionID, turns: turns, toolSteps: session?.toolSteps ?? [],
+                                        pending: false, routeChoice: session?.routeChoice))
     }
 
     static func decodeSession(_ data: Data) -> SavedAgentSession? {

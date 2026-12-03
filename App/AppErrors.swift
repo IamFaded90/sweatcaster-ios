@@ -43,6 +43,9 @@ struct AppErrorPresentation {
     }
 
     private static func describe(_ error: Error) -> Self {
+        if let direct = error as? DirectCloudError {
+            return .init(title: direct.localizedDescription)
+        }
         if let cloud = error as? ComposioCloudError {
             return .init(title: cloud.errorDescription ?? "Composio kunne ikke svare.")
         }

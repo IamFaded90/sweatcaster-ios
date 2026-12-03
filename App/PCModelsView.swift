@@ -291,7 +291,6 @@ struct ChatModelOption: Identifiable {
     let source: ChatView.ReplySource
     let modelID: String?
     let title: String
-    var available = true
 
     var id: String { "\(source.rawValue):\(modelID ?? "")" }
     var isAdultRoleplay: Bool { source == .pc && PCModelSelection.isAdultRoleplayModel(modelID) }
@@ -306,221 +305,145 @@ struct ChatModelOption: Identifiable {
 }
 
 struct ChatModelSelectionButton: View {
-    private enum Setup { case phone, pc }
+    private enum Setup { case phone, pc, cloud }
 
     @Environment(\.fadedPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var showing = false
+    @Binding var showing: Bool
     @State private var query = ""
-    @State private var setupAfterDismiss: Setup? = nil
-
-    let current: ChatModelOption
+    @State private var setupAfterDismiss: Setup?
+    let location: ChatComputeLocation
+    let title: String
+    let source: ChatView.ReplySource
+    let selectedModelID: String?
     let options: [ChatModelOption]
     let blocked: Bool
+    let automatic: Bool
     let pcHint: String?
-    let resetTitle: String?
-    let smartSelected: Bool
-    var showCurrentModel = false
     let pcSetupTitle: String
     let onOpen: () -> Void
     let onChoose: (ChatModelOption) -> Void
-    let onReset: () -> Void
-    let onSmart: () -> Void
+    let onAuto: () -> Void
     let onPhoneSetup: () -> Void
     let onPCSetup: (() -> Void)?
+    let onCloudSetup: () -> Void
 
     var body: some View {
         Button {
-            query = ""
             onOpen()
             showing = true
         } label: {
             HStack(spacing: FadedSpacing.xs) {
-                if smartSelected && !showCurrentModel { Image(systemName: "brain.head.profile").accessibilityHidden(true) }
-                else { modelIcon(current) }
-                Text(smartSelected && !showCurrentModel ? "Faded Smart" : displayTitle)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                if (!smartSelected || showCurrentModel) && current.isAdultRoleplay {
-                    Text("18+").fixedSize().foregroundStyle(palette.secondary)
-                }
-                Image(systemName: "chevron.down")
+                Image(systemName: automatic ? "brain.head.profile" : source.icon)
+                Text(title).lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }
             .font(.caption.bold())
-            .padding(.horizontal, FadedSpacing.s)
             .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-            .background {
-                if !showCurrentModel { ChatGlassSurface(radius: FadedRadius.small, colors: [palette.cyan]) }
-            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(blocked)
         .accessibilityLabel("Model til samtalen")
-        .accessibilityValue(currentAccessibilityValue)
+        .accessibilityValue(location.rawValue + " · " + title)
+        .onChange(of: showing) { if showing { query = "" } }
         .sheet(isPresented: $showing, onDismiss: finishSetup) { selectionSheet }
     }
 
-    private var displayTitle: String {
-        guard showCurrentModel else { return current.title }
-        let device = current.source == .phone ? "iPhone" : current.source.rawValue
-        return device + " · " + current.title
-    }
-
-    private var currentAccessibilityValue: String {
-        var parts = smartSelected ? ["Faded Smart", current.source.rawValue, current.title] : [current.source.rawValue, current.title]
-        if current.isAdultRoleplay { parts.append(PCModelSelection.adultRoleplayLabel) }
-        if !current.available { parts.append("ikke klar") }
-        return parts.joined(separator: ", ")
-    }
-
     private var selectionSheet: some View {
-        let emptyQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let results = options.filter { $0.matches(query) }
         return NavigationStack {
             List {
-                if emptyQuery {
-                    Section {
-                        Button {
-                            onSmart()
-                            showing = false
-                        } label: {
-                            HStack(spacing: FadedSpacing.m) {
-                                Image(systemName: "brain.head.profile")
-                                    .foregroundStyle(palette.isDark ? palette.lime : palette.text)
-                                    .frame(width: 36, height: 36)
-                                    .background(palette.lime.opacity(0.13), in: Circle())
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Faded Smart").font(FadedTypography.action)
-                                    FadedDetailText("Vælger automatisk blandt dine tilgængelige modeller")
-                                }
-                                Spacer(minLength: 4)
-                                if smartSelected { Image(systemName: "checkmark").accessibilityHidden(true) }
-                            }
-                            .frame(minHeight: 52)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(smartSelected ? .isSelected : [])
-                        .listRowBackground(smartSelected ? palette.lime.opacity(0.12) : palette.card)
-                    } header: {
-                        Text("Skift model uden at forlade samtalen")
-                    }
-                }
-                if let resetTitle, emptyQuery {
-                    Button(resetTitle, systemImage: "arrow.uturn.backward") {
-                        onReset()
+                if location != .cloud && query.isEmpty {
+                    Button {
+                        onAuto()
                         showing = false
-                    }.frame(minHeight: 44).listRowBackground(palette.card)
+                    } label: {
+                        HStack {
+                            Label("Auto", systemImage: "brain.head.profile")
+                            Spacer()
+                            if automatic { Image(systemName: "checkmark") }
+                        }
+                    }
+                    .accessibilityAddTraits(automatic ? .isSelected : [])
+                    .listRowBackground(palette.card)
                 }
-                if !emptyQuery && results.isEmpty {
-                    FadedEmptyState(icon: "magnifyingglass", title: "Ingen modeller matcher",
-                                    detail: "Prøv et modelnavn, Telefon, PC, Grok eller 18+.",
-                                    actionTitle: "Ryd søgning") { query = "" }
-                        .listRowBackground(Color.clear)
+                if location == .pc, let pcHint { FadedDetailText(pcHint).listRowBackground(palette.card) }
+                if results.isEmpty {
+                    if !query.isEmpty {
+                        Button("Ingen modeller matcher · Ryd søgning") { query = "" }
+                    } else if location == .cloud {
+                        Text("Tilføj en cloudtjeneste for at vælge en model.").foregroundStyle(palette.secondary)
+                    } else if location == .phone {
+                        Text("Der er ingen lokale chatmodeller klar på iPhone.").foregroundStyle(palette.secondary)
+                    }
                 }
-                ForEach(ChatView.ReplySource.allCases, id: \.self) { source in
-                    let rows = results.filter { $0.source == source }
-                    if !rows.isEmpty || (emptyQuery && source != .grok) {
-                        Section {
+                ForEach(ChatView.ReplySource.allCases, id: \.self) { provider in
+                    let rows = results.filter { $0.source == provider }
+                    if !rows.isEmpty {
+                        Section(location == .cloud ? provider.rawValue : "Klar på " + location.rawValue) {
                             ForEach(rows) { row in optionRow(row) }
-                            if emptyQuery { sourceActions(source) }
-                        } header: {
-                            Label(source.rawValue, systemImage: source.icon)
-                                .foregroundStyle(palette.isDark ? accent(source) : palette.secondary)
                         }
                     }
                 }
-                if emptyQuery {
-                    Section("Andre tjenester") {
-                        unavailableProvider("Gemini Flash")
-                        unavailableProvider("Claude Create")
+                if query.isEmpty {
+                    if location == .cloud, !options.isEmpty {
+                        Text("Den valgte udbyder modtager din næste besked og relevant samtalehistorik, når du sender.")
+                            .font(.footnote).foregroundStyle(palette.secondary)
                     }
+                    setupAction
                 }
             }
-            .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .foregroundStyle(palette.text)
             .background { FadedBackground() }
-            .navigationTitle("Vælg model")
+            .navigationTitle(location.rawValue + " · Modeller")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Søg modeller")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Luk") { showing = false } }
-            }
+            .searchable(text: $query, prompt: "Søg modeller")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { showing = false } } }
         }
-    }
-
-    private func unavailableProvider(_ title: String) -> some View {
-        VStack(alignment: .leading, spacing: FadedSpacing.xs) {
-            Text(title).font(FadedTypography.action)
-            FadedDetailText("Endnu ikke tilsluttet i FadedAI")
-        }
-        .foregroundStyle(palette.secondary)
-        .listRowBackground(palette.card)
+        .presentationDetents([.medium, .large])
     }
 
     private func optionRow(_ row: ChatModelOption) -> some View {
-        let selected = !smartSelected && row.id == current.id
+        let selected = !automatic && row.source == source && row.modelID == selectedModelID
         return Button {
             onChoose(row)
             showing = false
         } label: {
-            HStack(spacing: FadedSpacing.s) {
-                modelIcon(row)
-                    .font(.body)
-                    .frame(width: 36, height: 36)
-                    .background(accent(row.source).opacity(0.12), in: Circle())
+            HStack(spacing: FadedSpacing.m) {
+                Image(systemName: row.source.icon).foregroundStyle(palette.cyan)
                 VStack(alignment: .leading, spacing: FadedSpacing.xs) {
                     Text(row.title).font(FadedTypography.action)
-                    if row.isAdultRoleplay {
-                        FadedBadge(PCModelSelection.adultRoleplayLabel, tone: .info)
-                    }
-                    FadedDetailText(row.available ? row.source.rawValue : "\(row.source.rawValue) · Ikke klar")
-                    if row.source == .phone, let id = row.modelID, let model = GGUFPhoneModel.installed(id: id),
-                       PhoneMemoryBudget.assess(model).fit == .unavailable {
-                        FadedDetailText("Hentet · for lidt RAM lige nu. Estimat \(model.memoryEstimateMiB) MiB, ledigt \(LocalCompute.headroom / 1_048_576) MiB.")
-                    }
+                    if row.isAdultRoleplay { FadedBadge(PCModelSelection.adultRoleplayLabel, tone: .info) }
                 }
-                Spacer(minLength: 8)
-                if selected {
-                    Image(systemName: "checkmark")
-                        .foregroundStyle(palette.isDark ? accent(row.source) : palette.text)
-                        .accessibilityHidden(true)
-                }
+                Spacer()
+                if selected { Image(systemName: "checkmark") }
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!row.available || blocked)
+        .disabled(blocked)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .listRowBackground(selected ? accent(row.source).opacity(0.12) : palette.card)
+        .listRowBackground(palette.card)
     }
 
-    private func modelIcon(_ option: ChatModelOption) -> some View {
-        Image(systemName: option.available ? option.source.icon : "exclamationmark.circle")
-            .foregroundStyle(palette.isDark ? accent(option.source) : palette.text)
-            .accessibilityHidden(true)
-    }
-
-    @ViewBuilder private func sourceActions(_ source: ChatView.ReplySource) -> some View {
-        switch source {
+    @ViewBuilder private var setupAction: some View {
+        switch location {
         case .phone:
-            Button("Lokale modeller", systemImage: "arrow.down.circle") {
-                setupAfterDismiss = .phone
-                showing = false
-            }.frame(minHeight: 44).listRowBackground(palette.card)
+            setupButton("Administrer iPhone-modeller", icon: "iphone", target: .phone)
         case .pc:
-            if let pcHint { FadedDetailText(pcHint).listRowBackground(palette.card) }
-            if onPCSetup != nil {
-                Button(pcSetupTitle, systemImage: "desktopcomputer") {
-                    setupAfterDismiss = .pc
-                    showing = false
-                }.frame(minHeight: 44).listRowBackground(palette.card)
-            }
-        case .grok, .composio, .nvidia, .openrouter:
-            EmptyView()
+            if onPCSetup != nil { setupButton(pcSetupTitle, icon: "desktopcomputer", target: .pc) }
+        case .cloud:
+            setupButton("Administrer tjenester", icon: "key", target: .cloud)
         }
+    }
+
+    private func setupButton(_ label: String, icon: String, target: Setup) -> some View {
+        Button(label, systemImage: icon) {
+            setupAfterDismiss = target
+            showing = false
+        }.frame(minHeight: 44).listRowBackground(palette.card)
     }
 
     private func finishSetup() {
@@ -529,14 +452,7 @@ struct ChatModelSelectionButton: View {
         switch setupAfterDismiss {
         case .phone: onPhoneSetup()
         case .pc: onPCSetup?()
-        }
-    }
-
-    private func accent(_ source: ChatView.ReplySource) -> Color {
-        switch source {
-        case .phone: palette.green
-        case .pc: palette.cyan
-        case .grok, .composio, .nvidia, .openrouter: palette.purple
+        case .cloud: onCloudSetup()
         }
     }
 }

@@ -1113,6 +1113,57 @@ extension ContractTests {
 }
 
 extension ContractTests {
+    func testChatLocationKeepsItsModelAndRestoresTheSameConversation() throws {
+        var choice = ChatRouteChoice()
+        choice.select(.phone, modelID: "apple")
+        choice.select(.openAI, modelID: "test-cloud")
+        choice.select(.pc, modelID: "test-pc")
+        let session = SavedAgentSession(id: UUID(), turns: [ChatTurn(prompt: "Min figur hedder Anna", reply: "Forstået")],
+                                        toolSteps: [], pending: false, routeChoice: choice)
+        let reopened = try XCTUnwrap(ChatArchive.decodeSession(JSONEncoder().encode(session)))
+        XCTAssertEqual(reopened.id, session.id)
+        XCTAssertEqual(reopened.turns.first?.prompt, "Min figur hedder Anna")
+        var saved = try XCTUnwrap(reopened.routeChoice)
+        XCTAssertEqual(saved.location, .pc)
+        XCTAssertEqual(saved.pcModelID, "test-pc")
+        saved.select(.pc, modelID: nil)
+        XCTAssertTrue(saved.usesAuto)
+        saved.location = .phone
+        XCTAssertFalse(saved.usesAuto)
+        XCTAssertEqual(saved.phoneModelID, "apple")
+        saved.location = .cloud
+        XCTAssertEqual(saved.cloudSource, .openAI)
+        XCTAssertEqual(saved.cloudModelID, "test-cloud")
+
+        let oldData = try JSONSerialization.data(withJSONObject: [
+            "id": session.id.uuidString, "turns": [], "toolSteps": [], "pending": false
+        ])
+        let old = try XCTUnwrap(ChatArchive.decodeSession(oldData))
+        XCTAssertEqual(old.id, session.id)
+        XCTAssertNil(old.routeChoice)
+    }
+
+    @MainActor func testModelChoicesStayOnSelectedDeviceAfterPCRefresh() {
+        let local = [ModelRouter.Candidate(id: "apple", name: "System", location: .phone, ready: true),
+                     ModelRouter.Candidate(id: "pending", name: "Pending", location: .phone, ready: false)]
+        var remote: [V2Models.Entry] = []
+        let cloud = [ChatModelOption(source: .openAI, modelID: "connected", title: "Test")]
+        func choices(_ location: ChatComputeLocation) -> [String] {
+            location.options(phone: local, pc: remote, connectedCloud: cloud).compactMap(\.modelID)
+        }
+        XCTAssertEqual(choices(.pc), [])
+        XCTAssertEqual(choices(.phone), ["apple"])
+        remote = [
+            .init(id: "installed", label: "Installed", available: true, loaded: false, capabilities: ["chat"]),
+            .init(id: "download", label: "Download", available: false, loaded: false, capabilities: ["chat"]),
+            .init(id: "vision-only", label: "Vision", available: true, loaded: true, capabilities: ["vision", "chat"])
+        ]
+        XCTAssertEqual(choices(.phone), ["apple"])
+        XCTAssertEqual(choices(.pc), ["installed"])
+        XCTAssertEqual(choices(.cloud), ["connected"])
+        XCTAssertTrue(ChatComputeLocation.cloud.options(phone: local, pc: remote, connectedCloud: []).isEmpty)
+    }
+
     func testAutoRouterPrefersReadyPCCodeModelThenReadyPhoneFallback() {
         let unavailable = ModelRouter.Candidate(id: "qwen25-7b", name: "Qwen 2.5 7B", location: .pc, ready: false, favorite: true)
         let pc = ModelRouter.Candidate(id: "authoritative-pc-id", name: "Qwen 3 8B", location: .pc, ready: true)

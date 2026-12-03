@@ -20,8 +20,6 @@ struct ChatComposer<Content: View>: View {
 }
 
 extension ChatView {
-    var quickModelPicker: some View { chatModelSelectionButton }
-
     func composer(compact: Bool, showHistoryShortcut: Bool) -> some View {
         let inputLayout = AnyLayout(HStackLayout(spacing: FadedSpacing.xs))
         return VStack(alignment: .leading, spacing: 6) {
@@ -29,12 +27,12 @@ extension ChatView {
             if !demo, imageRevision == nil, stagedPhoto == nil, attachedNote == nil, attachedQuote == nil { AssistantContextBadge() }
             if !compact { composerNotices }
             ChatComposer {
-                if !compact && !demo {
-                    chatModelSelectionButton(showCurrentModel: true)
+                if !demo {
+                    chatModelSelectionButton
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let imageRevision {
-                    ChatImageSelectionBar(selection: imageRevision, onPC: effectiveReplySource == .pc) { self.imageRevision = nil }
+                    ChatImageSelectionBar(selection: imageRevision, location: routeChoice.location) { self.imageRevision = nil }
                 }
                 if !compact { composerAttachments }
                 inputLayout {
@@ -101,7 +99,8 @@ extension ChatView {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Foto vedhæftet").font(.subheadline)
-                    Text(effectiveReplySource == .pc ? "Send foto og spørgsmål til PC" : "Foto og spørgsmål analyseres på iPhone")
+                    Text(routeChoice.location == .cloud ? "Vælg iPhone eller PC til fotoanalyse" :
+                         effectiveReplySource == .pc ? "Send foto og spørgsmål til PC" : "Foto og spørgsmål analyseres på iPhone")
                         .font(.caption).foregroundStyle(palette.secondary)
                 }
                 Spacer(minLength: 0)
@@ -242,7 +241,7 @@ extension ChatView {
     @ViewBuilder private var pcRecoveryAction: some View {
         if effectiveReplySource == .pc, !modelsLoading, task == nil {
             if (api == nil || pcEngineOffline), PhoneModels.isReady(PhoneModels.effectiveModelID(phoneModel)) {
-                FadedSecondaryButton("Brug Telefon imens", icon: "iphone") { chooseChatModel(.phone) }
+                FadedSecondaryButton("Brug Telefon imens", icon: "iphone") { changeLocation(.phone) }
             } else if !canSendToSource, api is LiveAPI, !legacyChat {
                 FadedSecondaryButton("Åbn PC-modeller", icon: "desktopcomputer") {
                     composerFocused = false
@@ -254,10 +253,17 @@ extension ChatView {
 
     private var sendControl: some View {
         let sending = task != nil
-        let allowed = sending || (!dictation.active && transportMessage.unicodeScalars.count <= 2000 &&
-            (stagedPhoto != nil ? !demo && (effectiveReplySource != .pc || api is LiveAPI) :
-                !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                (canSendToSource || (!demo && (imageRevision != nil || FilmPlaybackRequest.parse(draft) != nil)))))
+        let canStart: Bool
+        if stagedPhoto != nil {
+            canStart = !demo && routeChoice.location != .cloud && (effectiveReplySource != .pc || api is LiveAPI)
+        } else if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            canStart = false
+        } else if imageRevision != nil {
+            canStart = !demo && routeChoice.location != .cloud
+        } else {
+            canStart = canSendToSource || (!demo && FilmPlaybackRequest.parse(draft) != nil)
+        }
+        let allowed = sending || (!dictation.active && transportMessage.unicodeScalars.count <= 2000 && canStart)
         return Button {
             if sending { stop() }
             else {

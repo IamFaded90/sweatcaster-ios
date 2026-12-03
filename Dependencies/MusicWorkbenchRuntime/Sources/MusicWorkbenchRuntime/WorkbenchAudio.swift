@@ -2,24 +2,7 @@ import AudioKit
 import AVFoundation
 import Foundation
 
-public enum WorkbenchAudio {
-    private static func format() -> AVAudioFormat { AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)! }
-    private static func makeWriter(at url: URL) throws -> AVAudioFile {
-        guard let disk = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44_100,
-                                       channels: 2, interleaved: true) else { throw WorkbenchError.invalidAudio }
-        return try AVAudioFile(forWriting: url, settings: disk.settings,
-                               commonFormat: .pcmFormatFloat32, interleaved: false)
-    }
-    private static func detached<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
-        try Task.checkCancellation()
-        let task = Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
-            let result = try body()
-            try Task.checkCancellation()
-            return result
-        }
-        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-    }
+extension WorkbenchAudio {
     public static func duration(_ url: URL) async throws -> Double {
         try await detached {
             let source = try AVAudioFile(forReading: url)
@@ -126,57 +109,6 @@ public enum WorkbenchAudio {
             return peaks.map { $0 / peak }
         }
     }
-    /// AudioKit graph, rendered in small blocks with cancellation and bounded context retries.
-    /// Change the finished stereo mix once, not each stem independently. At
-    /// 100% the caller bypasses this stage entirely to preserve the original.
-    public static func tempo(_ input: URL, rate: Double, to output: URL,
-                             progress: @escaping @Sendable (Double) -> Void) async throws {
-        try await detached {
-            guard rate.isFinite, (0.8...1.4).contains(rate) else { throw WorkbenchError.invalidAudio }
-            let file = try AVAudioFile(forReading: input)
-            let total = AVAudioFramePosition((Double(file.length) / rate).rounded())
-            guard file.processingFormat.sampleRate == 44_100, file.processingFormat.channelCount == 2,
-                  total > 0, total <= 44_100 * 180 else { throw WorkbenchError.invalidAudio }
-            let engine = AVAudioEngine(), player = AVAudioPlayerNode(), pitch = AVAudioUnitTimePitch()
-            pitch.rate = Float(rate); pitch.pitch = 0; pitch.overlap = 32
-            pitch.auAudioUnit.isRenderingOffline = true
-            engine.attach(player); engine.attach(pitch)
-            engine.connect(player, to: pitch, format: file.processingFormat)
-            engine.connect(pitch, to: engine.mainMixerNode, format: file.processingFormat)
-            defer { player.stop(); engine.stop(); engine.disableManualRenderingMode() }
-            try engine.enableManualRenderingMode(.offline, format: format(), maximumFrameCount: 4096)
-            player.scheduleFile(file, at: nil)
-            try engine.start(); player.play()
-            let latency = pitch.auAudioUnit.latency
-            guard latency.isFinite, (0...2).contains(latency) else { throw WorkbenchError.renderFailed }
-            var skip = AVAudioFramePosition((latency * 44_100).rounded())
-            let writer = try makeWriter(at: output)
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: format(), frameCapacity: 4096) else { throw WorkbenchError.renderFailed }
-            var retries = 0
-            while writer.framePosition < total {
-                try Task.checkCancellation()
-                let count = AVAudioFrameCount(min(4096, total - writer.framePosition + skip))
-                switch try engine.renderOffline(count, to: buffer) {
-                case .success:
-                    guard buffer.frameLength > 0, let channels = buffer.floatChannelData else { throw WorkbenchError.renderFailed }
-                    let omitted = min(skip, Int64(buffer.frameLength))
-                    skip -= omitted
-                    let kept = Int(buffer.frameLength) - Int(omitted)
-                    if omitted > 0, kept > 0 {
-                        for channel in 0..<2 { for frame in 0..<kept { channels[channel][frame] = channels[channel][frame + Int(omitted)] } }
-                    }
-                    buffer.frameLength = AVAudioFrameCount(kept)
-                    if kept > 0 { try writer.write(from: buffer) }
-                    retries = 0; progress(Double(writer.framePosition) / Double(total))
-                case .cannotDoInCurrentContext:
-                    retries += 1
-                    guard retries < 32 else { throw WorkbenchError.renderFailed }
-                default: throw WorkbenchError.renderFailed
-                }
-            }
-        }
-    }
-
     public static func mix(files: [String: URL], gains: [String: Float], bass: Float, warmth: Float,
                            reverb: Float, compress: Bool, seconds: Double, to output: URL,
                            progress: @escaping @Sendable (Double) -> Void) async throws {

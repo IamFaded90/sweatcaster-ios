@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SettingsOverview<Destination: View>: View {
     private enum PhoneShortcut: String, CaseIterable, Identifiable {
-        case storage, models, voices, connections
+        case storage, models, voices, connections, cloud
 
         var id: String { rawValue }
         var icon: String {
@@ -11,6 +11,7 @@ struct SettingsOverview<Destination: View>: View {
             case .models: "cpu"
             case .voices: "waveform"
             case .connections: "globe"
+            case .cloud: "key"
             }
         }
         var detail: String {
@@ -19,6 +20,7 @@ struct SettingsOverview<Destination: View>: View {
             case .models: "Hent eller fjern lokale modeller"
             case .voices: "Vælg eller opret en stemme"
             case .connections: "Brug nettet og dine konti uden PC"
+            case .cloud: "Tilføj og administrer dine cloudtjenester"
             }
         }
         var keywords: String {
@@ -27,6 +29,7 @@ struct SettingsOverview<Destination: View>: View {
             case .models: "lokale modeller download offline AI GGUF Core ML Dolphin FLUX lagerplads"
             case .voices: "lyd tale dansk oplæsning stemmeoptagelse download egne stemmer"
             case .connections: "forbindelse netværk mobil data web mail kalender"
+            case .cloud: "cloud api nøgler openai chatgpt anthropic claude nvidia grok openrouter composio"
             }
         }
     }
@@ -76,6 +79,11 @@ struct SettingsOverview<Destination: View>: View {
                         .toolbar { Button("Færdig") { presentedShortcut = nil } }
                 }
             case .connections: AgentPhoneConnections(api: api)
+            case .cloud:
+                NavigationStack {
+                    MobileCloudConnections(api: api)
+                        .toolbar { Button("Færdig") { presentedShortcut = nil } }
+                }
             }
         }
     }
@@ -145,6 +153,7 @@ struct SettingsOverview<Destination: View>: View {
         case .models: "iPhone AI"
         case .voices: voice.installed ? "Dine stemmer" : "Hent danske stemmer"
         case .connections: "Netværktøjer"
+        case .cloud: "API-nøgler"
         }
     }
 

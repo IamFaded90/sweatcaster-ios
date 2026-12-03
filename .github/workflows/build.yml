@@ -47,6 +47,16 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_xcode_build_support.py' -v
           python3 -m unittest discover -s tools -p 'test_check_fastwan_install.py' -v
           python3 -m unittest discover -s tools -p 'test_wan_reference_native.py' -v
+      - name: Check song tempo and reference import before heavy compilation
+        timeout-minutes: 5
+        run: |
+          audio=Dependencies/MusicWorkbenchRuntime/Sources/MusicWorkbenchRuntime
+          ace=Dependencies/OfflineSongRuntime/Sources/OfflineSongRuntime
+          xcrun --sdk macosx swiftc -O -target "$(uname -m)-apple-macos15.0" \
+            "$audio/StereoTempo.swift" "$audio/WorkbenchTempo.swift" \
+            "$ace/ACEReferenceContainer.swift" "$ace/ACEReferencePCM.swift" "$ace/ACEReferenceAudioLoader.swift" \
+            tools/song_audio_checks.swift -o "$RUNNER_TEMP/SongAudioChecks"
+          "$RUNNER_TEMP/SongAudioChecks"
       - name: Check asset compiler before expensive dependencies
         timeout-minutes: 12
         run: python3 tools/check_asset_compiler.py --platform iphonesimulator --directory "$RUNNER_TEMP/FadedAI-Assets"

@@ -4,6 +4,54 @@ import Foundation
 import SwiftUI
 import CastBrowserFeature
 
+enum ChatHandoff {
+    static func completed(_ turns: [ChatTurn]) -> [ChatTurn] {
+        turns.filter { $0.notice == nil && $0.imageRequest != true && !$0.reply.isEmpty }
+    }
+
+    /// The paired API accepts 2,000 scalars. Keep the new question intact and include
+    /// recent exchanges that its existing session could not have seen on another engine.
+    static func pcMessage(_ message: String, turns: [ChatTurn]) -> String {
+        let heading = "\n\nTidligere i denne samtale:\n"
+        var space = min(1_300, 2_000 - message.unicodeScalars.count - heading.unicodeScalars.count)
+        var blocks = [String]()
+        for turn in completed(turns).suffix(4).reversed() {
+            guard turn.source != "PC", space >= 65 else { break }
+            let budget = space - 24
+            let questionSize = min(turn.prompt.unicodeScalars.count, budget / 2, 220)
+            let excerpt = PhoneModels.ChatExchange(prompt: turn.prompt, reply: turn.reply)
+                .excerpt(promptLimit: questionSize, replyLimit: min(440, budget - questionSize))
+            let block = "Bruger: " + excerpt.prompt + "\nSvar: " + excerpt.reply
+            blocks.append(block)
+            space -= block.unicodeScalars.count + 1
+        }
+        return blocks.isEmpty ? message : message + heading + blocks.reversed().joined(separator: "\n")
+    }
+}
+
+extension ChatView.ReplySource {
+    /// Also used for follow-up tool calls so a shared model name cannot select another account.
+    @MainActor func cloudReply(model: String, messages: [[String: String]], live: LiveAPI?) async throws -> (text: String, modelID: String?) {
+        let safeMessages = messages.map { message in
+            var safe = message
+            if let live, let content = message["content"] { safe["content"] = live.redactChat(content, complete: true) }
+            return safe
+        }
+        switch self {
+        case .openAI, .anthropic:
+            let result = try await DirectCloudAccounts.shared.reply(provider: self == .openAI ? .openAI : .anthropic,
+                                                                    model: model, messages: safeMessages)
+            return (result.text, result.modelID)
+        case .openrouter:
+            let result = try await OpenRouterCloud.reply(model: model, messages: safeMessages)
+            return (result.text, result.modelID)
+        case .nvidia: return (try await NvidiaCloud.reply(model: model, messages: safeMessages), model)
+        case .composio: return (try await ComposioCloud.reply(model: model, messages: safeMessages), model)
+        default: throw APIError.input
+        }
+    }
+}
+
 extension ChatView {
     private func responsePreferences(for question: String? = nil) -> [String] {
         var rules = ["tone=\(aiTone)", "længde=\(aiLength)", "sprog=\(aiLanguage)", "kreativitet=\(aiCreativity)"]
@@ -35,7 +83,7 @@ extension ChatView {
     }
 
     private func phoneHistory(for message: String) -> [PhoneModels.ChatExchange] {
-        let eligible = turns.filter { $0.imageRequest != true && $0.notice == nil && !$0.reply.isEmpty }
+        let eligible = ChatHandoff.completed(turns)
         let exchanges: [PhoneModels.ChatExchange] = AgentReplyQuality.distinctHistoryIndices(eligible.map(\.reply), limit: 6)
             .map { eligible[$0] }
             .map { PhoneModels.ChatExchange(prompt: $0.prompt, reply: $0.reply) }
@@ -59,7 +107,14 @@ extension ChatView {
         if stagedPhoto == nil, imageRevision == nil, attachedNote == nil, attachedQuote == nil,
            handlePreference(draft.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
         if handleWorkingRevision(draft.trimmingCharacters(in: .whitespacesAndNewlines), route: route) { return }
-        if imageRevision != nil { generateChatImage(onPC: (requested?.source ?? effectiveReplySource) == .pc); return }
+        if imageRevision != nil {
+            guard route.source == .phone || route.source == .pc else {
+                chatNotice = "Vælg iPhone eller PC for at redigere billedet."
+                return
+            }
+            generateChatImage(onPC: route.source == .pc)
+            return
+        }
         if stagedPhoto != nil { sendStagedPhoto(via: requested ?? resolvedRoute); return }
         dictation.stop()
         let originalDraft = draft
@@ -80,7 +135,7 @@ extension ChatView {
             chatNotice = "Telefonmodellen er ikke klar. Din kladde bliver gemt."
             return
         }
-        if !demo, attachedNote == nil, attachedQuote == nil {
+        if !demo, (route.source == .phone || route.source == .pc), attachedNote == nil, attachedQuote == nil {
             outgoing = AssistantContextStore.shared.append(to: outgoing)
         }
         guard task == nil, !message.isEmpty, outgoing.unicodeScalars.count <= 2000,
@@ -96,13 +151,15 @@ extension ChatView {
         let toolbox = source == .grok || demo ? nil : sharedToolbox(original: message, source: source)
         let toolRules = toolbox.map { AgentLocalTool.instructions + $0.instructions } ?? ""
         let preferences = responsePreferences() + (toolRules.isEmpty ? [] : [toolRules])
-        let modelMessage = source == .pc && !collectionQuestion ? enhancedPrompt(outgoing, preferences: preferences) : outgoing
+        let modelMessage = source == .pc && !collectionQuestion
+            ? enhancedPrompt(ChatHandoff.pcMessage(outgoing, turns: turns), preferences: preferences) : outgoing
         clearPCFallbackAction()
         if source == .pc && canQueuePC, let address = pcTargetAddress {
             queuePCMessage(message, outgoing: modelMessage, address: address, modelID: route.modelID)
             return
         }
-        let cloudMessages = routeGrok ? grokMessages(endingWith: outgoing) : []
+        let history = phoneHistory(for: outgoing)
+        let cloudMessages = routeGrok ? grokMessages(endingWith: outgoing, history: history) : []
         sourceExcerpt = routeGrok || attachedNote != nil ? nil : localReference(for: message)
         attachedNote = nil
         attachedQuote = nil
@@ -113,7 +170,6 @@ extension ChatView {
         streamedText = ""
         responseDuration = nil
         let turn = ChatTurn(prompt: message, createdAt: .now)
-        let history = source == .phone ? phoneHistory(for: outgoing) : []
         turns.append(turn)
         let turnID = turn.id
         status = "Venter på svar…"
@@ -145,9 +201,8 @@ extension ChatView {
                                                 modelID: phoneReplyModel, turnID: turnID)
                     case .pc: try await answerOnPC(input, modelID: route.modelID, usesLegacy: usesLegacyPC, turnID: turnID)
                     case .grok: try await answerOnGrok(cloudMessages, turnID: turnID)
-                    case .openrouter: try await answerOnOpenRouter(outgoing, modelID: route.modelID ?? "openrouter/free", turnID: turnID, toolRules: toolRules)
-                    case .nvidia: try await answerOnComposio(outgoing, modelID: route.modelID ?? "", turnID: turnID, nvidia: true, toolRules: toolRules)
-                    case .composio: try await answerOnComposio(outgoing, modelID: route.modelID ?? "deepseek-chat", turnID: turnID, toolRules: toolRules)
+                    case .openrouter, .nvidia, .composio, .openAI, .anthropic:
+                        try await answerOnCloud(route, message: outgoing, history: history, preferences: preferences, turnID: turnID)
                     }
                     try Task.checkCancellation()
                     if let toolbox, let index = turnIndex(turnID), AgentLocalTool.requests(turns[index].reply) != nil {
@@ -160,7 +215,7 @@ extension ChatView {
                             provider = .computer(live)
                         }
                         else if source == .phone { provider = .phone }
-                        else { provider = .cloud }
+                        else { provider = .chatCloud(source, api as? LiveAPI) }
                         let chosen = switch source {
                         case .phone: phoneReplyModel
                         case .pc: turns[index].replyModelID ?? pcReplyModel
@@ -338,7 +393,8 @@ extension ChatView {
     }
 
     func sourceIcon(_ source: String?) -> String {
-        if source?.contains("Composio") == true || source?.contains("NVIDIA") == true || source == "OpenRouter" { return "cloud" }
+        if source?.contains("Composio") == true || source?.contains("NVIDIA") == true || source == "OpenRouter"
+            || source == DirectCloudProvider.openAI.title || source == DirectCloudProvider.anthropic.title { return "cloud" }
         return switch source ?? "" {
         case "Telefon": "iphone"
         case GrokAPI.sourceLabel: "cloud"
@@ -346,37 +402,20 @@ extension ChatView {
         }
     }
 
-    private func answerOnComposio(_ message: String, modelID: String, turnID: UUID, nvidia: Bool = false, toolRules: String = "") async throws {
+    private func answerOnCloud(_ route: ResolvedRoute, message: String, history: [PhoneModels.ChatExchange],
+                               preferences: [String], turnID: UUID) async throws {
         guard let index = turnIndex(turnID) else { return }
-        let name = modelID.hasPrefix("deepseek") ? "DeepSeek" : "Grok"
-        let source = nvidia ? NvidiaCloud.title(modelID) : name + " · Composio"
-        turns[index].source = source
-        turns[index].replyModelID = modelID
-        status = source + " · Venter på svar…"
-        var messages = [["role": "system", "content": "Svar efter brugerens sprogønske. " + responsePreferences(for: message).joined(separator: ", ") + toolRules]]
-        for turn in turns.filter({ $0.source == source && $0.notice == nil && !$0.reply.isEmpty }).suffix(4) {
-            messages.append(["role": "user", "content": String(turn.prompt.prefix(2000))])
-            messages.append(["role": "assistant", "content": String(turn.reply.prefix(3000))])
+        guard let model = route.modelID, !model.isEmpty else { throw APIError.input }
+        let label = route.source.rawValue
+        turns[index].source = label
+        status = label + " · Venter på svar…"
+        var messages = [["role": "system", "content": "Svar efter brugerens sprogønske. " + preferences.joined(separator: ", ")]]
+        for exchange in history {
+            messages.append(["role": "user", "content": exchange.prompt])
+            messages.append(["role": "assistant", "content": exchange.reply])
         }
         messages.append(["role": "user", "content": message])
-        let answer = try await nvidia
-            ? NvidiaCloud.reply(model: modelID, messages: messages)
-            : ComposioCloud.reply(model: modelID, messages: messages)
-        try Task.checkCancellation()
-        if let current = turnIndex(turnID) { turns[current].reply = safeText(answer, complete: true) }
-    }
-
-    private func answerOnOpenRouter(_ message: String, modelID: String, turnID: UUID, toolRules: String = "") async throws {
-        guard let index = turnIndex(turnID) else { return }
-        turns[index].source = "OpenRouter"
-        status = OpenRouterCloud.title(modelID) + " · Venter på svar…"
-        var messages = [["role": "system", "content": "Svar efter brugerens sprogønske. " + responsePreferences(for: message).joined(separator: ", ") + toolRules]]
-        for turn in turns.filter({ $0.source == "OpenRouter" && $0.notice == nil && !$0.reply.isEmpty }).suffix(4) {
-            messages.append(["role": "user", "content": String(turn.prompt.prefix(2000))])
-            messages.append(["role": "assistant", "content": String(turn.reply.prefix(3000))])
-        }
-        messages.append(["role": "user", "content": message])
-        let result = try await OpenRouterCloud.reply(model: modelID, messages: messages)
+        let result = try await route.source.cloudReply(model: model, messages: messages, live: api as? LiveAPI)
         try Task.checkCancellation()
         if let current = turnIndex(turnID) {
             turns[current].reply = safeText(result.text, complete: true)
@@ -407,13 +446,12 @@ extension ChatView {
         return "\(source) · \(name)"
     }
 
-    private func grokMessages(endingWith message: String) -> [GrokAPI.Message] {
-        let history = turns.filter { $0.source == GrokAPI.sourceLabel && $0.notice == nil && !$0.reply.isEmpty }
-            .suffix(4).flatMap { turn in
-                [GrokAPI.Message(role: .user, content: String(turn.prompt.prefix(2000))),
-                 GrokAPI.Message(role: .assistant, content: String(turn.reply.prefix(4000)))]
-            }
-        return (history + [GrokAPI.Message(role: .user, content: message)]).map {
+    private func grokMessages(endingWith message: String, history: [PhoneModels.ChatExchange]) -> [GrokAPI.Message] {
+        let context = history.flatMap { exchange in
+            [GrokAPI.Message(role: .user, content: exchange.prompt),
+             GrokAPI.Message(role: .assistant, content: exchange.reply)]
+        }
+        return (context + [GrokAPI.Message(role: .user, content: message)]).map {
             GrokAPI.Message(role: $0.role, content: (api as? LiveAPI)?.redactChat($0.content, complete: true) ?? $0.content)
         }
     }

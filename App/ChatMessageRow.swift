@@ -344,7 +344,7 @@ extension ChatView {
         return switch source ?? "" {
         case "Telefon": palette.green
         case "PC": palette.cyan
-        case GrokAPI.sourceLabel: palette.purple
+        case GrokAPI.sourceLabel, DirectCloudProvider.openAI.title, DirectCloudProvider.anthropic.title: palette.purple
         default: palette.lime
         }
     }

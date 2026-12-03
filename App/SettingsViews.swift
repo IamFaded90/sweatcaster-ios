@@ -275,14 +275,13 @@ extension Home {
                     } label: {
                         Label("PC-modeller (RTX 3070)", systemImage: "desktopcomputer")
                     }
-                    Toggle("Vælg automatisk model", isOn: $autoModelRouter)
-                    FadedDetailText("Automatisk modelvalg bruger Telefon og PC. Grok vælges manuelt.")
+                    Toggle("Brug Auto i nye samtaler", isOn: $autoModelRouter)
+                    FadedDetailText("Auto vælger blandt modellerne på den enhed, du har valgt i chatten. Under Cloud vælger du selv tjeneste og model.")
                 }.listRowBackground(palette.card)
-                Section("Grok") { CloudModelSettings() }.listRowBackground(palette.card)
                 Section("AI og værktøjer på nettet") {
-                    ComposioCloudSetup(api: studioAPI)
-                    NvidiaCloudSetup(api: studioAPI)
-                    OpenRouterCloudSetup(api: studioAPI)
+                    NavigationLink { MobileCloudConnections(api: studioAPI) } label: {
+                        Label("API-nøgler", systemImage: "key")
+                    }
                 }.listRowBackground(palette.card)
                 Section("Værktøjer") {
                     Button("Privat chat") { closeSettings(for: .privateChat) }

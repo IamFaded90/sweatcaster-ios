@@ -16,7 +16,7 @@ struct ChatImageSelection: Equatable, Sendable {
 
 struct ChatImageSelectionBar: View {
     let selection: ChatImageSelection
-    let onPC: Bool
+    let location: ChatComputeLocation
     let remove: () -> Void
     var body: some View {
         HStack(spacing: 10) {
@@ -26,7 +26,7 @@ struct ChatImageSelectionBar: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text("Ret det valgte billede").font(.subheadline.bold())
-                Text("Ny version på \(onPC ? "PC" : "iPhone") · originalen bevares")
+                Text(location == .cloud ? "Vælg iPhone eller PC til billedredigering." : "Ny version på \(location.rawValue) · originalen bevares")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)

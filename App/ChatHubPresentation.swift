@@ -43,13 +43,20 @@ extension ChatView {
             DisclosureGroup("Udforsk FadedAI") {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
+                        Button {
+                            showHistory = false
+                            showEverydayTools = true
+                        } label: {
+                            Label("Hverdagsværktøjer", systemImage: "wrench.and.screwdriver")
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }.buttonStyle(.plain)
                         if let openDestination {
                             ForEach(ChatHubDestination.allCases) { destination in
                                 Button {
                                     showHistory = false
                                     openDestination(destination)
                                 } label: {
-                                    Label(destination.title, systemImage: destination.icon)
+                                    Label(destination == .agents ? "Agentprofiler" : destination.title, systemImage: destination.icon)
                                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 }.buttonStyle(.plain)
                             }
@@ -82,16 +89,16 @@ extension ChatView {
                     Spacer()
                     if !demo {
                         Menu {
-                            Button("iPhone", systemImage: "iphone") { chooseSource(.phone) }
-                            Button("PC", systemImage: "desktopcomputer") { chooseSource(.pc) }
+                            Button("iPhone", systemImage: "iphone") { agentUsesPC = false }
+                            Button("PC", systemImage: "desktopcomputer") { agentUsesPC = true }
                         } label: {
-                            Label(effectiveReplySource == .pc ? "PC" : "iPhone", systemImage: effectiveReplySource.icon)
+                            Label(agentUsesPC ? "PC" : "iPhone", systemImage: agentUsesPC ? "desktopcomputer" : "iphone")
                                 .font(.subheadline).frame(minHeight: 44)
                         }.accessibilityLabel("Vælg enhed til agentopgaver")
                     }
                 }.padding(.horizontal, 16)
                 BotComputerView(bot: selected, roster: bots,
-                                api: effectiveReplySource == .pc ? api as? LiveAPI : nil,
+                                api: agentUsesPC ? api as? LiveAPI : nil,
                                 initialPrompt: draft)
                     .id(selected.id)
             } else {

@@ -75,15 +75,14 @@ enum ACEReferenceAudioLoader {
                                 maxSeconds: Double) throws -> Prepared {
         try Task.checkCancellation()
         var frames = try ACEReferencePCM(maxSeconds: maxSeconds)
-        let source = try AVAudioFile(forReading: sourceURL)
+        let source = try AVAudioFile(forReading: sourceURL, commonFormat: .pcmFormatFloat32, interleaved: false)
         let input = source.processingFormat
         guard source.length > 0, input.sampleRate.isFinite, input.sampleRate > 0,
               (1...2).contains(input.channelCount),
               let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
                                          channels: 2, interleaved: false),
               let diskFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
-                                             channels: 2, interleaved: true),
-              let converter = AVAudioConverter(from: input, to: target) else { throw Failure.unsupportedInput }
+                                             channels: 2, interleaved: true) else { throw Failure.unsupportedInput }
 
         let manager = FileManager.default
         try manager.createDirectory(at: scratchDirectory, withIntermediateDirectories: true)
@@ -115,48 +114,56 @@ enum ACEReferenceAudioLoader {
             try writer.write(from: buffer)
         }
 
-        var endOfInput = false
+        // A prepared reference already decodes to the requested format. In
+        // particular the second import must not ask Core Audio to convert a
+        // 48 kHz stereo float stream to itself.
+        let nativeFormat = input.sampleRate == target.sampleRate && input.channelCount == target.channelCount
+        let converter = nativeFormat ? nil : AVAudioConverter(from: input, to: target)
+        guard nativeFormat || converter != nil,
+              let readBuffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: 8_192),
+              let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 8_192) else { throw Failure.conversion }
+
+        func readInput(_ requested: AVAudioFrameCount) throws -> Bool {
+            let remaining = source.length - source.framePosition
+            guard remaining > 0 else { return false }
+            let count = min(Int64(min(max(1, requested), readBuffer.frameCapacity)), remaining)
+            try source.read(into: readBuffer, frameCount: AVAudioFrameCount(count))
+            return readBuffer.frameLength > 0
+        }
+
         var inputError: Error?
         var emptyOutputs = 0
         while frames.hasCapacity {
             try Task.checkCancellation()
-            guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 8_192) else {
-                throw Failure.outputBuffer
-            }
-            var conversionError: NSError?
-            let state = converter.convert(to: converted, error: &conversionError) { requested, status in
-                if endOfInput || inputError != nil || Task.isCancelled {
-                    status.pointee = .endOfStream
-                    return nil
-                }
-                guard let buffer = AVAudioPCMBuffer(pcmFormat: input,
-                        frameCapacity: min(max(1, requested), 8_192)) else {
-                    inputError = Failure.outputBuffer
-                    status.pointee = .endOfStream
-                    return nil
-                }
-                do {
-                    try source.read(into: buffer, frameCount: buffer.frameCapacity)
-                    guard buffer.frameLength > 0 else {
-                        endOfInput = true
-                        status.pointee = .endOfStream
-                        return nil
+            let block: AVAudioPCMBuffer
+            var finished = false
+            if let converter {
+                var conversionError: NSError?
+                let state = converter.convert(to: converted, error: &conversionError) { requested, status in
+                    do {
+                        if !Task.isCancelled, inputError == nil, try readInput(requested) {
+                            status.pointee = .haveData
+                            return readBuffer
+                        }
+                    } catch {
+                        inputError = error
                     }
-                    status.pointee = .haveData
-                    return buffer
-                } catch {
-                    inputError = error
                     status.pointee = .endOfStream
                     return nil
                 }
+                try Task.checkCancellation()
+                if let inputError { throw inputError }
+                if let conversionError { throw conversionError }
+                guard state != .error else { throw Failure.conversion }
+                finished = state == .endOfStream
+                block = converted
+            } else {
+                guard try readInput(readBuffer.frameCapacity) else { break }
+                block = readBuffer
             }
-            try Task.checkCancellation()
-            if let inputError { throw inputError }
-            if let conversionError { throw conversionError }
-            if state == .error { throw Failure.conversion }
-            let count = Int(converted.frameLength)
+            let count = Int(block.frameLength)
             if count > 0 {
-                guard let channels = converted.floatChannelData else { throw Failure.outputBuffer }
+                guard let channels = block.floatChannelData else { throw Failure.outputBuffer }
                 let left = Array(UnsafeBufferPointer(start: channels[0], count: count))
                 let right = Array(UnsafeBufferPointer(start: channels[1], count: count))
                 try frames.append(left: left, right: right, emit: write)
@@ -164,7 +171,7 @@ enum ACEReferenceAudioLoader {
             } else {
                 emptyOutputs += 1
             }
-            if state == .endOfStream { break }
+            if finished { break }
             // Avoid an infinite loop if a decoder repeatedly produces no output.
             if emptyOutputs > 2 { throw Failure.conversion }
         }

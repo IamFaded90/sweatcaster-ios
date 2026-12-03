@@ -11,11 +11,6 @@ struct ChatView: View {
         let expiresAt: ContinuousClock.Instant
     }
 
-    struct ManualRoute {
-        let source: ReplySource
-        let modelID: String?
-    }
-
     struct DroppedPhoto: Identifiable {
         let id = UUID()
         let data: Data
@@ -65,6 +60,7 @@ struct ChatView: View {
     @State private var chatPortraitIndex = 0
     @State var showHistory = false
     @State var agentMode = false
+    @State var agentUsesPC = false
     @State var selectedTaskAgent: UUID?
     @State var showSongStudio = false
     @State var artifactRevision: AssistantArtifactDestination?
@@ -94,15 +90,16 @@ struct ChatView: View {
     var notes: String { MigratedAppData.shared.notes }
     @State var sourceExcerpt: String?
     @State var models: [V2Models.Entry] = []
-    @State var selectedModel = ""
     @State var pcDefaultModelID = ""
-    @State var manualRoute: ManualRoute?
+    @State var routeChoice = ChatRouteChoice()
+    @State var choosingChatModel = false
+    @State var showCloudConnections = false
     @State var inFlightAutoRoute: ModelRouter.Selection?
     @State var cloudKeyAvailable = CloudModelKey.exists()
     @ObservedObject var composioCloud = ComposioCloudAccount.shared
     @ObservedObject var nvidiaCloud = NvidiaCloudAccount.shared
     @ObservedObject var openRouterCloud = OpenRouterCloudAccount.shared
-    @State var replySource: ReplySource?
+    @ObservedObject var directCloud = DirectCloudAccounts.shared
     @State var modelsLoading = true
     @State var modelsError: String?
     @State var legacyChat = false
@@ -132,7 +129,7 @@ struct ChatView: View {
     @State var scrollRequest = 0
     @State private var messageJumpID: UUID?
     @State var showComposerTools = false
-    @State private var showEverydayTools = false
+    @State var showEverydayTools = false
     @State var agentTaskDraft: AgentTaskDraft?
     @State var showPhoneModelSetup = false
     @State var showPCModelSetup = false
@@ -248,7 +245,6 @@ struct ChatView: View {
                 PCModelsView(api: api as? LiveAPI) { model in
                     models.removeAll { $0.id == model.id }
                     models.append(model)
-                    selectedModel = model.id
                     chooseChatModel(.pc, modelID: model.id)
                     showPCModelSetup = false
                 }
@@ -260,6 +256,14 @@ struct ChatView: View {
             }
         }
         .sheet(isPresented: $showChatSettings) { chatSettingsSheet }
+        .sheet(isPresented: $showCloudConnections) {
+            NavigationStack {
+                MobileCloudConnections(api: api as? LiveAPI)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Luk") { showCloudConnections = false } }
+                    }
+            }
+        }
         .sheet(isPresented: $showSongStudio) { SongStudioView(api: api as? LiveAPI) }
         .sheet(item: $artifactRevision) { AssistantArtifactEditor(destination: $0, api: api as? LiveAPI, model: phoneModel) }
         .fullScreenCover(isPresented: $showChatCamera, onDismiss: {
@@ -287,10 +291,7 @@ struct ChatView: View {
         }
         .onChange(of: sessionID) { imageRevision = nil; stagedPhoto = nil; sentPhotos = [:]; messageJumpID = nil; recentPickedPhotos = [] }
         .onChange(of: stagedPhoto != nil) { _, attached in if attached { imageRevision = nil } }
-        .onChange(of: agentMode) {
-            composerFocused = false
-            if agentMode && effectiveReplySource != .phone && effectiveReplySource != .pc { chooseSource(.phone) }
-        }
+        .onChange(of: agentMode) { composerFocused = false }
         .task(id: removedTurns.last?.turn.id) { await expireUndo() }
     }
     private var chatLayout: some View {
@@ -345,19 +346,28 @@ struct ChatView: View {
 
     private var historySidebar: some View {
         VStack(spacing: 0) {
-          ChatSidebarView(query: $chatSearch, mascot: chatPortraitName, sessions: historySessions, selectedID: sessionID,
-                        isBusy: task != nil, activeTurns: turns) {
-            let previous = sessionID
-            newConversation()
-            if sessionID != previous { showHistory = false }
-        } select: { session in
-            if openConversation(session) { showHistory = false }
-        } jumpToTurn: { id in
-            favoritesOnly = false
-            showHistory = false
-            messageJumpID = id
-          }
-          chatSidebarDestinations
+            Picker("Chat eller agentopgaver", selection: $agentMode) {
+                Text("Chat").tag(false)
+                Text("Agenter").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, FadedSpacing.m)
+            .disabled(task != nil || dictation.active)
+            .onChange(of: agentMode) { showHistory = false }
+            ChatSidebarView(query: $chatSearch, mascot: chatPortraitName, sessions: historySessions, selectedID: sessionID,
+                            isBusy: task != nil, activeTurns: turns) {
+                let previous = sessionID
+                newConversation()
+                if sessionID != previous { agentMode = false; showHistory = false }
+            } select: { session in
+                if openConversation(session) { agentMode = false; showHistory = false }
+            } jumpToTurn: { id in
+                agentMode = false
+                favoritesOnly = false
+                showHistory = false
+                messageJumpID = id
+            }
+            chatSidebarDestinations
         }
     }
 
@@ -407,6 +417,9 @@ struct ChatView: View {
                         proxy.scrollTo("chat-outbox", anchor: .top)
                     }
                 }
+            }
+            if !demo && !agentMode {
+                sourcePicker.padding(.horizontal, FadedSpacing.edge).padding(.bottom, FadedSpacing.xs)
             }
             if agentMode {
                 chatAgentWorkspace
@@ -520,7 +533,7 @@ struct ChatView: View {
         guard !loaded else { return }
         loaded = true
         UserDefaults.standard.removeObject(forKey: AppStorageKeys.aiPrivate)
-        if preferPhone { chooseSource(.phone) }
+        routeChoice = initialRouteChoice
         loadHistory()
         draft = savedDraft.isEmpty ? initialDraft : savedDraft
         if !savedDraft.isEmpty, !initialDraft.isEmpty, initialDraft != savedDraft {
@@ -545,7 +558,7 @@ struct ChatView: View {
             onConsumeNewConversation?()
         }
         if preferPhone {
-            chooseSource(.phone)
+            changeLocation(.phone)
             onConsumePhonePreference?()
         }
     }
@@ -558,19 +571,7 @@ struct ChatView: View {
                         .fadedGlassSurface().accessibilityIdentifier("open-chat-history")
                 }
                 Spacer(minLength: FadedSpacing.xs)
-                Menu {
-                    Picker("Samtale eller agentopgaver", selection: $agentMode) {
-                        Text("Chat").tag(false)
-                        Text("Agent").tag(true)
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(agentMode ? "Agent" : "Chat").font(.headline)
-                        Image(systemName: "chevron.down").font(.caption.weight(.semibold))
-                    }.frame(minWidth: 100, minHeight: 44)
-                }.buttonStyle(.plain).disabled(task != nil || dictation.active)
-                    .accessibilityLabel("Skift mellem chat og agentopgaver")
-                    .accessibilityValue(agentMode ? "Agent" : "Chat")
+                Text(agentMode ? "Agenter" : "Chat").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: FadedSpacing.xs)
                 headerButton("Chatindstillinger", icon: "slider.horizontal.3", action: openComposerSettings)
             }
@@ -592,61 +593,6 @@ struct ChatView: View {
         composerFocused = false
         refreshHistorySessions()
         showHistory = true
-    }
-
-    private var chatHistoryShortcut: some View {
-        Button(action: openChatHistory) {
-            Label("Samtaler", systemImage: "bubble.left.and.bubble.right")
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, FadedSpacing.m)
-                .frame(minHeight: 44)
-                .fadedGlassSurface(border: palette.cyan.opacity(0.38))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("open-chat-history")
-    }
-
-    private var chatNavigationMenu: some View {
-        Menu {
-            if !demo {
-                ForEach([ReplySource.phone, .pc], id: \.self) { source in
-                    Button(source.rawValue, systemImage: source.icon) { chooseSource(source) }.disabled(task != nil)
-                }
-            }
-            chatShortcuts
-        } label: {
-            Label(demo ? "Genveje" : "\(effectiveReplySource.rawValue) · Genveje", systemImage: "line.3.horizontal")
-                .frame(minHeight: 44)
-        }
-    }
-
-    @ViewBuilder private var chatShortcuts: some View {
-        Button("Hverdagsværktøjer", systemImage: "wrench.and.screwdriver") {
-            composerFocused = false
-            showEverydayTools = true
-        }
-        .frame(minHeight: 44)
-        .disabled(task != nil || dictation.active)
-        if let openBots {
-            Button("Agenter", systemImage: "person.2") {
-                composerFocused = false
-                openBots()
-            }
-            .accessibilityHint("Åbner agentlisten og deres opgaver")
-            .frame(minHeight: 44).disabled(task != nil)
-        }
-        if openPrivateStudio != nil {
-            Button("Privat", systemImage: "lock.shield", action: goToPrivateStudio)
-                .accessibilityHint("Åbner privat chat på telefonen")
-                .frame(minHeight: 44).disabled(task != nil)
-        }
-        if let openImageStudio {
-            Button("Billeder", systemImage: "photo") {
-                composerFocused = false
-                openImageStudio(draft)
-            }
-            .frame(minHeight: 44).disabled(task != nil)
-        }
     }
 
 }

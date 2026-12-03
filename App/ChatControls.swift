@@ -21,26 +21,25 @@ extension ChatView {
     }
 
     var sourcePicker: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { sourceChips }
-            VStack(alignment: .leading, spacing: 6) { sourceChips }
+        Picker("Hvor skal svaret laves?", selection: Binding(
+            get: { routeChoice.location }, set: { changeLocation($0) }
+        )) {
+            ForEach(ChatComputeLocation.allCases, id: \.self) { location in
+                Text(location == .pc ? pcSegmentTitle : location.rawValue).tag(location)
+            }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Svar fra")
+        .pickerStyle(.segmented)
+        .frame(minHeight: 44)
+        .accessibilityIdentifier("chat-compute-location")
         .disabled(task != nil)
     }
 
-    private var sourceChips: some View {
-        ForEach([ReplySource.phone, .pc], id: \.self) { source in
-            FadedChip(source == .phone ? "iPhone" : "PC", accent: palette.cyan,
-                      selected: effectiveReplySource == source && (!usesAutomaticRouting || automaticSelection != nil), icon: source.icon) {
-                chooseSource(source)
-            }
-        }
+    private var pcSegmentTitle: String {
+        if api == nil || pcEngineOffline { return "PC · offline" }
+        return pcReadyForText ? "PC · klar" : "PC"
     }
 
-    private var automaticRoutingAvailable: Bool { autoRouterEnabled && !demo }
-    private var usesAutomaticRouting: Bool { automaticRoutingAvailable && manualRoute == nil }
+    private var usesAutomaticRouting: Bool { routeChoice.usesAuto && !demo }
     private var pcReadyForText: Bool {
         !demo && api is LiveAPI && !modelsLoading && !pcEngineOffline && (legacyChat || !models.isEmpty)
     }
@@ -52,10 +51,9 @@ extension ChatView {
     private var automaticSelection: ModelRouter.Selection? {
         if let inFlightAutoRoute { return inFlightAutoRoute }
         guard usesAutomaticRouting else { return nil }
-        if attachmentSource == nil || attachmentSource == .pc {
-            if let pc = ModelRouter.choose(text: draft, candidates: pcRoutingCandidates) { return pc }
+        if routeChoice.location == .pc {
+            return ModelRouter.choose(text: draft, candidates: pcRoutingCandidates)
         }
-        guard attachmentSource == nil || attachmentSource == .phone else { return nil }
         let readyPhones = phoneRoutingCandidates
         if PhoneModels.shouldUseLiteModel,
            let lite = readyPhones.first(where: { $0.defaultChoice }) {
@@ -64,30 +62,21 @@ extension ChatView {
         return ModelRouter.choose(text: draft, candidates: readyPhones)
     }
 
-    private var attachmentSource: ReplySource? {
-        (attachedNote == nil ? nil : noteDestination) ?? (attachedQuote == nil ? nil : quoteDestination)
-    }
-
     var resolvedRoute: ResolvedRoute {
         if let automaticSelection {
-            return ResolvedRoute(source: automaticSelection.candidate.location == .phone ? .phone : .pc,
+            return ResolvedRoute(source: routeChoice.location == .pc ? .pc : .phone,
                                  modelID: automaticSelection.candidate.id.isEmpty ? nil : automaticSelection.candidate.id,
                                  automatic: automaticSelection)
         }
-        let source = manualRoute?.source ?? attachmentSource ?? replySource ?? (pcReadyForText ? .pc : .phone)
-        let modelID: String?
-        switch source {
+        switch routeChoice.location {
         case .phone:
-            let override = manualRoute?.source == .phone ? manualRoute?.modelID : nil
-            modelID = override ?? PhoneModels.effectiveModelID(phoneModel)
+            return ResolvedRoute(source: .phone, modelID: routeChoice.phoneModelID ?? PhoneModels.effectiveModelID(phoneModel), automatic: nil)
         case .pc:
-            modelID = manualRoute?.modelID ?? (selectedModel.isEmpty ? nil : selectedModel)
-        case .grok: modelID = nil
-        case .composio: modelID = manualRoute?.modelID ?? "deepseek-chat"
-        case .nvidia: modelID = manualRoute?.modelID ?? nvidiaCloud.models.first
-        case .openrouter: modelID = manualRoute?.modelID ?? "openrouter/free"
+            return ResolvedRoute(source: .pc, modelID: routeChoice.pcModelID, automatic: nil)
+        case .cloud:
+            // No provider receives a message until the user chooses one in the Cloud picker.
+            return ResolvedRoute(source: routeChoice.cloudSource ?? .openAI, modelID: routeChoice.cloudModelID, automatic: nil)
         }
-        return ResolvedRoute(source: source, modelID: modelID, automatic: nil)
     }
 
     var effectiveReplySource: ReplySource { resolvedRoute.source }
@@ -119,24 +108,25 @@ extension ChatView {
         }
     }
 
-    func chooseSource(_ source: ReplySource, modelID: String? = nil) {
-        guard task == nil, source != .grok || cloudKeyAvailable else { return }
-        if source == .phone { clearPCFallbackAction() }
-        chooseChatModel(source, modelID: modelID)
+    func changeLocation(_ location: ChatComputeLocation) {
+        guard task == nil else { return }
+        routeChoice.location = location
+        if location == .phone { clearPCFallbackAction() }
+        if location == .cloud && routeChoice.cloudSource == nil {
+            composerFocused = false
+            choosingChatModel = true
+        }
+        if loaded { save() }
     }
 
     func chooseChatModel(_ source: ReplySource, modelID: String? = nil) {
-        guard task == nil, source != .grok || cloudKeyAvailable else { return }
+        guard task == nil else { return }
         if source == .phone { clearPCFallbackAction() }
-        // A manual selection stays selected after success, failure and queueing.
-        // Only the user's Auto/reset action may release it.
-        let pinned = modelID ?? (source == .phone ? phoneModel : source == .pc ? selectedModel : nil)
-        manualRoute = ManualRoute(source: source, modelID: pinned?.isEmpty == false ? pinned : nil)
-        replySource = source
-        if source == .pc, let pinned, !pinned.isEmpty, let live = api as? LiveAPI {
-            selectedModel = pinned
-            PCModelSelection.set(pinned, for: live)
+        routeChoice.select(source, modelID: modelID)
+        if source == .pc, let modelID, let live = api as? LiveAPI {
+            PCModelSelection.set(modelID, for: live)
         }
+        if loaded { save() }
     }
 
     func clearPCFallbackAction() {
@@ -147,12 +137,17 @@ extension ChatView {
         switch source {
         case .phone: palette.green
         case .pc: palette.cyan
-        case .grok, .composio, .nvidia, .openrouter: palette.purple
+        case .grok, .composio, .nvidia, .openrouter, .openAI, .anthropic: palette.purple
         }
     }
 
     var sourceNote: String? {
         guard !demo else { return nil }
+        if routeChoice.location == .cloud {
+            guard let provider = routeChoice.cloudSource else { return "Vælg først en cloudmodel ved skrivefeltet." }
+            guard canSend(to: resolvedRoute) else { return "Den valgte model er utilgængelig. Vælg en anden model, eller tjek forbindelsen til \(provider.rawValue)." }
+            return "Når du sender, får \(provider.rawValue) din besked og relevant samtalehistorik."
+        }
         if effectiveReplySource == .pc, api is LiveAPI {
             if modelsLoading { return "Tjekker PC’ens modeller…" }
             if pcEngineOffline { return pcEngineOfflineMessage }
@@ -166,12 +161,7 @@ extension ChatView {
             api != nil ? nil : canQueuePC
                 ? "PC’en kan ikke nås. Udbakken sender automatisk, når denne PC er tilbage."
                 : "Forbind til PC’en for at sende."
-        case .grok: cloudKeyAvailable
-            ? "Beskeden og de seneste Grok-udvekslinger sendes til xAI. Forbrug kan koste penge."
-            : "Gem en xAI-nøgle under Chatindstillinger for at sende til Grok."
-        case .openrouter: "Gratis svar via OpenRouter over internet, også med PC’en slukket."
-        case .nvidia: "Svar via NVIDIA over internet, også med PC’en slukket. Gratis prøveadgang har en brugsgrænse."
-        case .composio: "Svar via Composio over internet. Virker med PC’en slukket. Forbrug kan koste penge."
+        case .grok, .openrouter, .nvidia, .composio, .openAI, .anthropic: nil
         }
     }
 
@@ -179,18 +169,22 @@ extension ChatView {
 
     func canSend(to route: ResolvedRoute, explicit: Bool = false) -> Bool {
         if demo { return true }
-        if !explicit && usesAutomaticRouting && route.automatic == nil { return false }
+        if !explicit && routeChoice.location == .cloud && routeChoice.cloudSource?.location != .cloud { return false }
+        if !explicit && usesAutomaticRouting && route.automatic == nil && !(route.source == .pc && canQueuePC) { return false }
         return switch route.source {
         case .phone: PhoneModels.isReady(route.modelID ?? phoneModel)
         case .pc: (api != nil && !modelsLoading && hasRequestedPCModel(route)) || canQueuePC
         case .grok: cloudKeyAvailable
-        case .composio: composioCloud.enabled
-        case .nvidia: nvidiaCloud.enabled
-        case .openrouter: openRouterCloud.enabled
+        case .composio: route.modelID == "grok-4.7" ? composioCloud.allows("grok") : composioCloud.allows("deepseek")
+        case .nvidia: nvidiaCloud.enabled && nvidiaCloud.models.contains(route.modelID ?? "")
+        case .openrouter: openRouterCloud.enabled && openRouterCloud.models.contains(route.modelID ?? "")
+        case .openAI: directCloud.models(for: .openAI).contains(route.modelID ?? "")
+        case .anthropic: directCloud.models(for: .anthropic).contains(route.modelID ?? "")
         }
     }
 
     private func hasRequestedPCModel(_ route: ResolvedRoute) -> Bool {
+        guard !pcEngineOffline else { return false }
         guard let id = route.modelID else { return legacyChat || !(api is LiveAPI) || !models.isEmpty }
         return models.contains { $0.id == id }
     }
@@ -360,7 +354,6 @@ extension ChatView {
         if let automaticSelection {
             return "Auto-valgt: \(automaticSelection.candidate.name) - \(automaticSelection.reason)"
         }
-        if manualRoute != nil { return "Dit modelvalg beholdes, indtil du vælger en anden model eller Auto." }
         guard usesAutomaticRouting else { return nil }
         if ModelRouter.intent(for: draft) == .cardCollection { return "Kortsamlingen kræver en klar PC-forbindelse." }
         return "Auto fandt ingen klar model. Vælg en model i menuen ovenfor."
@@ -616,7 +609,6 @@ extension ChatView {
         pcEngineOffline = false
         guard let live = api as? LiveAPI else {
             models = []
-            selectedModel = ""
             pcDefaultModelID = ""
             if !demo { modelsError = "Forbind til din PC i Indstillinger." }
             return
@@ -632,13 +624,10 @@ extension ChatView {
             }
             models = available
             pcDefaultModelID = catalog.default_model_id
-            let preferred = PCModelSelection.saved(for: live)
-            selectedModel = PCModelSelection.textModel(in: catalog, preferredID: preferred)?.id ?? ""
             if available.isEmpty { modelsError = "PC’en har ingen tilgængelige chatmodeller." }
         } catch {
             guard !Task.isCancelled else { return }
             models = []
-            selectedModel = ""
             pcDefaultModelID = ""
             if let failure = error as? V2Failure, case .http(status: 404, code: _, message: _) = failure {
                 legacyChat = true // The API already recorded the original failure.

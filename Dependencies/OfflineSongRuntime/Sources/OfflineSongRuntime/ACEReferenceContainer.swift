@@ -52,13 +52,15 @@ enum ACEReferenceContainer {
         defer { try? output.close() }
         try input.seek(toOffset: 0)
         var written = 0
-        while let block = try input.read(upToCount: 1_024 * 1_024), !block.isEmpty {
+        while written < size {
             try Task.checkCancellation()
-            guard block.count <= maximumBytes - written else { throw CocoaError(.fileReadTooLarge) }
+            guard let block = try input.read(upToCount: min(1_024 * 1_024, size - written)), !block.isEmpty else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
             try output.write(contentsOf: block)
             written += block.count
         }
-        guard written == size else { throw CocoaError(.fileReadCorruptFile) }
+        guard try input.seekToEnd() == UInt64(size) else { throw CocoaError(.fileReadCorruptFile) }
         try output.close()
         try Task.checkCancellation()
         return try read(temporary)

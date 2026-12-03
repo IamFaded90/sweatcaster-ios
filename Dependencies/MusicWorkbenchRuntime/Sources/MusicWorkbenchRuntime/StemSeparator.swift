@@ -5,17 +5,6 @@ import Demucs
 #error("iPhone builds must include the Demucs runtime. Unset FADEDAI_INTEL_SIMULATOR_TESTS.")
 #endif
 
-public enum WorkbenchError: LocalizedError {
-    case unavailable, invalidAudio, renderFailed
-    public var errorDescription: String? {
-        switch self {
-        case .unavailable: "Demucs skal prøves på en rigtig iPhone; denne simulator understøttes ikke."
-        case .invalidAudio: "Vælg et gyldigt lyduddrag på højst tre minutter."
-        case .renderFailed: "Lydbehandlingen kunne ikke færdiggøres. Originalen er bevaret."
-        }
-    }
-}
-
 public enum StemSeparator {
     #if canImport(Demucs)
     private static func model(_ quality: StemQuality) -> DemucsModel {

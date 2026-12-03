@@ -231,6 +231,7 @@ extension ChatView {
         stopChatSpeech()
         phonePromptCache = PhonePromptCache()
         sessionID = opened.id
+        routeChoice = opened.routeChoice ?? initialRouteChoice
         turns = opened.turns
         searchSteps = opened.toolSteps
         draft = nextDraft
@@ -287,7 +288,7 @@ extension ChatView {
     }
 
     private func currentSession(pending: Bool) -> SavedAgentSession {
-        SavedAgentSession(id: sessionID, turns: turns, toolSteps: searchSteps, pending: pending)
+        SavedAgentSession(id: sessionID, turns: turns, toolSteps: searchSteps, pending: pending, routeChoice: routeChoice)
     }
 
     private func persistCurrentSlot(_ session: SavedAgentSession) -> Bool {
@@ -310,6 +311,7 @@ extension ChatView {
         let recovered = recoverPending(session)
         phonePromptCache = PhonePromptCache()
         sessionID = recovered.id
+        routeChoice = recovered.routeChoice ?? initialRouteChoice
         turns = recovered.turns
         searchSteps = recovered.toolSteps
         if savedDraft.isEmpty, let prompt = recoveredImageDraft(from: recovered, wasPending: session.pending) {
@@ -344,7 +346,8 @@ extension ChatView {
         } else {
             interrupted[index].notice = "Forbindelsen blev afbrudt, før svaret var færdigt."
         }
-        return SavedAgentSession(id: session.id, turns: interrupted, toolSteps: session.toolSteps, pending: false)
+        return SavedAgentSession(id: session.id, turns: interrupted, toolSteps: session.toolSteps,
+                                 pending: false, routeChoice: session.routeChoice)
     }
 
     private func recoveredImageDraft(from session: SavedAgentSession, wasPending: Bool) -> String? {

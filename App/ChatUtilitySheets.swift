@@ -60,10 +60,11 @@ extension ChatView {
                 VStack(alignment: .leading, spacing: FadedSpacing.m) {
                     StatsBar(turns: turns.count, streaming: task != nil)
                     if effectiveReplySource == .pc { modelControls }
-                    if !demo { CloudModelSettings() }
-                    if !demo { ComposioCloudSetup(api: api as? LiveAPI) }
-                    if !demo { NvidiaCloudSetup(api: api as? LiveAPI) }
-                    if !demo { OpenRouterCloudSetup(api: api as? LiveAPI) }
+                    if !demo {
+                        NavigationLink { MobileCloudConnections(api: api as? LiveAPI) } label: {
+                            Label("Administrer Cloud-tjenester", systemImage: "cloud").frame(minHeight: 44)
+                        }
+                    }
                     voiceControls
                     aiBoostControls
                     if demo { Text("Demotilstand · Ingen rigtige job").font(.headline) }
@@ -114,6 +115,9 @@ extension ChatView {
     }
 
     func sendStagedPhoto(via route: ResolvedRoute) {
+        guard route.source.location != .cloud else {
+            chatNotice = "Vælg iPhone eller PC til fotoanalyse."; return
+        }
         guard !demo, task == nil, !dictation.active, let photo = stagedPhoto,
               transportMessage(for: route.source).count <= 2_000 else { return }
         let pc = route.source == .pc ? api as? LiveAPI : nil
