@@ -21,9 +21,27 @@ permissions:
   actions: read
 
 jobs:
+  device-plan:
+    if: ${{ github.event.inputs.repackage_build_102 != 'true' && github.ref_name == 'codex/ipa-reference-preview-20261202' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      reuse: ${{ steps.plan.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Check whether the verified device candidate has identical app sources
+        id: plan
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/plan_device_reuse.py
+
   test:
     if: ${{ github.event.inputs.repackage_build_102 != 'true' && github.ref_name != 'codex/ipa-launch-repair-a78156f' && github.ref_name != 'codex/ipa-bus-package-65e772a' }}
-    # Separate runners prevent Release XCTest from consuming the device build's budget.
+    # Functional tests use the Release code paths without Swift's costly optimizer.
+    # The installable device build below retains its normal Release optimization.
     runs-on: macos-26-intel
     # The command wrapper stops earlier and leaves room to upload diagnostics.
     timeout-minutes: 240
@@ -45,6 +63,8 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_verify_ipa.py' -v
           python3 -m unittest discover -s tools -p 'test_report_xcode_errors.py' -v
           python3 -m unittest discover -s tools -p 'test_xcode_build_support.py' -v
+          python3 -m unittest discover -s tools -p 'test_stop_xcode_workers.py' -v
+          python3 -m unittest discover -s tools -p 'test_plan_device_reuse.py' -v
           python3 -m unittest discover -s tools -p 'test_check_fastwan_install.py' -v
           python3 -m unittest discover -s tools -p 'test_wan_reference_native.py' -v
       - name: Check chat model status typing before expensive dependencies
@@ -135,7 +155,7 @@ jobs:
         run: swift test --package-path Dependencies/FastWanKernels
       - name: Verify offline video assets and export contract
         run: swift test --package-path Dependencies/OfflineVideoRuntime
-      - name: Run Release XCTest on an iPhone simulator
+      - name: Run XCTest on an iPhone simulator
         id: compile
         timeout-minutes: 155
         run: |
@@ -163,12 +183,18 @@ jobs:
           python3 tools/run_xcode.py --log "$RUNNER_TEMP/FadedAI-XCTest.log" \
             --diagnostics "$RUNNER_TEMP/FadedAI-Compile" --minutes 150 -- \
             xcodebuild -project SweatCaster.xcodeproj -scheme SweatCaster -showBuildTimingSummary -jobs 2 \
-            -configuration Release ENABLE_TESTABILITY=YES \
+            -configuration Release ENABLE_TESTABILITY=YES SWIFT_OPTIMIZATION_LEVEL=-Onone \
             -derivedDataPath "$RUNNER_TEMP/SweatCasterTests" \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/FadedAISourcePackages" \
             -disableAutomaticPackageResolution -skipPackageUpdates -scmProvider system \
             -destination "platform=iOS Simulator,id=$simulator" \
             -parallel-testing-enabled NO ARCHS="$simulator_arch" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO test
+      - name: Stop remaining compilers before archiving the test cache
+        id: quiesce
+        if: ${{ always() && steps.compile.outcome != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: python3 tools/stop_xcode_workers.py --derived-data "$RUNNER_TEMP/SweatCasterTests"
       - name: Preserve build timing and stall diagnostics
         if: ${{ always() }}
         continue-on-error: true
@@ -184,7 +210,7 @@ jobs:
           retention-days: 3
       - name: Check time for the optional compilation cache
         id: compiled-cache-window
-        if: ${{ !cancelled() && steps.compiled-key.outcome == 'success' && (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure') }}
+        if: ${{ !cancelled() && steps.quiesce.outcome == 'success' && steps.compiled-key.outcome == 'success' && (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure') }}
         run: |
           if (( $(date +%s) - FADEDAI_JOB_STARTED < 225 * 60 )); then
             echo "save=true" >> "$GITHUB_OUTPUT"
@@ -214,7 +240,8 @@ jobs:
           retention-days: 3
 
   build:
-    if: ${{ github.event.inputs.repackage_build_102 != 'true' && github.ref_name != 'codex/ipa-launch-repair-a78156f' && github.ref_name != 'codex/fadedai-village-integration' }}
+    needs: [device-plan]
+    if: ${{ !cancelled() && needs.device-plan.outputs.reuse != 'true' && github.event.inputs.repackage_build_102 != 'true' && github.ref_name != 'codex/ipa-launch-repair-a78156f' && github.ref_name != 'codex/fadedai-village-integration' }}
     # ARM hosts twice failed before acquiring a runner. Keep Xcode 26.3 on the Intel pool.
     runs-on: macos-26-intel
     # The command wrapper stops earlier and leaves room to upload diagnostics.
@@ -356,6 +383,12 @@ jobs:
             ${{ runner.temp }}/FadedAI-AltStore-memory-request.ipa
           if-no-files-found: error
           retention-days: 1
+      - name: Stop remaining compilers before archiving the device cache
+        id: quiesce
+        if: ${{ always() && steps.compile.outcome != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: python3 tools/stop_xcode_workers.py --derived-data "$RUNNER_TEMP/SweatCasterBuild"
       - name: Preserve build timing and stall diagnostics
         if: ${{ always() }}
         continue-on-error: true
@@ -371,7 +404,7 @@ jobs:
           retention-days: 3
       - name: Check time for the optional compilation cache
         id: compiled-cache-window
-        if: ${{ !cancelled() && steps.compiled-key.outcome == 'success' && (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure') }}
+        if: ${{ !cancelled() && steps.quiesce.outcome == 'success' && steps.compiled-key.outcome == 'success' && (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure') }}
         run: |
           if (( $(date +%s) - FADEDAI_JOB_STARTED < 225 * 60 )); then
             echo "save=true" >> "$GITHUB_OUTPUT"
@@ -399,6 +432,43 @@ jobs:
             ${{ runner.temp }}/FadedAI-Packages.log
             ${{ runner.temp }}/FadedAI-Device.log
           if-no-files-found: ignore
+          retention-days: 1
+
+  reuse-device:
+    needs: [device-plan]
+    if: ${{ needs.device-plan.outputs.reuse == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: FadedAI-device-candidate
+          run-id: 47083663336
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: recovered
+      - name: Update build numbers while preserving both verified executables
+        run: |
+          python3 -m unittest discover -s tools -p 'test_repackage_ipa.py' -q
+          python3 - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          from tools.repackage_ipa import repackage
+          for name in ("FadedAI-unsigned.ipa", "FadedAI-AltStore-memory-request.ipa"):
+              source = Path("recovered") / name
+              with source.open("rb") as stream:
+                  digest = hashlib.file_digest(stream, "sha256").hexdigest()
+              repackage(source, Path("ready") / name, os.environ["GITHUB_RUN_NUMBER"], digest)
+          PY
+          python3 verify_ipa.py ready/FadedAI-unsigned.ipa
+          python3 verify_ipa.py ready/FadedAI-AltStore-memory-request.ipa
+          python3 tools/inspect_ipa_memory.py ready/FadedAI-AltStore-memory-request.ipa --require-memory-request
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FadedAI-device-candidate
+          compression-level: 0
+          path: ready/*.ipa
+          if-no-files-found: error
           retention-days: 1
 
   repackage_102:
@@ -464,8 +534,8 @@ jobs:
 
   publish:
     # Never publish an installable release when either compile or tests failed.
-    needs: [test, build, repackage_102]
-    if: ${{ always() && ((needs.build.result == 'success' && (needs.test.result == 'success' || (needs.test.result == 'skipped' && github.ref_name == 'codex/ipa-bus-package-65e772a'))) || (needs.repackage_102.result == 'success' && needs.test.result == 'skipped' && needs.build.result == 'skipped')) }}
+    needs: [test, build, reuse-device, repackage_102]
+    if: ${{ always() && (((needs.build.result == 'success' || needs.reuse-device.result == 'success') && needs.test.result == 'success') || (needs.build.result == 'success' && needs.test.result == 'skipped' && github.ref_name == 'codex/ipa-bus-package-65e772a') || (needs.repackage_102.result == 'success' && needs.test.result == 'skipped' && needs.build.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
