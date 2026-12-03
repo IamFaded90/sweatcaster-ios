@@ -219,18 +219,20 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                     .accessibilityHidden(!isSelected)
                     .background(CastWakeObserver(model: model, update: onPhoneCastWake))
             }
-            content()
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if showsPlaybackControls && !isSelected, let model {
-                        playbackBar(model)
-                    }
+            // The host may contain a TabView and bottom chat composers. Give the
+            // player its own layout space rather than an inset those hosts can lose.
+            VStack(spacing: 0) {
+                content().frame(maxWidth: .infinity, maxHeight: .infinity)
+                if showsPlaybackControls && !isSelected, let model {
+                    playbackBar(model)
                 }
-                .background {
-                    if !isSelected && model != nil { background }
-                }
-                .opacity(isSelected ? 0 : 1)
-                .allowsHitTesting(!isSelected)
-                .accessibilityHidden(isSelected)
+            }
+            .background {
+                if !isSelected && model != nil { background }
+            }
+            .opacity(isSelected ? 0 : 1)
+            .allowsHitTesting(!isSelected)
+            .accessibilityHidden(isSelected)
         }
         .task(id: isSelected) {
             if isSelected && model == nil {

@@ -275,16 +275,19 @@ struct Home: View {
     }
 
     var homeContent: some View {
-        EntertainmentView(isSelected: selectedHomeTab == Space.entertainment.rawValue,
-                          background: AnyView(homeBackground),
-                          showsPlaybackControls: !privateStudioPresented,
-                          api: model.isDemo ? nil : model.api as? LiveAPI,
-                          savedHomeAddress: model.savedAddresses[.home],
-                          onOpen: { selectTab(.entertainment) }, onBack: goBack) {
-            homeTabs
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        // Reserve actual layout space outside TabView's UIKit navigation hosts.
+        // An outer safeAreaInset can leave their bottom composers under the dock.
+        // Intrinsic dock height also accounts for the player and larger text.
+        VStack(spacing: 0) {
+            EntertainmentView(isSelected: selectedHomeTab == Space.entertainment.rawValue,
+                              background: AnyView(homeBackground),
+                              showsPlaybackControls: !privateStudioPresented,
+                              api: model.isDemo ? nil : model.api as? LiveAPI,
+                              savedHomeAddress: model.savedAddresses[.home],
+                              onOpen: { selectTab(.entertainment) }, onBack: goBack) {
+                homeTabs
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             spacesBar.modifier(FadedDockKeyboardVisibility())
         }
         .modifier(PhoneAgendaDelivery(api: model.isDemo || privateStudioPresented || !model.connected ? nil : model.api as? LiveAPI))
