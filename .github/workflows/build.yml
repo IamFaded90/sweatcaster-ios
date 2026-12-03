@@ -44,9 +44,13 @@ jobs:
     # The installable device build below retains its normal Release optimization.
     runs-on: macos-26-intel
     # The command wrapper stops earlier and leaves room to upload diagnostics.
-    timeout-minutes: 240
+    timeout-minutes: 330
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      # Build 133 needed 85 min of setup and 137 min for dependencies alone.
+      # Keep the wrapper deadline 30 min before this job ends, so cache uploads fit.
+      FADEDAI_JOB_LIMIT_MINUTES: '330'
+      FADEDAI_JOB_RESERVE_MINUTES: '30'
       FADEDAI_REQUIRE_FASTWAN_NATIVE: '1'
       # Explicit preview branches let one push run the complete device build and tests.
       FADEDAI_WITH_VACE_PROBE: ${{ (inputs.wan_reference_probe == true || (github.event_name == 'push' && startsWith(github.ref_name, 'codex/ipa-reference-preview-'))) && '1' || '0' }}
@@ -157,7 +161,7 @@ jobs:
         run: swift test --package-path Dependencies/OfflineVideoRuntime
       - name: Run XCTest on an iPhone simulator
         id: compile
-        timeout-minutes: 155
+        timeout-minutes: 215
         run: |
           set -o pipefail
           xcodebuild -version
@@ -181,7 +185,7 @@ jobs:
               sys.exit("iPhone 17 Pro Max with iOS 26.2 is missing from the runner.")
           ')"
           python3 tools/run_xcode.py --log "$RUNNER_TEMP/FadedAI-XCTest.log" \
-            --diagnostics "$RUNNER_TEMP/FadedAI-Compile" --minutes 150 -- \
+            --diagnostics "$RUNNER_TEMP/FadedAI-Compile" --minutes 210 -- \
             xcodebuild -project SweatCaster.xcodeproj -scheme SweatCaster -showBuildTimingSummary -jobs 2 \
             -configuration Release ENABLE_TESTABILITY=YES SWIFT_OPTIMIZATION_LEVEL=-Onone \
             -derivedDataPath "$RUNNER_TEMP/SweatCasterTests" \
@@ -212,8 +216,10 @@ jobs:
         id: compiled-cache-window
         if: ${{ !cancelled() && steps.quiesce.outcome == 'success' && steps.compiled-key.outcome == 'success' && (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure') }}
         run: |
-          if (( $(date +%s) - FADEDAI_JOB_STARTED < 225 * 60 )); then
+          if (( $(date +%s) - FADEDAI_JOB_STARTED < (FADEDAI_JOB_LIMIT_MINUTES - 15) * 60 )); then
             echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Too little job time remains to archive the compilation cache."
           fi
       - name: Save reusable compilation even after a compiler failure
         if: ${{ !cancelled() && steps.compiled-cache-window.outputs.save == 'true' }}

@@ -193,9 +193,15 @@ def run(command, log_path, diagnostics, *, timeout=9000, quiet_seconds=1200,
     return code
 
 
-def available_budget(requested, job_started, now):
-    # Leave 15 minutes before the 240-minute job limit for packaging and diagnostics.
-    return min(requested, max(0, 225 * 60 - (now - job_started))) if job_started else requested
+def available_budget(requested, job_started, now, *, job_minutes=240, reserve_minutes=15):
+    # The simulator job may need a larger cold-build budget than the device job.
+    # Reserve cleanup/cache time independently of the cache upload's own deadline.
+    if not all(math.isfinite(value) for value in (job_minutes, reserve_minutes)):
+        raise ValueError("Job and reserve budgets must be finite")
+    if not 0 < reserve_minutes < job_minutes:
+        raise ValueError("Reserve must be positive and shorter than the job")
+    remaining = (job_minutes - reserve_minutes) * 60 - (now - job_started)
+    return min(requested, max(0, remaining)) if job_started else requested
 
 
 def main():
@@ -214,7 +220,14 @@ def main():
             raise ValueError
     except ValueError:
         parser.error("FADEDAI_JOB_STARTED must be a nonnegative Unix timestamp")
-    budget = available_budget(args.minutes * 60, started, time.time())
+    try:
+        budget = available_budget(
+            args.minutes * 60, started, time.time(),
+            job_minutes=float(os.environ.get("FADEDAI_JOB_LIMIT_MINUTES", "240")),
+            reserve_minutes=float(os.environ.get("FADEDAI_JOB_RESERVE_MINUTES", "15")))
+    except ValueError as error:
+        parser.error(f"Invalid build budget: {error}")
+    print(f"Build command budget: {budget / 60:.1f} minutes; cleanup time is reserved.", flush=True)
     if budget <= 0:
         record_status(args.diagnostics, args.log, "time_budget_exhausted", 124, 0, 0)
         print("::error::Build budget exhausted; leaving time to preserve diagnostics.")

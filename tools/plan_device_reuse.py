@@ -17,7 +17,18 @@ ARTIFACT = 15714088464
 DIGEST = "sha256:c5951b890b4be795bfae381ce69ca4536df90b7ff5f85060a91a8559410801ce"
 CI_ONLY = {".github/workflows/build.yml", "tools/plan_device_reuse.py",
            "tools/test_plan_device_reuse.py", "tools/stop_xcode_workers.py",
-           "tools/test_stop_xcode_workers.py"}
+           "tools/test_stop_xcode_workers.py", "tools/run_xcode.py",
+           "tools/test_xcode_build_support.py"}
+
+
+def ensure_source():
+    # checkout's shallow history may no longer include build 132 after another fix.
+    # Fetch only the pinned commit, not all historical assets or a moving branch.
+    result = subprocess.run(["git", "cat-file", "-e", SOURCE + "^{commit}"],
+                            capture_output=True, timeout=20)
+    if result.returncode:
+        subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", SOURCE],
+                       check=True, capture_output=True, timeout=60)
 
 
 def device_recipe(workflow):
@@ -58,6 +69,7 @@ def api(path):
 def main():
     reuse = False
     try:
+        ensure_source()
         changed = subprocess.check_output(
             ["git", "diff", "--name-only", SOURCE, "HEAD", "--"], text=True, timeout=20).splitlines()
         original = subprocess.check_output(

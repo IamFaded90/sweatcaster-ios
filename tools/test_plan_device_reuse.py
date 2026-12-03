@@ -1,10 +1,14 @@
 import copy
 import itertools
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from plan_device_reuse import ARTIFACT, DIGEST, RUN, SOURCE, device_recipe, eligible
+from plan_device_reuse import ARTIFACT, DIGEST, RUN, SOURCE, device_recipe, eligible, ensure_source
 
 
 class DeviceReuseTests(unittest.TestCase):
@@ -18,6 +22,50 @@ class DeviceReuseTests(unittest.TestCase):
     def test_device_success_can_be_reused_after_ci_only_test_repair(self):
         self.assertTrue(eligible([".github/workflows/build.yml", "tools/stop_xcode_workers.py"],
                                  self.run, self.jobs, self.artifacts))
+
+    def test_shallow_followup_fetches_only_the_original_verified_commit(self):
+        with patch("plan_device_reuse.subprocess.run") as command:
+            command.return_value.returncode = 1
+            ensure_source()
+            self.assertEqual(command.call_args.args[0],
+                             ["git", "fetch", "--no-tags", "--depth=1", "origin", SOURCE])
+            self.assertTrue(command.call_args.kwargs["check"])
+            self.assertEqual(command.call_args.kwargs["timeout"], 60)
+        with patch("plan_device_reuse.subprocess.run") as command:
+            command.return_value.returncode = 0
+            ensure_source()
+            self.assertEqual(command.call_count, 1, "Do not fetch when the source is already available")
+        with patch("plan_device_reuse.subprocess.run", side_effect=[
+                subprocess.CompletedProcess([], 1), subprocess.CalledProcessError(1, "git")]):
+            with self.assertRaises(subprocess.CalledProcessError):
+                ensure_source()
+
+    def test_pinned_source_can_be_recovered_from_a_real_shallow_checkout(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0"}):
+            root = Path(directory)
+            upstream, checkout = root / "upstream", root / "checkout"
+            def git(*args, cwd=None):
+                result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+            git("init", "-q", str(upstream))
+            commits = []
+            for number in range(3):
+                (upstream / "fixture").write_text(str(number))
+                git("add", "fixture", cwd=upstream)
+                git("-c", "user.name=CI Test", "-c", "user.email=ci@example.invalid",
+                    "commit", "-qm", "fixture", cwd=upstream)
+                commits.append(git("rev-parse", "HEAD", cwd=upstream))
+            git("clone", "--no-local", "--depth=2", str(upstream), str(checkout))
+            self.assertEqual(len(git("rev-list", "HEAD", cwd=checkout).splitlines()), 2)
+            original_run = subprocess.run
+            def in_checkout(*args, **kwargs):
+                return original_run(*args, cwd=checkout, **kwargs)
+            with patch("plan_device_reuse.SOURCE", commits[0]), \
+                    patch("plan_device_reuse.subprocess.run", side_effect=in_checkout):
+                ensure_source()
+            self.assertEqual(git("rev-parse", "HEAD", cwd=checkout), commits[2])
+            self.assertEqual(git("diff", "--name-only", commits[0], "HEAD", cwd=checkout), "fixture")
 
     def test_device_toolchain_flags_and_packaging_are_part_of_reuse_identity(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/build.yml").read_text()

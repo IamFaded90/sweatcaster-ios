@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import signal
 import subprocess
 import sys
@@ -152,6 +153,59 @@ class BuildProcessTests(unittest.TestCase):
         self.assertFalse(stalled(1800, 0, 1750))
         self.assertFalse(stalled(1800, 1700, 0))
         self.assertTrue(stalled(1800, 0, 0))
+
+    def test_build_133_cold_setup_leaves_full_compile_and_cache_budgets(self):
+        # Replay the failure: 85 min of preparation used to leave only 140 min,
+        # and stopping at minute 225 also made the cache-save condition false.
+        started = 1000
+        budget = available_budget(210 * 60, started, started + 85 * 60,
+                                  job_minutes=330, reserve_minutes=30)
+        self.assertEqual(budget, 210 * 60)
+        self.assertEqual(available_budget(210 * 60, started, started + 290 * 60,
+                                         job_minutes=330, reserve_minutes=30), 10 * 60)
+        self.assertEqual(available_budget(210 * 60, started, started + 301 * 60,
+                                         job_minutes=330, reserve_minutes=30), 0)
+        # Even a budget-limited compile leaves cleanup + health upload (6 min),
+        # the 10 min cache upload and final diagnostics inside the job limit.
+        self.assertLess(330 - 30 + 6, 330 - 15)
+        self.assertLess(330 - 30 + 6 + 10 + 5, 330)
+
+    def test_workflow_and_wrapper_share_the_simulator_budget(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        test_job = workflow.split("\n  test:\n", 1)[1].split("\n  build:\n", 1)[0]
+        job_limit = int(re.search(r"^    timeout-minutes: (\d+)$", test_job, re.M)[1])
+        declared_limit = int(re.search(r"FADEDAI_JOB_LIMIT_MINUTES: '(\d+)'", test_job)[1])
+        reserve = int(re.search(r"FADEDAI_JOB_RESERVE_MINUTES: '(\d+)'", test_job)[1])
+        self.assertEqual(job_limit, declared_limit)
+        self.assertGreaterEqual(reserve, 30)
+        self.assertIn("(FADEDAI_JOB_LIMIT_MINUTES - 15) * 60", test_job)
+        self.assertNotIn("< 225 * 60", test_job)
+        compile_step = test_job.split("      - name: Run XCTest on an iPhone simulator\n", 1)[1].split("      - name:", 1)[0]
+        step_limit = int(re.search(r"timeout-minutes: (\d+)", compile_step)[1])
+        command_limit = int(re.search(r"--minutes (\d+) --", compile_step)[1])
+        self.assertGreaterEqual(step_limit - command_limit, 5)
+        self.assertLess(command_limit + 85 + reserve, job_limit)
+        self.assertLessEqual(step_limit + 85 + reserve, job_limit)
+
+    def test_main_passes_explicit_job_budget_and_rejects_invalid_values_before_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            argv = ["run_xcode.py", "--log", str(root / "build.log"), "--diagnostics", str(root / "health"),
+                    "--minutes", "210", "--", "fake-xcodebuild"]
+            env = {"FADEDAI_JOB_STARTED": "1000", "FADEDAI_JOB_LIMIT_MINUTES": "330",
+                   "FADEDAI_JOB_RESERVE_MINUTES": "30"}
+            with patch.dict(os.environ, env), patch("sys.argv", argv), patch("run_xcode.time.time", return_value=6100), \
+                    patch("run_xcode.run", return_value=0) as execute, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(), 0)
+                self.assertEqual(execute.call_args.kwargs["timeout"], 210 * 60)
+            for name, value in (("FADEDAI_JOB_LIMIT_MINUTES", "nan"), ("FADEDAI_JOB_LIMIT_MINUTES", "0"),
+                                ("FADEDAI_JOB_RESERVE_MINUTES", "330"), ("FADEDAI_JOB_RESERVE_MINUTES", "-1")):
+                with patch.dict(os.environ, dict(env, **{name: value})), patch("sys.argv", argv), \
+                        patch("run_xcode.run") as execute, contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        main()
+                    self.assertEqual(error.exception.code, 2)
+                    execute.assert_not_called()
 
     def test_snapshot_includes_detached_services_and_their_children_without_arguments(self):
         raw = (" 501 1 00:01.25 42000 /usr/bin/xcodebuild\n"
