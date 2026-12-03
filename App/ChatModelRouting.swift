@@ -93,12 +93,23 @@ extension ChatView {
     var chatModelSelectionButton: some View {
         let hasPCCatalog = api is LiveAPI && !legacyChat
         let pcSetup: (() -> Void)? = hasPCCatalog ? { showPCModelSetup = true } : (api == nil ? reconnectPC : nil)
+        let pcHint: String?
+        if api == nil {
+            pcHint = "PC’en er offline."
+        } else if modelsLoading {
+            pcHint = "Henter PC’ens modeller…"
+        } else if pcEngineOffline {
+            pcHint = pcEngineOfflineMessage
+        } else if legacyChat {
+            pcHint = "Auto bruger PC’ens standardmodel (v1)."
+        } else {
+            pcHint = modelsError
+        }
         return ChatModelSelectionButton(
             showing: $choosingChatModel, location: routeChoice.location, title: currentModelTitle,
             source: effectiveReplySource, selectedModelID: resolvedRoute.modelID, options: scopedModelOptions,
             blocked: task != nil, automatic: routeChoice.usesAuto,
-            pcHint: api == nil ? "PC’en er offline." : modelsLoading ? "Henter PC’ens modeller…" :
-                pcEngineOffline ? pcEngineOfflineMessage : legacyChat ? "Auto bruger PC’ens standardmodel (v1)." : modelsError,
+            pcHint: pcHint,
             pcSetupTitle: hasPCCatalog ? "Se hele PC-kataloget" : "Forbind til PC",
             onOpen: { composerFocused = false },
             onChoose: { chooseChatModel($0.source, modelID: $0.modelID) },
