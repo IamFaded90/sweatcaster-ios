@@ -286,7 +286,9 @@ extension OfflineStudio {
 
     @ViewBuilder private var privateStagedAttachment: some View {
         if let imageRevision {
-            ChatImageSelectionBar(selection: imageRevision, onPC: sessionPreferences.imageRoute == .pc) { self.imageRevision = nil }
+            ChatImageSelectionBar(selection: imageRevision, location: sessionPreferences.imageRoute == .pc ? .pc : .phone) {
+                self.imageRevision = nil
+            }
         }
         if let attachedChatPhoto {
             HStack(spacing: 8) {

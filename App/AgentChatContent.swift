@@ -265,7 +265,9 @@ extension AgentPhoneChat {
             if running == nil {
                 personalFollowUp
                 if let imageRevision {
-                    ChatImageSelectionBar(selection: imageRevision, onPC: source == .pc) { self.imageRevision = nil }
+                    ChatImageSelectionBar(selection: imageRevision, location: source == .pc ? .pc : .phone) {
+                        self.imageRevision = nil
+                    }
                 }
                 ChatPhotoPicker(photo: $attachedPhoto, loading: $loadingPhoto, onError: { notice = $0 })
                     .onChange(of: attachedPhoto != nil) { _, attached in if attached { imageRevision = nil } }
