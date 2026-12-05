@@ -79,6 +79,23 @@ enum AgentInternetPayload {
         return Message(id: expectedID, text: clipped, threadID: identifier(row["threadId"]))
     }
 
+    /// Bounded extraction only; never opens links or fetches message attachments.
+    static func parcelLinks(_ output: [String: Any], expectedID: String) -> [String] {
+        let row = object(output)
+        guard identifier(row["messageId"] ?? row["id"]) == expectedID,
+              let payload = row["payload"] as? [String: Any] else { return [] }
+        let html = String(body(payload, mime: "text/html").prefix(100_000))
+        let pattern = #"(?i)(?:^|[\s<])href\s*=\s*["']https://[^"'\s]+["']"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html)).prefix(24).compactMap { result in
+            guard let range = Range(result.range, in: html) else { return nil }
+            let match = html[range]
+            guard let start = match.range(of: "https://", options: .caseInsensitive) else { return nil }
+            return String(match[start.lowerBound..<match.index(before: match.endIndex)])
+                .replacingOccurrences(of: "&amp;", with: "&", options: .caseInsensitive)
+        }
+    }
+
     private static func timestamp(_ row: [String: Any]) -> String {
         if let value = row["internalDate"] as? String { return String(value.prefix(64)) }
         if let value = row["messageTimestamp"] as? NSNumber { return value.stringValue }

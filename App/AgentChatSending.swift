@@ -158,8 +158,8 @@ extension AgentPhoneChat {
             notice = "Fjern vedhæftningen først. Jeg bruger kun PostNord-sporingsnummeret til opslaget."
             return
         }
-        guard let trackingID = intent.trackingID else {
-            notice = "Hvad er det ene PostNord-sporingsnummer? Ordrenummeret er ikke nok endnu."
+        guard let reference = intent.reference else {
+            notice = intent.merchantOrder ? "Hvad er det ene Proshop-ordrenummer?" : "Hvad er det ene PostNord-sporingsnummer?"
             return
         }
         draft = ""
@@ -167,15 +167,22 @@ extension AgentPhoneChat {
         appleDictation.stop()
         notice = nil
         activityRoute = "iPhone · Gmail"
-        activity = "Finder PostNord-beskeder om forsendelsen"
+        activity = intent.merchantOrder ? "Finder forsendelsen på Proshop-ordren" : "Finder PostNord-beskeder om forsendelsen"
         running = Task {
             defer { running = nil; saveDraft() }
             do {
-                let lookup = try await AgentInternetTools.parcelEvidence(trackingID: trackingID)
+                let lookup = try await AgentInternetTools.parcelEvidence(reference: reference)
                 try Task.checkCancellation()
+                guard let trackingID = lookup.trackingID else {
+                    addAgentAction(message, kind: .workflow("PostNord"),
+                        receipt: "Jeg kunne ikke finde ét sikkert PostNord-sporingsnummer i Proshop-mailen. Hvis ordren er delt op, så giv mig nummeret på den pakke, du vil følge. Ingen overvågning er oprettet.")
+                    return
+                }
                 guard let evidence = lookup.observation else {
                     addAgentAction(message, kind: .workflow("PostNord"),
-                        receipt: "Jeg fandt ingen PostNord-mail, der bekræfter en status for det nummer. Ingen overvågning er oprettet.")
+                        receipt: intent.merchantOrder
+                            ? "Jeg fandt forsendelsen i Proshop-mailen, men ingen PostNord-mail, der bekræfter dens status. Ingen overvågning er oprettet."
+                            : "Jeg fandt ingen PostNord-mail, der bekræfter en status for det nummer. Ingen overvågning er oprettet.")
                     return
                 }
                 var receipt = evidence.status.label

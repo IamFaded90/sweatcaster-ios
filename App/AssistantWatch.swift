@@ -92,19 +92,36 @@ enum AssistantParcelWatch {
         }
     }
 
+    enum Reference: Equatable {
+        case tracking(String)
+        case proshopOrder(String)
+    }
+
     struct Intent: Equatable {
-        let trackingID: String?
+        let reference: Reference?
         let follow: Bool
+        let merchantOrder: Bool
+
+        var trackingID: String? {
+            if case .tracking(let id)? = reference { return id }
+            return nil
+        }
 
         static func parse(_ message: String) -> Self? {
             let text = message.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            guard text.range(of: #"\bpostnord\b"#, options: .regularExpression) != nil,
+            let merchantOrder = text.range(of: #"\bproshop\b"#, options: .regularExpression) != nil
+                && text.range(of: #"\b(?:ordre|ordrenummer)\b"#, options: .regularExpression) != nil
+            guard merchantOrder || text.range(of: #"\bpostnord\b"#, options: .regularExpression) != nil,
                   text.range(of: #"\b(ikke|aldrig|undlad|uden)\b"#, options: .regularExpression) == nil else { return nil }
             let command = #"^(?:(?:kan|vil) du (?:lige )?)?(hold øje med|følg|spor|sig til (?:mig )?når|giv (?:mig )?besked når|tjek|hvad er status på|hvor er)\b"#
             guard let head = text.range(of: command, options: .regularExpression) else { return nil }
             let follow = text[head].range(of: #"\b(hold øje|følg|sig til|giv)\b"#, options: .regularExpression) != nil
-            let ids = Set(text.split { !$0.isLetter && !$0.isNumber }.map(String.init).compactMap(AssistantParcelWatch.trackingID))
-            return Self(trackingID: ids.count == 1 ? ids.first : nil, follow: follow)
+            let tokens = text.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            let ids = Set(tokens.compactMap {
+                merchantOrder ? AssistantParcelWatch.proshopOrderID($0) : AssistantParcelWatch.trackingID($0)
+            })
+            let reference = ids.count == 1 ? ids.first.map { merchantOrder ? Reference.proshopOrder($0) : .tracking($0) } : nil
+            return Self(reference: reference, follow: follow, merchantOrder: merchantOrder)
         }
     }
 
@@ -114,14 +131,62 @@ enum AssistantParcelWatch {
         return text.range(of: pattern, options: .regularExpression) == nil ? nil : text
     }
 
-    static func isCarrierSender(_ source: String) -> Bool {
+    static func proshopOrderID(_ value: String) -> String? {
+        value.range(of: #"^[0-9]{6,10}$"#, options: .regularExpression) == nil ? nil : value
+    }
+
+    static func isCarrierSender(_ source: String) -> Bool { matchesSender(source, brand: "postnord") }
+
+    static func isProshopSender(_ source: String) -> Bool { matchesSender(source, brand: "proshop") }
+
+    private static func matchesSender(_ source: String, brand: String) -> Bool {
         let value = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let mailbox: String
         if let open = value.lastIndex(of: "<"), value.last == ">" {
             mailbox = String(value[value.index(after: open)..<value.index(before: value.endIndex)])
         } else { mailbox = value }
-        return mailbox.range(of: #"^[a-z0-9.!_%+\-]+@(?:[a-z0-9-]+\.)*postnord\.(?:dk|com)$"#,
-                             options: .regularExpression) != nil
+        let pattern = #"^[a-z0-9.!_%+\-]+@(?:[a-z0-9-]+\.)*"# + brand + #"\.(?:dk|com)$"#
+        return mailbox.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    /// The order must appear in this message. Only labeled IDs and genuine PostNord links count.
+    static func merchantReferences(sender: String, subject: String, body: String, links: [String],
+                                   orderID: String) -> Set<String> {
+        guard isProshopSender(sender), proshopOrderID(orderID) == orderID,
+              !body.hasPrefix("Kort uddrag fra mailen:") else { return [] }
+        let text = subject + "\n" + body
+        let orderPattern = #"(?i)\b(?:ordrenummer|ordrenr\.?|ordre)\s*[:#]?\s*#?\s*[0-9]{6,10}\b"#
+        let orders = Set(matchRanges(orderPattern, in: text).compactMap {
+            text[$0].split { !$0.isNumber }.last.flatMap { proshopOrderID(String($0)) }
+        })
+        guard orders == Set([orderID]) else { return [] }
+        let idPattern = #"(?:[A-Z]{2}[0-9]{9}[A-Z]{2}|[0-9]{12,24})"#
+        let labelPattern = #"(?i)\b(?:sporingsnummer|trackingnummer|tracking\s*(?:number|id)|pakkenummer|forsendelsesnummer)\s*[:#]?\s*"#
+            + idPattern + #"\b"#
+        let matches = matchRanges(labelPattern, in: text).compactMap {
+            text[$0].split { !$0.isLetter && !$0.isNumber }.last.flatMap { trackingID(String($0)) }
+        }
+        let discoveredLinks = Array(links.prefix(24)) + text.split(whereSeparator: \.isWhitespace)
+            .filter { $0.hasPrefix("https://") }.prefix(24).map(String.init)
+        return Set(matches + discoveredLinks.flatMap(trackingIDsInPostNordLink))
+    }
+
+    static func matchRanges(_ pattern: String, in text: String) -> [Range<String.Index>] {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text))
+            .compactMap { Range($0.range, in: text) }
+    }
+
+    private static func trackingIDsInPostNordLink(_ raw: String) -> [String] {
+        let text = raw.trimmingCharacters(in: CharacterSet(charactersIn: "<>()[]{}.,;"))
+        guard text.count <= 1_500, let url = URLComponents(string: text), url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+              let host = url.host?.lowercased(),
+              ["postnord.dk", "postnord.com"].contains(where: { host == $0 || host.hasSuffix("." + $0) }),
+              url.path.lowercased().contains("track") || host.hasPrefix("tracking.") else { return [] }
+        let keys: Set<String> = ["id", "itemid", "shipmentid", "trackingid", "trackingnumber"]
+        let query = (url.queryItems ?? []).filter { keys.contains($0.name.lowercased()) }.compactMap(\.value)
+        return (query + url.path.split(separator: "/").map(String.init)).compactMap(trackingID)
     }
 
     static func observation(sender: String, subject: String, body: String, trackingID: String, date: Date) -> Observation? {

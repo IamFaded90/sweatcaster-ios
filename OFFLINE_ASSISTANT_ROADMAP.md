@@ -57,3 +57,7 @@ On a saved agent chat on iPhone, with the paired PC off and the existing phone G
 The first version uses the existing local watch store and notification outbox. Test pre-advice, carrier receipt, no read or ambiguous result, pickup-ready and collected. Replay old and duplicate mail and relaunch before pickup; only a new verified pickup-ready transition should enqueue an alert. Foreground checks or iOS-provided background time only; optional hosted follow-up, lookup by purchase/order alone, the GRDB migration, the AG-UI adapter and Promptfoo execution remain separate. No live mail or account details belong in fixtures.
 
 Size baseline: the earlier #138 Sideloadly GitHub download artifact is 316,899,384 bytes. That measures the download, not the installed footprint or startup memory. This slice adds no new iPhone package, model or media assets. Measure the contents and startup separately before acting on optimization candidates.
+
+### First cross-source workflow: Proshop order → PostNord
+
+Use “Følg min Proshop-ordre [ordrenummer]” or “Tjek min Proshop-ordre [ordrenummer]”. The iPhone looks for the exact order in the connected Gmail account, resolves one tracking ID from an explicit labeled reference or PostNord tracking link, and checks carrier mail in the same pinned account. It never follows the link or sends a mail body to a text model. More than one shipment or no trustworthy match stops the workflow instead of picking one. Fixture tests use fictional IDs. Do not start a build for this change in isolation.

@@ -75,3 +75,33 @@ extension AssistantWatchTests {
         XCTAssertFalse(reopened.merge(.init(status: .pickupReady, date: first.addingTimeInterval(40))))
     }
 }
+
+extension AssistantWatchTests {
+    func testProshopOrderIsDistinctFromTrackingNumber() {
+        let intent = AssistantParcelWatch.Intent.parse("Følg min Proshop-ordre #87654321")
+        XCTAssertEqual(intent?.reference, .proshopOrder("87654321"))
+        XCTAssertEqual(intent?.follow, true)
+        XCTAssertNil(intent?.trackingID)
+        XCTAssertNil(AssistantParcelWatch.Intent.parse("Følg min Proshop-ordre 87654321 og 87654322")?.reference)
+        XCTAssertNil(AssistantParcelWatch.Intent.parse("Følg ikke min Proshop-ordre 87654321"))
+    }
+
+    func testProshopMailUsesAnExactOrderAndAuthenticCarrierLinkHost() {
+        let number = "ZZ000000001DK"
+        let body = "Ordre 87654321 er sendt."
+        let reference = "https://tracking.postnord.com/tracking.html?id=\(number)"
+        func extract(sender: String = "ordre@proshop.dk", text: String, links: [String]) -> Set<String> {
+            AssistantParcelWatch.merchantReferences(sender: sender, subject: "Proshop forsendelse",
+                body: text, links: links, orderID: "87654321")
+        }
+        XCTAssertEqual(extract(text: body, links: [reference]), Set([number]))
+        XCTAssertEqual(extract(text: body + " Sporingsnummer: " + number, links: []), Set([number]))
+        XCTAssertTrue(extract(text: "Ordre 876543210 er sendt.", links: [reference]).isEmpty)
+        XCTAssertTrue(extract(text: body + " Ordre: 87654322 er sendt.", links: [reference]).isEmpty)
+        XCTAssertTrue(extract(text: "Faktura 87654321 er sendt.", links: [reference]).isEmpty)
+        XCTAssertTrue(extract(sender: "Proshop <test@proshop.dk.example.org>", text: body, links: [reference]).isEmpty)
+        XCTAssertTrue(extract(text: body, links: ["https://tracking.postnord.com.example.org/tracking.html?id=\(number)"]).isEmpty)
+        XCTAssertTrue(extract(text: body, links: ["https://postnord.com@external.example.org/tracking.html?id=\(number)"]).isEmpty)
+        XCTAssertEqual(extract(text: body, links: [reference, "https://postnord.dk/track?shipmentId=ZZ000000002DK"]).count, 2)
+    }
+}

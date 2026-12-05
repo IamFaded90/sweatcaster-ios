@@ -112,6 +112,46 @@ import Foundation
         guard AssistantParcelWatch.trackingID(trackingID) == trackingID else { throw APIError.input }
         let client = try await AgentPhoneMailClient.connect()
         if let onAccount, onAccount != client.accountID { throw AgentPhoneMail.Failure.changed }
+        return try await parcelEvidence(trackingID: trackingID, client: client)
+    }
+
+    static func parcelEvidence(reference: AssistantParcelWatch.Reference) async throws
+        -> (trackingID: String?, accountID: String, observation: AssistantParcelWatch.Observation?) {
+        let client = try await AgentPhoneMailClient.connect()
+        let trackingID: String
+        switch reference {
+        case .tracking(let id): trackingID = id
+        case .proshopOrder(let order):
+            guard let id = try await proshopTrackingID(order, client: client) else { return (nil, client.accountID, nil) }
+            trackingID = id
+        }
+        let result = try await parcelEvidence(trackingID: trackingID, client: client)
+        return (trackingID, result.accountID, result.observation)
+    }
+
+    private static func proshopTrackingID(_ order: String, client: AgentPhoneMailClient) async throws -> String? {
+        guard AssistantParcelWatch.proshopOrderID(order) == order else { throw APIError.input }
+        let query = "{from:proshop.dk from:proshop.com} \"" + order + "\" newer_than:60d"
+        let output = try await client.call("GMAIL_FETCH_EMAILS", gmailSearchArguments(query), pinAccount: true)
+        let candidates = try mailMessages(output).messages.filter { AssistantParcelWatch.isProshopSender($0.sender) }
+        guard candidates.count <= 6 else { return nil }
+        var references = Set<String>()
+        for message in candidates {
+            try Task.checkCancellation()
+            let payload = try await client.call("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID",
+                ["user_id": "me", "message_id": message.id, "format": "full"], pinAccount: true)
+            let body = try AgentInternetPayload.message(payload, expectedID: message.id)
+            let links = AgentInternetPayload.parcelLinks(payload, expectedID: message.id)
+            references.formUnion(AssistantParcelWatch.merchantReferences(sender: message.sender, subject: message.subject,
+                body: body.text, links: links, orderID: order))
+            if references.count > 1 { return nil }
+        }
+        return references.first
+    }
+
+    private static func parcelEvidence(trackingID: String, client: AgentPhoneMailClient) async throws
+        -> (accountID: String, observation: AssistantParcelWatch.Observation?) {
+        guard AssistantParcelWatch.trackingID(trackingID) == trackingID else { throw APIError.input }
         let query = "{from:postnord.dk from:postnord.com} \"" + trackingID + "\" newer_than:60d"
         let output = try await client.call("GMAIL_FETCH_EMAILS", gmailSearchArguments(query), pinAccount: true)
         let candidates = try mailMessages(output).messages.filter { AssistantParcelWatch.isCarrierSender($0.sender) }
