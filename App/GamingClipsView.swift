@@ -235,7 +235,26 @@ struct GamingClipsView: View {
         }
         .buttonStyle(.plain).font(.subheadline.weight(.semibold))
         .frame(minHeight: 44).contentShape(Rectangle()).accessibilityHint("Find forslag i " + clip.title)
+        Button("Giv til agent", systemImage: "paperclip") {
+            if publishAgentClipSelection([clip.id]) {
+                library.notice = "Klip klar til agentchatten i 15 minutter. Skriv, hvad agenten skal lave."
+            }
+        }
+        .buttonStyle(.plain).font(.subheadline.weight(.semibold))
+        .frame(minHeight: 44).contentShape(Rectangle())
+        .accessibilityHint("Gør " + clip.title + " tilgængeligt for agenten. Starter ikke en opgave.")
     }
+}
+
+/// Only explicit user selection publishes context; import and playback never do.
+@MainActor private func publishAgentClipSelection(_ ids: [UUID]) -> Bool {
+    guard (1...3).contains(ids.count), Set(ids).count == ids.count else { return false }
+    let stamp = ids.map(\.uuidString).joined(separator: ",")
+    let title = ids.count == 1 ? "1 valgt gamingklip" : "\(ids.count) valgte gamingklip"
+    AssistantContextStore.shared.publish(.init(id: "gaming-selection:" + UUID().uuidString,
+        kind: .clip, title: title,
+        fields: [.init(name: GamingAssistantClip.contextField, value: stamp)]))
+    return true
 }
 
 private struct ClipChatSelection: Identifiable {
@@ -320,10 +339,8 @@ private struct GamingMontageView: View {
                 }
                 Section("Brug i agentchatten") {
                     Button("Giv agenten de valgte klip", systemImage: "bubble.left.and.bubble.right") {
-                        let stamp = selected.map(\.uuidString).joined(separator: ",")
-                        AssistantContextStore.shared.publish(.init(id: "gaming-selection:" + UUID().uuidString,
-                            kind: .clip, title: "\(selected.count) valgte gamingklip",
-                            fields: [.init(name: GamingAssistantClip.contextField, value: stamp)]))
+                        guard ordered.map(\.id) == selected, publishAgentClipSelection(selected) else { return }
+                        library.notice = "Klip klar til agentchatten i 15 minutter. Skriv, hvad agenten skal lave."
                         dismiss()
                     }.disabled(!(1...3).contains(selected.count) || montage.working || ordered.count != selected.count)
                     Text("Skriv fx: Lav et kort klip med danske undertekster fra mine valgte klip. Din markering er tilgængelig i 15 minutter.").font(.footnote)

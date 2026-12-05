@@ -1,4 +1,6 @@
-# FadedAI: offline-first personal assistant
+# FadedAI: PC-independent personal iPhone assistant
+
+The iPhone must work when the paired PC is off or disconnected. Internet on the iPhone is allowed; airplane mode is an optional additional check of local features. Local files stay on-device for these workflows. Hermes is deferred until the phone milestone is verified.
 
 1. **Act:** start in ordinary chat; discover and use the agent's available tools without a task-specific mode.
 2. **Remember and follow up:** preserve verified results and, in later slices, durable task state and explicit opt-in follow-up. Never repeat an uncertain write.
@@ -10,7 +12,7 @@ On the phone route, the agent can discover its own workspace without trigger wor
 
 Device acceptance test (prepare the existing local model and import mock notes into a test agent first):
 
-1. Enable airplane mode, using only the iPhone route. Ask in Danish: "Hvad fandt vi egentlig frem til i går? Saml de åbne punkter, og gem et kort notat."
+1. Turn off or disconnect the paired PC, keep Wi-Fi or mobile data on, and use the iPhone route. Ask in Danish: "Hvad fandt vi egentlig frem til i går? Saml de åbne punkter, og gem et kort notat."
 2. Check that the app finds relevant files, reads at least two when appropriate, and provides a verified receipt. Relaunch the app and confirm the new note exists with both sources represented and originals unchanged.
 3. Repeat with "Opsummér, men gem ikke noget." Confirm no new file. Try a file belonging to a second agent; the tool must not read it.
 4. Repeat with alternate wording without naming a tool. An operation not performed must not be reported as completed.
@@ -25,4 +27,4 @@ On a test iPhone, stop after the task finds sources, reopen the chat, resume, an
 
 ## Third slice: local highlight and subtitle files
 
-Select one to three clips under Montage and pass that selection to the agent. A direct chat request such as "Lav et kort klip med danske undertekster fra mine valgte klip" runs a local vision pass, chooses a sampled moment, transcribes its speech with timestamped Whisper, exports a short new MP4 and saves a separate timed SRT. The chat offers both files. This is a separate subtitle file, not burned-in captions or translation. It requires a prepared local vision model and the base or small multilingual Whisper pack. No file is reported saved if speech or the result cannot be verified. Test on a real iPhone with a known Danish clip before calling the media slice accepted.
+For one clip, tap **Giv til agent** on its card. With two or more clips in the library, **Lav montage** lets you select up to three; use **Giv agenten de valgte klip** without creating a montage. Neither button starts generation. Within 15 minutes, switch to ordinary saved agent chat. A direct chat request such as "Lav et kort klip med danske undertekster fra mine valgte klip" runs a local vision pass, chooses a sampled moment, transcribes its speech with timestamped Whisper, exports a short new MP4 and saves a separate timed SRT. The chat offers both files. This is a separate subtitle file, not burned-in captions or translation. It requires a prepared local vision model and the base or small multilingual Whisper pack. No file is reported saved if speech or the result cannot be verified. On a real iPhone with the PC off, start with only one saved clip containing clear Danish speech near a visible highlight. In chat, **Stemme → Hent lille offline-model · 60 MB** installs the compatible base pack. The Danish-only pack does not meet the timestamp requirement. Confirm the new MP4 opens, the separate SRT matches the speech, and the original clip is still available. Repeat with several clips to check the bounded selection.

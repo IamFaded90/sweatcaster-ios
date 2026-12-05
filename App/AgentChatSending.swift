@@ -102,7 +102,7 @@ extension AgentPhoneChat {
         guard let context = AssistantContextStore.shared.current, context.kind == .clip, !context.privateContent,
               let value = context.fields.first(where: { $0.name == GamingAssistantClip.contextField })?.value,
               let ids = GamingAssistantClipRequest.selection(value) else {
-            notice = "Vælg først op til tre klip under Klip → Montage → Giv agenten de valgte klip."
+            notice = "Tryk Giv til agent på ét klip, eller vælg op til tre med Lav montage → Giv agenten de valgte klip."
             return
         }
         let turn = PrivateChatTurn(prompt: message, reply: "", source: "iPhone", botID: bot.id)
