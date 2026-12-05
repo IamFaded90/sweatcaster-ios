@@ -21,6 +21,7 @@ import UserNotifications
     }
     func create(owner: UUID, kind: AssistantWatch.Kind, target: String, onPC: Bool, api: LiveAPI?) async throws -> String {
         guard saved.watches.count < 50 else { throw AssistantJobError.message("Der er plads til 50 overvågninger. Fjern en først.") }
+        guard kind != .parcel else { throw APIError.input }
         if kind == .website { guard AssistantWatchRequest.url(target) != nil else { throw APIError.input } }
         else { guard UUID(uuidString: target) != nil else { throw APIError.input } }
         if let old = saved.watches.first(where: { $0.owner == owner && $0.kind == kind && $0.target == target && $0.pcTarget == (onPC ? api?.queueTargetID : nil) }) {
@@ -38,6 +39,26 @@ import UserNotifications
         return onPC ? "Overvågning registreret på PC’en. Den kører, mens PC-tjenesten er tændt. Hændelser hentes til telefonen."
             : "Overvågning gemt på iPhone. Kontrol mens appen er åben og når iOS giver baggrundstid; ikke konstant overvågning. Web kræver din eksisterende Composio-forbindelse."
     }
+    func followParcel(owner: UUID, trackingID: String, accountID: String,
+                      baseline: AssistantParcelWatch.Observation) throws -> String {
+        guard AssistantParcelWatch.trackingID(trackingID) == trackingID, !accountID.isEmpty else { throw APIError.input }
+        if baseline.status.terminal { return "Ingen overvågning nødvendig." }
+        if let existing = saved.watches.first(where: { $0.owner == owner && $0.kind == .parcel && $0.target == trackingID
+            && $0.parcel?.accountID == accountID }) {
+            if existing.signature == "completed" { return "Overvågningen er allerede afsluttet." }
+            return existing.enabled ? "Jeg holder allerede øje i FadedAI." : "Opgaven er på pause. Genoptag den under Hold øje."
+        }
+        guard saved.watches.count < 50 else { throw AssistantJobError.message("Der er plads til 50 overvågninger. Fjern en først.") }
+        var watch = AssistantWatch(id: UUID(), owner: owner, kind: .parcel, target: trackingID, pcTarget: nil)
+        watch.parcel = .init(accountID: accountID, latest: baseline)
+        watch.notice = baseline.status.label
+        watch.checked = .now
+        watch.nextCheck = .now.addingTimeInterval(900)
+        saved.watches.insert(watch, at: 0)
+        do { try persist() } catch { saved.watches.removeAll { $0.id == watch.id }; throw error }
+        return "Jeg har gemt opfølgningen under Hold øje. FadedAI tjekker, når appen er åben, eller når iOS giver baggrundstid."
+    }
+
     private func setNotice(_ id: UUID, _ message: String) {
         guard let index = saved.watches.firstIndex(where: { $0.id == id }) else { return }
         saved.watches[index].notice = message; try? persist()
@@ -113,6 +134,31 @@ import UserNotifications
                         saved.events.append(.init(id: UUID(), watch: watch.id, owner: watch.owner, created: .now,
                             message: "Det læsbare uddrag fra " + (AssistantWatchRequest.url(watch.target)?.host ?? "siden") + " er ændret."))
                     }
+                } else if watch.kind == .parcel {
+                    guard let old = watch.parcel else { continue }
+                    let lookup = try await AgentInternetTools.parcelEvidence(trackingID: watch.target, onAccount: old.accountID)
+                    try Task.checkCancellation()
+                    guard let index = saved.watches.firstIndex(where: { $0.id == watch.id && $0.enabled }),
+                          var state = saved.watches[index].parcel else { continue }
+                    let previous = saved
+                    saved.watches[index].checked = .now
+                    saved.watches[index].nextCheck = .now.addingTimeInterval(900)
+                    if let evidence = lookup.observation {
+                        let notify = state.merge(evidence)
+                        saved.watches[index].parcel = state
+                        saved.watches[index].notice = state.latest.status.label
+                        if state.latest.status.terminal {
+                            saved.watches[index].enabled = false
+                            saved.watches[index].signature = "completed"
+                        }
+                        if notify {
+                            saved.events.append(.init(id: UUID(), watch: watch.id, owner: watch.owner, created: .now,
+                                message: "En fulgt PostNord-pakke er meldt klar til afhentning. Åbn Hold øje for at se status."))
+                        }
+                    } else {
+                        saved.watches[index].notice = "Ingen ny matchende PostNord-mail. " + state.latest.status.label
+                    }
+                    do { try persist() } catch { saved = previous; throw error }
                 } else {
                     guard let id = UUID(uuidString: watch.target) else { continue }
                     if let job = PhoneSongStudio.shared.songs.first(where: { $0.id == id }),

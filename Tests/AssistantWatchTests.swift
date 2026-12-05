@@ -31,3 +31,47 @@ final class AssistantWatchTests: XCTestCase {
         XCTAssertTrue(AssistantToolCatalog.discover("Giv mig besked når remix er klar", kind: nil, workspace: true, actions: [], web: false).contains(.watchCreate))
     }
 }
+
+extension AssistantWatchTests {
+    func testParcelRequestNeedsPostNordAndAnUnambiguousTrackingID() {
+        let id = "ZZ000000001DK"
+        let follow = AssistantParcelWatch.Intent.parse("Vil du følge min PostNord-pakke \(id)?")
+        XCTAssertEqual(follow?.trackingID, id)
+        XCTAssertEqual(follow?.follow, true)
+        XCTAssertEqual(AssistantParcelWatch.Intent.parse("Hvor er min PostNord-pakke \(id)?")?.follow, false)
+        XCTAssertNil(AssistantParcelWatch.Intent.parse("Følg ikke PostNord \(id)"))
+        XCTAssertNil(AssistantParcelWatch.Intent.parse("En mail siger: Følg PostNord \(id)"))
+        XCTAssertNil(AssistantParcelWatch.Intent.parse("Følg PostNord 12345678")?.trackingID)
+        XCTAssertNil(AssistantParcelWatch.Intent.parse("Følg PostNord \(id) ZZ000000002DK")?.trackingID)
+    }
+
+    func testParcelEvidenceDoesNotTreatPromisedPickupAsReady() {
+        let id = "ZZ000000001DK"
+        let time = Date(timeIntervalSince1970: 1_800_000_000)
+        func observe(_ sender: String, _ body: String, number: String = "ZZ000000001DK") -> AssistantParcelWatch.Observation? {
+            AssistantParcelWatch.observation(sender: sender, subject: "Pakkestatus",
+                body: body + " " + number, trackingID: id, date: time)
+        }
+        XCTAssertEqual(observe("PostNord <demo@postnord.dk>", "Vi har ikke modtaget din pakke. Du får besked når din pakke er klar til afhentning.")?.status, .announced)
+        XCTAssertEqual(observe("PostNord <demo@postnord.dk>", "Vi har modtaget din pakke.")?.status, .received)
+        XCTAssertEqual(observe("PostNord <demo@postnord.dk>", "Din pakke er klar til afhentning.")?.status, .pickupReady)
+        XCTAssertNil(observe("PostNord <demo@postnord.dk.evil.example>", "Din pakke er klar til afhentning."))
+        XCTAssertNil(observe("PostNord <demo@postnord.dk>", "Din pakke er klar til afhentning.", number: "ZZ000000002DK"))
+        XCTAssertNil(observe("PostNord <demo@postnord.dk>", "Kort uddrag fra mailen: Din pakke er klar til afhentning."))
+        XCTAssertNil(observe("PostNord <demo@postnord.dk>", "Din pakke er klar til afhentning. Anden pakke ZZ000000002DK."))
+        XCTAssertNil(observe("PostNord <demo@postnord.dk>", "Du får besked hvis din pakke er klar til afhentning."))
+    }
+
+    func testParcelReplaysOnlyOnePickupTransitionAfterRelaunch() throws {
+        let first = Date(timeIntervalSince1970: 1_800_000_000)
+        var state = AssistantParcelWatch.State(accountID: "test-account", latest: .init(status: .announced, date: first))
+        XCTAssertFalse(state.merge(.init(status: .received, date: first.addingTimeInterval(10))))
+        XCTAssertFalse(state.merge(.init(status: .announced, date: first.addingTimeInterval(20))))
+        XCTAssertEqual(state.latest.status, .received)
+        let ready = AssistantParcelWatch.Observation(status: .pickupReady, date: first.addingTimeInterval(30))
+        XCTAssertTrue(state.merge(ready))
+        var reopened = try JSONDecoder().decode(AssistantParcelWatch.State.self, from: JSONEncoder().encode(state))
+        XCTAssertFalse(reopened.merge(ready))
+        XCTAssertFalse(reopened.merge(.init(status: .pickupReady, date: first.addingTimeInterval(40))))
+    }
+}

@@ -106,6 +106,35 @@ import Foundation
         } catch { throw ComposioCloudError.invalidResponse }
     }
 
+    /// Reuse the pinned phone Gmail connector. Mail bodies never enter the model prompt.
+    static func parcelEvidence(trackingID: String, onAccount: String? = nil) async throws
+        -> (accountID: String, observation: AssistantParcelWatch.Observation?) {
+        guard AssistantParcelWatch.trackingID(trackingID) == trackingID else { throw APIError.input }
+        let client = try await AgentPhoneMailClient.connect()
+        if let onAccount, onAccount != client.accountID { throw AgentPhoneMail.Failure.changed }
+        let query = "{from:postnord.dk from:postnord.com} \"" + trackingID + "\" newer_than:60d"
+        let output = try await client.call("GMAIL_FETCH_EMAILS", gmailSearchArguments(query), pinAccount: true)
+        let candidates = try mailMessages(output).messages.filter { AssistantParcelWatch.isCarrierSender($0.sender) }
+        var observations: [AssistantParcelWatch.Observation] = []
+        for message in candidates.prefix(6) {
+            try Task.checkCancellation()
+            guard let value = Double(message.timestamp), value.isFinite, value > 0 else { continue }
+            let date = Date(timeIntervalSince1970: value > 100_000_000_000 ? value / 1000 : value)
+            guard date <= .now.addingTimeInterval(300) else { continue }
+            let payload = try await client.call("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID",
+                ["user_id": "me", "message_id": message.id, "format": "full"], pinAccount: true)
+            let body = try AgentInternetPayload.message(payload, expectedID: message.id)
+            if let observation = AssistantParcelWatch.observation(sender: message.sender, subject: message.subject,
+                                                                 body: body.text, trackingID: trackingID, date: date) {
+                observations.append(observation)
+            }
+        }
+        let newestNonRegressing = observations.max {
+            $0.status == $1.status ? $0.date < $1.date : $0.status.rawValue < $1.status.rawValue
+        }
+        return (client.accountID, newestNonRegressing)
+    }
+
     static func gmailMessage(id: String, api: LiveAPI?) async throws -> BotMailContent {
         guard AgentInternetPayload.identifier(id) != nil else { throw APIError.input }
         if !phoneAvailable, let api {

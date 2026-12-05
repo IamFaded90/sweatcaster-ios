@@ -152,6 +152,49 @@ extension AgentPhoneChat {
         send(message: task.request, source: .phone, model: preferred, resumedWorkspaceTask: task.id)
     }
 
+    private func startParcelRequest(_ message: String, intent: AssistantParcelWatch.Intent) {
+        guard running == nil, keepHistory else { return }
+        guard attachedPhoto == nil, nextDocument == nil else {
+            notice = "Fjern vedhæftningen først. Jeg bruger kun PostNord-sporingsnummeret til opslaget."
+            return
+        }
+        guard let trackingID = intent.trackingID else {
+            notice = "Hvad er det ene PostNord-sporingsnummer? Ordrenummeret er ikke nok endnu."
+            return
+        }
+        draft = ""
+        composerFocused = false
+        appleDictation.stop()
+        notice = nil
+        activityRoute = "iPhone · Gmail"
+        activity = "Finder PostNord-beskeder om forsendelsen"
+        running = Task {
+            defer { running = nil; saveDraft() }
+            do {
+                let lookup = try await AgentInternetTools.parcelEvidence(trackingID: trackingID)
+                try Task.checkCancellation()
+                guard let evidence = lookup.observation else {
+                    addAgentAction(message, kind: .workflow("PostNord"),
+                        receipt: "Jeg fandt ingen PostNord-mail, der bekræfter en status for det nummer. Ingen overvågning er oprettet.")
+                    return
+                }
+                var receipt = evidence.status.label
+                receipt += "\nKilde: PostNord-mail fra " + evidence.date.formatted(date: .abbreviated, time: .shortened) + "."
+                if intent.follow {
+                    activity = "Gemmer opfølgningen på iPhone"
+                    receipt += "\n" + (try AssistantWatches.shared.followParcel(owner: bot.id, trackingID: trackingID,
+                        accountID: lookup.accountID, baseline: evidence))
+                }
+                addAgentAction(message, kind: .workflow("PostNord"), receipt: receipt)
+            } catch {
+                if draft.isEmpty { draft = message }
+                if !Task.isCancelled {
+                    notice = "Pakkeopslaget kunne ikke gennemføres. Tjek Gmail-forbindelsen på iPhone, og prøv igen."
+                }
+            }
+        }
+    }
+
     func send(message: String, source: Source, model: String, useWeb: Bool = false, asCard: Bool = false,
               resumedWorkspaceTask: UUID? = nil) {
         guard running == nil, !message.isEmpty, message.count <= (useWeb ? 500 : 1_200) else { return }
@@ -163,6 +206,10 @@ extension AgentPhoneChat {
         }
         if resumedWorkspaceTask != nil {
             guard source == .phone, keepHistory, !useWeb, !asCard, nextDocument == nil, attachedPhoto == nil else { return }
+        }
+        if resumedWorkspaceTask == nil, keepHistory, let parcel = AssistantParcelWatch.Intent.parse(message) {
+            startParcelRequest(message, intent: parcel)
+            return
         }
         let webQuery = resumedWorkspaceTask == nil && keepHistory ? TeamChatPolicy.webQuery(message) : nil
         let internet = useWeb || webQuery != nil
