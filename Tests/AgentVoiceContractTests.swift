@@ -20,6 +20,21 @@ final class AgentVoiceContractTests: XCTestCase {
         XCTAssertEqual(unicodeParts.map(\.count).reduce(0, +), unicode.count)
     }
 
+    func testLumiTimingKeepsFirstMilestonesForTheSelectedTurn() {
+        let start = ContinuousClock.now
+        var timing = LumiReplyTiming(turnID: UUID(), submitted: start)
+        timing.markPlayback(start.advanced(by: .milliseconds(500)))
+        XCTAssertNil(timing.audioDelay)
+        timing.markFirstText(start.advanced(by: .milliseconds(600)))
+        timing.markFirstText(start.advanced(by: .milliseconds(950)))
+        timing.markAccepted(start.advanced(by: .seconds(1)))
+        timing.markPlayback(start.advanced(by: .milliseconds(1400)))
+        timing.markPlayback(start.advanced(by: .seconds(2)))
+        XCTAssertEqual(timing.firstTextDelay, .milliseconds(600))
+        XCTAssertEqual(timing.acceptedDelay, .seconds(1))
+        XCTAssertEqual(timing.audioDelay, .milliseconds(1400))
+    }
+
     func testQuickPhoneSpeechKeepsAllTextAndBeginsWithAShorterPassage() {
         let reply = "Det kan jeg godt. " + String(repeating: "Her er svaret med plads til hver sætning. ", count: 15)
         let parts = PCSpeechPassages.pieces(reply, maximumScalars: 180, firstMaximumScalars: 90)

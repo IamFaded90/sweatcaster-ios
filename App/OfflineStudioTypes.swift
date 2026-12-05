@@ -10,6 +10,39 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// Session-only monotonic timings; never stores voice content or a transcript.
+struct LumiReplyTiming {
+    let turnID: UUID
+    let submitted: ContinuousClock.Instant
+    private(set) var firstText: ContinuousClock.Instant? = nil
+    private(set) var accepted: ContinuousClock.Instant? = nil
+    private(set) var playbackStarted: ContinuousClock.Instant? = nil
+
+    init(turnID: UUID, submitted: ContinuousClock.Instant) {
+        self.turnID = turnID
+        self.submitted = submitted
+    }
+
+    mutating func markFirstText(_ now: ContinuousClock.Instant) {
+        guard firstText == nil, now >= submitted else { return }
+        firstText = now
+    }
+
+    mutating func markAccepted(_ now: ContinuousClock.Instant) {
+        guard accepted == nil, now >= (firstText ?? submitted) else { return }
+        accepted = now
+    }
+
+    mutating func markPlayback(_ now: ContinuousClock.Instant) {
+        guard playbackStarted == nil, let accepted, now >= accepted else { return }
+        playbackStarted = now
+    }
+
+    var firstTextDelay: Duration? { firstText.map { submitted.duration(to: $0) } }
+    var acceptedDelay: Duration? { accepted.map { submitted.duration(to: $0) } }
+    var audioDelay: Duration? { playbackStarted.map { submitted.duration(to: $0) } }
+}
+
 struct PrivateChatTurn: Codable, Identifiable {
     var id = UUID()
     let prompt: String

@@ -160,6 +160,7 @@ struct OfflineStudio: View {
     @StateObject var studioPCSpeech = ChristelPlayer()
     @State var studioPCSlot: SpeechBox.Playback?
     @State var lumiQuickSpeech = false
+    @State var lumiReplyTiming: LumiReplyTiming?
     @State var pendingImageDeletion: URL?
     @State var pendingLoRADeletion: String?
     @FocusState var promptFocused: Bool
@@ -516,6 +517,7 @@ struct OfflineStudio: View {
             .onChange(of: studioPage) { _, page in
                 if page != .chat {
                     if lumiQuickSpeech { stopStudioSpeech(); lumiQuickSpeech = false }
+                    lumiReplyTiming = nil
                     promptFocused = false
                     dictation.stop()
                 }
@@ -529,7 +531,14 @@ struct OfflineStudio: View {
             .onChange(of: studioPhase) { _, phase in handleStudioPhase(phase) }
             .onChange(of: privateBotID) {
                 lumiQuickSpeech = false
+                lumiReplyTiming = nil
                 imageRevision = nil; conversationSearch.close(); stopStudioSpeech()
+            }
+            .onReceive(speech.$isSpeaking) { speaking in
+                if speaking { markLumiPlayback(speech.playback) }
+            }
+            .onReceive(studioPCSpeech.$playing) { playing in
+                if playing { markLumiPlayback(studioPCSlot) }
             }
             .onChange(of: studioPCSpeech.notice) { _, message in
                 if let message, canShowStudio { status = message }
