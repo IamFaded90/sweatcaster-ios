@@ -234,6 +234,7 @@ extension OfflineStudio {
         VStack(alignment: .leading, spacing: 3) {
             if task == nil { privateStagedAttachment }
             privateComposerFeedback
+            if usesLumiReplyLanguage { lumiQuickSpeechControl }
             messageField("Skriv en privat besked…", lineLimit: 1...(promptFocused ? 3 : 5))
             HStack(spacing: 0) {
                 sessionPlusMenu
@@ -272,6 +273,20 @@ extension OfflineStudio {
         .onChange(of: promptFocused) { _, focused in
             if focused { showPrivateAttachmentTools = false }
         }
+    }
+
+    private var lumiQuickSpeechControl: some View {
+        Toggle("Hurtige talesvar", isOn: Binding(get: { lumiQuickSpeech }, set: { enabled in
+            if enabled, case .pc = studioVoiceChoice(for: studioSpeaker()) {
+                status = "Vælg en iPhone-stemme til Lumi først. Den valgte stemme kræver PC."
+                return
+            }
+            lumiQuickSpeech = enabled
+            if !enabled { stopStudioSpeech() }
+        }))
+        .padding(.horizontal, 8)
+        .font(.subheadline)
+        .accessibilityHint("Læser korte svar automatisk med den valgte iPhone-stemme i denne session.")
     }
 
     private func messageField(_ placeholder: String, lineLimit: ClosedRange<Int>) -> some View {
@@ -505,7 +520,11 @@ extension OfflineStudio {
         }
         // Privat: aldrig PC, aldrig Grok, aldrig forbindelser.
         let model = effectiveTextModel
-        let instructions = companionInstructions
+        let quickSpeech = privateSession && usesLumiReplyLanguage && lumiQuickSpeech
+        if quickSpeech { stopStudioSpeech() }
+        let instructions = companionInstructions + (quickSpeech
+            ? "\nI talesamtale: Begynd med et direkte, mundtligt svar. Svar normalt med 1–2 korte sætninger, medmindre brugeren beder om mere. Brug ikke markdown."
+            : "")
         let modelPrompt = message + lumiReplyLanguageCue
         let recentTurns: [PhoneModels.ChatExchange] = currentBotTurns.reversed().lazy.filter {
             $0.imageName == nil && !$0.reply.isEmpty && privateReplyIssues[$0.id] == nil
@@ -514,7 +533,7 @@ extension OfflineStudio {
         rememberPrompt(message)
         let modelName = studioTextModelName(model)
         runPrivateReply(historyPrompt: message, source: "iPhone · \(modelName)", modelName: modelName,
-                        progress: "Din bot skriver…", countsAsVillageChat: true) { id in
+                        progress: "Din bot skriver…", countsAsVillageChat: true, quickSpeech: quickSpeech) { id in
             try await replyInStudio(model: model, prompt: modelPrompt, instructions: instructions, for: id,
                                     history: history, userPrompt: message) {
                 updateChatReply(id, with: $0)
@@ -623,7 +642,7 @@ extension OfflineStudio {
 
     private func runPrivateReply(historyPrompt: String, source: String, modelName: String? = nil,
                                  progress: String, countsAsVillageChat: Bool = false,
-                                 failureText: String? = nil,
+                                 failureText: String? = nil, quickSpeech: Bool = false,
                                  work: @escaping @MainActor (UUID) async throws -> Void) {
         let draft = prompt
         let turn = PrivateChatTurn(prompt: historyPrompt, reply: "", source: source,
@@ -651,6 +670,14 @@ extension OfflineStudio {
                     }
                     status = ""
                     offlineSuccessHaptic()
+                    if quickSpeech, lumiQuickSpeech, privateSession, usesLumiReplyLanguage,
+                       studioPhase == .active, studioPage == .chat, canShowStudio, !sessionExpired, !showStudioSettings,
+                       let completed = turns.first(where: { $0.id == turn.id }),
+                       !completed.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       case .phone = studioVoiceChoice(for: studioSpeaker(for: completed)) {
+                        playStudioSpeech(text: completed.reply, bot: studioSpeaker(for: completed),
+                                         slot: .reply(completed.id), quickStart: true)
+                    }
                 }
             } catch {
                 if !Task.isCancelled, !(error is CancellationError) { AppDiagnostics.record(error) }

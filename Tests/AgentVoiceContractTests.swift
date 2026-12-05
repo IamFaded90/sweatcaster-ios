@@ -20,6 +20,17 @@ final class AgentVoiceContractTests: XCTestCase {
         XCTAssertEqual(unicodeParts.map(\.count).reduce(0, +), unicode.count)
     }
 
+    func testQuickPhoneSpeechKeepsAllTextAndBeginsWithAShorterPassage() {
+        let reply = "Det kan jeg godt. " + String(repeating: "Her er svaret med plads til hver sætning. ", count: 15)
+        let parts = PCSpeechPassages.pieces(reply, maximumScalars: 180, firstMaximumScalars: 90)
+        let normal = PCSpeechPassages.pieces(reply, maximumScalars: 180)
+        XCTAssertLessThan(parts.first?.unicodeScalars.count ?? 0, normal.first?.unicodeScalars.count ?? 0)
+        XCTAssertLessThanOrEqual(parts.first?.unicodeScalars.count ?? 0, 90)
+        XCTAssertTrue(parts.dropFirst().allSatisfy { $0.unicodeScalars.count <= 180 })
+        XCTAssertEqual(parts.joined(), reply)
+        XCTAssertEqual(PCSpeechPassages.pieces("Ja.", maximumScalars: 180, firstMaximumScalars: 90), ["Ja."])
+    }
+
     func testPrivateStudioUsesTheExactProfileVoiceForReadingAndPreview() {
         for voice in AgentPCVoice.allCases {
             XCTAssertEqual(StudioVoiceChoice(studio: "", profile: voice.rawValue), .pc(voice))

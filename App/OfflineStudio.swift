@@ -159,6 +159,7 @@ struct OfflineStudio: View {
     @StateObject var speech = SpeechBox()
     @StateObject var studioPCSpeech = ChristelPlayer()
     @State var studioPCSlot: SpeechBox.Playback?
+    @State var lumiQuickSpeech = false
     @State var pendingImageDeletion: URL?
     @State var pendingLoRADeletion: String?
     @FocusState var promptFocused: Bool
@@ -513,7 +514,11 @@ struct OfflineStudio: View {
                 resetIdleTimer()
             }
             .onChange(of: studioPage) { _, page in
-                if page != .chat { promptFocused = false; dictation.stop() }
+                if page != .chat {
+                    if lumiQuickSpeech { stopStudioSpeech(); lumiQuickSpeech = false }
+                    promptFocused = false
+                    dictation.stop()
+                }
                 if page != .images { imagePromptFocused = false }
                 resetIdleTimer()
             }
@@ -522,7 +527,10 @@ struct OfflineStudio: View {
                 if visible { privateSearchJump = nil }
             }
             .onChange(of: studioPhase) { _, phase in handleStudioPhase(phase) }
-            .onChange(of: privateBotID) { imageRevision = nil; conversationSearch.close(); stopStudioSpeech() }
+            .onChange(of: privateBotID) {
+                lumiQuickSpeech = false
+                imageRevision = nil; conversationSearch.close(); stopStudioSpeech()
+            }
             .onChange(of: studioPCSpeech.notice) { _, message in
                 if let message, canShowStudio { status = message }
             }

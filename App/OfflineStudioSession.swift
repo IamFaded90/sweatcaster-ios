@@ -72,7 +72,10 @@ extension OfflineStudio {
     }
 
     func handleStudioPhase(_ phase: ScenePhase) {
-        if phase != .active { conversationSearch.close() }
+        if phase != .active {
+            if lumiQuickSpeech { lumiQuickSpeech = false; stopStudioSpeech() }
+            conversationSearch.close()
+        }
         if phase == .background {
             if authenticating {
                 studioAuthentication?.invalidate()
@@ -237,6 +240,7 @@ extension OfflineStudio {
     }
 
     func closeChatSession() {
+        lumiQuickSpeech = false
         conversationSearch.close()
         showStudioSettings = false; confirmNewConversation = false
         privateScrollTask?.cancel(); privateScrollTask = nil; privateScrollID = nil

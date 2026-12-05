@@ -120,7 +120,9 @@ extension OfflineStudio {
     var studioSpeechLanguage: String { privateSession ? sessionPreferences.voiceLanguage : previewLanguage }
 
     func studioSpeaker(for turn: PrivateChatTurn? = nil) -> VillageBot? {
-        if let id = turn?.botID { return privateBots.first { $0.id == id } }
+        if let id = turn?.botID {
+            return privateBots.first { $0.id == id } ?? (privateSession && id == VillageBot.lumiID ? .lumi() : nil)
+        }
         if privateSession { return privateBots.first { $0.id == VillageBot.lumiID } ?? .lumi() }
         return selectedPrivateBot
     }
@@ -148,7 +150,7 @@ extension OfflineStudio {
         return "Læs svar op"
     }
 
-    func playStudioSpeech(text: String?, bot: VillageBot?, slot: SpeechBox.Playback) {
+    func playStudioSpeech(text: String?, bot: VillageBot?, slot: SpeechBox.Playback, quickStart: Bool = false) {
         let wasReading = isStudioReading(slot)
         stopStudioSpeech()
         guard !wasReading else { status = "Oplæsning stoppet."; return }
@@ -160,7 +162,8 @@ extension OfflineStudio {
             if let local = DownloadedAgentVoice.selected(id) {
                 studioPCSlot = slot
                 let spoken = text.map(LocalSpeechVoice.replyText) ?? LocalSpeechVoice.previewSentence(language: studioSpeechLanguage)
-                studioPCSpeech.playDownloaded(text: spoken, voice: local, agentID: bot?.id, language: studioSpeechLanguage, rate: bot?.voiceRate ?? 1)
+                studioPCSpeech.playDownloaded(text: spoken, voice: local, agentID: bot?.id,
+                                              language: studioSpeechLanguage, rate: bot?.voiceRate ?? 1, quickStart: quickStart)
                 status = studioPCSpeech.notice ?? "Læser med " + local.name + "."
                 return
             }
