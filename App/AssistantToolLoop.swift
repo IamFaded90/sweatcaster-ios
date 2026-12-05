@@ -1,7 +1,8 @@
 import Foundation
 
 enum AssistantToolLoop {
-    static func run<Call: Hashable>(first: String, parse: (String) -> [Call]?,
+    static func run<Call: Hashable>(first: String, isolation: isolated (any Actor)? = #isolation,
+                                   parse: (String) -> [Call]?,
                                    resolve: (Call) async throws -> String?,
                                    followUp: ([String], Bool) async throws -> String,
                                    display: (String) -> String) async throws -> String {

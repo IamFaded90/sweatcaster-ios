@@ -6,7 +6,7 @@ extension ChatView {
         if openImageStudio != nil { actions.insert(.images) }
         return AssistantToolRuntime(original: original, context: AssistantContextStore.shared.current,
             botID: preferenceOwnerID, api: source == .phone ? nil : api as? LiveAPI,
-            actions: actions, mediaOnPC: source == .pc) { action, input in
+            actions: actions, mediaOnPC: source == .pc, automaticWorkspaceReads: source == .phone) { action, input in
                 switch action {
                 case .song:
                     guard !SongStudioSession.shared.busy, !PhoneSongStudio.shared.busy else { return false }

@@ -250,7 +250,8 @@ extension AgentPhoneChat {
         let toolAPI = source == .phone ? nil : api
         let toolbox = keepHistory && document == nil && !asCard ? AssistantToolRuntime(
             original: message, context: workingContext, botID: bot.id, api: toolAPI,
-            actions: [.song, .images, .browser, .workspace], mediaOnPC: source == .pc, open: { action, input in
+            actions: [.song, .images, .browser, .workspace], mediaOnPC: source == .pc,
+            automaticWorkspaceReads: source == .phone && !internet, open: { action, input in
                 switch action {
                 case .song:
                     var song = SongDraft(); song.prompt = input; interactiveTool = .songStudio(song)

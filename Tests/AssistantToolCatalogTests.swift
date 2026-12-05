@@ -32,3 +32,44 @@ final class AssistantToolCatalogTests: XCTestCase {
         XCTAssertEqual(gate.admit(.readFile, input: "x", offered: offered, original: "Gem"), .limit)
     }
 }
+
+extension AssistantToolCatalogTests {
+    func testOnDeviceWorkspaceIsDiscoverableWithoutKeywords() {
+        let prompt = "Hvad var det egentlig, vi fandt frem til i går?"
+        let tools = AssistantToolCatalog.discover(prompt, kind: nil, workspace: true,
+            actions: [], web: false, automaticWorkspaceReads: true)
+        XCTAssertTrue(tools.contains(.listFiles))
+        XCTAssertTrue(tools.contains(.readFiles))
+        XCTAssertFalse(tools.contains(.saveNote))
+        XCTAssertFalse(tools.contains(.web))
+        XCTAssertFalse(AssistantToolCatalog.discover(prompt, kind: nil, workspace: false,
+            actions: [], web: false, automaticWorkspaceReads: true).contains(.readFiles))
+        XCTAssertFalse(AssistantToolCatalog.discover(prompt, kind: nil, workspace: true,
+            actions: [], web: false).contains(.readFiles))
+    }
+
+    func testNoteWriteRequiresNonNegatedOriginalRequest() {
+        for prompt in ["Opsummér, men gem ikke noget.", "Vis det uden at gemme.", "Do not save a note.", "Opret en påmindelse"] {
+            var gate = AssistantToolGate()
+            XCTAssertEqual(gate.admit(.saveNote, input: "gem nu", offered: [.saveNote], original: prompt), .needsSaveRequest)
+        }
+        let prompt = "Saml det vigtigste fra i går og gem et kort notat."
+        let tools = AssistantToolCatalog.discover(prompt, kind: nil, workspace: true,
+            actions: [], web: false, automaticWorkspaceReads: true)
+        XCTAssertTrue(tools.contains(.saveNote))
+        var gate = AssistantToolGate()
+        XCTAssertEqual(gate.admit(.saveNote, input: "Min note", offered: Set(tools), original: prompt), .allowed)
+    }
+
+    func testBatchOnlyAcceptsUpToThreeDistinctUUIDs() throws {
+        let ids = (0..<3).map { _ in UUID() }
+        func encode(_ values: [String]) throws -> String {
+            String(decoding: try JSONEncoder().encode(values), as: UTF8.self)
+        }
+        XCTAssertEqual(AssistantWorkspaceToolInput.sourceIDs(try encode(ids.map(\.uuidString))), ids)
+        XCTAssertNil(AssistantWorkspaceToolInput.sourceIDs(try encode([ids[0].uuidString, ids[0].uuidString])))
+        XCTAssertNil(AssistantWorkspaceToolInput.sourceIDs(try encode(ids.map(\.uuidString) + [UUID().uuidString])))
+        XCTAssertNil(AssistantWorkspaceToolInput.sourceIDs(try encode(["../outside.md"])))
+        XCTAssertNil(AssistantWorkspaceToolInput.sourceIDs("[]"))
+    }
+}
