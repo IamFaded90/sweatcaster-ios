@@ -7,6 +7,7 @@ import UserNotifications
     struct Saved: Codable { var watches: [AssistantWatch] = []; var events: [AssistantWatchEvent] = [] }
     @Published private(set) var saved = Saved()
     private var checking = false
+    private var notifying = false
     var checkInProgress: Bool { checking }
     private let file = URL.applicationSupportDirectory.appending(path: "FadedAI/Assistant/watches.json")
     private init() {
@@ -135,7 +136,6 @@ import UserNotifications
                 }
                 saved.events = Array(saved.events.suffix(200))
                 try persist()
-                await notify()
             } catch {
                 if Task.isCancelled { return }
                 setNotice(watch.id, error.localizedDescription)
@@ -144,19 +144,45 @@ import UserNotifications
                 }
             }
         }
+        // Retry pending delivery even when no watch itself was due or changed.
+        await notify()
     }
     func notify() async {
+        guard !notifying, !Task.isCancelled else { return }
+        notifying = true
+        defer { notifying = false }
+
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
-        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional,
+              saved.events.contains(where: { !$0.notified }), !Task.isCancelled else { return }
+        // Persist the outbox before scheduling anything. A failed enqueue leaves the event pending.
+        do { try persist() } catch { AppDiagnostics.record(error); return }
+
+        // If a previous process submitted a request without saving its receipt, avoid submitting
+        // a second one when iOS still shows the original in its queue or Notification Center.
+        let pending = await center.pendingNotificationRequests()
+        let delivered = await center.deliveredNotifications()
+        let knownIdentifiers = Set(pending.map(\.identifier) + delivered.map(\.request.identifier))
         for event in saved.events.filter({ !$0.notified }) {
+            guard !Task.isCancelled else { return }
+            let identifier = "assistant-watch-" + event.id.uuidString
+            if !knownIdentifiers.contains(identifier) {
+                let content = UNMutableNotificationContent()
+                content.title = "FadedAI · Hold øje"
+                content.body = "Der er en ny hændelse i din agentoversigt."
+                content.sound = .default
+                do { try await center.add(.init(identifier: identifier, content: content, trigger: nil)) }
+                catch { AppDiagnostics.record(error); continue }
+            }
             guard let index = saved.events.firstIndex(where: { $0.id == event.id }) else { continue }
             saved.events[index].notified = true
-            do { try persist() } catch { saved.events[index].notified = false; return }
-            let content = UNMutableNotificationContent(); content.title = "FadedAI · Hold øje"
-            content.body = "Der er en ny hændelse i din agentoversigt."; content.sound = .default
-            do { try await center.add(.init(identifier: "assistant-watch-" + event.id.uuidString, content: content, trigger: nil)) }
-            catch { AppDiagnostics.record(error) }
+            do { try persist() }
+            catch {
+                saved.events[index].notified = false
+                AppDiagnostics.record(error)
+                return
+            }
         }
     }
 }
