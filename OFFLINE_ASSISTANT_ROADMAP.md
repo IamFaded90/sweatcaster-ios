@@ -2,6 +2,12 @@
 
 The iPhone must work when the paired PC is off or disconnected. Internet on the iPhone is allowed; airplane mode is an optional additional check of local features. Local files stay on-device for these workflows. Hermes is deferred until the phone milestone is verified.
 
+## Build approval gate: one combined phone test
+
+Keep all work on the code-only branch. Do not push to a CI-triggering branch, dispatch, retry, or start an IPA build merely because one feature has changed. First finish and review the agreed test batch; send the user a short list of what they can test, what remains out of scope, and any prerequisites. Ask explicitly whether to start one build. Wait for a new affirmative reply before starting. Do not treat earlier “try a build” messages as continuing approval. Never lower test coverage to speed up an IPA.
+
+The combined test must exercise several real jobs, not an isolated feature: connected multi-step work without a PC or a tool menu; durable task progress and safe resume; one meaningful parcel pickup alert; a verified recommendation with source links; and a playable delivered video with separate timed captions. Use the existing connected providers and keep Lumi/voice and any unapproved external cloud deployment out of this round. List specific checks and distinguish static review, simulator results, and physical-device observations.
+
 ## What must feel competitive on iPhone
 
 Use Grok Bot, dot, Muse and other leading personal agents as comparison points, not feature lists to copy. Reuse open-source components where they close a measured gap. The product is not done when it can write a note or when a library is connected. It is done for a workflow when a person can ask once, get a reliable outcome, and steer the agent without babysitting it.
