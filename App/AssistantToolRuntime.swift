@@ -1,6 +1,6 @@
 import Foundation
 
-/// One turn, one agent's files, at most three bounded calls. Scripts run in the isolated phone worker.
+/// One turn, one agent's files, with a bounded tool budget. Scripts run in the isolated phone worker.
 @MainActor final class AssistantToolRuntime {
     let original: String
     let owner: UUID?
@@ -9,7 +9,6 @@ import Foundation
     private let resumeID: UUID?
     private var workspaceRunID: UUID?
     private static var activeWorkspaceRuns = Set<UUID>()
-    private static let localWorkspaceTools: Set<AssistantToolCatalog.ID> = [.listFiles, .readFile, .readFiles, .saveNote]
 
     static func isWorkspaceRunActive(_ id: UUID) -> Bool { activeWorkspaceRuns.contains(id) }
     let context: AssistantWorkingContext?
@@ -17,18 +16,23 @@ import Foundation
     let api: LiveAPI?
     let actions: Set<AssistantToolCatalog.ID>
     let open: (AssistantToolCatalog.ID, String) -> Bool
-    private var gate = AssistantToolGate()
+    let callBudget: AssistantToolLoop.Budget
+    private var gate: AssistantToolGate
     private var offered: Set<AssistantToolCatalog.ID>
     private var handedOff = false
     private let noteID = UUID()
     private let scriptID = UUID()
     private(set) var verifiedNoteReceipt: String?
     let initialTools: [AssistantToolCatalog.ID]
-    var instructions: String { AssistantToolCatalog.instructions(initialTools) }
+    var instructions: String { AssistantToolCatalog.instructions(initialTools, budget: callBudget) }
 
     init(original: String, context: AssistantWorkingContext?, botID: UUID?, api: LiveAPI?,
          actions: Set<AssistantToolCatalog.ID> = [], mediaOnPC: Bool = false, automaticWorkspaceReads: Bool = false, workspaceRoot: URL? = nil, resumeID: UUID? = nil,
          open: @escaping (AssistantToolCatalog.ID, String) -> Bool = { _, _ in false }) {
+        let budget: AssistantToolLoop.Budget = automaticWorkspaceReads && api == nil
+            && AssistantWorkspaceToolInput.allowsNoteWrite(original) ? .localWorkspace : .standard
+        self.callBudget = budget
+        self.gate = AssistantToolGate(budget: budget)
         self.mediaOnPC = mediaOnPC
         self.automaticWorkspaceReads = automaticWorkspaceReads
         self.resumeID = resumeID
@@ -36,7 +40,7 @@ import Foundation
         workspace = botID.map { AgentWorkspace(botID: $0, root: workspaceRoot ?? AgentWorkspace.root) }
         let discovered = AssistantToolCatalog.discover(original, kind: context?.kind, workspace: botID != nil,
                                                     actions: actions, web: resumeID == nil, automaticWorkspaceReads: automaticWorkspaceReads)
-        initialTools = resumeID == nil ? discovered : discovered.filter { Self.localWorkspaceTools.contains($0) }
+        initialTools = resumeID == nil ? discovered : discovered.filter(\.isLocalWorkspace)
         offered = Set(initialTools)
     }
 
@@ -77,7 +81,7 @@ import Foundation
         let decision = gate.admit(id, input: call.input, offered: offered, original: original)
         guard decision == .allowed else { return "Værktøjet blev ikke kørt: " + String(describing: decision) }
         try Task.checkCancellation()
-        if Self.localWorkspaceTools.contains(id), let workspace { try startWorkspaceRunIfNeeded(workspace) }
+        if id.isLocalWorkspace, let workspace { try startWorkspaceRunIfNeeded(workspace) }
         switch id {
         case .watchCreate:
             guard let owner else { return "Vælg en agent først." }

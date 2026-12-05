@@ -75,14 +75,20 @@ import Foundation
         // The on-device contract can keep the excerpts of all selected sources.
         let budgetLimit = if case .phone = provider { 5_000 } else { 2_000 }
         defer { toolRuntime?.finishWorkspaceTurn() }
-        let answer = try await Self.finishToolRounds(first: first) { request in
+        var toolNumber = 0
+        let budget = toolRuntime?.callBudget ?? .standard
+        let answer = try await Self.finishToolRounds(first: first, budget: budget, onStep: { step in
+            if case .started(let number) = step { toolNumber = number }
+        }) { request in
+            let label: String
             switch request.tool {
-            case "calendar": onActivity?("Læser kalenderen")
-            case AssistantToolCatalog.ID.listFiles.rawValue: onActivity?("Finder lokale filer")
-            case AssistantToolCatalog.ID.readFile.rawValue, AssistantToolCatalog.ID.readFiles.rawValue: onActivity?("Læser lokale kilder")
-            case AssistantToolCatalog.ID.saveNote.rawValue: onActivity?("Gemmer og kontrollerer noten")
-            default: onActivity?("Arbejder med et værktøj")
+            case "calendar": label = "Læser kalenderen"
+            case AssistantToolCatalog.ID.listFiles.rawValue: label = "Finder lokale filer"
+            case AssistantToolCatalog.ID.readFile.rawValue, AssistantToolCatalog.ID.readFiles.rawValue: label = "Læser lokale kilder"
+            case AssistantToolCatalog.ID.saveNote.rawValue: label = "Gemmer og kontrollerer noten"
+            default: label = "Arbejder med et værktøj"
             }
+            onActivity?("Trin \(toolNumber) · " + label)
             if let result = try await toolRuntime?.execute(request) { return result }
             if request.tool == "calendar", let readCalendar {
                 guard let days = Int(request.input), (-365...365).contains(days),
@@ -106,9 +112,11 @@ import Foundation
         return answer + "\n\n" + receipt
     }
 
-    static func finishToolRounds(first: String, resolve: (AgentLocalTool.Request) async throws -> String?,
+    static func finishToolRounds(first: String, budget: AssistantToolLoop.Budget = .standard,
+                                 onStep: (AssistantToolLoop.Step) -> Void = { _ in },
+                                 resolve: (AgentLocalTool.Request) async throws -> String?,
                                  followUp: ([String], Bool) async throws -> String) async throws -> String {
-        try await AssistantToolLoop.run(first: first, parse: AgentLocalTool.requests,
+        try await AssistantToolLoop.run(first: first, budget: budget, onStep: onStep, parse: AgentLocalTool.requests,
                                        resolve: resolve, followUp: followUp, display: displayText)
     }
 

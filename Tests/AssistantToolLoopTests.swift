@@ -63,3 +63,34 @@ extension AssistantToolLoopTests {
         XCTAssertTrue(result.contains("Gemt og genlæst"))
     }
 }
+
+extension AssistantToolLoopTests {
+    func testLocalWorkspaceBudgetAllowsFiveStepsWithoutRunningASixth() async throws {
+        var events: [AssistantToolLoop.Step] = []
+        let result = try await AssistantToolLoop.run(first: "1", budget: .localWorkspace,
+            onStep: { events.append($0) }, parse: { Int($0).map { [$0] } },
+            resolve: { "Result \($0)" },
+            followUp: { receipts, final in
+                XCTAssertEqual(final, receipts.count == 5)
+                return String(receipts.count + 1)
+            }, display: { $0 })
+        let expected = (1...5).flatMap { [AssistantToolLoop.Step.started($0), .returned($0)] }
+        XCTAssertEqual(events, expected)
+        XCTAssertTrue(result.contains("Result 5"))
+        XCTAssertFalse(result.contains("Result 6"))
+    }
+
+    func testTraceDistinguishesUnavailableAndInterruptedFromReturned() async throws {
+        var events: [AssistantToolLoop.Step] = []
+        _ = try await AssistantToolLoop.run(first: "start", onStep: { events.append($0) },
+            parse: { _ in [1, 2, 3] }, resolve: { $0 == 1 ? "Read result" : nil },
+            followUp: { _, _ in XCTFail("No new request after an unresolved step"); return "" }, display: { $0 })
+        XCTAssertEqual(events, [.started(1), .returned(1), .started(2), .unavailable(2)])
+
+        events.removeAll()
+        _ = try await AssistantToolLoop.run(first: "start", onStep: { events.append($0) },
+            parse: { _ in [1] }, resolve: { _ in throw URLError(.timedOut) },
+            followUp: { _, _ in XCTFail("No retry after an uncertain step"); return "" }, display: { $0 })
+        XCTAssertEqual(events, [.started(1), .interrupted(1)])
+    }
+}

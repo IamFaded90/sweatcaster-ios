@@ -73,3 +73,19 @@ extension AssistantToolCatalogTests {
         XCTAssertNil(AssistantWorkspaceToolInput.sourceIDs("[]"))
     }
 }
+
+extension AssistantToolCatalogTests {
+    func testExtraWorkspaceBudgetDoesNotIncreaseNetworkOrScriptAuthority() {
+        let prompt = "Søg priser og gem et notat"
+        let offered = Set(AssistantToolCatalog.ID.allCases)
+        var gate = AssistantToolGate(budget: .localWorkspace)
+        XCTAssertEqual(gate.admit(.listFiles, input: "", offered: offered, original: prompt), .allowed)
+        XCTAssertEqual(gate.admit(.readFile, input: "one", offered: offered, original: prompt), .allowed)
+        XCTAssertEqual(gate.admit(.readFile, input: "two", offered: offered, original: prompt), .allowed)
+        XCTAssertEqual(gate.admit(.web, input: "priser", offered: offered, original: prompt), .limit)
+        XCTAssertEqual(gate.admit(.script, input: "code", offered: offered, original: prompt), .limit)
+        XCTAssertEqual(gate.admit(.readFile, input: "three", offered: offered, original: prompt), .allowed)
+        XCTAssertEqual(gate.admit(.saveNote, input: "note", offered: offered, original: prompt), .allowed)
+        XCTAssertEqual(gate.admit(.readFile, input: "four", offered: offered, original: prompt), .limit)
+    }
+}
