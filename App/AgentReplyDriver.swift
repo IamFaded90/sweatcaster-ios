@@ -74,6 +74,7 @@ import Foundation
         let calendar = Calendar.current
         // The on-device contract can keep the excerpts of all selected sources.
         let budgetLimit = if case .phone = provider { 5_000 } else { 2_000 }
+        defer { toolRuntime?.finishWorkspaceTurn() }
         let answer = try await Self.finishToolRounds(first: first) { request in
             switch request.tool {
             case "calendar": onActivity?("Læser kalenderen")

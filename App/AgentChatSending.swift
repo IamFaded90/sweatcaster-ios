@@ -97,115 +97,146 @@ extension AgentPhoneChat {
         }
     }
 
-    func send(message: String, source: Source, model: String, useWeb: Bool = false, asCard: Bool = false) {
+    func resumeLocalWorkspaceRun(_ id: UUID? = nil) {
+        guard running == nil, keepHistory, attachedPhoto == nil, nextDocument == nil else {
+            notice = "Afslut det igangværende arbejde eller fjern vedhæftningen først."
+            return
+        }
+        let runs: [AgentWorkspace.AssistantRun]
+        do { runs = try AgentWorkspace(botID: bot.id).load().assistantRuns ?? [] }
+        catch { notice = "Opgavehistorikken kunne ikke åbnes."; return }
+        guard let task = runs.filter({
+            (id == nil || $0.id == id) && $0.phase != .completed && !AssistantToolRuntime.isWorkspaceRunActive($0.id)
+        }).max(by: { $0.updated < $1.updated }) else { notice = "Ingen afbrudt lokal opgave at fortsætte."; return }
+        let preferred = PhoneModels.readyTextModel(for: bot.id)
+        guard PhoneModels.isReady(preferred), models.contains(where: { $0.id == preferred }) else {
+            notice = "Klargør en lokal iPhone-model, før du fortsætter opgaven."
+            return
+        }
+        send(message: task.request, source: .phone, model: preferred, resumedWorkspaceTask: task.id)
+    }
+
+    func send(message: String, source: Source, model: String, useWeb: Bool = false, asCard: Bool = false,
+              resumedWorkspaceTask: UUID? = nil) {
         guard running == nil, !message.isEmpty, message.count <= (useWeb ? 500 : 1_200) else { return }
-        if !useWeb, !asCard, attachedPhoto == nil, handleWorkspaceRequest(message) { return }
-        if !useWeb, !asCard, handleSongJob(message) { return }
-        if !useWeb, !asCard, attachedPhoto == nil, handleWorkingRevision(message, source: source, model: model) { return }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
-           let request = FilmPlaybackRequest.parse(message) {
-            draft = ""; composerFocused = false; appleDictation.stop()
-            dismiss()
-            CastLibraryBridge.play(request)
+        if resumedWorkspaceTask == nil, !useWeb, !asCard,
+           ["fortsæt sidste opgave", "genoptag sidste opgave", "resume last task"].contains(
+            message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+            resumeLocalWorkspaceRun()
             return
         }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, DayPlan.command(message) {
-            composerFocused = false; interactiveTool = .dayPlan; return
+        if resumedWorkspaceTask != nil {
+            guard source == .phone, keepHistory, !useWeb, !asCard, nextDocument == nil, attachedPhoto == nil else { return }
         }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, ScanDocument.command(message) {
-            composerFocused = false; interactiveTool = .scanDocument; return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, AudioTranscript.command(message) {
-            composerFocused = false; interactiveTool = .audioJournal; return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, CapturedInsight.command(message) {
-            composerFocused = false; interactiveTool = .capture; return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, AgentMemory.command(message) {
-            composerFocused = false; interactiveTool = .memory([]); return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, let query = LocalCode.linuxCommand(message) {
-            composerFocused = false; interactiveTool = .linux(query); return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, let query = LocalCode.command(message) {
-            composerFocused = false; interactiveTool = .localCode(query); return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, let query = AgentPhoneContext.contactQuery(message) {
-            composerFocused = false; interactiveTool = .contacts(query); return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, BrowserWork.command(message) {
-            composerFocused = false; interactiveTool = .browser(message); return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, CameraGuide.command(message) {
-            composerFocused = false; interactiveTool = .cameraGuide(message, nil); return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, CaseTracker.command(message) {
-            draft = ""; composerFocused = false; interactiveTool = .caseTracker; return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, VillageAmbience.command(message) {
-            draft = ""; composerFocused = false; interactiveTool = .ambience; return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, ProductHunt.command(message) {
-            draft = ""; composerFocused = false; interactiveTool = .productHunt(message, nil); return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb {
-            if let song = SongDraft.request(message) {
-                draft = ""; composerFocused = false; interactiveTool = .songStudio(song); return
-            }
-            if let query = PersonalHubRecall.command(message) {
-                draft = ""; composerFocused = false; interactiveTool = .personalSearch(query); return
-            }
-            if VillageMystery.command(message) {
-                draft = ""; composerFocused = false; interactiveTool = .mystery; return
-            }
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb {
-            if let project = CreativeProject.request(message, botID: bot.id) {
-                draft = ""; composerFocused = false; interactiveTool = .creative(project); return
-            }
-            if (source == .phone || api == nil), AgentRoomIntent.matches(message) {
-                var project = CreativeProject(botID: bot.id); project.kind = .room; project.brief = String(message.prefix(2_000))
-                draft = ""; composerFocused = false; interactiveTool = .creative(project); return
-            }
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, AgentTaskJourney.matches(message) {
-            draft = ""; composerFocused = false; interactiveTool = .taskJourney; return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, MusicMix.command(message) {
-            draft = ""; composerFocused = false; interactiveTool = .musicMix; return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
-           let request = EveningPlan.Request.parse(message) {
-            draft = ""; composerFocused = false; interactiveTool = .evening(request); return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
-           let command = AgentWorkspace.command(message) {
-            draft = ""
-            composerFocused = false
-            interactiveTool = .workspace(command.kind, command.input)
-            return
-        }
-        if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
-           let request = AgentImageWorkbench.request(message) {
-            interactiveTool = .images(request, nil)
-            return
-        }
-        let webQuery = keepHistory ? TeamChatPolicy.webQuery(message) : nil
+        let webQuery = resumedWorkspaceTask == nil && keepHistory ? TeamChatPolicy.webQuery(message) : nil
         let internet = useWeb || webQuery != nil
-        if running == nil, keepHistory, nextDocument == nil, !asCard,
-           let repository = GitHubBuildReport.requestedProject(in: message) {
-            readBuildFailure(message, repo: repository)
-            return
-        }
-        if running == nil, !internet, !asCard, answerDocumentDeadline(message) { return }
-        if running == nil, handleSharedCalendar(message) { return }
-        if running == nil, !internet, !asCard, let intent = chatIntent(message) {
-            startAgentAction(intent, prompt: message)
-            return
-        }
-        if running == nil, !internet, shouldCheckGmail(message) {
-            startGmailCheck(message)
-            return
+        if resumedWorkspaceTask == nil {
+            if !useWeb, !asCard, attachedPhoto == nil, handleWorkspaceRequest(message) { return }
+            if !useWeb, !asCard, handleSongJob(message) { return }
+            if !useWeb, !asCard, attachedPhoto == nil, handleWorkingRevision(message, source: source, model: model) { return }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
+               let request = FilmPlaybackRequest.parse(message) {
+                draft = ""; composerFocused = false; appleDictation.stop()
+                dismiss()
+                CastLibraryBridge.play(request)
+                return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, DayPlan.command(message) {
+                composerFocused = false; interactiveTool = .dayPlan; return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, ScanDocument.command(message) {
+                composerFocused = false; interactiveTool = .scanDocument; return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, AudioTranscript.command(message) {
+                composerFocused = false; interactiveTool = .audioJournal; return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, CapturedInsight.command(message) {
+                composerFocused = false; interactiveTool = .capture; return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, AgentMemory.command(message) {
+                composerFocused = false; interactiveTool = .memory([]); return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, let query = LocalCode.linuxCommand(message) {
+                composerFocused = false; interactiveTool = .linux(query); return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, let query = LocalCode.command(message) {
+                composerFocused = false; interactiveTool = .localCode(query); return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, let query = AgentPhoneContext.contactQuery(message) {
+                composerFocused = false; interactiveTool = .contacts(query); return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, BrowserWork.command(message) {
+                composerFocused = false; interactiveTool = .browser(message); return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, CameraGuide.command(message) {
+                composerFocused = false; interactiveTool = .cameraGuide(message, nil); return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, CaseTracker.command(message) {
+                draft = ""; composerFocused = false; interactiveTool = .caseTracker; return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, VillageAmbience.command(message) {
+                draft = ""; composerFocused = false; interactiveTool = .ambience; return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, ProductHunt.command(message) {
+                draft = ""; composerFocused = false; interactiveTool = .productHunt(message, nil); return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb {
+                if let song = SongDraft.request(message) {
+                    draft = ""; composerFocused = false; interactiveTool = .songStudio(song); return
+                }
+                if let query = PersonalHubRecall.command(message) {
+                    draft = ""; composerFocused = false; interactiveTool = .personalSearch(query); return
+                }
+                if VillageMystery.command(message) {
+                    draft = ""; composerFocused = false; interactiveTool = .mystery; return
+                }
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb {
+                if let project = CreativeProject.request(message, botID: bot.id) {
+                    draft = ""; composerFocused = false; interactiveTool = .creative(project); return
+                }
+                if (source == .phone || api == nil), AgentRoomIntent.matches(message) {
+                    var project = CreativeProject(botID: bot.id); project.kind = .room; project.brief = String(message.prefix(2_000))
+                    draft = ""; composerFocused = false; interactiveTool = .creative(project); return
+                }
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, AgentTaskJourney.matches(message) {
+                draft = ""; composerFocused = false; interactiveTool = .taskJourney; return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb, MusicMix.command(message) {
+                draft = ""; composerFocused = false; interactiveTool = .musicMix; return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
+               let request = EveningPlan.Request.parse(message) {
+                draft = ""; composerFocused = false; interactiveTool = .evening(request); return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
+               let command = AgentWorkspace.command(message) {
+                draft = ""
+                composerFocused = false
+                interactiveTool = .workspace(command.kind, command.input)
+                return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
+               let request = AgentImageWorkbench.request(message) {
+                interactiveTool = .images(request, nil)
+                return
+            }
+            if running == nil, keepHistory, nextDocument == nil, !asCard,
+               let repository = GitHubBuildReport.requestedProject(in: message) {
+                readBuildFailure(message, repo: repository)
+                return
+            }
+            if running == nil, !internet, !asCard, answerDocumentDeadline(message) { return }
+            if running == nil, handleSharedCalendar(message) { return }
+            if running == nil, !internet, !asCard, let intent = chatIntent(message) {
+                startAgentAction(intent, prompt: message)
+                return
+            }
+            if running == nil, !internet, shouldCheckGmail(message) {
+                startGmailCheck(message)
+                return
+            }
         }
         guard source != .pc || pcCatalogReady else {
             notice = "PC-forbindelsen eller modelvalget er ikke klar. Tjek PC’en, eller vælg iPhone denne gang."
@@ -219,7 +250,7 @@ extension AgentPhoneChat {
         composerFocused = false
         appleDictation.stop()
         let document = keepHistory && source != .composio && !internet ? nextDocument : nil
-        let workingContext = keepHistory && document == nil && !internet && !asCard ? AssistantContextStore.shared.current : nil
+        let workingContext = resumedWorkspaceTask == nil && keepHistory && document == nil && !internet && !asCard ? AssistantContextStore.shared.current : nil
         if document != nil, message.unicodeScalars.count > 1_200 {
             notice = "Forkort spørgsmålet til højst 1.200 tegn. Dokumentet er stadig vedhæftet."
             return
@@ -245,13 +276,13 @@ extension AgentPhoneChat {
         let phoneContext = keepHistory && document == nil ? AgentPhoneContext.Store().instructions(bot.id, question: message) : ""
         let savedLanguage = keepHistory ? AgentChatPreferences.entries(for: bot.id).compactMap { AgentReplyQuality.preferredLanguage($0.value) }.first : nil
         let language = savedLanguage ?? (bot.language?.hasPrefix("en") == true ? "en" : "da")
-        let allowCalendar = keepHistory && document == nil && !internet && !asCard && source != .composio &&
+        let allowCalendar = resumedWorkspaceTask == nil && keepHistory && document == nil && !internet && !asCard && source != .composio &&
             AgentLocalTool.asksAboutOwnCalendar(message)
         let toolAPI = source == .phone ? nil : api
         let toolbox = keepHistory && document == nil && !asCard ? AssistantToolRuntime(
             original: message, context: workingContext, botID: bot.id, api: toolAPI,
             actions: [.song, .images, .browser, .workspace], mediaOnPC: source == .pc,
-            automaticWorkspaceReads: source == .phone && !internet, open: { action, input in
+            automaticWorkspaceReads: source == .phone && !internet, resumeID: resumedWorkspaceTask, open: { action, input in
                 switch action {
                 case .song:
                     var song = SongDraft(); song.prompt = input; interactiveTool = .songStudio(song)
@@ -264,7 +295,8 @@ extension AgentPhoneChat {
             }) : nil
         let behavior = asCard
             ? " Svar udelukkende med JSON {\"title\":\"kort titel\",\"items\":[\"punkt 1\",\"punkt 2\"]}."
-            : AgentLocalTool.instructions + (toolbox?.instructions ?? "") + (allowCalendar ? "\n" + AgentLocalTool.calendarInstructions : "")
+            : (resumedWorkspaceTask == nil ? AgentLocalTool.instructions : "Fortsæt den gemte opgave med kun de lokale arbejdsrumsværktøjer. ") +
+                (toolbox?.instructions ?? "") + (allowCalendar ? "\n" + AgentLocalTool.calendarInstructions : "")
         let providerName = if source != .composio { source.rawValue }
         else if OpenRouterCloud.preferredModels.contains(model) { "OpenRouter" }
         else if NvidiaCloud.preferredModels.contains(model) { "NVIDIA" }
@@ -366,7 +398,10 @@ extension AgentPhoneChat {
                 if source == .pc { pcConnectionFailed = false }
                 if let document, document.id == sharedAttachment?.document.id { sharedAttachment?.onUse() }
                 if let index = turns.firstIndex(where: { $0.id == turn.id }) {
-                    turns[index].reply = card?.plainText ?? reply
+                    let resumedWithoutNote = resumedWorkspaceTask != nil && toolbox?.verifiedNoteReceipt == nil
+                    turns[index].reply = resumedWithoutNote
+                        ? reply + "\n\nOpgaven er stadig åben. Der er ikke gemt et bekræftet resultat."
+                        : card?.plainText ?? reply
                     turns[index].replyCard = card
                     turns[index].webSources = sources.isEmpty ? nil : sources
                     turns[index].documentSources = documentSources
@@ -390,7 +425,7 @@ extension AgentPhoneChat {
                 if let document, nextDocument == nil { nextDocument = document }
                 turns.removeAll { $0.id == turn.id }
                 if draft.isEmpty {
-                    draft = message
+                    draft = resumedWorkspaceTask == nil ? message : "fortsæt sidste opgave"
                     web = useWeb
                 }
                 if !Task.isCancelled {

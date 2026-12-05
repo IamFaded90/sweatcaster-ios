@@ -365,7 +365,11 @@ import UIKit
                 attachedPhoto = nil
             }
         case .workspace(let kind, let prompt):
-            AgentWorkspaceView(bot: bot, api: api, model: selectedModel, initialKind: kind, initialPrompt: prompt) { document in
+            AgentWorkspaceView(bot: bot, api: api, model: selectedModel, initialKind: kind, initialPrompt: prompt,
+                               resumeTask: { id in
+                interactiveTool = nil
+                resumeLocalWorkspaceRun(id)
+            }) { document in
                 nextDocument = document
                 if source == .composio { usePhoneOnce = true }
                 interactiveTool = nil

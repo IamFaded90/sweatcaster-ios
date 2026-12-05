@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
     var initialKind: AgentWorkspace.Kind?
     var initialPrompt = ""
     var useFile: ((AgentDocument) -> Void)?
+    var resumeTask: ((UUID) -> Void)?
     @StateObject private var runner: AgentWorkspaceRunner
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -40,9 +41,9 @@ import UniformTypeIdentifiers
     }
 
     init(bot: VillageBot, api: LiveAPI?, model: String, initialKind: AgentWorkspace.Kind? = nil,
-         initialPrompt: String = "", useFile: ((AgentDocument) -> Void)? = nil) {
+         initialPrompt: String = "", resumeTask: ((UUID) -> Void)? = nil, useFile: ((AgentDocument) -> Void)? = nil) {
         self.bot = bot; self.api = api; self.model = model
-        self.initialKind = initialKind; self.initialPrompt = initialPrompt; self.useFile = useFile
+        self.initialKind = initialKind; self.initialPrompt = initialPrompt; self.useFile = useFile; self.resumeTask = resumeTask
         _runner = StateObject(wrappedValue: AgentWorkspaceRunner.shared(for: bot.id))
         _selectedModel = State(initialValue: model.isEmpty ? PhoneModels.readyTextModel(for: bot.id) : PhoneModels.selectionID(for: model))
     }
@@ -86,6 +87,7 @@ import UniformTypeIdentifiers
                 }
                 switch page {
                 case .work:
+                    if runner.snapshot.assistantRuns?.isEmpty == false { assistantRuns }
                     if !runner.snapshot.jobs.isEmpty { jobs }
                     if prompt.isEmpty && runner.snapshot.jobs.isEmpty { suggestions }
                     composer
@@ -403,6 +405,44 @@ import UniformTypeIdentifiers
         runner.change { try runner.storage.edit { $0.files.removeAll { $0.id == id } } }
         if inputFileID == id { inputFileID = nil }
         if secondFileID == id { secondFileID = nil }
+    }
+
+    private var assistantRuns: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            FadedSectionLabel("Lokale chatopgaver")
+            ForEach(Array((runner.snapshot.assistantRuns ?? []).sorted { $0.updated > $1.updated }.prefix(6))) { task in
+                FadedCard(size: .compact) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(task.request).font(.headline).lineLimit(3)
+                        Text(assistantRunStatus(task)).font(.caption).foregroundStyle(palette.secondary)
+                        if let fileID = task.fileID,
+                           let file = runner.snapshot.files.first(where: { $0.id == fileID }) {
+                            DisclosureGroup(file.name) {
+                                Text(file.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        } else if task.phase != .completed, !AssistantToolRuntime.isWorkspaceRunActive(task.id),
+                                  let resumeTask {
+                            Button("Fortsæt i chat", systemImage: "arrow.clockwise") {
+                                dismiss()
+                                resumeTask(task.id)
+                            }.frame(minHeight: 44)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func assistantRunStatus(_ task: AgentWorkspace.AssistantRun) -> String {
+        if task.phase == .completed {
+            return runner.snapshot.files.contains(where: { $0.id == task.fileID }) ? "Færdig · fil gemt" : "Færdig · filen er ikke længere i arbejdsrummet"
+        }
+        if AssistantToolRuntime.isWorkspaceRunActive(task.id) { return "Arbejder på iPhone" }
+        switch task.step {
+        case .foundFiles: return "Afbrudt · fandt lokale filer"
+        case .readSources: return "Afbrudt · læste lokale kilder"
+        case .started, .savedNote: return "Afbrudt · intet bekræftet resultat"
+        }
     }
 
     private var jobs: some View {

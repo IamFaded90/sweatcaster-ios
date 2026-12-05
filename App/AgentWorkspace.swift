@@ -71,10 +71,21 @@ struct AgentWorkspace {
         var name: String
         var purpose: String
     }
+    struct AssistantRun: Codable, Identifiable, Equatable {
+        enum Phase: String, Codable { case running, paused, completed }
+        enum Step: String, Codable { case started, foundFiles, readSources, savedNote }
+        let id: UUID
+        let request: String
+        var updated: Date
+        var phase: Phase = .running
+        var step: Step = .started
+        var fileID: UUID?
+    }
     struct Snapshot: Codable, Equatable {
         var files: [File] = []
         var jobs: [Job] = []
         var shortcuts: [Shortcut] = []
+        var assistantRuns: [AssistantRun]? = nil
     }
     enum Failure: LocalizedError {
         case full, invalid, missing
@@ -339,5 +350,79 @@ struct AgentWorkspace {
             }
         }
         return nil
+    }
+}
+
+extension AgentWorkspace {
+    func beginAssistantRun(request: String, resuming: UUID? = nil) throws -> UUID {
+        guard !request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              request.count <= 1_200 else { throw Failure.invalid }
+        let id = resuming ?? UUID()
+        try edit { snapshot in
+            var runs = snapshot.assistantRuns ?? []
+            if let resuming {
+                guard let index = runs.firstIndex(where: { $0.id == resuming }),
+                      runs[index].phase != .completed, runs[index].fileID == nil,
+                      runs[index].request == request else { throw Failure.invalid }
+                runs[index].phase = .running
+                runs[index].updated = .now
+            } else {
+                if runs.count >= 25 {
+                    guard let completed = runs.firstIndex(where: { $0.phase == .completed }) else { throw Failure.full }
+                    runs.remove(at: completed)
+                }
+                runs.append(AssistantRun(id: id, request: request, updated: .now))
+            }
+            snapshot.assistantRuns = runs
+        }
+        return id
+    }
+
+    func checkpointAssistantRun(_ id: UUID, step: AssistantRun.Step) throws {
+        try edit { snapshot in
+            guard var runs = snapshot.assistantRuns,
+                  let index = runs.firstIndex(where: { $0.id == id && $0.phase == .running })
+            else { return }
+            // Replaying local reads must not move a recovered checkpoint backwards.
+            if runs[index].step == .readSources && step == .foundFiles { return }
+            runs[index].step = step
+            runs[index].updated = .now
+            snapshot.assistantRuns = runs
+        }
+    }
+
+    func pauseAssistantRun(_ id: UUID) throws {
+        try edit { snapshot in
+            guard var runs = snapshot.assistantRuns,
+                  let index = runs.firstIndex(where: { $0.id == id && $0.phase == .running })
+            else { return }
+            runs[index].phase = .paused
+            runs[index].updated = .now
+            snapshot.assistantRuns = runs
+        }
+    }
+
+    /// The note and its completion marker share one atomic write. Replaying a completed ID never adds or overwrites a file.
+    func completeAssistantNote(_ id: UUID, text: String) throws -> File {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              text.utf8.count <= AssistantWorkspaceToolInput.noteByteLimit else { throw Failure.invalid }
+        try edit { snapshot in
+            guard var runs = snapshot.assistantRuns,
+                  let index = runs.firstIndex(where: { $0.id == id }) else { throw Failure.missing }
+            if runs[index].phase == .completed { return }
+            guard runs[index].phase == .running, !snapshot.files.contains(where: { $0.id == id })
+            else { throw Failure.invalid }
+            let file = File(id: id, name: "Agentnote.md", text: text, updated: .now)
+            snapshot.files.append(file)
+            runs[index].phase = .completed
+            runs[index].step = .savedNote
+            runs[index].fileID = file.id
+            runs[index].updated = file.updated
+            snapshot.assistantRuns = runs
+        }
+        let persisted = try load()
+        guard persisted.assistantRuns?.contains(where: { $0.id == id && $0.phase == .completed && $0.fileID == id }) == true,
+              let file = persisted.files.first(where: { $0.id == id }) else { throw Failure.missing }
+        return file
     }
 }

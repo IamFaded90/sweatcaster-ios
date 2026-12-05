@@ -16,3 +16,9 @@ Device acceptance test (prepare the existing local model and import mock notes i
 4. Repeat with alternate wording without naming a tool. An operation not performed must not be reported as completed.
 
 Next: persist explicit task lifecycle and add a real local media workflow (select clips, identify a segment, caption and export a copy). AG-UI-style events can expose trustworthy progress; they are not the execution engine. Network and long-running background tasks are separate, optional work.
+
+## Second slice: a local task can be picked up again
+
+A chat request to save a note writes a local checkpoint under **Arbejdsrum → Opgaver → Lokale chatopgaver** when its first local tool starts. After an interruption choose **Fortsæt i chat** or type **fortsæt sidste opgave**. It reuses the saved request and only local tools. It can repeat reads, but never repeats a completed save: the file and completion record are written together. Nothing starts automatically when the app is reopened.
+
+On a test iPhone, stop after the task finds sources, reopen the chat, resume, and confirm the same task has exactly one note. Reopening or retrying after a confirmed save must not create another file.
