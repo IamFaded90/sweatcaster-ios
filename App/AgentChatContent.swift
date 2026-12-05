@@ -156,7 +156,7 @@ extension AgentPhoneChat {
                             }.disabled(running != nil)
                         }
                         Button("Redigér besked", systemImage: "pencil") { edit(turn) }.disabled(running != nil)
-                        if !turn.reply.isEmpty && turn.imageName == nil && sentPhotos[turn.id] == nil && turn.documentSources == nil {
+                        if !turn.reply.isEmpty && turn.imageName == nil && turn.localGamingClipID == nil && sentPhotos[turn.id] == nil && turn.documentSources == nil {
                             retryMenu(turn)
                         }
                     }
@@ -173,6 +173,9 @@ extension AgentPhoneChat {
                         }
                     } else {
                         ChatTranscriptView(reply: turn.reply, privatePresentation: !keepHistory)
+                    }
+                    if let clipID = turn.localGamingClipID {
+                        AgentLocalClipShare(clipID: clipID)
                     }
                     if let sources = turn.webSources, !sources.isEmpty {
                         DisclosureGroup("Kilder · \(sources.count)") {
@@ -340,5 +343,26 @@ extension AgentPhoneChat {
             ? [FadedBrand.pc, FadedBrand.blue] : [FadedBrand.mint, FadedColors.purple]) }
         .fadedWorkingBeam(active: running != nil, pc: source == .pc)
         .padding(.horizontal, FadedSpacing.edge).padding(.vertical, 8)
+    }
+}
+
+private struct AgentLocalClipShare: View {
+    let clipID: UUID
+    @State private var video: URL?
+    @State private var subtitles: URL?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let video { ShareLink(item: video) { Label("Del videokopien", systemImage: "film") } }
+            if let subtitles { ShareLink(item: subtitles) { Label("Del undertekster (SRT)", systemImage: "captions.bubble") } }
+        }.task(id: clipID) {
+            video = nil; subtitles = nil
+            let storage = GamingClipStorage.shared
+            guard let clip = try? await storage.load().first(where: { $0.id == clipID }) else { return }
+            // Captions are timed to the exported original, not to subsequent edits.
+            let original = storage.original(clip)
+            if FileManager.default.fileExists(atPath: original.path) { video = original }
+            if let url = storage.subtitleURL(clip), FileManager.default.fileExists(atPath: url.path) { subtitles = url }
+        }
     }
 }

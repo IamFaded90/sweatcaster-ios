@@ -22,3 +22,7 @@ Next: persist explicit task lifecycle and add a real local media workflow (selec
 A chat request to save a note writes a local checkpoint under **Arbejdsrum → Opgaver → Lokale chatopgaver** when its first local tool starts. After an interruption choose **Fortsæt i chat** or type **fortsæt sidste opgave**. It reuses the saved request and only local tools. It can repeat reads, but never repeats a completed save: the file and completion record are written together. Nothing starts automatically when the app is reopened.
 
 On a test iPhone, stop after the task finds sources, reopen the chat, resume, and confirm the same task has exactly one note. Reopening or retrying after a confirmed save must not create another file.
+
+## Third slice: local highlight and subtitle files
+
+Select one to three clips under Montage and pass that selection to the agent. A direct chat request such as "Lav et kort klip med danske undertekster fra mine valgte klip" runs a local vision pass, chooses a sampled moment, transcribes its speech with timestamped Whisper, exports a short new MP4 and saves a separate timed SRT. The chat offers both files. This is a separate subtitle file, not burned-in captions or translation. It requires a prepared local vision model and the base or small multilingual Whisper pack. No file is reported saved if speech or the result cannot be verified. Test on a real iPhone with a known Danish clip before calling the media slice accepted.

@@ -25,9 +25,10 @@ struct GamingClip: Codable, Identifiable, Sendable {
     var settings: VideoEditingConfiguration?
     var revisions: [Revision]? = nil
     var parentID: UUID? = nil
+    var subtitles: String? = nil
     var revision: Revision { .init(edited: edited, voice: voice, thumbnail: thumbnail, duration: duration, settings: settings) }
     var safe: Bool {
-        duration.isFinite && duration > 0 && [original, edited, voice, thumbnail].compactMap { $0 }.allSatisfy(ArcadeFilePolicy.isLeaf)
+        duration.isFinite && duration > 0 && [original, edited, voice, thumbnail, subtitles].compactMap { $0 }.allSatisfy(ArcadeFilePolicy.isLeaf)
             && (revisions?.count ?? 0) <= 3 && (revisions ?? []).allSatisfy(\.safe)
     }
 }
@@ -55,6 +56,10 @@ actor GamingClipStorage {
     nonisolated func folder(_ clip: GamingClip) -> URL { root.appendingPathComponent(clip.id.uuidString, isDirectory: true) }
     nonisolated func original(_ clip: GamingClip) -> URL { folder(clip).appendingPathComponent(clip.original) }
     nonisolated func playback(_ clip: GamingClip) -> URL { folder(clip).appendingPathComponent(clip.edited ?? clip.original) }
+    nonisolated func subtitleURL(_ clip: GamingClip) -> URL? {
+        guard let name = clip.subtitles, ArcadeFilePolicy.isLeaf(name) else { return nil }
+        return folder(clip).appendingPathComponent(name)
+    }
     nonisolated func configuration(_ clip: GamingClip) -> VideoEditingConfiguration? {
         guard var settings = clip.settings else { return nil }
         if let voice = clip.voice, ArcadeFilePolicy.isLeaf(voice) { settings.audio.recordedClip?.url = folder(clip).appendingPathComponent(voice) }
@@ -72,7 +77,8 @@ actor GamingClipStorage {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try JSONEncoder().encode(clips).write(to: index, options: .atomic)
     }
-    func importClip(_ source: URL, title: String? = nil, parentID: UUID? = nil, id: UUID = UUID()) async throws -> [GamingClip] {
+    func importClip(_ source: URL, title: String? = nil, parentID: UUID? = nil, id: UUID = UUID(),
+                    subtitleText: String? = nil) async throws -> [GamingClip] {
         let access = source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }
         let asset = AVURLAsset(url: source)
@@ -80,11 +86,20 @@ actor GamingClipStorage {
         guard duration.isFinite, duration > 0, !(try await asset.loadTracks(withMediaType: .video)).isEmpty else { throw GamingClipError.invalidVideo }
         try Task.checkCancellation()
         let ext = ["mov", "mp4", "m4v"].contains(source.pathExtension.lowercased()) ? source.pathExtension.lowercased() : "mov"
-        let clip = GamingClip(id: id, title: title ?? ArcadeFilePolicy.readableTitle(source.lastPathComponent), original: "original." + ext, duration: duration, updated: Date(), parentID: parentID)
+        guard !((try load()).contains { $0.id == id }) else { throw GamingClipError.invalidLibrary }
+        if let subtitleText, !(1...32_000).contains(subtitleText.utf8.count) { throw GamingClipError.exportFailed }
+        let clip = GamingClip(id: id, title: title ?? ArcadeFilePolicy.readableTitle(source.lastPathComponent), original: "original." + ext, duration: duration, updated: Date(), parentID: parentID,
+            subtitles: subtitleText == nil ? nil : "undertekster.srt")
         let directory = folder(clip)
+        // Do not clean up a pre-existing directory on a failed or repeated import.
+        guard !FileManager.default.fileExists(atPath: directory.path) else { throw GamingClipError.invalidLibrary }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         do {
             try FileManager.default.copyItem(at: source, to: original(clip))
+            if let subtitleText, let url = subtitleURL(clip) {
+                try Data(subtitleText.utf8).write(to: url, options: .atomic)
+                guard try String(contentsOf: url, encoding: .utf8) == subtitleText else { throw GamingClipError.exportFailed }
+            }
             try Task.checkCancellation()
             // Re-read after the asynchronous metadata inspection: another import may have finished.
             var clips = try load(); clips.insert(clip, at: 0); try persist(clips)

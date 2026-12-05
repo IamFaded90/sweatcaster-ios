@@ -97,6 +97,42 @@ extension AgentPhoneChat {
         }
     }
 
+    func startLocalGamingClip(_ message: String) {
+        guard running == nil else { return }
+        guard let context = AssistantContextStore.shared.current, context.kind == .clip, !context.privateContent,
+              let value = context.fields.first(where: { $0.name == GamingAssistantClip.contextField })?.value,
+              let ids = GamingAssistantClipRequest.selection(value) else {
+            notice = "Vælg først op til tre klip under Klip → Montage → Giv agenten de valgte klip."
+            return
+        }
+        let turn = PrivateChatTurn(prompt: message, reply: "", source: "iPhone", botID: bot.id)
+        turns.append(turn)
+        draft = ""
+        composerFocused = false
+        appleDictation.stop()
+        notice = nil
+        activityRoute = "iPhone · offline"
+        activity = "Klargør det lokale klipjob"
+        running = Task {
+            defer { running = nil; saveDraft() }
+            do {
+                let clip = try await GamingAssistantClip.run(selection: ids) { activity = $0 }
+                if let index = turns.firstIndex(where: { $0.id == turn.id }) {
+                    turns[index].localGamingClipID = clip.id
+                    turns[index].reply = "Den nye kopi ligger i Klip. De danske, tidskodede undertekster ligger som en separat SRT-fil. Originalerne er uændrede."
+                    do {
+                        let saved = MigratedAppData.shared.regularStudioTurns()
+                        try MigratedAppData.shared.saveRegularStudioTurns(saved + [turns[index]])
+                    } catch { notice = "Klip og undertekster er gemt, men samtalen kunne ikke opdateres på disk." }
+                }
+            } catch {
+                if let index = turns.firstIndex(where: { $0.id == turn.id }) {
+                    turns[index].reply = Task.isCancelled ? "Klipjobbet blev afbrudt. Originalerne er bevaret." : error.localizedDescription
+                }
+            }
+        }
+    }
+
     func resumeLocalWorkspaceRun(_ id: UUID? = nil) {
         guard running == nil, keepHistory, attachedPhoto == nil, nextDocument == nil else {
             notice = "Afslut det igangværende arbejde eller fjern vedhæftningen først."
@@ -131,6 +167,11 @@ extension AgentPhoneChat {
         let webQuery = resumedWorkspaceTask == nil && keepHistory ? TeamChatPolicy.webQuery(message) : nil
         let internet = useWeb || webQuery != nil
         if resumedWorkspaceTask == nil {
+            if keepHistory, !useWeb, !asCard, attachedPhoto == nil, nextDocument == nil,
+               GamingAssistantClipRequest.matches(message) {
+                startLocalGamingClip(message)
+                return
+            }
             if !useWeb, !asCard, attachedPhoto == nil, handleWorkspaceRequest(message) { return }
             if !useWeb, !asCard, handleSongJob(message) { return }
             if !useWeb, !asCard, attachedPhoto == nil, handleWorkingRevision(message, source: source, model: model) { return }

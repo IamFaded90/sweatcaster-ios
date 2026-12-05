@@ -130,3 +130,54 @@ struct GamingHighlight: Equatable, Identifiable {
         return edit
     }
 }
+
+/// Only an explicit user request can make a new video, and only from the user's current selection.
+enum GamingAssistantClipRequest {
+    static func matches(_ text: String) -> Bool {
+        let terms = text.lowercased().split { !$0.isLetter }.map(String.init)
+        let words = Set(terms)
+        guard let first = terms.first,
+              !["hvordan", "hvorfor", "hvilke", "what", "how", "why", "er", "is"].contains(first),
+              words.isDisjoint(with: ["ikke", "uden", "undlad", "aldrig", "not", "never", "without", "don"]),
+              !words.isDisjoint(with: ["klip", "video", "clip", "clips"]),
+              !words.isDisjoint(with: ["undertekst", "undertekster", "captions", "subtitles"]),
+              (first == "klip" || !words.isDisjoint(with: ["lav", "klippe", "eksportér", "eksporter", "gem", "export", "make", "create"])),
+              !words.isDisjoint(with: ["valgt", "valgte", "markerede", "selected"])
+        else { return false }
+        return true
+    }
+
+    static func selection(_ value: String) -> [UUID]? {
+        let parts = value.split(separator: ",")
+        let ids = parts.compactMap { UUID(uuidString: String($0)) }
+        guard (1...3).contains(parts.count), ids.count == parts.count, Set(ids).count == ids.count else { return nil }
+        return ids
+    }
+
+    static func sourceWindow(time: Double, duration: Double) -> Range<Double>? {
+        guard time.isFinite, duration.isFinite, duration >= 0.5, (0..<duration).contains(time) else { return nil }
+        let length = min(12, duration)
+        let start = min(max(0, time - length * 0.45), duration - length)
+        return start..<(start + length)
+    }
+
+    struct Cue { let start: Double; let end: Double; let text: String }
+
+    static func subtitles(_ cues: [Cue], duration: Double) -> String? {
+        guard duration.isFinite, (0.5...13).contains(duration) else { return nil }
+        func timestamp(_ seconds: Double) -> String {
+            let ms = Int((seconds * 1_000).rounded())
+            return String(format: "%02d:%02d:%02d,%03d", ms / 3_600_000, (ms / 60_000) % 60, (ms / 1_000) % 60, ms % 1_000)
+        }
+        let normalized = cues.prefix(120).filter { $0.start.isFinite && $0.end.isFinite }.sorted { $0.start < $1.start }
+        var previous = 0.0, entries: [String] = []
+        for cue in normalized {
+            let start = max(previous, min(duration, cue.start)), end = max(0, min(duration, cue.end))
+            let text = String(cue.text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(240))
+            guard end - start >= 0.04, !text.isEmpty else { continue }
+            entries.append("\(entries.count + 1)\n\(timestamp(start)) --> \(timestamp(end))\n\(text)")
+            previous = end
+        }
+        return entries.isEmpty ? nil : entries.joined(separator: "\n\n") + "\n"
+    }
+}

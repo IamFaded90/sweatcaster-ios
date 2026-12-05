@@ -124,3 +124,52 @@ final class GamingClipStorageTests: XCTestCase {
         XCTAssertEqual(writer.status, .completed)
     }
 }
+
+extension GamingClipStorageTests {
+    func testAssistantClipKeepsVerifiedSidecarAndOriginalAfterReopen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source.mp4")
+        try await makeVideo(at: source)
+        let original = try Data(contentsOf: source)
+        let shelf = GamingClipStorage(root: root.appendingPathComponent("library"))
+        let parentClips = try await shelf.importClip(source)
+        let parent = try XCTUnwrap(parentClips.first)
+        let id = UUID()
+        let srt = "1\n00:00:00,000 --> 00:00:00,900\nPrøve.\n"
+        _ = try await shelf.importClip(source, title: "Test", parentID: parent.id, id: id, subtitleText: srt)
+        let reopened = GamingClipStorage(root: shelf.root)
+        let clips = try await reopened.load()
+        let clip = try XCTUnwrap(clips.first { $0.id == id })
+        XCTAssertEqual(clip.parentID, parent.id)
+        let subtitle = try XCTUnwrap(reopened.subtitleURL(clip))
+        XCTAssertEqual(try String(contentsOf: subtitle, encoding: .utf8), srt)
+        do {
+            _ = try await reopened.importClip(source, id: id, subtitleText: "Should not replace")
+            XCTFail("Repeated import needs a new id")
+        } catch { }
+        XCTAssertEqual(try String(contentsOf: subtitle, encoding: .utf8), srt)
+        XCTAssertEqual(try Data(contentsOf: reopened.original(parent)), original)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+    }
+
+    func testAssistantClipRequestAndSubtitleBounds() throws {
+        typealias Request = GamingAssistantClipRequest
+        XCTAssertTrue(Request.matches("Lav et kort klip med danske undertekster fra mine valgte klip"))
+        XCTAssertFalse(Request.matches("Lav ikke undertekster fra mine valgte klip"))
+        XCTAssertFalse(Request.matches("Hvordan gemmer jeg et klip med undertekster fra mine valgte klip?"))
+        XCTAssertFalse(Request.matches("Er der undertekster på mine valgte klip?"))
+        let id = UUID()
+        XCTAssertNil(Request.selection(id.uuidString + "," + id.uuidString))
+        XCTAssertNil(Request.selection("file:///private"))
+        XCTAssertEqual(Request.sourceWindow(time: 19, duration: 20), 8..<20)
+        let subtitle = try XCTUnwrap(Request.subtitles([
+            .init(start: 0.3, end: 1.04, text: "Hej\n   der"),
+            .init(start: 0.8, end: 12, text: "Næste"),
+            .init(start: 14, end: 15, text: "Udenfor")
+        ], duration: 6))
+        XCTAssertEqual(subtitle, "1\n00:00:00,300 --> 00:00:01,040\nHej der\n\n2\n00:00:01,040 --> 00:00:06,000\nNæste\n")
+        XCTAssertNil(Request.subtitles([], duration: 2))
+    }
+}

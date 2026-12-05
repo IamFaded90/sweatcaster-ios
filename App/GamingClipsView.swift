@@ -318,6 +318,16 @@ private struct GamingMontageView: View {
                         }.disabled(montage.working)
                     }
                 }
+                Section("Brug i agentchatten") {
+                    Button("Giv agenten de valgte klip", systemImage: "bubble.left.and.bubble.right") {
+                        let stamp = selected.map(\.uuidString).joined(separator: ",")
+                        AssistantContextStore.shared.publish(.init(id: "gaming-selection:" + UUID().uuidString,
+                            kind: .clip, title: "\(selected.count) valgte gamingklip",
+                            fields: [.init(name: GamingAssistantClip.contextField, value: stamp)]))
+                        dismiss()
+                    }.disabled(!(1...3).contains(selected.count) || montage.working || ordered.count != selected.count)
+                    Text("Skriv fx: Lav et kort klip med danske undertekster fra mine valgte klip. Din markering er tilgængelig i 15 minutter.").font(.footnote)
+                }
                 Section("2. Vælg format") {
                     Picker("Format", selection: $format) { ForEach(GamingMontageFormat.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                         .disabled(montage.working)

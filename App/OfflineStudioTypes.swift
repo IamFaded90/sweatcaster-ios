@@ -24,6 +24,7 @@ struct PrivateChatTurn: Codable, Identifiable {
     var agentAction: AgentChatAction? = nil
     var memorySources: [UUID]? = nil
     var imageParentName: String? = nil
+    var localGamingClipID: UUID? = nil
 }
 
 enum StudioImagePhase: String {
