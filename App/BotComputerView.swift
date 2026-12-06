@@ -49,6 +49,36 @@ import UniformTypeIdentifiers
     }
 
     var body: some View {
+        pcServiceSheets
+            .sheet(isPresented: $showEverydayTools) { everydayToolsSheet }
+            .sheet(item: $reviewingPhoneJob) { job in
+                if let action = job.phoneAction {
+                    BotPhoneActionReview(action: action, jobID: job.id, botName: bot.name) {
+                        var keys = appliedPhoneJobs.split(separator: ",").map(String.init)
+                        let key = job.id.uuidString
+                        if !keys.contains(key) { keys.append(key) }
+                        appliedPhoneJobs = keys.suffix(500).joined(separator: ",")
+                    }
+                }
+            }
+            .confirmationDialog("Del med en anden bot", isPresented: $showRecipients, presenting: sharedFile) { file in
+                ForEach(otherBots) { recipient in
+                    Button("Del med \(recipient.name)") {
+                        if let client {
+                            Task {
+                                if let copy = await store.share(file, with: recipient, client: client) {
+                                    onFileShared(bot.id, recipient.id, copy.id)
+                                }
+                            }
+                        }
+                    }
+                }
+            } message: { file in
+                Text("Modtageren får en kopi af \(file.name) i sit eget arbejdsrum.")
+            }
+    }
+
+    private var computerPage: some View {
         ScrollView(.vertical, showsIndicators: true) {
             computerContent
         }
@@ -62,6 +92,10 @@ import UniformTypeIdentifiers
         .foregroundStyle(palette.text)
         .navigationTitle("Computer · \(bot.name)")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var monitoredComputer: some View {
+        computerPage
         .task(id: monitorID) {
             if !acceptedHandoff {
                 prompt = initialPrompt
@@ -99,16 +133,17 @@ import UniformTypeIdentifiers
                   store.status?.taskModels?.contains(saved) == true else { return }
             taskModel = saved
         }
+    }
+
+    private var workspaceSheets: some View {
+        monitoredComputer
         .fileImporter(isPresented: $importFile, allowedContentTypes: [.plainText], onCompletion: importText)
         .sheet(isPresented: $showPhoneWorkspace, onDismiss: {
             chatDocument = pendingWorkspaceDocument
             pendingWorkspaceDocument = nil
         }) {
             AgentWorkspaceView(bot: bot, api: api, model: PhoneModels.readyTextModel(for: bot.id),
-                              initialPrompt: prompt) { document in
-                pendingWorkspaceDocument = document
-                showPhoneWorkspace = false
-            }
+                               initialPrompt: prompt, useFile: openWorkspaceDocument)
         }
         .sheet(item: $chatDocument) { document in
             AgentPhoneChat(bot: bot, api: api, startsOnPhone: true,
@@ -117,6 +152,15 @@ import UniformTypeIdentifiers
         .sheet(item: $openedFile) { file in
             if let client { BotComputerFileView(file: file, client: client) }
         }
+    }
+
+    private func openWorkspaceDocument(_ document: AgentDocument) {
+        pendingWorkspaceDocument = document
+        showPhoneWorkspace = false
+    }
+
+    private var pcServiceSheets: some View {
+        workspaceSheets
         .sheet(isPresented: $showVaultAccess) {
             if let client {
                 VaultJobAccessView(botName: bot.name) { text in
@@ -160,32 +204,6 @@ import UniformTypeIdentifiers
                     }
                 }
             }
-        }
-        .sheet(isPresented: $showEverydayTools) { everydayToolsSheet }
-        .sheet(item: $reviewingPhoneJob) { job in
-            if let action = job.phoneAction {
-                BotPhoneActionReview(action: action, jobID: job.id, botName: bot.name) {
-                    var keys = appliedPhoneJobs.split(separator: ",").map(String.init)
-                    let key = job.id.uuidString
-                    if !keys.contains(key) { keys.append(key) }
-                    appliedPhoneJobs = keys.suffix(500).joined(separator: ",")
-                }
-            }
-        }
-        .confirmationDialog("Del med en anden bot", isPresented: $showRecipients, presenting: sharedFile) { file in
-            ForEach(otherBots) { recipient in
-                Button("Del med \(recipient.name)") {
-                    if let client {
-                        Task {
-                            if let copy = await store.share(file, with: recipient, client: client) {
-                                onFileShared(bot.id, recipient.id, copy.id)
-                            }
-                        }
-                    }
-                }
-            }
-        } message: { file in
-            Text("Modtageren får en kopi af \(file.name) i sit eget arbejdsrum.")
         }
     }
 
