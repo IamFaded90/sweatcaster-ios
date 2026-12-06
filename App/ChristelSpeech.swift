@@ -114,13 +114,15 @@ enum PCSpeechPassages {
     }
 
     // Keep boundary whitespace so a translated passage can be put back into its paragraph.
-    static func pieces(_ text: String, maximumScalars: Int) -> [String] {
+    static func pieces(_ text: String, maximumScalars: Int, firstMaximumScalars: Int? = nil) -> [String] {
         precondition(maximumScalars > 0)
+        let openingLimit = min(maximumScalars, max(1, firstMaximumScalars ?? maximumScalars))
         let scalars = text.unicodeScalars
         var remaining = scalars[...]
         var parts: [String] = []
         while !remaining.isEmpty {
-            let limit = remaining.index(remaining.startIndex, offsetBy: maximumScalars, limitedBy: remaining.endIndex) ?? remaining.endIndex
+            let chunkLimit = parts.isEmpty ? openingLimit : maximumScalars
+            let limit = remaining.index(remaining.startIndex, offsetBy: chunkLimit, limitedBy: remaining.endIndex) ?? remaining.endIndex
             var end = limit
             if limit < remaining.endIndex {
                 let window = remaining[..<limit]
@@ -194,13 +196,13 @@ enum PCSpeechPassages {
     }
 
     func playDownloaded(text: String, voice: DownloadedAgentVoice, agentID: UUID?, language: String = "da-DK",
-                        rate: Double = 1, pan: Float = 0, pausesMusic: Bool = true) {
+                        rate: Double = 1, pan: Float = 0, quickStart: Bool = false, pausesMusic: Bool = true) {
         stop()
         guard AgentVoiceDownload.available(voice) else {
             notice = "Hent stemmepakken under Vælg og hør stemmer."
             return
         }
-        let parts = PCSpeechPassages.pieces(text, maximumScalars: 180)
+        let parts = PCSpeechPassages.pieces(text, maximumScalars: 180, firstMaximumScalars: quickStart ? 90 : nil)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         requestedRate = voice.cloneID == nil ? 1 : Float(min(1.8, max(0.6, rate.isFinite ? rate : 1)))
         start(parts: parts, agentID: agentID, pan: pan, pausesMusic: pausesMusic, failure: "Telefonen kunne ikke læse op med " + voice.name + ".") { part in
