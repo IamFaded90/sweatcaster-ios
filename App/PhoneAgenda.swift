@@ -405,7 +405,7 @@ private final class PhoneAgendaInbox {
             switch failure {
             case .calendarConflict: return .conflict
             case .calendarPermission, .calendarReadPermission, .reminderPermission: return .permission
-            case .calendarMissing, .reminderList: return .missingCalendar
+            case .calendarMissing, .reminderList, .destinationChanged: return .missingCalendar
             case .expired: return .expired
             case .unsupportedAlarm, .alarmPermission: return .unverified
             }
