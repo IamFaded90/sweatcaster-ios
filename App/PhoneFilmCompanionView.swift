@@ -197,7 +197,7 @@ import SwiftUI
                 }
                 .onChange(of: phase) { _, value in if value != .active { stop() } }
                 .onChange(of: assistantContext) { _, value in
-                    if contextVisible, let value { AssistantContextStore.shared.publish(value) }
+                    if contextVisible, let value { AssistantContextStore.shared.publish(value, refreshing: true) }
                 }
                 .onDisappear { contextVisible = false; stop() }
         }

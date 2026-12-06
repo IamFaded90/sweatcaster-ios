@@ -8,6 +8,7 @@ import SwiftUI
     @ObservedObject private var player = MusicPlayer.shared
     @State private var position = 0.0
     @State private var scrubTrackID: String?
+    @State private var showMix = false
     private var scrubbing: Bool { player.current?.id == scrubTrackID && scrubTrackID != nil }
 
     var body: some View {
@@ -77,6 +78,7 @@ import SwiftUI
                             Text(notice).foregroundStyle(.secondary)
                             Button("Prøv sangen igen", systemImage: "arrow.clockwise") { player.retry() }
                         }
+                        Button("Lav eller ændr mit mix", systemImage: "slider.horizontal.3") { showMix = true }.frame(minHeight: 44)
                         Text("Kø").font(.system(.title2, design: .serif, weight: .bold))
                             .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
                         ForEach(Array(player.queue.enumerated()), id: \.offset) { i, track in
@@ -97,6 +99,7 @@ import SwiftUI
             }.foregroundStyle(palette.text).background { MusicBackdrop() }
                 .onChange(of: player.current?.id) { scrubTrackID = nil }
                 .navigationTitle("Spiller nu").navigationBarTitleDisplayMode(.inline)
+                .sheet(isPresented: $showMix) { MusicMixView() }
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
         }.tint(MusicEdition.accent(palette))
     }

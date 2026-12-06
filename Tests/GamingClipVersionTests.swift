@@ -3,6 +3,38 @@ import XCTest
 @testable import SweatCaster
 
 final class GamingClipVersionTests: XCTestCase {
+    func testDeletingClipRemovesOnlyItsOwnedFilesAndPersistsAfterReopen() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = GamingClipStorage(root: root.appendingPathComponent("library"))
+        let clip = GamingClip(id: UUID(), title: "Optagelse", original: "original.mp4", edited: "redigering.mp4",
+                              duration: 50, updated: Date(), revisions: [.init(edited: "forrige.mp4", duration: 54)],
+                              subtitles: "undertekster.srt")
+        let copy = GamingClip(id: UUID(), title: clip.title, original: "original.mp4", duration: 20,
+                              updated: Date(), parentID: clip.id)
+        defer { try? manager.removeItem(at: root) }
+        for item in [clip, copy] { try manager.createDirectory(at: store.folder(item), withIntermediateDirectories: true) }
+        let bytes = Data("Fiktiv fil, kun til lagertest".utf8)
+        let external = root.appendingPathComponent("fra-filer.mp4")
+        try bytes.write(to: external)
+        for name in ["original.mp4", "redigering.mp4", "forrige.mp4", "undertekster.srt"] {
+            try bytes.write(to: store.folder(clip).appendingPathComponent(name))
+        }
+        try bytes.write(to: store.original(copy))
+        try JSONEncoder().encode([clip, copy]).write(to: store.root.appendingPathComponent("library.json"))
+
+        let remaining = try await store.remove(clip.id)
+        XCTAssertEqual(remaining.map(\.id), [copy.id])
+        let reopened = GamingClipStorage(root: store.root)
+        let afterReopen = try await reopened.load()
+        XCTAssertEqual(afterReopen.map(\.id), [copy.id])
+        let afterRetry = try await reopened.remove(clip.id)
+        XCTAssertEqual(afterRetry.map(\.id), [copy.id])
+        XCTAssertFalse(manager.fileExists(atPath: store.folder(clip).path))
+        XCTAssertEqual(try Data(contentsOf: store.original(copy)), bytes)
+        XCTAssertEqual(try Data(contentsOf: external), bytes)
+    }
+
     func testUndoPersistsAcrossReopeningAndNeverDeletesEitherVersion() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

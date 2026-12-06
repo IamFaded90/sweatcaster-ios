@@ -29,6 +29,36 @@ enum ArcadeSystem: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+// The two Game Boy machines use the same Delta core. Their existing ROM
+// extensions distinguish them in the library without migrating saved games.
+enum ArcadeConsole: CaseIterable, Hashable {
+    case gameBoy, gameBoyColor, gameBoyAdvance, nes, snes, n64, ds
+
+    var title: String {
+        switch self {
+        case .gameBoy: "Game Boy"
+        case .gameBoyColor: "Game Boy Color"
+        case .gameBoyAdvance: "Game Boy Advance"
+        case .nes: "NES"
+        case .snes: "Super Nintendo"
+        case .n64: "Nintendo 64"
+        case .ds: "Nintendo DS"
+        }
+    }
+
+    var fileTypes: [String] {
+        switch self {
+        case .gameBoy: ["gb"]
+        case .gameBoyColor: ["gbc"]
+        case .gameBoyAdvance: ArcadeSystem.gameBoyAdvance.extensions
+        case .nes: ArcadeSystem.nes.extensions
+        case .snes: ArcadeSystem.snes.extensions
+        case .n64: ArcadeSystem.n64.extensions
+        case .ds: ArcadeSystem.ds.extensions
+        }
+    }
+}
+
 struct ArcadeGame: Codable, Identifiable, Equatable, Sendable {
     var id: UUID
     var title: String
@@ -38,6 +68,23 @@ struct ArcadeGame: Codable, Identifiable, Equatable, Sendable {
     var lastPlayed: Date?
     var favorite = false
     var coverFileName: String?
+
+    var console: ArcadeConsole {
+        switch system {
+        case .gameBoy: URL(fileURLWithPath: fileName).pathExtension.lowercased() == "gbc" ? .gameBoyColor : .gameBoy
+        case .gameBoyAdvance: .gameBoyAdvance
+        case .nes: .nes
+        case .snes: .snes
+        case .n64: .n64
+        case .ds: .ds
+        }
+    }
+
+    func matches(console filter: ArcadeConsole?, search: String, favoritesOnly: Bool) -> Bool {
+        guard filter == nil || filter == console, !favoritesOnly || favorite else { return false }
+        return search.isEmpty || title.localizedStandardContains(search) || console.title.localizedStandardContains(search)
+            || (system != .gameBoy && system.title.localizedStandardContains(search))
+    }
 
     var hasSafeFileName: Bool {
         ArcadeFilePolicy.isLeaf(fileName) && system.extensions.contains(URL(fileURLWithPath: fileName).pathExtension.lowercased())

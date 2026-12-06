@@ -4,7 +4,7 @@ import Foundation
 import SwiftUI
 
 extension AgentHub {
-    var villageVisible: Bool { isVisible && hubPhase == .active }
+    var villageVisible: Bool { isVisible && villageOnly && hubPhase == .active }
 
     var localVillageBots: [VillageBot] {
         VillageBot.list(from: localBotsData)

@@ -26,6 +26,10 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def matches_run(run, branch, sha, trigger):
+    return run.get("head_branch") == branch and run.get("head_sha") == sha and run.get("event") == trigger
+
+
 def get(repo, path):
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "FadedAI-build-watch"}
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -124,6 +128,7 @@ def main():
     parser.add_argument("--repo", default="IamFaded90/sweatcaster-ios")
     parser.add_argument("--branch", required=True)
     parser.add_argument("--sha", required=True)
+    parser.add_argument("--event", choices=("push", "workflow_dispatch"), default="push")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--interval", type=int, default=180)
     parser.add_argument("--hours", type=float, default=5)
@@ -144,15 +149,15 @@ def main():
         delay = max(180, args.interval)  # At most 40 anonymous API calls/hour with jobs.
         try:
             if run_id is None:
-                query = urlencode({"branch": args.branch, "per_page": 10})
+                query = urlencode({"branch": args.branch, "head_sha": args.sha, "event": args.event, "per_page": 10})
                 runs = get(args.repo, "actions/workflows/build.yml/runs?" + query)["workflow_runs"]
-                match = next((r for r in runs if r["head_sha"] == args.sha and r["event"] == "push"), None)
+                match = next((r for r in runs if matches_run(r, args.branch, args.sha, args.event)), None)
                 if match:
                     run_id = match["id"]
             if run_id is not None:
                 run = get(args.repo, f"actions/runs/{run_id}")
-                if run["head_sha"] != args.sha:
-                    raise ValueError("GitHub returned a different commit")
+                if not matches_run(run, args.branch, args.sha, args.event):
+                    raise ValueError("GitHub returned a different branch, commit or trigger")
                 jobs = get(args.repo, f"actions/runs/{run_id}/jobs?per_page=100")["jobs"]
                 artifacts = get(args.repo, f"actions/runs/{run_id}/artifacts?per_page=100")["artifacts"] if run["status"] == "completed" else []
                 state = summarize(args.repo, run, jobs, artifacts)

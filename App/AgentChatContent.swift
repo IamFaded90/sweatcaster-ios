@@ -156,12 +156,12 @@ extension AgentPhoneChat {
                             }.disabled(running != nil)
                         }
                         Button("Redigér besked", systemImage: "pencil") { edit(turn) }.disabled(running != nil)
-                        if !turn.reply.isEmpty && turn.imageName == nil && sentPhotos[turn.id] == nil && turn.documentSources == nil {
+                        if !turn.reply.isEmpty && turn.imageName == nil && turn.localGamingClipID == nil && sentPhotos[turn.id] == nil && turn.documentSources == nil {
                             retryMenu(turn)
                         }
                     }
             }
-            if !turn.reply.isEmpty {
+            if !turn.reply.isEmpty || turn.phoneTaskID != nil {
                 AgentChatBubble(user: false,
                                 title: [bot.name, turn.source, turn.replyModelName].compactMap { $0 }.joined(separator: " · "),
                                 pc: turn.source == "PC") {
@@ -172,7 +172,12 @@ extension AgentPhoneChat {
                             Text(ChatTranscriptView.inlineText(item, allowsLinks: keepHistory))
                         }
                     } else {
-                        ChatTranscriptView(reply: turn.reply, privatePresentation: !keepHistory)
+                        if let id = turn.phoneTaskID { PhoneAgentTurnStatus(id: id, owner: bot.id, fallback: turn.reply,
+                            liveAnswer: turns.last(where: { $0.phoneTaskID == id })?.id == turn.id) }
+                        else { ChatTranscriptView(reply: turn.reply, privatePresentation: !keepHistory) }
+                    }
+                    if let clipID = turn.localGamingClipID {
+                        AgentLocalClipShare(clipID: clipID)
                     }
                     if let sources = turn.webSources, !sources.isEmpty {
                         DisclosureGroup("Kilder · \(sources.count)") {
@@ -244,7 +249,9 @@ extension AgentPhoneChat {
     var composer: some View {
         VStack(alignment: .leading, spacing: 4) {
             if keepHistory { AssistantJobsView(owner: bot.id, api: api) }
-            if keepHistory, nextDocument == nil, attachedPhoto == nil, imageRevision == nil, !web { AssistantContextBadge() }
+            if keepHistory, nextDocument == nil, attachedPhoto == nil, imageRevision == nil, !web {
+                AssistantContextBadge(context: chatWorkingContext(source: source))
+            }
             if running == nil { routeChip }
             if needsPhoneAlternative && running == nil && !checkingPCModels {
                 if canUsePhoneOnce {
@@ -256,7 +263,7 @@ extension AgentPhoneChat {
             }
             if let notice { FadedDetailText(notice) }
             if running != nil {
-                ChatWorkStatus(title: activity, detail: activityRoute) { running?.cancel() }
+                ChatWorkStatus(title: activity, detail: activityRoute) { stopCurrentResponse() }
             }
             if running == nil || handsFree {
                 voiceActions
@@ -284,8 +291,15 @@ extension AgentPhoneChat {
                 }
                 if keepHistory && source != .composio {
                     HStack {
-                        Button("Dokumenter", systemImage: "doc.text") { showDocuments = true }
-                            .frame(minHeight: 44)
+                        Menu {
+                            if source == .phone {
+                                Button("Vedhæft fra Filer", systemImage: "paperclip") { pickingTaskFiles = true }
+                            }
+                            Button("AI’ens dokumenter", systemImage: "folder") { showDocuments = true }
+                        } label: {
+                            Label(taskFileImport == nil ? "Dokumenter" : "Læser filer…", systemImage: "doc.text")
+                                .frame(minHeight: 44)
+                        }.disabled(taskFileImport != nil)
                         if let nextDocument {
                             Text(verbatim: nextDocument.name).lineLimit(1)
                             Button("Fjern fra næste besked", systemImage: "xmark.circle") { self.nextDocument = nil }
@@ -320,7 +334,7 @@ extension AgentPhoneChat {
                     .fadedGlassSurface(radius: FadedRadius.small, tint: palette.raised,
                                        border: composerFocused ? palette.lime : palette.border)
                 if running != nil {
-                    Button("Stop svar", systemImage: "stop.fill") { running?.cancel() }
+                    Button("Stop svar", systemImage: "stop.fill") { stopCurrentResponse() }
                         .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                 } else {
                     Button("Send", systemImage: "arrow.up") { send() }
@@ -340,5 +354,26 @@ extension AgentPhoneChat {
             ? [FadedBrand.pc, FadedBrand.blue] : [FadedBrand.mint, FadedColors.purple]) }
         .fadedWorkingBeam(active: running != nil, pc: source == .pc)
         .padding(.horizontal, FadedSpacing.edge).padding(.vertical, 8)
+    }
+}
+
+private struct AgentLocalClipShare: View {
+    let clipID: UUID
+    @State private var video: URL?
+    @State private var subtitles: URL?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let video { ShareLink(item: video) { Label("Del videokopien", systemImage: "film") } }
+            if let subtitles { ShareLink(item: subtitles) { Label("Del undertekster (SRT)", systemImage: "captions.bubble") } }
+        }.task(id: clipID) {
+            video = nil; subtitles = nil
+            let storage = GamingClipStorage.shared
+            guard let clip = try? await storage.load().first(where: { $0.id == clipID }) else { return }
+            // Captions are timed to the exported original, not to subsequent edits.
+            let original = storage.original(clip)
+            if FileManager.default.fileExists(atPath: original.path) { video = original }
+            if let url = storage.subtitleURL(clip), FileManager.default.fileExists(atPath: url.path) { subtitles = url }
+        }
     }
 }

@@ -85,17 +85,20 @@ import SwiftUI
               !saved.playlists[index].tracks.contains(where: { $0.id == track.id }) else { return }
         saved.playlists[index].tracks.append(track)
         persist()
+        MusicPlayer.shared.playlistAdded(track, to: id)
     }
 
     func remove(_ track: MusicTrack, from id: UUID) {
         guard let i = saved.playlists.firstIndex(where: { $0.id == id }) else { return }
         saved.playlists[i].tracks.removeAll { $0.id == track.id }
         persist()
+        MusicPlayer.shared.playlistRemoved(track, from: id)
     }
 
     func deletePlaylist(_ id: UUID) {
         saved.playlists.removeAll { $0.id == id }
         persist()
+        MusicPlayer.shared.playlistDeleted(id)
     }
 
     func localURL(_ track: MusicTrack) -> URL? {

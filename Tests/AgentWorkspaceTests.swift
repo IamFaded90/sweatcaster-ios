@@ -285,3 +285,29 @@ final class AgentWorkspaceTests: XCTestCase {
         }
     }
 }
+
+extension AgentWorkspaceTests {
+    func testChatJournalDecodesOldDataAndCommitsOnlyOneNoteAfterResume() throws {
+        let old = try JSONDecoder().decode(AgentWorkspace.Snapshot.self,
+            from: Data(#"{"files":[],"jobs":[],"shortcuts":[]}"#.utf8))
+        XCTAssertNil(old.assistantRuns)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = UUID()
+        let storage = AgentWorkspace(botID: owner, root: root)
+        let request = "Saml kilderne og gem et notat."
+        let id = try storage.beginAssistantRun(request: request)
+        try storage.checkpointAssistantRun(id, step: .readSources)
+        try storage.pauseAssistantRun(id)
+        let reopened = AgentWorkspace(botID: owner, root: root)
+        XCTAssertEqual(try reopened.load().assistantRuns?.first?.phase, .paused)
+        XCTAssertEqual(try reopened.beginAssistantRun(request: request, resuming: id), id)
+        try reopened.checkpointAssistantRun(id, step: .foundFiles)
+        XCTAssertEqual(try reopened.load().assistantRuns?.first?.step, .readSources)
+        let first = try reopened.completeAssistantNote(id, text: "Resultat")
+        let replay = try reopened.completeAssistantNote(id, text: "Skal ikke overskrive.")
+        XCTAssertEqual(first, replay)
+        XCTAssertEqual(try reopened.load().files.count, 1)
+        XCTAssertThrowsError(try reopened.beginAssistantRun(request: request, resuming: id))
+    }
+}

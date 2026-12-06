@@ -16,6 +16,7 @@ enum AgentInternetPayload {
     struct Message {
         let id, text: String
         let threadID: String?
+        let complete: Bool
     }
 
     static func identifier(_ value: Any?) -> String? {
@@ -45,7 +46,7 @@ enum AgentInternetPayload {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             return Page(title: String(((row["title"] as? String) ?? url.host ?? "Kilde").prefix(300)),
-                        url: url, text: String(text.prefix(1_400)), readPage: extracted)
+                        url: url, text: String(text.prefix(extracted ? 8_000 : 1_400)), readPage: extracted)
         }
         guard !pages.isEmpty else { throw Failure.noSources }
         return Array(pages.prefix(5))
@@ -76,7 +77,53 @@ enum AgentInternetPayload {
         let snippet = row["snippet"] as? String ?? ""
         let text = full.isEmpty && !snippet.isEmpty ? "Kort uddrag fra mailen:\n" + snippet : full
         let clipped = text.count > 12_000 ? String(text.prefix(12_000)) + "\n\nResten kan læses i Gmail." : text
-        return Message(id: expectedID, text: clipped, threadID: identifier(row["threadId"]))
+        return Message(id: expectedID, text: clipped, threadID: identifier(row["threadId"]), complete: !full.isEmpty && clipped == full)
+    }
+
+    /// Only messages belonging to the selected thread can become evidence. Keep the
+    /// boundary visible when Gmail paginates or the on-phone reading budget is reached.
+    static func thread(_ output: [String: Any], expectedID: String) throws -> (text: String, complete: Bool) {
+        let row = object(output)
+        if let outer = row["id"] ?? row["threadId"], identifier(outer) != expectedID { throw Failure.missingMessage }
+        guard let rows = row["messages"] as? [[String: Any]], !rows.isEmpty else { throw Failure.missingMessage }
+        let hasOuterID = identifier(row["id"] ?? row["threadId"]) == expectedID
+        var seen = Set<String>()
+        var parts = [String]()
+        var remaining = 10_000
+        var incomplete = rows.count > 16 || !(row["nextPageToken"] as? String ?? "").isEmpty
+        for item in rows.prefix(16) {
+            guard let id = identifier(item["messageId"] ?? item["id"]),
+                  item["threadId"] == nil ? hasOuterID : identifier(item["threadId"]) == expectedID else { throw Failure.missingMessage }
+            guard seen.insert(id).inserted else { continue }
+            let value = try message(item, expectedID: id)
+            let sender = (item["sender"] as? String) ?? headers(item["payload"] as? [String: Any] ?? [:])["from"] ?? ""
+            let heading = "Mail " + id + " · " + String(sender.prefix(200)) + " · " + timestamp(item) + "\n"
+            let text = value.text.isEmpty ? "[Ingen læsbar brødtekst]" : value.text
+            let part = heading + text
+            if !value.complete || part.count > remaining { incomplete = true }
+            parts.append(String(part.prefix(remaining)))
+            remaining -= min(remaining, part.count)
+            if remaining == 0 { incomplete = true; break }
+        }
+        let coverage = incomplete ? "Tråden er kun delvist læst. Oplys begrænsningen." : "Mailtråd " + expectedID
+        return (coverage + "\n" + parts.joined(separator: "\n\n"), !incomplete)
+    }
+
+    /// Bounded extraction only; never opens links or fetches message attachments.
+    static func parcelLinks(_ output: [String: Any], expectedID: String) -> [String] {
+        let row = object(output)
+        guard identifier(row["messageId"] ?? row["id"]) == expectedID,
+              let payload = row["payload"] as? [String: Any] else { return [] }
+        let html = String(body(payload, mime: "text/html").prefix(100_000))
+        let pattern = #"(?i)(?:^|[\s<])href\s*=\s*["']https://[^"'\s]+["']"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html)).prefix(24).compactMap { result in
+            guard let range = Range(result.range, in: html) else { return nil }
+            let match = html[range]
+            guard let start = match.range(of: "https://", options: .caseInsensitive) else { return nil }
+            return String(match[start.lowerBound..<match.index(before: match.endIndex)])
+                .replacingOccurrences(of: "&amp;", with: "&", options: .caseInsensitive)
+        }
     }
 
     private static func timestamp(_ row: [String: Any]) -> String {

@@ -23,7 +23,7 @@ extension ChatView {
             AgentChatPreferences.clear(); reply = "De fælles ønsker er glemt."
         }
         dictation.stop(); composerFocused = false; draft = ""; savedDraft = ""
-        var turn = ChatTurn(prompt: message, createdAt: .now)
+        var turn = ChatTurn(prompt: message, createdAt: .now, agentOwnerID: preferenceOwnerID)
         turn.reply = reply; turn.source = "FadedAI · Præferencer"
         turns.append(turn); save()
         return true

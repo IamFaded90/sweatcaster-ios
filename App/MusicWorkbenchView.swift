@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
     @FocusState private var linkFocused: Bool
     @State private var importAudio = false
     @State private var previewID: UUID?
+    @State private var deletion: String?
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -71,6 +72,7 @@ import UniformTypeIdentifiers
                                     bench.reference(.remix, onPhone: onPhone, useMix: true) { dismiss() }
                                 }.disabled(bench.clipSeconds < 10)
                                 ShareLink(item: result) { Label("Del lydfil", systemImage: "square.and.arrow.up") }
+                                Button("Slet dette mix", systemImage: "trash", role: .destructive) { deletion = "mix" }
                             }.buttonStyle(.bordered).disabled(bench.busy)
                         }
                     }
@@ -79,6 +81,10 @@ import UniformTypeIdentifiers
                     if bench.modelReady {
                         Button("Slet modellen · " + bench.quality.title, systemImage: "trash", role: .destructive) { bench.removeModel() }.disabled(bench.busy)
                     }
+                    Button("Ryd hentet lyd, spor og mix", systemImage: "trash", role: .destructive) { deletion = "workspace" }
+                        .frame(minHeight: 44).disabled(bench.busy)
+                    Text("Rydder også ældre arbejdsfiler. Modeller og kopier gemt i Mit bibliotek bevares.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }.padding()
             }.background { MusicBackdrop() }.navigationTitle("Lydværksted").navigationBarTitleDisplayMode(.inline)
                 .scrollDismissesKeyboard(.interactively)
@@ -92,6 +98,16 @@ import UniformTypeIdentifiers
         }
         .fileImporter(isPresented: $importAudio, allowedContentTypes: [.audio]) { result in
             bench.importAudio(result)
+        }
+        .confirmationDialog("Slet fra lydværkstedet?", isPresented: Binding(
+            get: { deletion != nil }, set: { if !$0 { deletion = nil } }), titleVisibility: .visible,
+            presenting: deletion) { target in
+            Button(target == "mix" ? "Slet dette mix" : "Ryd alle arbejdsfiler", role: .destructive) {
+                if target == "mix" { bench.deleteMix() } else { bench.clearWorkFiles() }
+            }
+        } message: { target in
+            Text(target == "mix" ? "Sletter dette mix fra lydværkstedet. Originalen og kopier i Musik bevares."
+                 : "Sletter hentet og importeret lyd, adskilte spor og mix fra lydværkstedet. Modeller, originaler i Filer og kopier i Musik bevares.")
         }
     }
 

@@ -1,0 +1,4 @@
+Fiktive krav fra mig:
+Telefonen skal virke uden PC.
+Resultatet skal gemmes.
+Ingen build før mit ja.

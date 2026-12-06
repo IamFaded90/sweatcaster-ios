@@ -1,7 +1,38 @@
 import SwiftUI
+import PhoneAgentCore
 import UIKit
 
 extension ChatView {
+    func importChatDocument(_ result: Result<URL, any Error>) {
+        guard task == nil, documentImportTask == nil else { return }
+        let destination = effectiveReplySource, owner = preferenceOwnerID, session = sessionID
+        documentImportTask = Task {
+            defer { documentImportTask = nil }
+            do {
+                let url = try result.get()
+                let worker = Task.detached(priority: .userInitiated) { try AgentDocumentIndex.ingest(url) }
+                let document = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                try Task.checkCancellation()
+                guard sessionID == session, preferenceOwnerID == owner, task == nil else { throw CancellationError() }
+                if attachedDocument != nil, documentDestination != destination || documentOwnerID != owner {
+                    throw PhoneAgentError.invalid("Fjern den vedhæftede fil før du skifter AI eller forbindelse til nye filer.")
+                }
+                let combined = try AgentDocument.chatAttachment(adding: [document], to: attachedDocument)
+                attachedDocument = combined
+                attachedDocumentCount = combined.chatFileCount ?? 1
+                documentDestination = destination; documentOwnerID = owner
+                AssistantContextStore.shared.clear() // The explicit new material replaces a stale media-selection hint, not its saved work.
+                chatNotice = nil; showComposerTools = false
+            } catch is CancellationError { }
+            catch let error as CocoaError where error.code == .userCancelled { }
+            catch { chatNotice = error.localizedDescription }
+        }
+    }
+
+    func removeChatDocument() {
+        attachedDocument = nil; attachedDocumentCount = 0; documentDestination = nil; documentOwnerID = nil
+    }
+
     func everydayTools(close: @escaping () -> Void) -> some View {
         EverydayToolsView(api: demo ? nil : api as? LiveAPI, showAppleApps: !demo, draftTitle: "Brug i chat") { text in
             let existing = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,19 +159,30 @@ extension ChatView {
         let outgoing = transportMessage(for: route.source)
         let question = outgoing.isEmpty ? "Beskriv billedet." : outgoing
         let compose = photoComposer(question: question, route: route)
-        let id = UUID(), session = sessionID
-        turns.append(ChatTurn(id: id, prompt: question, createdAt: .now))
+        let id = UUID(), session = sessionID, owner = preferenceOwnerID
+        let previous = agentScopedTurns.last?.phoneTaskID
+        turns.append(ChatTurn(id: id, prompt: question, createdAt: .now, agentOwnerID: owner))
         sentPhotos[id] = photo.data
         stagedPhoto = nil; draft = ""; savedDraft = ""; composerFocused = false
         status = "Undersøger foto og spørgsmål…"; chatNotice = nil
         save(pending: true)
         task = Task {
-            defer { status = nil; task = nil; save() }
+            defer { status = nil; task = nil; activePhoneTaskID = nil; save() }
             do {
-                let result = try await AgentChatPhotoReply.answer(photo.data, question: question,
+                let result: AgentChatPhotoReply.Result
+                if route.source == .phone, owner != VillageBot.lumiID {
+                    let model = route.modelID ?? phoneModel
+                    let text = try await PhoneAgentCoordinator.shared.respondPhoto(owner: owner, goal: question, data: photo.data,
+                        model: model, previousTaskID: previous, hasUserCaption: !outgoing.isEmpty, registered: { taskID in
+                        registerPhoneTask(taskID, in: id)
+                    })
+                    result = .init(text: text, source: "iPhone", model: model)
+                } else {
+                    result = try await AgentChatPhotoReply.answer(photo.data, question: question,
                     agent: "FadedAI", language: aiLanguage.lowercased().hasPrefix("en") ? "en-US" : "da-DK",
                     pc: pc, preferredModel: route.source == .phone ? (route.modelID ?? phoneModel) : phoneModel,
                     compose: compose)
+                }
                 try Task.checkCancellation()
                 guard sessionID == session, let index = turns.firstIndex(where: { $0.id == id }) else { return }
                 turns[index].reply = result.text
@@ -150,6 +192,10 @@ extension ChatView {
                 completedReplies += 1
             } catch {
                 guard sessionID == session else { return }
+                if let index = turnIndex(id), turns[index].phoneTaskID != nil {
+                    turns[index].notice = "Åbn den gemte opgave for at se resultatet eller fortsætte."
+                    return
+                }
                 turns.removeAll { $0.id == id }; sentPhotos[id] = nil
                 stagedPhoto = photo
                 if draft.isEmpty { draft = original; savedDraft = original }

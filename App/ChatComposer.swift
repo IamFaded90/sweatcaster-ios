@@ -24,7 +24,9 @@ extension ChatView {
         let inputLayout = AnyLayout(HStackLayout(spacing: FadedSpacing.xs))
         return VStack(alignment: .leading, spacing: 6) {
             if !demo { AssistantJobsView(owner: preferenceOwnerID, api: api as? LiveAPI) }
-            if !demo, imageRevision == nil, stagedPhoto == nil, attachedNote == nil, attachedQuote == nil { AssistantContextBadge() }
+            if !demo, imageRevision == nil, stagedPhoto == nil, attachedNote == nil, attachedQuote == nil, attachedDocument == nil {
+                AssistantContextBadge(context: workingContext(for: effectiveReplySource))
+            }
             if !compact { composerNotices }
             ChatComposer {
                 if !demo {
@@ -33,6 +35,17 @@ extension ChatView {
                 }
                 if let imageRevision {
                     ChatImageSelectionBar(selection: imageRevision, location: routeChoice.location) { self.imageRevision = nil }
+                }
+                if let attachedDocument {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Label(attachedDocument.name, systemImage: "doc.text").lineLimit(1)
+                            Text("Valgt til " + (documentDestination?.rawValue ?? "iPhone") + " · originalen bevares").font(.caption2).foregroundStyle(palette.secondary)
+                        }.font(.caption)
+                        Spacer()
+                        Button("Fjern fil", systemImage: "xmark.circle") { removeChatDocument() }
+                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    }
                 }
                 if !compact { composerAttachments }
                 inputLayout {
@@ -265,7 +278,10 @@ extension ChatView {
         }
         let allowed = sending || (!dictation.active && transportMessage.unicodeScalars.count <= 2000 && canStart)
         return Button {
-            if sending { stop() }
+            if sending {
+                if let activePhoneTaskID { PhoneAgentCoordinator.shared.stop(activePhoneTaskID) }
+                stop()
+            }
             else {
                 dictation.clearReview()
                 send()

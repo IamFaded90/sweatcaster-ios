@@ -16,12 +16,18 @@ import Foundation
     var onFallback: (@MainActor (String) -> Void)? = nil
     var onModel: (@MainActor (String) -> Void)? = nil
     var onActivity: (@MainActor (String) -> Void)? = nil
+    var onTask: (@MainActor (UUID) -> Void)? = nil
+    var previousTaskID: UUID? = nil
 
     func respond(to prompt: String, original: String, instructions: String, history: [PhoneModels.ChatExchange],
                  previousReplies: [String]? = nil,
                  usesTools: Bool, showsPartialText: Bool, readCalendar: (@MainActor (Date) -> String)? = nil,
                  update: @escaping @MainActor (String) -> Void) async throws -> String {
         do {
+            if case .phone = provider, usesTools, let owner = toolRuntime?.owner, owner != VillageBot.lumiID {
+                onActivity?("FadedAI arbejder på iPhone")
+                return try await PhoneAgentCoordinator.shared.respond(owner: owner, goal: original, prompt: prompt, model: model, history: history, previousTaskID: previousTaskID, registered: onTask)
+            }
             if case .computer(let api) = provider, fallbackModel != nil { _ = try await api.health() }
             let answer = try await responseText(to: prompt, instructions: instructions, history: history,
                                                 showsPartialText: showsPartialText, update: update)
@@ -72,8 +78,23 @@ import Foundation
                      history: [PhoneModels.ChatExchange], readCalendar: (@MainActor (Date) -> String)? = nil) async throws -> String {
         let now = Date.now
         let calendar = Calendar.current
-        return try await Self.finishToolRounds(first: first) { request in
-            onActivity?(request.tool == "calendar" ? "Læser kalenderen" : "Arbejder med et værktøj")
+        // The on-device contract can keep the excerpts of all selected sources.
+        let budgetLimit = if case .phone = provider { 5_000 } else { 2_000 }
+        defer { toolRuntime?.finishWorkspaceTurn() }
+        var toolNumber = 0
+        let budget = toolRuntime?.callBudget ?? .standard
+        let answer = try await Self.finishToolRounds(first: first, budget: budget, onStep: { step in
+            if case .started(let number) = step { toolNumber = number }
+        }) { request in
+            let label: String
+            switch request.tool {
+            case "calendar": label = "Læser kalenderen"
+            case AssistantToolCatalog.ID.listFiles.rawValue: label = "Finder lokale filer"
+            case AssistantToolCatalog.ID.readFile.rawValue, AssistantToolCatalog.ID.readFiles.rawValue: label = "Læser lokale kilder"
+            case AssistantToolCatalog.ID.saveNote.rawValue: label = "Gemmer og kontrollerer noten"
+            default: label = "Arbejder med et værktøj"
+            }
+            onActivity?("Trin \(toolNumber) · " + label)
             if let result = try await toolRuntime?.execute(request) { return result }
             if request.tool == "calendar", let readCalendar {
                 guard let days = Int(request.input), (-365...365).contains(days),
@@ -86,18 +107,22 @@ import Foundation
         } followUp: { results, final in
             onActivity?("Skriver svaret ud fra resultatet")
             let rule = final ? "Afslut nu med almindelig tekst." : "Bed kun om et nyt opslag, hvis du mangler oplysninger."
-            let evidence = AssistantToolEvidence.make(results, question: original)
-            let budget = max(0, 2_000 - evidence.unicodeScalars.count)
+            let evidence = AssistantToolEvidence.make(results, question: original, maximum: budgetLimit)
+            let budget = max(0, budgetLimit - evidence.unicodeScalars.count)
             guard original.unicodeScalars.count <= budget else { throw AgentModelContract.Failure.question }
             let context = prompt.hasPrefix(original) && prompt.unicodeScalars.count <= budget ? prompt : original
             return try await request(context + evidence, instructions: rule + " Meld kun de handlinger som udført, der har en konkret kvittering.\n" + instructions,
                                      history: history) { _ in }
         }
+        guard let receipt = toolRuntime?.verifiedNoteReceipt, !answer.contains(receipt) else { return answer }
+        return answer + "\n\n" + receipt
     }
 
-    static func finishToolRounds(first: String, resolve: (AgentLocalTool.Request) async throws -> String?,
+    static func finishToolRounds(first: String, budget: AssistantToolLoop.Budget = .standard,
+                                 onStep: (AssistantToolLoop.Step) -> Void = { _ in },
+                                 resolve: (AgentLocalTool.Request) async throws -> String?,
                                  followUp: ([String], Bool) async throws -> String) async throws -> String {
-        try await AssistantToolLoop.run(first: first, parse: AgentLocalTool.requests,
+        try await AssistantToolLoop.run(first: first, budget: budget, onStep: onStep, parse: AgentLocalTool.requests,
                                        resolve: resolve, followUp: followUp, display: displayText)
     }
 
@@ -174,6 +199,9 @@ extension AgentLocalTool {
             tool = try fields.decode(String.self, forKey: .tool)
             if let text = try? fields.decode(String.self, forKey: .input) {
                 input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if tool == AssistantToolCatalog.ID.readFiles.rawValue {
+                let ids = try fields.decode([String].self, forKey: .input)
+                input = String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)
             } else if tool == "date" || tool == "calendar" {
                 input = String(try fields.decode(Int.self, forKey: .input))
             } else {
@@ -186,7 +214,11 @@ extension AgentLocalTool {
         let data = ModelJSON.payload(text)
         guard data.count <= 24_000 else { return nil }
         let decoder = JSONDecoder()
-        if let call = try? decoder.decode(Request.self, from: data), call.tool == "run_javascript", call.input.utf8.count <= 12_000 { return [call] }
+        if let call = try? decoder.decode(Request.self, from: data) {
+            if call.tool == "run_javascript", call.input.utf8.count <= 12_000 { return [call] }
+            if call.tool == AssistantToolCatalog.ID.saveNote.rawValue,
+               call.input.utf8.count <= AssistantWorkspaceToolInput.noteByteLimit { return [call] }
+        }
         guard data.count <= 720 else { return nil }
         if data.count <= 240, let call = try? decoder.decode(Request.self, from: data) { return [call] }
         if let call = try? decoder.decode(Request.self, from: data),

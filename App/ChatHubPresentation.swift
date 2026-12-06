@@ -1,4 +1,5 @@
 import PhotosUI
+import PhoneAgentCore
 import SwiftUI
 import UIKit
 
@@ -76,16 +77,51 @@ extension ChatView {
         }.padding(16).foregroundStyle(palette.text)
     }
 
+    private var chatOwners: [VillageBot] {
+        let main = VillageBot(id: Self.mainPreferenceOwnerID, name: "FadedAI")
+        return [main] + VillageBot.list(from: MigratedAppData.shared.villageBots).filter { $0.id != main.id }
+    }
+
+    var ownerNeedsSelection: Bool {
+        if needsOwnerChoice { return true }
+        guard let selectedTaskAgent else { return false }
+        return AgentWorkProjection.availableOwner(selectedTaskAgent, main: Self.mainPreferenceOwnerID, profileIDs: chatOwners.map(\.id)) == nil
+    }
+
+    private func selectChatOwner(_ owner: UUID) {
+        guard task == nil, !photoImportBusy, chatOwners.contains(where: { $0.id == owner }) else { return }
+        let changed = needsOwnerChoice || owner != preferenceOwnerID
+        if changed {
+            documentImportTask?.cancel(); documentImportTask = nil; removeChatDocument()
+            attachedNote = nil; attachedQuote = nil; stagedPhoto = nil; imageRevision = nil
+            recentPickedPhotos = []; sourceExcerpt = nil; phonePromptCache = PhonePromptCache()
+        }
+        selectedTaskAgent = owner == Self.mainPreferenceOwnerID ? nil : owner
+        needsOwnerChoice = false
+        chatNotice = nil
+        save()
+    }
+
+    var chooseChatOwner: some View {
+        VStack(alignment: .leading) {
+            Text(needsOwnerChoice ? "Vælg, hvilken AI der skal fortsætte denne samtale." :
+                    "Den tidligere AI findes ikke længere. Vælg, hvem der skal svare fremover.")
+            Menu("Vælg AI", systemImage: "person.crop.circle") {
+                ForEach(chatOwners) { bot in Button(bot.name) { selectChatOwner(bot.id) } }
+            }
+        }.padding()
+    }
+
     var chatAgentWorkspace: some View {
-        let bots = VillageBot.list(from: MigratedAppData.shared.villageBots)
-        let selected = bots.first { $0.id == selectedTaskAgent } ?? bots.first
+        let bots = chatOwners
+        let selected = ownerNeedsSelection ? nil : bots.first { $0.id == preferenceOwnerID }
         return VStack(spacing: 12) {
             if let selected {
                 HStack {
                     Text("Opgaver til").foregroundStyle(palette.secondary)
-                    Picker("Vælg agent", selection: Binding(get: { selected.id }, set: { selectedTaskAgent = $0 })) {
+                    Picker("Vælg agent", selection: Binding(get: { selected.id }, set: selectChatOwner)) {
                         ForEach(bots) { Text($0.name).tag($0.id) }
-                    }.pickerStyle(.menu)
+                    }.pickerStyle(.menu).disabled(task != nil || photoImportBusy)
                     Spacer()
                     if !demo {
                         Menu {
@@ -102,10 +138,7 @@ extension ChatView {
                                 initialPrompt: draft)
                     .id(selected.id)
             } else {
-                FadedEmptyState(icon: "person.badge.plus", title: "Vælg din første agent",
-                                detail: "Opret en agent, og giv den opgaver herfra.", actionTitle: "Åbn Agenter") {
-                    openBots?()
-                }
+                chooseChatOwner
                 Spacer()
             }
         }
@@ -113,6 +146,7 @@ extension ChatView {
 
     func pickChatPhoto(_ item: PhotosPickerItem?) async {
         guard let item else { return }
+        let session = sessionID, owner = preferenceOwnerID
         photoImportBusy = true
         defer {
             photoImportBusy = false
@@ -122,6 +156,7 @@ extension ChatView {
         do {
             guard let input = try await item.loadTransferable(type: StudioPhotoInput.self) else { throw APIError.input }
             try Task.checkCancellation()
+            guard session == sessionID, owner == preferenceOwnerID, !ownerNeedsSelection else { return }
             stageChatPhoto(input.data)
         } catch {
             if !Task.isCancelled { chatNotice = "Billedet kunne ikke åbnes. Prøv et andet foto." }

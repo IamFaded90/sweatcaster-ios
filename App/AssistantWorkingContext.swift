@@ -10,6 +10,13 @@ struct AssistantWorkingContext: Codable, Equatable, Sendable {
     let fields: [Field]
     var privateContent = false
 
+    func available(to owner: UUID) -> Bool {
+        guard !privateContent else { return false }
+        guard kind == .document || kind == .project else { return true }
+        guard let value = fields.first(where: { $0.name == "owner" })?.value else { return false }
+        return UUID(uuidString: value) == owner
+    }
+
     var label: String {
         switch kind { case .song: "Sang"; case .film: "Film"; case .image: "Billede"
         case .document: "Dokument"; case .clip: "Klip"; case .project: "Projekt" }
@@ -50,17 +57,20 @@ struct AssistantWorkingContext: Codable, Equatable, Sendable {
 struct AssistantContextLedger: Sendable {
     private(set) var context: AssistantWorkingContext?
     private var touched = Date.distantPast
+    private var selected = Date.distantPast
     private var dismissedID: String?
     static let lifetime: TimeInterval = 15 * 60
 
-    mutating func publish(_ value: AssistantWorkingContext, now: Date = .now) {
+    mutating func publish(_ value: AssistantWorkingContext, now: Date = .now, refreshing: Bool = false) {
         guard !value.privateContent, !value.id.isEmpty, !value.title.isEmpty else { return }
         guard value.id != dismissedID else { return }
+        if !refreshing || context?.id != value.id { selected = now }
         context = value; touched = now
         if dismissedID != value.id { dismissedID = nil }
     }
-    func current(now: Date = .now) -> AssistantWorkingContext? {
+    func current(now: Date = .now, selectedAfter taskTurn: Date? = nil) -> AssistantWorkingContext? {
         guard now >= touched, now.timeIntervalSince(touched) < Self.lifetime else { return nil }
+        if let taskTurn, selected <= taskTurn { return nil }
         return context
     }
     mutating func dismiss() { dismissedID = context?.id; context = nil }

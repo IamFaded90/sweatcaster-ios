@@ -155,6 +155,7 @@ enum PCSpeechPassages {
     private var endOfPassage: CheckedContinuation<Void, Never>?
     private var run = UUID()
     private var sessionActive = false
+    private var pausesMusic = true
     private var motionOwner: UUID?
     private var metering: Task<Void, Never>?
 
@@ -193,7 +194,7 @@ enum PCSpeechPassages {
     }
 
     func playDownloaded(text: String, voice: DownloadedAgentVoice, agentID: UUID?, language: String = "da-DK",
-                        rate: Double = 1, pan: Float = 0) {
+                        rate: Double = 1, pan: Float = 0, pausesMusic: Bool = true) {
         stop()
         guard AgentVoiceDownload.available(voice) else {
             notice = "Hent stemmepakken under Vælg og hør stemmer."
@@ -202,7 +203,7 @@ enum PCSpeechPassages {
         let parts = PCSpeechPassages.pieces(text, maximumScalars: 180)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         requestedRate = voice.cloneID == nil ? 1 : Float(min(1.8, max(0.6, rate.isFinite ? rate : 1)))
-        start(parts: parts, agentID: agentID, pan: pan, failure: "Telefonen kunne ikke læse op med " + voice.name + ".") { part in
+        start(parts: parts, agentID: agentID, pan: pan, pausesMusic: pausesMusic, failure: "Telefonen kunne ikke læse op med " + voice.name + ".") { part in
             try await AgentVoiceDownload.audio(part, voice: voice, language: language, rate: rate)
         }
     }
@@ -222,16 +223,17 @@ enum PCSpeechPassages {
         player?.pan = requestedPan
     }
 
-    func start<Part>(parts: [Part], agentID: UUID?, pan: Float = 0, failure: String,
+    func start<Part>(parts: [Part], agentID: UUID?, pan: Float = 0, pausesMusic: Bool = true, failure: String,
                              audio: @escaping @MainActor (Part) async throws -> Data) {
-        startClips(parts: parts, agentID: agentID, pan: pan, failure: failure) { part in
+        startClips(parts: parts, agentID: agentID, pan: pan, pausesMusic: pausesMusic, failure: failure) { part in
             AgentSpeechClip(audio: try await audio(part))
         }
     }
 
-    private func startClips<Part>(parts: [Part], agentID: UUID?, pan: Float = 0, failure: String,
+    private func startClips<Part>(parts: [Part], agentID: UUID?, pan: Float = 0, pausesMusic: Bool = true, failure: String,
                                  audio: @escaping @MainActor (Part) async throws -> AgentSpeechClip) {
         guard !parts.isEmpty else { notice = "Der er ingen tekst at læse op."; return }
+        self.pausesMusic = pausesMusic
         let current = run
         updatePan(pan)
         loading = true
@@ -275,10 +277,11 @@ enum PCSpeechPassages {
     private func playPassage(_ clip: AgentSpeechClip, agentID: UUID?) throws {
         let audioPlayer = try AVAudioPlayer(data: clip.audio)
         if !sessionActive {
-            MusicPlayer.shared.pause()
+            // The music host accompanies playback; pausing here cancels its own task.
+            if pausesMusic { MusicPlayer.shared.pause() }
             motionOwner = VillageSpeechMotion.shared.begin(agentID: agentID) { [weak self] in self?.stop() }
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .spokenAudio)
+            if pausesMusic { try session.setCategory(.playback, mode: .spokenAudio) }
             try session.setActive(true)
             sessionActive = true
         }
@@ -311,6 +314,7 @@ enum PCSpeechPassages {
 
     func stop() {
         requestedRate = 1
+        pausesMusic = true
         metering?.cancel()
         metering = nil
         if let motionOwner { VillageSpeechMotion.shared.end(owner: motionOwner) }

@@ -64,6 +64,7 @@ import UIKit
     @FocusState var composerFocused: Bool
     @State var notice: String?
     @State var running: Task<Void, Never>?
+    @State var activePhoneTaskID: UUID?
     @State var activity = "Klargør svaret"
     @State var activityRoute = ""
     @State var pendingPrompt: String?
@@ -82,6 +83,9 @@ import UIKit
     @State private var showPCTools = false
     @State var showDocuments = false
     @State var nextDocument: AgentDocument?
+    @State var documentDestination: Source = .phone
+    @State var pickingTaskFiles = false
+    @State var taskFileImport: Task<Void, Never>?
     @State var showTranscript = false
     @State var showRecordingTranscript = false
     @State var translating: PrivateChatTurn?
@@ -295,11 +299,14 @@ import UIKit
             .sheet(isPresented: $showDocuments) {
                 AgentDocumentsView(bot: bot, api: api, answersOnPC: source == .pc) { document in
                     nextDocument = document
+                    documentDestination = source
                     web = false
                 } onRemove: { id in
-                    if nextDocument?.id == id { nextDocument = nil }
+                    if nextDocument?.includes(id) == true { nextDocument = nil }
                 }
             }
+            .fileImporter(isPresented: $pickingTaskFiles, allowedContentTypes: AgentDocumentIndex.localTypes,
+                          allowsMultipleSelection: true) { importTaskFiles($0) }
     }
 
     @ViewBuilder private func interactiveToolSheet(_ tool: AgentInteractiveTool) -> some View {
@@ -365,9 +372,14 @@ import UIKit
                 attachedPhoto = nil
             }
         case .workspace(let kind, let prompt):
-            AgentWorkspaceView(bot: bot, api: api, model: selectedModel, initialKind: kind, initialPrompt: prompt) { document in
+            AgentWorkspaceView(bot: bot, api: api, model: selectedModel, initialKind: kind, initialPrompt: prompt,
+                               resumeTask: { id in
+                interactiveTool = nil
+                resumeLocalWorkspaceRun(id)
+            }) { document in
                 nextDocument = document
                 if source == .composio { usePhoneOnce = true }
+                documentDestination = source
                 interactiveTool = nil
                 notice = "Filen er vedhæftet. Skriv, hvad du vil bruge den til."
             }
@@ -557,6 +569,7 @@ import UIKit
             }
             .onDisappear {
                 ChatScreenWake.hold(wakeID, whileReplying: false)
+                taskFileImport?.cancel()
                 stopVoice()
                 saveDraft()
                 running?.cancel()

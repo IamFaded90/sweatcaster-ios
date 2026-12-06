@@ -247,7 +247,7 @@ import UniformTypeIdentifiers
                     if value == .background { stopSongPreview() }
                 }
                 .onChange(of: session.assistantContext) { _, value in
-                    if contextVisible { AssistantContextStore.shared.publish(value) }
+                    if contextVisible { AssistantContextStore.shared.publish(value, refreshing: true) }
                 }
                 // Work is owned by the session and PhoneSongStudio, not this view.
         }

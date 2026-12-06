@@ -39,7 +39,7 @@ import SwiftUI
     }
     var stemsMatch: Bool { stemKey != nil && stemKey == selectedStemKey && stems.count == 4 }
     private init() {
-        root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FadedAI/MusicWorkbench")
+        root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].resolvingSymlinksInPath().appendingPathComponent("FadedAI/MusicWorkbench")
         quality = UserDefaults.standard.string(forKey: "fadedai.stems.quality").flatMap(StemQuality.init(rawValue:)) ?? .high
         StemSeparator.configure(root.appendingPathComponent("Models"))
         modelReady = StemSeparator.installed(quality)
@@ -85,6 +85,25 @@ import SwiftUI
         guard !busy else { return }
         StemSeparator.removeModel(quality); modelReady = StemSeparator.installed(quality)
         notice = modelReady ? "Modellen kunne ikke slettes. Prøv igen." : quality.modelName + " er slettet. Dine lydfiler og færdige spor er bevaret."
+    }
+    func deleteMix() {
+        guard !busy, let result else { return }
+        stopPlayback()
+        do {
+            try MusicWorkbenchFiles.removeMix(result, root: root)
+            self.result = nil
+            notice = "Mixet er slettet fra lydværkstedet. Kopier, du har gemt i Musik, er bevaret."
+        } catch { notice = "Mixet kunne ikke slettes: " + error.localizedDescription }
+    }
+    func clearWorkFiles() {
+        guard !busy else { return }
+        stopPlayback()
+        do {
+            try MusicWorkbenchFiles.clear(root: root)
+            source = nil; importedSourceURL = nil; waveform = []; stems = [:]; stemKey = nil; result = nil
+            start = 0; length = 30; mix = SongMixSettings(); link = ""; status = ""; fraction = nil
+            notice = "Lydværkstedet er ryddet. Modeller, originaler i Filer og kopier gemt i Musik er bevaret."
+        } catch { notice = "Ikke alle arbejdsfiler kunne slettes. Prøv igen. " + error.localizedDescription }
     }
     func background() { if busy { cancel() }; stopPlayback() }
     func stopPlayback() {

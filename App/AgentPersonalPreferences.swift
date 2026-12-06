@@ -183,6 +183,7 @@ enum AgentChatPreferences {
         var result = Set(text.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
             .map(String.init).filter { $0.count >= 3 && !ignored.contains($0) })
         let categories = [
+            ("priser", #"\b(?:pris\w*|tilbud\w*|billig\w*|dyr\w*|beløb\w*|budget\w*|valuta\w*|kurs\w*|kroner|dkk|eur|euro|usd|dollar\w*|cost\w*|price\w*|offer\w*)\b"#),
             ("mad", #"\b(?:mad|aftensmad|morgenmad|frokost|opskrift\w*|restaurant\w*|vegetar\w*|vegan\w*|laktose\w*|gluten\w*|spiser|spise)\b"#),
             ("kalender", #"\b(?:kalender\w*|aftale\w*|møde\w*|booking\w*|tidsbestilling|ledig tid|ledige tider)\b"#),
             ("instagram", #"\b(?:instagram\w*|billedtekst\w*|hashtags?)\b"#)

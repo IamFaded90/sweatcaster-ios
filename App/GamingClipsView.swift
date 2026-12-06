@@ -28,6 +28,7 @@ struct GamingClipsView: View {
     @State private var showMontage = false
     @State private var chatClip: ClipChatSelection?
     @State private var previewClip: GamingClip?
+    @State private var deletingClip: GamingClip?
     @State private var editing: GamingClip?
     @State private var importingPhoto = false
     @State private var showCredits = false
@@ -83,6 +84,14 @@ struct GamingClipsView: View {
             case .success(let url): Task { await library.importClip(url) }
             case .failure(let error): library.notice = error.localizedDescription
             }
+        }
+        .confirmationDialog("Slet klip fra FadedAI?", isPresented: Binding(
+            get: { deletingClip != nil }, set: { if !$0 { deletingClip = nil } }),
+            titleVisibility: .visible, presenting: deletingClip) { clip in
+            Button("Slet klip", role: .destructive) { Task { await library.remove(clip) } }
+            Button("Annuller", role: .cancel) {}
+        } message: { clip in
+            Text("»\(clip.title)« og dets gemte redigeringer fjernes fra FadedAI. Din kildefil i Fotos eller Filer og andre klip, herunder selvstændige montager, bevares.")
         }
         .fullScreenCover(item: $editing) { clip in GamingClipEditor(clip: clip) }
         .sheet(isPresented: $showMontage) { GamingMontageView() }
@@ -213,6 +222,33 @@ struct GamingClipsView: View {
                 VStack(alignment: .leading, spacing: 0) { clipActions(clip) }
             }
             .padding(.horizontal, 12)
+            Divider().padding(.horizontal, 12)
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Button {
+                    if publishAgentClipSelection([clip.id]) {
+                        library.notice = "Klip klar til agentchatten i 15 minutter. Skriv, hvad agenten skal lave."
+                    }
+                } label: {
+                    Label("Giv til agent", systemImage: "paperclip")
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityHint("Gør " + clip.title + " tilgængeligt for agenten. Starter ikke en opgave.")
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Button(role: .destructive) { deletingClip = clip } label: {
+                    Label("Slet klip", systemImage: "trash")
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .foregroundStyle(.red)
+                .accessibilityLabel("Slet \(clip.title)")
+                .accessibilityHint("Viser en bekræftelse før sletning")
+            }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.plain)
+            .labelStyle(.titleAndIcon)
+            .padding(.horizontal, 12)
         }
         .fadedGlassSurface(radius: 20)
         .disabled(busy)
@@ -236,6 +272,17 @@ struct GamingClipsView: View {
         .buttonStyle(.plain).font(.subheadline.weight(.semibold))
         .frame(minHeight: 44).contentShape(Rectangle()).accessibilityHint("Find forslag i " + clip.title)
     }
+}
+
+/// Only explicit user selection publishes context; import and playback never do.
+@MainActor private func publishAgentClipSelection(_ ids: [UUID]) -> Bool {
+    guard (1...3).contains(ids.count), Set(ids).count == ids.count else { return false }
+    let stamp = ids.map(\.uuidString).joined(separator: ",")
+    let title = ids.count == 1 ? "1 valgt gamingklip" : "\(ids.count) valgte gamingklip"
+    AssistantContextStore.shared.publish(.init(id: "gaming-selection:" + UUID().uuidString,
+        kind: .clip, title: title,
+        fields: [.init(name: GamingAssistantClip.contextField, value: stamp)]))
+    return true
 }
 
 private struct ClipChatSelection: Identifiable {
@@ -317,6 +364,14 @@ private struct GamingMontageView: View {
                             }
                         }.disabled(montage.working)
                     }
+                }
+                Section("Brug i agentchatten") {
+                    Button("Giv agenten de valgte klip", systemImage: "bubble.left.and.bubble.right") {
+                        guard ordered.map(\.id) == selected, publishAgentClipSelection(selected) else { return }
+                        library.notice = "Klip klar til agentchatten i 15 minutter. Skriv, hvad agenten skal lave."
+                        dismiss()
+                    }.disabled(!(1...3).contains(selected.count) || montage.working || ordered.count != selected.count)
+                    Text("Skriv fx: Lav et kort klip med danske undertekster fra mine valgte klip. Din markering er tilgængelig i 15 minutter.").font(.footnote)
                 }
                 Section("2. Vælg format") {
                     Picker("Format", selection: $format) { ForEach(GamingMontageFormat.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)

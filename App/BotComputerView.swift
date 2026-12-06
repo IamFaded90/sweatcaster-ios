@@ -199,6 +199,7 @@ import UniformTypeIdentifiers
                 .clipShape(.rect(cornerRadius: 18))
                 .accessibilityLabel("Personligt rum for \(bot.name)")
             statusCard
+            PhoneAgentComputerPanel(bot: bot, api: api)
             if let client {
                 if !initialPrompt.isEmpty { jobs(client) }
                 desktop(client)
@@ -282,7 +283,7 @@ import UniformTypeIdentifiers
                 .frame(minHeight: 44)
                 if client == nil || store.connectionError != nil || store.status?.status == .unavailable {
                     NavigationLink {
-                        AgentPhoneChat(bot: bot)
+                        AgentPhoneChat(bot: bot, startsOnPhone: true)
                     } label: {
                         Label("Chat på iPhone", systemImage: "iphone").frame(minHeight: 44)
                     }

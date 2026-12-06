@@ -88,6 +88,28 @@ enum VillageSeeder {
     var calendar = Calendar.current
     var clock: () -> Date = { Date.now }
     var runsLoop = true
+    private var villageVisible = false
+    private var lastScenePersist = Date.distantPast
+    func setVillageVisible(_ visible: Bool) {
+        guard villageVisible != visible else { return }
+        villageVisible = visible; lastTick = clock()
+        if visible { startLoopIfNeeded() }
+        else { stopLoop(); persist() }
+    }
+    /// Life computes visible scene drift; this store is its single durable owner.
+    func captureSceneNeeds(_ bots: [VillageLifeBot]) {
+        guard villageVisible, !isPaused else { return }
+        for bot in bots {
+            guard let id = UUID(uuidString: bot.id), ensureState(id), var state = states[id] else { continue }
+            state.energy = bot.needs.energy * 100; state.social = bot.needs.social * 100; state.workJoy = bot.needs.fulfillment * 100
+            state.mood = BotMood.resolve(energy: state.energy, social: state.social, workJoy: state.workJoy)
+            states[id] = state
+        }
+        // The visible life loop updates once per second. Keep live needs in memory
+        // and checkpoint periodically; leaving the village/background flushes them.
+        // Real task events use GRDB and are never delayed by this visual checkpoint.
+        if clock().timeIntervalSince(lastScenePersist) >= 15 { persist() }
+    }
 
     private let repository: any VillageBotRepository
     private let defaults: UserDefaults
@@ -169,6 +191,7 @@ enum VillageSeeder {
         lastTick = clock()
         isPaused = paused
         if !paused { updateScheduledActivity(at: lastTick, elapsed: 0) }
+        if paused { stopLoop() } else { startLoopIfNeeded() }
         persist()
     }
 
@@ -274,12 +297,13 @@ enum VillageSeeder {
             store.save(try JSONEncoder().encode(
                 VillageSimulationSnapshot(states: states, jobHistory: jobHistory, socialHistory: socialHistory, paused: isPaused)
             ))
+            lastScenePersist = clock()
         }
         catch { AppDiagnostics.record(error) }
     }
 
     private func startLoopIfNeeded() {
-        guard runsLoop, loopTask == nil else { return }
+        guard runsLoop, isRunning, villageVisible, !isPaused, loopTask == nil else { return }
         loopTask = Task { [weak self] in
             await self?.runLoop()
         }
@@ -290,7 +314,8 @@ enum VillageSeeder {
             do { try await Task.sleep(for: tickInterval) }
             catch { return }
             guard isRunning, !Task.isCancelled else { return }
-            tick()
+            // Scene life supplies drift while visible; hidden scenes do not age needs.
+            if villageVisible { lastTick = clock() }
         }
     }
 

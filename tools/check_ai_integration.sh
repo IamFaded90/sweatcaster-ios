@@ -28,6 +28,7 @@ cp /src/App/AssistantVisualReport.swift Sources/SweatCaster/
 cp /src/App/AssistantWatch.swift Sources/SweatCaster/
 cp /src/App/AssistantToolEvidence.swift Sources/SweatCaster/
 cp /src/App/AgentShortcutBridge.swift Sources/SweatCaster/
+cp /src/App/AgentInternetPayload.swift /src/App/AgentPhoneMail.swift /src/App/AgentGmailCleanupModels.swift Sources/SweatCaster/
 cp /src/Tests/AssistantWorkingContextTests.swift Tests/IntegrationTests/
 cp /src/Tests/AssistantToolCatalogTests.swift /src/Tests/AssistantToolLoopTests.swift Tests/IntegrationTests/
 cp /src/Tests/AssistantSpecialistHandoffTests.swift Tests/IntegrationTests/
@@ -42,4 +43,5 @@ cp /src/Tests/AssistantVisualReportTests.swift Tests/IntegrationTests/
 cp /src/Tests/AssistantWatchTests.swift Tests/IntegrationTests/
 cp /src/Tests/AgentWorkspaceTests.swift /src/Tests/AgentWorkReviewTests.swift Tests/IntegrationTests/
 cp /src/Tests/BrowserWorkTests.swift Tests/IntegrationTests/
+cp /src/Tests/AgentInternetTests.swift Tests/IntegrationTests/
 swift test --disable-sandbox

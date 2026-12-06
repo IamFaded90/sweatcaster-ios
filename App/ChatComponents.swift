@@ -19,6 +19,9 @@ struct ChatTurn: Identifiable, Codable, Sendable {
     var imageName: String?
     var imageParentName: String?
     var imageRequest: Bool?
+    var phoneTaskID: UUID?
+    var agentOwnerID: UUID?
+    var attachedFileName: String?
 
     static func upsertOutbox(_ turn: Self, in turns: inout [Self]) {
         guard let index = turns.firstIndex(where: { $0.id == turn.id }) else {
@@ -221,6 +224,7 @@ struct SavedAgentSession: Codable, Sendable {
     let toolSteps: [String]
     let pending: Bool
     var routeChoice: ChatRouteChoice? = nil
+    var activeOwnerID: UUID? = nil
 }
 
 enum ChatArchive {
@@ -257,7 +261,7 @@ enum ChatArchive {
         var turns = session?.turns ?? []
         ChatTurn.upsertOutbox(turn, in: &turns)
         return append(SavedAgentSession(id: sessionID, turns: turns, toolSteps: session?.toolSteps ?? [],
-                                        pending: false, routeChoice: session?.routeChoice))
+                                        pending: false, routeChoice: session?.routeChoice, activeOwnerID: session?.activeOwnerID))
     }
 
     static func decodeSession(_ data: Data) -> SavedAgentSession? {

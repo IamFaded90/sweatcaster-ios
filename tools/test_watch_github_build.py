@@ -3,10 +3,31 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 import watch_github_build as watch
 
 
 class BuildWatchTests(unittest.TestCase):
+    def test_selects_exact_branch_sha_and_trigger(self):
+        branch, sha = "codex/example", "a" * 40
+        for trigger in ("push", "workflow_dispatch"):
+            with self.subTest(trigger=trigger), tempfile.TemporaryDirectory() as directory:
+                options = [] if trigger == "push" else ["--event", trigger]
+                args = ["watch", "--branch", branch, "--sha", sha, "--output", directory, "--once", *options]
+                selected = dict(id=42, head_branch=branch, head_sha=sha, event=trigger,
+                                status="completed", conclusion="success", run_number=123, html_url="https://example.org/run")
+                wrong = "push" if trigger == "workflow_dispatch" else "workflow_dispatch"
+                candidates = [dict(selected, id=1, head_branch="main"), dict(selected, id=2, head_sha="b" * 40),
+                              dict(selected, id=3, event=wrong), selected]
+                with patch("sys.argv", args), patch.object(watch, "get") as get:
+                    get.side_effect = [{"workflow_runs": candidates}, selected, {"jobs": []}, {"artifacts": []}]
+                    self.assertEqual(watch.main(), 0)
+                    query = parse_qs(urlsplit(get.call_args_list[0].args[1]).query)
+                    self.assertEqual((query["branch"], query["head_sha"], query["event"]), ([branch], [sha], [trigger]))
+                    self.assertEqual(get.call_args_list[1].args[1], "actions/runs/42")
+                state = json.loads((Path(directory) / "status.json").read_text(encoding="utf-8"))
+                self.assertEqual((state["run_id"], state["conclusion"]), (42, "success"))
+
     def state(self, conclusion=None):
         run = dict(id=42, run_number=123, head_sha="a"*40, status="completed" if conclusion else "in_progress",
                    conclusion=conclusion, html_url="https://github.com/owner/repo/actions/runs/42")

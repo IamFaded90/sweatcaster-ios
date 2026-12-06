@@ -1,6 +1,7 @@
 // Chat history keeps search and navigation separate from the active conversation.
 
 import Foundation
+import PhoneAgentCore
 import SwiftUI
 
 struct ChatSidebarView: View {
@@ -231,6 +232,7 @@ extension ChatView {
         stopChatSpeech()
         phonePromptCache = PhonePromptCache()
         sessionID = opened.id
+        restoreOwner(opened)
         routeChoice = opened.routeChoice ?? initialRouteChoice
         turns = opened.turns
         searchSteps = opened.toolSteps
@@ -239,6 +241,7 @@ extension ChatView {
         sourceExcerpt = nil
         attachedNote = nil
         attachedQuote = nil
+        documentImportTask?.cancel(); documentImportTask = nil; removeChatDocument()
         removedTurns = []
         chatNotice = nil
         busyPCTurn = nil
@@ -288,7 +291,16 @@ extension ChatView {
     }
 
     private func currentSession(pending: Bool) -> SavedAgentSession {
-        SavedAgentSession(id: sessionID, turns: turns, toolSteps: searchSteps, pending: pending, routeChoice: routeChoice)
+        SavedAgentSession(id: sessionID, turns: turns, toolSteps: searchSteps, pending: pending, routeChoice: routeChoice,
+                          activeOwnerID: needsOwnerChoice ? nil : preferenceOwnerID)
+    }
+
+    private func restoreOwner(_ session: SavedAgentSession) {
+        let owner = AgentWorkProjection.sessionOwner(saved: session.activeOwnerID,
+            turns: session.turns.map { ($0.agentOwnerID, $0.phoneTaskID) }, tasks: PhoneAgentCoordinator.shared.records,
+            main: Self.mainPreferenceOwnerID)
+        needsOwnerChoice = owner == nil
+        selectedTaskAgent = owner == Self.mainPreferenceOwnerID ? nil : owner
     }
 
     private func persistCurrentSlot(_ session: SavedAgentSession) -> Bool {
@@ -311,6 +323,7 @@ extension ChatView {
         let recovered = recoverPending(session)
         phonePromptCache = PhonePromptCache()
         sessionID = recovered.id
+        restoreOwner(recovered)
         routeChoice = recovered.routeChoice ?? initialRouteChoice
         turns = recovered.turns
         searchSteps = recovered.toolSteps
@@ -343,11 +356,11 @@ extension ChatView {
                 interrupted[index].imageName = nil
                 interrupted[index].notice = "Billedgenereringen blev afbrudt. Din beskrivelse er klar til et nyt forsøg."
             }
-        } else {
+        } else if interrupted[index].phoneTaskID == nil {
             interrupted[index].notice = "Forbindelsen blev afbrudt, før svaret var færdigt."
         }
         return SavedAgentSession(id: session.id, turns: interrupted, toolSteps: session.toolSteps,
-                                 pending: false, routeChoice: session.routeChoice)
+                                 pending: false, routeChoice: session.routeChoice, activeOwnerID: session.activeOwnerID)
     }
 
     private func recoveredImageDraft(from session: SavedAgentSession, wasPending: Bool) -> String? {

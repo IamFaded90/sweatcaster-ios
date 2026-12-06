@@ -14,17 +14,14 @@ import UniformTypeIdentifiers
 @MainActor final class PhoneVideoStudio: ObservableObject {
     private struct ResultContext: Codable { let filename, prompt: String }
 
-    enum Engine: String, CaseIterable, Identifiable {
-        case wan, fastWan
-        var id: String { rawValue }
-        var title: String { self == .wan ? "Wan 2.1" : "FastWan · eksperiment" }
-    }
+    typealias Engine = PhoneVideoModelStorage.Model
     private enum Interruption { case manual, background, memoryPressure, thermalPressure }
     static let shared = PhoneVideoStudio()
-    static let model = "wan_v2.1_1.3b_480p_q8p.ckpt"
-    static let files = [model, "umt5_xxl_encoder_q8p.ckpt", "wan_v2.1_video_vae_f16.ckpt"]
+    static let model = PhoneVideoModelStorage.wanModel
+    static let files = PhoneVideoModelStorage.wanFiles
     @Published private(set) var busy = false
     @Published private(set) var ready = false
+    @Published private(set) var modelStorage = PhoneVideoModelStorage.Inventory()
     @Published private(set) var status = ""
     @Published private(set) var fraction: Double?
     @Published private(set) var result: URL?
@@ -45,11 +42,11 @@ import UniformTypeIdentifiers
     private let persistResult: Bool
     private static let lastResultKey = "studio.video.lastLocalResult"
     private static let engineKey = "studio.video.localEngine"
-    fileprivate static var fastWanRoot: URL { URL.documentsDirectory.appending(path: "Models/FastWan13B", directoryHint: .isDirectory) }
+    fileprivate static var fastWanRoot: URL { URL.documentsDirectory.resolvingSymlinksInPath().appending(path: "Models/FastWan13B", directoryHint: .isDirectory) }
     fileprivate static var referenceProbeRoot: URL {
-        URL.applicationSupportDirectory.appending(path: "Models/WanReferenceVideo", directoryHint: .isDirectory)
+        URL.applicationSupportDirectory.resolvingSymlinksInPath().appending(path: "Models/WanReferenceVideo", directoryHint: .isDirectory)
     }
-    private static let publicOutput = URL.documentsDirectory.appending(path: "GeneratedVideos", directoryHint: .isDirectory)
+    static let publicOutput = URL.documentsDirectory.appending(path: "GeneratedVideos", directoryHint: .isDirectory)
     private static let contextStore = LocalFileStore(
         root: URL.applicationSupportDirectory.appending(path: "FadedAI/StudioVideo", directoryHint: .isDirectory),
         maximumBytes: 16_384)
@@ -88,6 +85,8 @@ import UniformTypeIdentifiers
     }
 
     func refresh() {
+        if let result, !FileManager.default.fileExists(atPath: result.path) { clearResult() }
+        modelStorage = (try? PhoneVideoModelStorage.inventory(engine, at: Self.modelLocations)) ?? .init()
         if engine == .fastWan {
             ready = OfflineVideoRuntime.available && OfflineVideoRuntime.installed(at: Self.fastWanRoot)
             return
@@ -95,6 +94,45 @@ import UniformTypeIdentifiers
         ready = MediaGenerationEnvironment.default.externalUrls.contains { root in
             Self.files.allSatisfy { FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path) }
         } && (try? MediaGenerationEnvironment.default.resolveModel(Self.model, offline: true))?.isDownloaded == true
+    }
+
+    fileprivate static var modelLocations: PhoneVideoModelStorage.Locations {
+        .init(containers: [URL.documentsDirectory, URL.applicationSupportDirectory],
+              wan: ModelDiskStorage.allowedImageRoots(MediaGenerationEnvironment.default.externalUrls),
+              fastWan: fastWanRoot, reference: referenceProbeRoot,
+              protectedWanFiles: Set(StudioImageModel.allCases.flatMap { $0.downloadFiles.map(\.name) }))
+    }
+
+    func deleteModel(_ selected: Engine) {
+        removeModelFiles(title: selected.title) { try PhoneVideoModelStorage.remove(selected, at: Self.modelLocations) }
+    }
+
+    func deleteReferenceModel() {
+        removeModelFiles(title: "VACE-prøvens model") { try PhoneVideoModelStorage.removeReference(at: Self.modelLocations) }
+    }
+
+    private func removeModelFiles(title: String, remove: () throws -> PhoneVideoModelStorage.Inventory) {
+        guard !busy, PhoneVideoModelActivity.canRemove(
+            computeBusy: LocalCompute.isRunning || LocalCompute.queuedCount > 0,
+            imageDownloadBusy: StudioImageDownloads.shared.transferID != nil) else {
+            notice = "Stop den lokale AI-opgave eller modelhentning, og vent til den er afsluttet, før du sletter modellen."
+            return
+        }
+        defer {
+            refresh()
+            NotificationCenter.default.post(name: PhoneVideoModelStorage.didChange, object: nil)
+        }
+        do {
+            let removed = try remove()
+            needsRepair = false
+            notice = nil; fraction = nil
+            status = "\(title) er slettet fra iPhone. Dine færdige videoer er bevaret."
+            if !removed.retained.isEmpty { status += " Fælles modelfiler er bevaret til andre modeller." }
+        } catch {
+            status = ""
+            notice = "Videomodellen kunne ikke slettes helt. " + error.localizedDescription
+            AppDiagnostics.record(error)
+        }
     }
 
     func stop() { interrupt(.manual) }
@@ -473,10 +511,12 @@ import UniformTypeIdentifiers
     private func begin(_ message: String) -> UUID {
         memory = PhoneVideoMemory(); interruption = nil; stopping = false; needsRepair = false
         operation = UUID(); discarded = false; busy = true; notice = nil; fraction = nil; started = Date(); status = message
+        PhoneVideoModelActivity.begin(operation)
         return operation
     }
     private func finish(_ id: UUID) {
         guard operation == id else { return }
+        PhoneVideoModelActivity.finish(id)
         if memoryWatch != nil {
             sampleMemory()
             // Same numeric-only readings for public and private jobs; no prompt or path.
@@ -678,6 +718,7 @@ private enum PhoneVideoExport {
     private let openPCPhotoMode: ((Int) -> Void)?
     @StateObject private var studio: PhoneVideoStudio
     @State private var showReferenceProbe = false
+    @State private var modelToDelete: PhoneVideoStudio.Engine?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.fadedPalette) private var palette
     @State private var player: AVPlayer?
@@ -713,6 +754,15 @@ private enum PhoneVideoExport {
             }
         }
         .onAppear { studio.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: PhoneVideoModelStorage.didChange)) { _ in studio.refresh() }
+        .confirmationDialog("Slet videomodel fra iPhone?", isPresented: Binding(
+            get: { modelToDelete != nil }, set: { if !$0 { modelToDelete = nil } }),
+            titleVisibility: .visible, presenting: modelToDelete) { model in
+            Button("Slet \(model.title)", role: .destructive) { studio.deleteModel(model) }
+            Button("Annuller", role: .cancel) { }
+        } message: { model in
+            Text("\(model.title) fjernes fra hele appen på denne iPhone. Du kan hente den igen. Dine videoer og modelfiler, som andre modeller bruger, bevares.")
+        }
         .sheet(isPresented: $showReferenceProbe) { PhoneVideoReferenceProbePanel(prompt: prompt) }
         .task(id: studio.result) { await updatePreview(studio.result) }
         .onChange(of: studio.busy, initial: true) { ChatScreenWake.hold(wakeID, whileReplying: studio.busy && scenePhase == .active) }
@@ -838,6 +888,18 @@ private enum PhoneVideoExport {
                 FadedDetailText("FastWan er et forsøg. Vælg Wan 2.1, hvis klippet får tydelige artefakter eller bevægelsen rammer skævt.")
             }
             FadedBadge(studio.ready ? "Gemt på iPhone" : "Kræver modelhentning", tone: studio.ready ? .success : .info)
+            if !studio.modelStorage.removable.isEmpty {
+                Button(role: .destructive) { modelToDelete = studio.engine } label: {
+                    Label("Slet videomodel · \(ByteCountFormatter.string(fromByteCount: studio.modelStorage.bytes, countStyle: .file))",
+                          systemImage: "trash")
+                        .frame(minHeight: 44, alignment: .leading)
+                }
+                .disabled(studio.busy)
+                FadedDetailText("Dine færdige videoer bevares. Vælg derefter en anden model ovenfor og tryk Hent videomodel.")
+            }
+            if !studio.modelStorage.retained.isEmpty {
+                FadedDetailText("\(ByteCountFormatter.string(fromByteCount: studio.modelStorage.retainedBytes, countStyle: .file)) er fælles filer til andre modeller og bliver bevaret.")
+            }
             if !studio.ready && !studio.busy && !studio.needsRepair {
                 FadedDetailText(studio.engine == .fastWan
                     ? "Ca. 9,7 GB at hente. Første klargøring bruger op til ca. 21 GB ledig lagerplads."
@@ -903,6 +965,8 @@ private enum PhoneReferencePhoto {
     @State private var choosingModel = false
     @State private var modelPresent = false
     @State private var sharedPresent = false
+    @State private var modelStorage = PhoneVideoModelStorage.Inventory()
+    @State private var deletingModel = false
     @State private var setupTask: Task<Void, Never>?
     @State private var setupID = UUID()
     @State private var setupStatus = ""
@@ -949,6 +1013,9 @@ private enum PhoneReferencePhoto {
                             VideoPlayer(player: player).aspectRatio(1, contentMode: .fit).frame(maxHeight: 300)
                             ShareLink(item: result) { Label("Gem eller del prøven", systemImage: "square.and.arrow.up") }
                                 .frame(minHeight: 44)
+                            Button("Slet videoprøven", systemImage: "trash", role: .destructive) {
+                                player.pause(); studio.deleteResult()
+                            }.frame(minHeight: 44).disabled(busy)
                         }
                     }
                 }
@@ -962,6 +1029,12 @@ private enum PhoneReferencePhoto {
         }
         .fileImporter(isPresented: $choosingModel, allowedContentTypes: [.data], onCompletion: importModel)
         .onAppear(perform: refreshModels)
+        .onReceive(NotificationCenter.default.publisher(for: PhoneVideoModelStorage.didChange)) { _ in refreshModels() }
+        .confirmationDialog("Slet VACE-prøvens model?", isPresented: $deletingModel, titleVisibility: .visible) {
+            Button("Slet referencevideomodellen", role: .destructive) {
+                studio.deleteReferenceModel(); refreshModels(); issue = studio.status.isEmpty ? nil : studio.status
+            }
+        } message: { Text("Modellen fjernes fra iPhone. Færdige videoer og filer, som FastWan bruger, bevares. Din originale fil i Filer ændres ikke.") }
         .task(id: photos) { await loadPhotos(photos) }
         .onChange(of: studio.result) { player = studio.result.map { AVPlayer(url: $0) } }
         .onChange(of: studio.busy) { ChatScreenWake.hold(wakeID, whileReplying: studio.busy && scenePhase == .active) }
@@ -1065,12 +1138,18 @@ private enum PhoneReferencePhoto {
                 ProgressView(value: setupProgress) { Text(setupStatus) }
                 FadedSecondaryButton("Stop klargøring", icon: "stop.circle") { setupTask?.cancel() }
             }
+            if !modelStorage.removable.isEmpty {
+                Button("Slet referencevideomodel · \(ByteCountFormatter.string(fromByteCount: modelStorage.bytes, countStyle: .file))",
+                       systemImage: "trash", role: .destructive) { deletingModel = true }
+                    .frame(minHeight: 44).disabled(busy)
+            }
         }
     }
 
     private func refreshModels() {
         modelPresent = WanReferenceVideoProbe.hasTransformer(in: PhoneVideoStudio.referenceProbeRoot)
         sharedPresent = WanReferenceVideoProbe.hasSharedModels(in: PhoneVideoStudio.fastWanRoot)
+        modelStorage = (try? PhoneVideoModelStorage.referenceInventory(at: PhoneVideoStudio.modelLocations)) ?? .init()
     }
 
     private func importModel(_ result: Result<URL, Error>) {
@@ -1100,11 +1179,12 @@ private enum PhoneReferencePhoto {
         guard !busy else { return }
         let id = UUID()
         setupID = id
+        PhoneVideoModelActivity.begin(id)
         setupStatus = label
         setupProgress = nil
         issue = nil
         setupTask = Task {
-            defer { setupTask = nil; refreshModels() }
+            defer { PhoneVideoModelActivity.finish(id); setupTask = nil; refreshModels() }
             do { try await work(id) }
             catch { if !Task.isCancelled { issue = error.localizedDescription } }
         }

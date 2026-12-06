@@ -136,6 +136,9 @@ struct VillageLifeBot: Identifiable, Equatable, Sendable {
     var pcJobZone: VillageZoneID? = nil
     var pcLiveLabel: String? = nil
     var localPractice: Bool = false
+    var phoneTaskID: UUID? = nil
+    var phoneTaskState: String? = nil
+    var phoneTaskLabel: String? = nil
     var cafePartnerID: String? = nil
     var arrivedAt: Date? = nil
     var sleepSessionStarted: Date? = nil
@@ -148,7 +151,8 @@ struct VillageLifeBot: Identifiable, Equatable, Sendable {
     var cafeCooldownUntil: Date = .distantPast
 
     var poseLabel: String {
-        VillageCopy.activityLabel(
+        if let phoneTaskLabel { return phoneTaskLabel }
+        return VillageCopy.activityLabel(
             activity,
             zone: destinationZoneID ?? zoneID,
             pcJob: pcJobRunning,

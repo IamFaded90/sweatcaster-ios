@@ -1,4 +1,5 @@
 import XCTest
+import PhoneAgentCore
 @testable import SweatCaster
 
 final class VillageLifeContractTests: XCTestCase {
@@ -465,4 +466,39 @@ final class VillageLifeContractTests: XCTestCase {
     }
 
 
+}
+
+
+extension VillageLifeContractTests {
+    @MainActor func testAllStoredProfilesSurviveSameNamesAndMoreThanTenResidents() {
+        let profiles = (0..<14).map { _ in VillageBot(id: UUID(), name: "Samme navn") }
+        let life = VillageLifeSimulator(isDemoClock: false)
+        life.mergeLocalProfiles(profiles, keepDemoFounders: false)
+        XCTAssertEqual(Set(life.bots.map(\.id)), Set(profiles.map { $0.id.uuidString }))
+        life.mergeLocalProfiles(profiles, keepDemoFounders: false)
+        XCTAssertEqual(life.bots.count, 14)
+    }
+    @MainActor func testPhoneWorkUsesStableOwnerAndDoesNotInventWorkForSecondBot() {
+        let a = VillageBot(id: UUID(), name: "Samme navn"), b = VillageBot(id: UUID(), name: "Samme navn")
+        let life = VillageLifeSimulator(isDemoClock: false)
+        life.mergeLocalProfiles([a,b], keepDemoFounders: false)
+        var task = AgentRecord(owner: a.id, goal: "Gem et dokument", model: "local")
+        task.state = .queued; life.applyPhoneTasks([task])
+        XCTAssertNotEqual(life.bots.first { $0.id == a.id.uuidString }?.activity, .work)
+        task.state = .running; life.applyPhoneTasks([task])
+        XCTAssertEqual(life.bots.first { $0.id == a.id.uuidString }?.phoneTaskID, task.id)
+        XCTAssertEqual(life.bots.first { $0.id == a.id.uuidString }?.activity, .work)
+        XCTAssertNil(life.bots.first { $0.id == b.id.uuidString }?.phoneTaskID)
+        task.state = .needsHelp; life.applyPhoneTasks([task])
+        XCTAssertNotEqual(life.bots.first { $0.id == a.id.uuidString }?.activity, .work)
+    }
+    @MainActor func testDemoDoesNotInsertItsFoundersIntoSavedProfiles() {
+        let profiles = [VillageBot(id: UUID(), name: "Min egen")]
+        let life = VillageLifeSimulator(isDemoClock: false)
+        life.mergeLocalProfiles(profiles, keepDemoFounders: false)
+        life.resetDemo()
+        XCTAssertEqual(Set(life.bots.map(\.id)), ["adam", "eva"])
+        life.mergeLocalProfiles(profiles, keepDemoFounders: false)
+        XCTAssertEqual(life.bots.map(\.id), profiles.map { $0.id.uuidString })
+    }
 }

@@ -2,6 +2,7 @@ import AVFAudio
 import AVFoundation
 import MediaPlayer
 import SwiftUI
+import UIKit
 
 // Native adaptation of Spotube's iOS playback and media-session behaviour.
 // Source: team-spotube/spotube, IosMediaSession.kt and AudioPlayerQueue.kt.
@@ -15,6 +16,7 @@ import SwiftUI
     @Published private(set) var position = 0.0
     @Published private(set) var duration = 0.0
     @Published private(set) var repeatAll = false
+    @Published private(set) var playlistID: UUID?
     @Published var notice: String?
     @Published private(set) var sleepUntil: Date?
     @Published private(set) var miniPlayerDismissed = false
@@ -23,12 +25,18 @@ import SwiftUI
     private var loadingID: UUID?
     private var observer: Any?
     private var status: NSKeyValueObservation?
+    private var completionWatch: Task<Void, Never>?
     private var notifications: [NSObjectProtocol] = []
     private var commands: [(MPRemoteCommand, Any)] = []
     private var sleep: Task<Void, Never>?
     private var restoreAt: Double?
     private var seekID: UUID?
     private var lastSavedPosition = -10.0
+    private var preparedTrackID: String?
+    private var preparedAt: Date?
+    private var preparation: Task<URL, Error>?
+    private var transitionBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var transitionID: UUID?
     @Published private var playbackIntent = MusicPlaybackIntent.paused
     var canPause: Bool { playbackIntent == .requested }
     var current: MusicTrack? { queue.indices.contains(index) ? queue[index] : nil }
@@ -39,6 +47,7 @@ import SwiftUI
             queue = saved.queue; index = saved.index; position = saved.resumePosition
             duration = saved.queue[saved.index].duration; repeatAll = saved.repeats; restoreAt = saved.resumePosition
             miniPlayerDismissed = saved.miniPlayerDismissed
+            playlistID = saved.playlistID
         }
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
@@ -49,8 +58,10 @@ import SwiftUI
                 let time = self.player.currentTime().seconds
                 if self.restoreAt == nil, time.isFinite { self.position = max(0, time) }
                 self.playing = self.player.rate > 0
+                if self.playing { self.finishTransition() }
                 let length = item.duration.seconds
                 self.duration = length.isFinite ? max(0, length) : self.current?.duration ?? 0
+                if self.playing { self.prepareNextTrack() }
                 if wasPlaying != self.playing || previousDuration != self.duration { self.updateNowPlaying() }
                 if self.playing && self.restoreAt == nil && abs(self.position - self.lastSavedPosition) >= 10 { self.savePlayback() }
             }
@@ -58,8 +69,16 @@ import SwiftUI
         notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
                                                                      object: nil, queue: .main) { [weak self] note in
             Task { @MainActor in
+                guard let item = note.object as? AVPlayerItem else { return }
+                self?.playbackDidEnd(item)
+            }
+        })
+        notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime,
+                                                                     object: nil, queue: .main) { [weak self] note in
+            Task { @MainActor in
                 guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
-                self.next(recordSkip: false)
+                self.pause()
+                self.notice = "Lyden blev afbrudt, før sangen var færdig. Prøv sangen igen, eller vælg Næste."
             }
         })
         notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification,
@@ -89,10 +108,12 @@ import SwiftUI
         })
     }
 
-    func play(_ track: MusicTrack) { MusicHost.shared.clear(); restoreAt = nil; queue = [track]; index = 0; load() }
-    func play(_ tracks: [MusicTrack], at selected: Int = 0) {
+    func play(_ track: MusicTrack) { play([track]) }
+    func play(_ tracks: [MusicTrack], at selected: Int = 0, playlistID: UUID? = nil) {
         guard tracks.indices.contains(selected) else { return }
         MusicHost.shared.clear()
+        cancelPreparation()
+        self.playlistID = playlistID
         queue = tracks
         restoreAt = nil
         index = selected
@@ -101,7 +122,19 @@ import SwiftUI
     func playMix(_ tracks: [MusicTrack], announcements: [String: String], voice: String) {
         guard !tracks.isEmpty else { return }
         MusicHost.shared.configure(announcements, voice: voice)
+        playlistID = nil
+        cancelPreparation()
         restoreAt = nil; queue = tracks; index = 0; load()
+    }
+    /// Applying a revised mix must never reload or seek the current track.
+    func replaceUpcoming(_ tracks: [MusicTrack], announcements: [String: String], voice: String) {
+        guard current != nil else { return }
+        queue = MusicRadioPlan.replacingUpcoming(queue: queue, index: index, with: tracks)
+        playlistID = nil
+        MusicHost.shared.configure(announcements, voice: voice)
+        cancelPreparation()
+        prepareNextTrack()
+        savePlayback()
     }
     func selectQueueTrack(at selected: Int) {
         guard queue.indices.contains(selected) else { return }
@@ -115,12 +148,35 @@ import SwiftUI
     }
     func setRepeatAll(_ enabled: Bool) {
         repeatAll = enabled
+        prepareNextTrack()
+        savePlayback()
+    }
+    /// Only edits to the playlist being played affect this listening session.
+    /// Append without replacing the queue, preserving shuffle and the current position.
+    func playlistAdded(_ track: MusicTrack, to id: UUID) {
+        guard playlistID == id, !queue.contains(where: { $0.id == track.id }) else { return }
+        if queue.isEmpty {
+            // Editing a saved list must not restart a listening session the user stopped.
+            queue = [track]; index = 0; duration = track.duration
+            savePlayback()
+            return
+        }
+        enqueue(track)
+    }
+    func playlistRemoved(_ track: MusicTrack, from id: UUID) {
+        guard playlistID == id else { return }
+        for selected in queue.indices.reversed() where queue[selected].id == track.id { remove(at: selected) }
+    }
+    func playlistDeleted(_ id: UUID) {
+        guard playlistID == id else { return }
+        playlistID = nil
         savePlayback()
     }
     func enqueue(_ track: MusicTrack) {
         let startsPlayback = queue.isEmpty
         queue.append(track)
         if startsPlayback { index = 0; load() }
+        else { prepareNextTrack() }
         savePlayback()
     }
     func remove(at selected: Int) {
@@ -141,12 +197,14 @@ import SwiftUI
                 }
             }
         }
+        prepareNextTrack()
         savePlayback()
     }
     func shuffle() {
         guard let current else { return }
         queue = [current] + queue.enumerated().filter { $0.offset != index }.map(\.element).shuffled()
         index = 0
+        prepareNextTrack()
         savePlayback()
     }
     func pause() {
@@ -161,6 +219,10 @@ import SwiftUI
         operation = nil
         loadingID = nil
         loading = false
+        completionWatch?.cancel()
+        completionWatch = nil
+        cancelPreparation()
+        finishTransition()
         player.pause()
         playing = false
         updateNowPlaying()
@@ -174,6 +236,8 @@ import SwiftUI
         do {
             try activateAudio()
             playbackIntent = .requested
+            watchCompletion(of: item)
+            prepareNextTrack()
             if restoreAt != nil {
                 if item.status == .readyToPlay, seekID == nil { applyPendingSeek(to: item) }
             } else { playRequestedItem() }
@@ -185,6 +249,32 @@ import SwiftUI
         player.play()
         playing = player.rate > 0
         updateNowPlaying()
+    }
+    func playbackDidEnd(_ item: AVPlayerItem) {
+        // A queued notification must not undo Pause, the sleep timer or a new selection.
+        guard canPause, item === player.currentItem else { return }
+        next(recordSkip: false)
+    }
+
+    private func watchCompletion(of item: AVPlayerItem) {
+        completionWatch?.cancel()
+        completionWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, self.player.currentItem === item, self.canPause else { return }
+                // AVPlayer's periodic time callback can stop with the audio. Check the
+                // actual media clock independently, even if its end notification is missed.
+                if item.status == .readyToPlay,
+                   MusicPlaybackCompletion.reachedEnd(position: item.currentTime().seconds,
+                                                       duration: item.duration.seconds,
+                                                       requested: self.canPause,
+                                                       paused: self.player.timeControlStatus == .paused,
+                                                       seeking: self.restoreAt != nil || self.seekID != nil) {
+                    self.playbackDidEnd(item)
+                    return
+                }
+            }
+        }
     }
     func next(recordSkip: Bool = true) {
         guard !queue.isEmpty else { return }
@@ -256,6 +346,10 @@ import SwiftUI
         loadingID = nil
         seekID = nil
         status = nil
+        completionWatch?.cancel()
+        completionWatch = nil
+        cancelPreparation()
+        finishTransition()
         player.pause()
         player.replaceCurrentItem(with: nil)
         playing = false
@@ -286,6 +380,8 @@ import SwiftUI
         seekID = nil
         playbackIntent = .requested
         operation?.cancel()
+        completionWatch?.cancel()
+        completionWatch = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -294,6 +390,7 @@ import SwiftUI
         loadingStatus = "Åbner sang…"
         let requestID = UUID()
         loadingID = requestID
+        beginTransition(requestID)
         playing = false
         notice = nil
         position = resumePosition
@@ -305,16 +402,24 @@ import SwiftUI
                     loadingID = nil
                     loading = false
                     operation = nil
+                    prepareNextTrack()
                 }
             }
             do {
                 try Task.checkCancellation()
-                let hostProblem = try await MusicHost.shared.before(track)
-                try Task.checkCancellation()
-                if let hostProblem { notice = "Værten kunne ikke læse op. " + hostProblem }
                 let source: URL
-                if let local = MusicLibrary.shared.localURL(track) { source = local }
-                else {
+                if let local = MusicLibrary.shared.localURL(track) { cancelPreparation(); source = local }
+                else if let prepared = takePreparedSource(for: track) {
+                    do {
+                        source = try await withTaskCancellationHandler {
+                            try await prepared.value
+                        } onCancel: { prepared.cancel() }
+                    }
+                    catch {
+                        try Task.checkCancellation()
+                        source = try await MusicCatalog.audio(track)
+                    }
+                } else {
                     source = try await MusicCatalog.audio(track) { [weak self] message in
                         Task { @MainActor in
                             guard let self, self.loading, self.loadingID == requestID else { return }
@@ -323,6 +428,7 @@ import SwiftUI
                     }
                 }
                 try Task.checkCancellation()
+                guard loadingID == requestID else { return }
                 try activateAudio()
                 let item = AVPlayerItem(url: source)
                 status = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -331,6 +437,8 @@ import SwiftUI
                             guard let self, self.player.currentItem === item else { return }
                             MusicLibrary.shared.recordPlayback(track)
                             self.applyPendingSeek(to: item)
+                            self.prepareNextTrack()
+                            if self.canPause { MusicHost.shared.accompany(track) }
                         }
                     } else if item.status == .failed {
                         Task { @MainActor in
@@ -338,20 +446,79 @@ import SwiftUI
                             self.notice = "Sangen kunne ikke afspilles. Prøv en anden udgave eller en ny søgning."
                             self.playing = false
                             self.playbackIntent = .paused
+                            self.completionWatch?.cancel()
+                            self.completionWatch = nil
+                            self.cancelPreparation()
+                            self.finishTransition()
                         }
                     }
                 }
                 player.replaceCurrentItem(with: item)
+                watchCompletion(of: item)
                 if restoreAt == nil { playRequestedItem() }
                 else { updateNowPlaying() }
-            } catch is CancellationError { return }
+            } catch is CancellationError {
+                if transitionID == requestID { finishTransition() }
+                return
+            }
             catch {
                 guard !Task.isCancelled else { return }
                 playbackIntent = .paused
                 notice = error.localizedDescription
+                finishTransition()
             }
         }
     }
+    private func prepareNextTrack() {
+        guard canPause, !loading, player.currentItem != nil else { return }
+        // Long mixes can last hours: resolve near the end so signed URLs stay fresh.
+        guard duration <= 180 || duration - position <= 150 else { cancelPreparation(); return }
+        let nextIndex = index + 1 < queue.count ? index + 1 : (repeatAll && !queue.isEmpty ? 0 : nil)
+        guard let nextIndex else { cancelPreparation(); return }
+        let track = queue[nextIndex]
+        guard MusicLibrary.shared.localURL(track) == nil else { cancelPreparation(); return }
+        if preparedTrackID == track.id { return }
+        cancelPreparation()
+        preparedTrackID = track.id
+        preparedAt = Date()
+        // Resolve just one upcoming stream while audio still keeps the app active.
+        // Do not download the rest of the playlist or surface speculative failures.
+        preparation = Task { try await MusicCatalog.audio(track) }
+    }
+
+    private func takePreparedSource(for track: MusicTrack) -> Task<URL, Error>? {
+        guard preparedTrackID == track.id, let preparedAt,
+              Date().timeIntervalSince(preparedAt) < 600 else { cancelPreparation(); return nil }
+        let task = preparation
+        preparation = nil; preparedTrackID = nil; self.preparedAt = nil
+        return task
+    }
+
+    private func cancelPreparation() {
+        preparation?.cancel()
+        preparation = nil; preparedTrackID = nil; preparedAt = nil
+    }
+
+    private func beginTransition(_ id: UUID) {
+        finishTransition()
+        transitionID = id
+        transitionBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "FadedAI næste sang") { [weak self] in
+            Task { @MainActor in
+                guard let self, self.transitionID == id else { return }
+                self.pause()
+                self.notice = "Næste sang blev ikke klar i baggrunden. Tryk Afspil for at fortsætte."
+            }
+        }
+    }
+
+    private func finishTransition() {
+        transitionID = nil
+        guard transitionBackgroundTask != .invalid else { return }
+        let task = transitionBackgroundTask
+        transitionBackgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+    }
+
     private func activateAudio() throws {
         VillageSpeechMotion.shared.stopSpeaking()
         let audio = AVAudioSession.sharedInstance()
@@ -368,7 +535,8 @@ import SwiftUI
             let first = max(0, min(index, queue.count - 200))
             let savedQueue = Array(queue.dropFirst(first).prefix(200))
             try MusicPlaybackSnapshot(queue: savedQueue, index: index - first, position: position,
-                                      repeats: repeatAll, miniPlayerDismissed: miniPlayerDismissed).save()
+                                      repeats: repeatAll, miniPlayerDismissed: miniPlayerDismissed,
+                                      playlistID: playlistID).save()
             lastSavedPosition = position
         } catch { notice = "Afspilningen kunne ikke gemmes til næste gang." }
     }

@@ -4,7 +4,7 @@ extension AgentPhoneChat {
     func handleWorkingRevision(_ message: String, source: Source, model: String) -> Bool {
         guard keepHistory, running == nil, AgentChatPreferences.command(message) == nil else { return false }
         let context = nextDocument.map { AssistantWorkingContext(id: "document:" + $0.id.uuidString, kind: .document,
-            title: $0.name, fields: [.init(name: "owner", value: bot.id.uuidString)]) } ?? AssistantContextStore.shared.current
+            title: $0.name, fields: [.init(name: "owner", value: bot.id.uuidString)]) } ?? chatWorkingContext(source: source)
         guard let context, let intent = AssistantRevisionIntent.parse(message, kind: context.kind) else { return false }
         do {
             if context.kind == .image {
@@ -92,7 +92,7 @@ extension AgentPhoneChat {
 extension ChatView {
     func handleWorkingRevision(_ message: String, route: ResolvedRoute) -> Bool {
         guard !demo, task == nil, stagedPhoto == nil, attachedNote == nil, attachedQuote == nil,
-              let context = AssistantContextStore.shared.current,
+              let context = workingContext(for: route.source),
               imageRevision == nil || context.kind == .image,
               let intent = AssistantRevisionIntent.parse(message, kind: context.kind) else { return false }
         do {

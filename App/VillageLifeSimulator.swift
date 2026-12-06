@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import PhoneAgentCore
 
 /// Del B Universim life loop — docs/UNIVERSIM-LIFE-DESIGN.md
 @MainActor
@@ -149,6 +150,12 @@ final class VillageLifeSimulator: ObservableObject {
     }
 
     func resetDemo() {
+        let now = Date.now
+        var date = calendar.dateComponents([.year, .month, .day], from: now)
+        date.hour = 9; date.minute = 0; date.second = 0
+        virtualClock = calendar.date(from: date) ?? now
+        isDemoClock = true; lastTickAt = now
+        observedNeeds = [:]; observedChats = []
         bots = Self.seedAdamEva()
         lastDecision = .distantPast
         activeEvents = []
@@ -174,6 +181,22 @@ final class VillageLifeSimulator: ObservableObject {
     }
 
     // MARK: - Profiles / hub
+    /// Task truth stays in GRDB. Projection does not award rewards or create demo events.
+    func applyPhoneTasks(_ tasks: [AgentRecord]) {
+        var next = bots
+        for i in next.indices {
+            guard let owner = UUID(uuidString: next[i].id) else { continue }
+            let task = AgentWorkProjection.latest(owner: owner, tasks: tasks)
+            let wasWorking = next[i].phoneTaskState == AgentRecord.State.running.rawValue
+            next[i].phoneTaskID = task?.id; next[i].phoneTaskState = task?.state.rawValue
+            next[i].phoneTaskLabel = task.map { ($0.cloudProvider.map { "Cloud · " + $0 } ?? "iPhone") + " · " + $0.message }
+            if task?.state == .running {
+                interruptLocalSessions(botIndex: i, bots: &next)
+                next[i].activity = .work; next[i].pose = .work
+            } else if wasWorking { next[i].activity = .idle; next[i].pose = .idle }
+        }
+        if next != bots { bots = next }
+    }
 
     func mergeLocalProfiles(_ profiles: [VillageBot], keepDemoFounders: Bool = true) {
         if !keepDemoFounders {
@@ -181,7 +204,7 @@ final class VillageLifeSimulator: ObservableObject {
             let previous = Dictionary(bots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var seen = Set<UUID>()
             var next: [VillageLifeBot] = []
-            for profile in profiles where next.count < 10 && seen.insert(profile.id).inserted {
+            for profile in profiles where seen.insert(profile.id).inserted {
                 let id = profile.id.uuidString
                 let role = VillageArchetype.from(personality: profile.personality, color: profile.color, name: profile.name)
                 let sprite = role == .creative || role == .playful ? "eva" : "adam"
@@ -334,19 +357,10 @@ final class VillageLifeSimulator: ObservableObject {
             if let state = states[id] {
                 let needs = VillageNeeds(energy: state.energy / 100, social: state.social / 100,
                                          fulfillment: state.workJoy / 100, mood: 0)
-                let previous = observedNeeds.updateValue(needs, forKey: id)
-                if let previous, needs != previous {
-                    // Round 6 tracks persistent needs. Scene rates are applied below; only
-                    // event-sized deltas cross into the scene to avoid applying time twice.
-                    let social = needs.social - previous.social
-                    let fulfillment = needs.fulfillment - previous.fulfillment
-                    if social > 0 { next[i].needs.social += social }
-                    if abs(fulfillment) >= 0.025 { next[i].needs.fulfillment += fulfillment }
-                    next[i].needs.clamp()
-                } else if previous == nil && (state.energy != 100 || state.social != 50 || state.workJoy != 50) {
-                    next[i].needs = needs
-                    next[i].needs.clamp()
-                }
+                // Persistent needs have one owner. Import exact values, never re-add scene deltas.
+                next[i].needs = needs
+                next[i].needs.clamp()
+
             }
 
             let wasRunning = next[i].pcJobRunning
@@ -442,7 +456,7 @@ final class VillageLifeSimulator: ObservableObject {
                           let idx = next.firstIndex(where: {
                               $0.linkedAgentID == owner.id
                                   || $0.id == owner.id
-                                  || $0.displayName.localizedCaseInsensitiveCompare(owner.name) == .orderedSame
+
                           })
                     else { continue }
                     if quest.state == .completed {
@@ -496,11 +510,10 @@ final class VillageLifeSimulator: ObservableObject {
 
         if let idx = bots.firstIndex(where: {
             $0.linkedAgentID == agent.id ||
-            $0.id.localizedCaseInsensitiveCompare(agent.id) == .orderedSame ||
-            $0.displayName.localizedCaseInsensitiveCompare(agent.name) == .orderedSame
+            $0.id.localizedCaseInsensitiveCompare(agent.id) == .orderedSame
         }) {
             bots[idx].linkedAgentID = agent.id
-            bots[idx].displayName = agent.name
+            // The stored profile owns its name; remote status cannot rename it.
             switch agent.status {
             case .working:
                 engageConfirmedPCJob(
@@ -743,6 +756,7 @@ final class VillageLifeSimulator: ObservableObject {
     }
 
     private func decide(index i: Int, now: Date, clockHour: Int, reduceMotion: Bool) {
+        if bots[i].phoneTaskState == AgentRecord.State.running.rawValue { return }
         if bots[i].destinationZoneID != nil { return }
         if bots[i].activity == .talk { return }
         if restEndsAt[bots[i].id] != nil { return }
@@ -971,7 +985,7 @@ final class VillageLifeSimulator: ObservableObject {
         guard !isSleepWindow(clockHour) else { return }
         let eligible = bots.indices.filter { i in
             let bot = bots[i]
-            return bot.needs.energy > 0.36 && bot.needs.social <= 0.60 && !bot.pcJobRunning
+            return bot.needs.energy > 0.36 && bot.needs.social <= 0.60 && !bot.pcJobRunning && bot.phoneTaskState != AgentRecord.State.running.rawValue
                 && bot.activity != .sleep && bot.activity != .talk && bot.activity != .rest
                 && bot.cafePartnerID == nil && bot.destinationZoneID == nil
                 && now >= bot.cafeCooldownUntil && (bot.zoneID == .cafe || canLeave(bot, now: now))

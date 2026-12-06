@@ -1,0 +1,6 @@
+{
+  "name": "fadedai-phone-agent-evals",
+  "private": true,
+  "scripts": { "eval": "promptfoo eval -c promptfooconfig.yaml --no-cache", "schema": "node validate-events.cjs" },
+  "devDependencies": { "promptfoo": "0.127.0", "@ag-ui/core": "1.0.5" }
+}

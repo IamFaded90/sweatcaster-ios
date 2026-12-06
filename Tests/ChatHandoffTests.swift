@@ -2,6 +2,19 @@ import XCTest
 @testable import SweatCaster
 
 final class ChatHandoffTests: XCTestCase {
+    func testArchivedAgentSelectionRoundTripsAndOldSessionsRemainReadable() throws {
+        let owner = UUID(), id = UUID()
+        let turn = ChatTurn(prompt: "Mit tilbud", agentOwnerID: owner)
+        let saved = SavedAgentSession(id: id, turns: [turn], toolSteps: [], pending: true, activeOwnerID: owner)
+        let bytes = try JSONEncoder().encode(saved)
+        XCTAssertEqual(ChatArchive.decodeSession(bytes)?.activeOwnerID, owner)
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        old.removeValue(forKey: "activeOwnerID")
+        let decoded = try XCTUnwrap(ChatArchive.decodeSession(try JSONSerialization.data(withJSONObject: old)))
+        XCTAssertNil(decoded.activeOwnerID)
+        XCTAssertEqual(decoded.turns.first?.agentOwnerID, owner)
+    }
+
     func testSwitchToPCCarriesCompletedTurnsSincePCLastAnswered() {
         let turns = [
             ChatTurn(prompt: "Earlier PC request", reply: "Answered", source: "PC"),

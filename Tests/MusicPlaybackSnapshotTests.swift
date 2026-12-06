@@ -2,6 +2,37 @@ import XCTest
 @testable import SweatCaster
 
 final class MusicPlaybackSnapshotTests: XCTestCase {
+    func testStoppedAtMediaEndIsRecognizedEvenWithoutEndNotification() {
+        XCTAssertTrue(MusicPlaybackCompletion.reachedEnd(position: 90, duration: 90, requested: true, paused: true, seeking: false))
+        XCTAssertTrue(MusicPlaybackCompletion.reachedEnd(position: 89.98, duration: 90, requested: true, paused: true, seeking: false))
+    }
+
+    func testManualPauseBufferingAndSeekNeverCountAsSongCompletion() {
+        XCTAssertFalse(MusicPlaybackCompletion.reachedEnd(position: 90, duration: 90, requested: false, paused: true, seeking: false))
+        XCTAssertFalse(MusicPlaybackCompletion.reachedEnd(position: 90, duration: 90, requested: true, paused: false, seeking: false))
+        XCTAssertFalse(MusicPlaybackCompletion.reachedEnd(position: 90, duration: 90, requested: true, paused: true, seeking: true))
+        XCTAssertFalse(MusicPlaybackCompletion.reachedEnd(position: 45, duration: 90, requested: true, paused: true, seeking: false))
+        XCTAssertFalse(MusicPlaybackCompletion.reachedEnd(position: 89.5, duration: 90, requested: true, paused: true, seeking: false))
+    }
+
+    func testUnknownAndInvalidDurationsDoNotSkipTracks() {
+        for duration in [0.0, -1.0, .infinity, .nan] {
+            XCTAssertFalse(MusicPlaybackCompletion.reachedEnd(position: 10, duration: duration, requested: true, paused: true, seeking: false))
+        }
+        for position in [Double.infinity, .nan, -1] {
+            XCTAssertFalse(MusicPlaybackCompletion.reachedEnd(position: position, duration: 90, requested: true, paused: true, seeking: false))
+        }
+    }
+
+    func testActivePlaylistIsRestoredAlongWithItsQueue() throws {
+        let playlistID = UUID()
+        let value = MusicPlaybackSnapshot(queue: [.init(id: "abcdefghijk", title: "Sang", artist: "Test")],
+                                          index: 0, position: 0, repeats: false, playlistID: playlistID)
+        let reopened = try JSONDecoder().decode(MusicPlaybackSnapshot.self, from: JSONEncoder().encode(value))
+        XCTAssertEqual(reopened.playlistID, playlistID)
+        XCTAssertEqual(reopened, value)
+    }
+
     func testClosedPlayerStaysClosedAfterRelaunchWithoutLosingQueue() throws {
         let track = MusicTrack(id: "abcdefghijk", title: "Sang", artist: "Kunstner", duration: 200)
         let value = MusicPlaybackSnapshot(queue: [track], index: 0, position: 42,
@@ -18,9 +49,11 @@ final class MusicPlaybackSnapshotTests: XCTestCase {
         let value = MusicPlaybackSnapshot(queue: [track], index: 0, position: 42, repeats: false)
         var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
         legacy.removeValue(forKey: "miniPlayerDismissed")
+        legacy.removeValue(forKey: "playlistID")
         let reopened = try JSONDecoder().decode(MusicPlaybackSnapshot.self, from: JSONSerialization.data(withJSONObject: legacy))
         XCTAssertEqual(reopened, value)
         XCTAssertFalse(reopened.miniPlayerDismissed)
+        XCTAssertNil(reopened.playlistID)
     }
 
     func testQueueAndPositionSurviveWithoutAutoplayFlag() throws {

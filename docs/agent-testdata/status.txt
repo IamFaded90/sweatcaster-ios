@@ -1,0 +1,5 @@
+Fiktiv status fra Codex:
+iPhone-opgaven kræver stadig PC.
+Tekstkladde er lavet, men ikke gemt.
+8 mock-tests består.
+Fysisk iPhone er ikke testet.

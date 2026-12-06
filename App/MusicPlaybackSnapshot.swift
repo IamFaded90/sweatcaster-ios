@@ -1,11 +1,21 @@
 import Foundation
 
+enum MusicPlaybackCompletion {
+    /// Only a stopped media clock at its real end is a fallback completion.
+    /// A pause, buffering, seek, live stream or an estimated catalogue duration isn't one.
+    static func reachedEnd(position: Double, duration: Double, requested: Bool, paused: Bool, seeking: Bool) -> Bool {
+        requested && paused && !seeking && position.isFinite && duration.isFinite
+            && duration > 0 && position > 0 && position >= duration - min(0.05, duration * 0.1)
+    }
+}
+
 struct MusicPlaybackSnapshot: Codable, Equatable {
     let queue: [MusicTrack]
     let index: Int
     let position: Double
     let repeats: Bool
     var miniPlayerDismissed = false
+    var playlistID: UUID? = nil
     var valid: Bool {
         !queue.isEmpty && queue.count <= 200 && queue.indices.contains(index)
             && position.isFinite && position >= 0 && position < 86_400
@@ -51,5 +61,6 @@ extension MusicPlaybackSnapshot {
         repeats = try values.decode(Bool.self, forKey: .repeats)
         // Older saved queues did not distinguish pause from closing the player.
         miniPlayerDismissed = try values.decodeIfPresent(Bool.self, forKey: .miniPlayerDismissed) ?? false
+        playlistID = try values.decodeIfPresent(UUID.self, forKey: .playlistID)
     }
 }

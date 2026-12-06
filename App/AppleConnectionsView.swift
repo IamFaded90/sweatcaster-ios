@@ -334,7 +334,7 @@ private struct AppleComposer: UIViewControllerRepresentable {
 @MainActor enum PhoneActions {
     enum Failure: Error {
         case calendarPermission, calendarReadPermission, calendarConflict, calendarMissing
-        case reminderPermission, reminderList, unsupportedAlarm, alarmPermission, expired
+        case reminderPermission, reminderList, unsupportedAlarm, alarmPermission, expired, destinationChanged
 
         var message: String {
             switch self {
@@ -347,22 +347,29 @@ private struct AppleComposer: UIViewControllerRepresentable {
             case .unsupportedAlarm: "Alarmer kræver iOS 26 eller nyere."
             case .alarmPermission: "Giv FadedAI alarmadgang i iPhone-indstillinger."
             case .expired: "Vælg et tidspunkt frem i tiden."
+            case .destinationChanged: "Den godkendte kalender eller konto findes ikke længere eller er ændret. Gennemgå destinationen igen."
             }
         }
     }
 
     @discardableResult static func saveEvent(title: String, start: Date, end: Date, location: String,
-                          jobID: UUID, store: EKEventStore, requiresAvailableTime: Bool = false) async throws -> PhoneActionVerification {
+                          jobID: UUID, store: EKEventStore, requiresAvailableTime: Bool = false,
+                          calendarID: String? = nil, sourceID: String? = nil) async throws -> PhoneActionVerification {
         if requiresAvailableTime {
             guard try await store.requestFullAccessToEvents() else { throw Failure.calendarReadPermission }
         } else if EKEventStore.authorizationStatus(for: .event) != .fullAccess {
             guard try await store.requestWriteOnlyAccessToEvents() else { throw Failure.calendarPermission }
         }
         guard start > .now, end > start else { throw Failure.expired }
-        guard let calendar = store.defaultCalendarForNewEvents else { throw Failure.calendarMissing }
+        guard (calendarID == nil) == (sourceID == nil) else { throw Failure.destinationChanged }
+        let selected = calendarID.flatMap { store.calendar(withIdentifier:$0) }
+        guard calendarID == nil || selected != nil else { throw Failure.destinationChanged }
+        guard let calendar = selected ?? store.defaultCalendarForNewEvents else { throw Failure.calendarMissing }
+        guard calendar.allowsContentModifications, sourceID == nil || calendar.source?.sourceIdentifier == sourceID else { throw Failure.destinationChanged }
         let marker = URL(string: "fadedai://bot-action/\(jobID.uuidString.lowercased())")
         func check(_ saved: EKEvent) -> PhoneActionVerification {
-            .event(titleMatches: saved.title == title, locationMatches: (saved.location ?? "") == location,
+            .event(titleMatches: saved.title == title && (calendarID == nil || saved.calendar.calendarIdentifier == calendarID)
+                    && (sourceID == nil || saved.calendar.source?.sourceIdentifier == sourceID), locationMatches: (saved.location ?? "") == location,
                    start: saved.startDate, end: saved.endDate, expectedStart: start, expectedEnd: end, allDay: saved.isAllDay)
         }
         if EKEventStore.authorizationStatus(for: .event) == .fullAccess, let marker {
@@ -389,12 +396,16 @@ private struct AppleComposer: UIViewControllerRepresentable {
     }
 
     @discardableResult static func saveReminder(title: String, due: Date?, jobID: UUID? = nil, store: EKEventStore,
-                             notes: String? = nil, preferredLists: [String] = []) async throws -> PhoneActionVerification {
+                             notes: String? = nil, preferredLists: [String] = [], calendarID: String? = nil, sourceID: String? = nil) async throws -> PhoneActionVerification {
         guard try await store.requestFullAccessToReminders() else { throw Failure.reminderPermission }
         let preferred = preferredLists.isEmpty ? nil : store.calendars(for: .reminder).first { list in
             list.allowsContentModifications && preferredLists.contains { list.title.localizedCaseInsensitiveCompare($0) == .orderedSame }
         }
-        guard let calendar = preferred ?? store.defaultCalendarForNewReminders() else { throw Failure.reminderList }
+        guard (calendarID == nil) == (sourceID == nil) else { throw Failure.destinationChanged }
+        let selected = calendarID.flatMap { store.calendar(withIdentifier:$0) }
+        guard calendarID == nil || selected != nil else { throw Failure.destinationChanged }
+        guard let calendar = selected ?? preferred ?? store.defaultCalendarForNewReminders() else { throw Failure.reminderList }
+        guard calendar.allowsContentModifications, sourceID == nil || calendar.source?.sourceIdentifier == sourceID else { throw Failure.destinationChanged }
         let reminder = EKReminder(eventStore: store)
         let wantedNotes = notes.map { String($0.prefix(2_000)) }
         func check(_ id: String) -> PhoneActionVerification {
@@ -406,6 +417,8 @@ private struct AppleComposer: UIViewControllerRepresentable {
             }
             let fieldsMatch = saved.title == title && (wantedNotes == nil || saved.notes == wantedNotes)
                 && (preferred == nil || saved.calendar.calendarIdentifier == preferred?.calendarIdentifier)
+                && (calendarID == nil || saved.calendar.calendarIdentifier == calendarID)
+                && (sourceID == nil || saved.calendar.source?.sourceIdentifier == sourceID)
             return .reminder(fieldsMatch: fieldsMatch, isCompleted: saved.isCompleted,
                              due: storedDate, expectedDue: due, alerts: alerts)
         }

@@ -25,6 +25,13 @@ actor ArcadeStorage {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try JSONEncoder().encode(games).write(to: index, options: .atomic)
     }
+    func remove(_ id: UUID) throws -> [ArcadeGame] {
+        let games = try load()
+        guard let game = games.first(where: { $0.id == id }) else { return games }
+        let remaining = games.filter { $0.id != id }
+        try LibraryItemDeletion.remove(game.id, root: root, commit: { try persist(remaining) }, rollback: { try persist(games) })
+        return remaining
+    }
     func update(_ id: UUID, toggleFavorite: Bool = false, played: Bool = false) throws -> [ArcadeGame] {
         var games = try load()
         guard let i = games.firstIndex(where: { $0.id == id }) else { throw ArcadeError.missingFile }
@@ -114,6 +121,7 @@ actor ArcadeStorage {
     static let shared = ArcadeLibrary()
     @Published private(set) var games: [ArcadeGame] = []
     @Published private(set) var importing = false
+    @Published private(set) var lastImportedID: UUID?
     @Published var notice: String?
     private let storage = ArcadeStorage.shared
     func refresh() async {
@@ -124,12 +132,23 @@ actor ArcadeStorage {
         guard !importing else { return }
         importing = true; notice = nil
         defer { importing = false }
-        do { games = try await storage.importGame(url, named: name); notice = "Spillet er klar i Mit bibliotek." }
+        do {
+            games = try await storage.importGame(url, named: name)
+            lastImportedID = games.first?.id
+            notice = "Spillet er klar i Mit bibliotek."
+        }
         catch is CancellationError { notice = "Importen blev afbrudt." }
         catch { notice = error.localizedDescription }
     }
     func toggleFavorite(_ game: ArcadeGame) async {
         do { games = try await storage.update(game.id, toggleFavorite: true) } catch { notice = error.localizedDescription }
+    }
+    func remove(_ game: ArcadeGame) async {
+        guard !importing else { return }
+        importing = true
+        defer { importing = false }
+        do { games = try await storage.remove(game.id); notice = "\(game.title) og dets gemte spil er slettet fra FadedAI. Originalfilen er bevaret." }
+        catch { notice = "Spillet kunne ikke slettes: " + error.localizedDescription }
     }
     func played(_ game: ArcadeGame) async {
         do { games = try await storage.update(game.id, played: true) } catch { notice = error.localizedDescription }

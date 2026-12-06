@@ -182,11 +182,22 @@ extension ContractTests {
         }
     }
     func testSharedToolRequestAcceptsBoundedDescriptionsAndRejectsOversizedOnes() throws {
-        let input = String(repeating: "musik ", count: 50)
-        let data = try JSONSerialization.data(withJSONObject: ["tool": "open_song", "input": input])
-        XCTAssertEqual(AgentLocalTool.requests(String(decoding: data, as: UTF8.self))?.first?.input, input.trimmingCharacters(in: .whitespacesAndNewlines))
-        let huge = try JSONSerialization.data(withJSONObject: ["tool": "save_note", "input": String(repeating: "a", count: 750)])
-        XCTAssertNil(AgentLocalTool.requests(String(decoding: huge, as: UTF8.self)))
+        func requests(_ tool: String, _ input: String) throws -> [AgentLocalTool.Request]? {
+            let data = try JSONSerialization.data(withJSONObject: ["tool": tool, "input": input])
+            return AgentLocalTool.requests(String(decoding: data, as: UTF8.self))
+        }
+
+        let description = String(repeating: "musik ", count: 50)
+        XCTAssertEqual(try requests("open_song", description)?.first?.input,
+                       description.trimmingCharacters(in: .whitespacesAndNewlines))
+        XCTAssertNotNil(try requests("open_song", String(repeating: "a", count: 600)))
+        XCTAssertNil(try requests("open_song", String(repeating: "a", count: 601)))
+
+        // Notes have their own 2,400-byte limit; Danish characters can take two bytes.
+        let note = String(repeating: "æ", count: 1_200)
+        XCTAssertEqual(note.utf8.count, AssistantWorkspaceToolInput.noteByteLimit)
+        XCTAssertEqual(try requests("save_note", note)?.first?.input, note)
+        XCTAssertNil(try requests("save_note", note + "a"))
     }
 
     func testDarkModeFollowsSystemAndAppStorage() {

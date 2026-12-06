@@ -144,7 +144,11 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         let browserSelected = model.selectedTab == .browser
         return ZStack {
             if browserOpened || browserSelected {
+                // Keep the live WKWebView mounted for playback and history.
+                // The other pages have translucent surfaces, so hide its pixels too.
                 BrowserScreen(model: model, isVisible: browserSelected && isVisible)
+                    .opacity(browserSelected ? 1 : 0)
+                    .animation(nil, value: browserSelected)
                     .allowsHitTesting(browserSelected)
                     .accessibilityHidden(!browserSelected)
             }
@@ -215,6 +219,8 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         ZStack {
             if let model {
                 CastBrowserScreen(model: model, onBack: onBack, isVisible: isSelected, filmAdvisor: filmAdvisor)
+                    .opacity(isSelected ? 1 : 0)
+                    .animation(nil, value: isSelected)
                     .allowsHitTesting(isSelected)
                     .accessibilityHidden(!isSelected)
                     .background(CastWakeObserver(model: model, update: onPhoneCastWake))
@@ -231,6 +237,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                 if !isSelected && model != nil { background }
             }
             .opacity(isSelected ? 0 : 1)
+            .animation(nil, value: isSelected)
             .allowsHitTesting(!isSelected)
             .accessibilityHidden(isSelected)
         }

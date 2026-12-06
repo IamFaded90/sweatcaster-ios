@@ -38,6 +38,30 @@ final class FadedSearchTests: XCTestCase {
 }
 
 final class AgentDocumentSearchTests: XCTestCase {
+    func testJoinedChatAttachmentsRetainSourceLocationsAndAllTextAfterReopening() throws {
+        let a = AgentDocument(id: UUID(), name: "Tilbud.txt", model: nil,
+                              passages: [.init(page: 1, text: "Vare 400 DKK", vector: nil)])
+        let b = AgentDocument(id: UUID(), name: "Tilbud.txt", model: nil,
+                              passages: [.init(page: 2, text: "Fragt 35 DKK", vector: nil, location: "Levering")])
+        let first = try AgentDocument.chatAttachment(adding: [a], to: nil)
+        let joined = try AgentDocument.chatAttachment(adding: [b], to: first)
+        let reopened = try JSONDecoder().decode(AgentDocument.self, from: JSONEncoder().encode(joined))
+        XCTAssertEqual(reopened.chatFileCount, 2)
+        XCTAssertTrue(reopened.includes(a.id)); XCTAssertTrue(reopened.includes(b.id))
+        XCTAssertFalse(reopened.includes(UUID()))
+        XCTAssertEqual(reopened.agentSharedPassages.map(\.id), [a.id, b.id])
+        XCTAssertEqual(reopened.agentSharedPassages.map(\.name), ["Tilbud.txt", "Tilbud.txt"])
+        XCTAssertEqual(reopened.passages.map(\.text), ["Vare 400 DKK", "Fragt 35 DKK"])
+        XCTAssertNotEqual(reopened.passages[0].location, reopened.passages[1].location)
+        XCTAssertEqual(reopened.passages[0].location, first.passages[0].location)
+        XCTAssertTrue(reopened.phoneAgentContext.contains("Levering · side 2\nFragt 35 DKK"))
+        XCTAssertThrowsError(try AgentDocument.chatAttachment(adding: [a, a, b], to: reopened))
+        let large = AgentDocument(id: UUID(), name: "Bilag", model: nil,
+            passages: [.init(page: nil, text: String(repeating: "ø", count: 48_000), vector: nil)])
+        XCTAssertThrowsError(try AgentDocument.chatAttachment(adding: [large], to: reopened))
+        XCTAssertEqual(reopened.chatFileCount, 2)
+    }
+
     func testOversizedPassagesDoNotHideLaterEvidenceOrExceedBudget() {
         let question = "Hvad siger notatet?"
         func hit(_ id: Int, _ text: String) -> AgentDocumentMatch {

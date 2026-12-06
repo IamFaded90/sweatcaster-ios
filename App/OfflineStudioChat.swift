@@ -234,6 +234,19 @@ extension OfflineStudio {
         VStack(alignment: .leading, spacing: 3) {
             if task == nil { privateStagedAttachment }
             privateComposerFeedback
+            if usesLumiReplyLanguage {
+                lumiQuickSpeechControl
+                if lumiQuickSpeech, let timing = lumiReplyTiming, timing.audioDelay != nil {
+                    DisclosureGroup("Svartid") {
+                        Text("Fra du sender beskeden, til telefonens oplæser starter.")
+                        if let delay = timing.firstTextDelay { lumiTimingRow("Første tekst", delay) }
+                        if let delay = timing.acceptedDelay { lumiTimingRow("Svar klar", delay) }
+                        if let delay = timing.audioDelay { lumiTimingRow("Oplæsning starter", delay) }
+                    }
+                    .font(.footnote).foregroundStyle(palette.secondary)
+                    .padding(.horizontal, 8)
+                }
+            }
             messageField("Skriv en privat besked…", lineLimit: 1...(promptFocused ? 3 : 5))
             HStack(spacing: 0) {
                 sessionPlusMenu
@@ -272,6 +285,35 @@ extension OfflineStudio {
         .onChange(of: promptFocused) { _, focused in
             if focused { showPrivateAttachmentTools = false }
         }
+    }
+
+    private var lumiQuickSpeechControl: some View {
+        Toggle("Hurtige talesvar", isOn: Binding(get: { lumiQuickSpeech }, set: { enabled in
+            if enabled, case .pc = studioVoiceChoice(for: studioSpeaker()) {
+                status = "Vælg en iPhone-stemme til Lumi først. Den valgte stemme kræver PC."
+                return
+            }
+            lumiQuickSpeech = enabled
+            if !enabled { stopStudioSpeech(); lumiReplyTiming = nil }
+        }))
+        .padding(.horizontal, 8)
+        .font(.subheadline)
+        .accessibilityHint("Læser korte svar automatisk med den valgte iPhone-stemme i denne session.")
+    }
+
+    private func lumiTimingRow(_ label: String, _ duration: Duration) -> some View {
+        let parts = duration.components
+        let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+        return LabeledContent(label) {
+            Text("\(seconds.formatted(.number.precision(.fractionLength(1)))) s")
+                .monospacedDigit()
+        }
+    }
+
+    func markLumiPlayback(_ slot: SpeechBox.Playback?) {
+        guard studioPhase == .active, canShowStudio, lumiQuickSpeech,
+              let timingID = lumiReplyTiming?.turnID, case .reply(let id)? = slot, id == timingID else { return }
+        lumiReplyTiming?.markPlayback(ContinuousClock.now)
     }
 
     private func messageField(_ placeholder: String, lineLimit: ClosedRange<Int>) -> some View {
@@ -505,7 +547,11 @@ extension OfflineStudio {
         }
         // Privat: aldrig PC, aldrig Grok, aldrig forbindelser.
         let model = effectiveTextModel
-        let instructions = companionInstructions
+        let quickSpeech = privateSession && usesLumiReplyLanguage && lumiQuickSpeech
+        if quickSpeech { stopStudioSpeech() }
+        let instructions = companionInstructions + (quickSpeech
+            ? "\nI talesamtale: Begynd med et direkte, mundtligt svar. Svar normalt med 1–2 korte sætninger, medmindre brugeren beder om mere. Brug ikke markdown."
+            : "")
         let modelPrompt = message + lumiReplyLanguageCue
         let recentTurns: [PhoneModels.ChatExchange] = currentBotTurns.reversed().lazy.filter {
             $0.imageName == nil && !$0.reply.isEmpty && privateReplyIssues[$0.id] == nil
@@ -514,7 +560,7 @@ extension OfflineStudio {
         rememberPrompt(message)
         let modelName = studioTextModelName(model)
         runPrivateReply(historyPrompt: message, source: "iPhone · \(modelName)", modelName: modelName,
-                        progress: "Din bot skriver…", countsAsVillageChat: true) { id in
+                        progress: "Din bot skriver…", countsAsVillageChat: true, quickSpeech: quickSpeech) { id in
             try await replyInStudio(model: model, prompt: modelPrompt, instructions: instructions, for: id,
                                     history: history, userPrompt: message) {
                 updateChatReply(id, with: $0)
@@ -623,13 +669,14 @@ extension OfflineStudio {
 
     private func runPrivateReply(historyPrompt: String, source: String, modelName: String? = nil,
                                  progress: String, countsAsVillageChat: Bool = false,
-                                 failureText: String? = nil,
+                                 failureText: String? = nil, quickSpeech: Bool = false,
                                  work: @escaping @MainActor (UUID) async throws -> Void) {
         let draft = prompt
         let turn = PrivateChatTurn(prompt: historyPrompt, reply: "", source: source,
                                    botID: selectedPrivateBot?.id, replyModelName: modelName)
         let villageBotID = countsAsVillageChat && !privateSession ? turn.botID : nil
         chatWorkID = turn.id
+        if quickSpeech { lumiReplyTiming = LumiReplyTiming(turnID: turn.id, submitted: ContinuousClock.now) }
         prompt = ""
         answer = ""
         turns.append(turn)
@@ -651,6 +698,15 @@ extension OfflineStudio {
                     }
                     status = ""
                     offlineSuccessHaptic()
+                    if quickSpeech, lumiQuickSpeech, privateSession, usesLumiReplyLanguage,
+                       studioPhase == .active, studioPage == .chat, canShowStudio, !sessionExpired, !showStudioSettings,
+                       let completed = turns.first(where: { $0.id == turn.id }),
+                       !completed.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       case .phone = studioVoiceChoice(for: studioSpeaker(for: completed)) {
+                        if lumiReplyTiming?.turnID == turn.id { lumiReplyTiming?.markAccepted(ContinuousClock.now) }
+                        playStudioSpeech(text: completed.reply, bot: studioSpeaker(for: completed),
+                                         slot: .reply(completed.id), quickStart: true)
+                    }
                 }
             } catch {
                 if !Task.isCancelled, !(error is CancellationError) { AppDiagnostics.record(error) }
@@ -674,6 +730,7 @@ extension OfflineStudio {
                             : "Telefonen kunne ikke svare. Prøv igen, eller skift lokal tekstmodel.")
                     }
                     privateReplyIssues[turn.id] = issue
+                    if lumiReplyTiming?.turnID == turn.id { lumiReplyTiming = nil }
                     if privateSession {
                         if prompt.isEmpty { prompt = draft }
                         status = ""
@@ -692,6 +749,9 @@ extension OfflineStudio {
 
     private func updateChatReply(_ id: UUID, with reply: String) {
         guard !Task.isCancelled, chatWorkID == id, let index = turns.firstIndex(where: { $0.id == id }) else { return }
+        if lumiReplyTiming?.turnID == id, !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lumiReplyTiming?.markFirstText(ContinuousClock.now)
+        }
         answer = reply
         turns[index].reply = reply
     }

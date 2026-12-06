@@ -289,6 +289,43 @@ import XCTest
         XCTAssertFalse(engine.isRunning)
     }
 
+    func testSceneCheckpointsAreThrottledAndLeavingFlushesLatestNeeds() throws {
+        let bot = VillageBot(name: "Nova")
+        let repo = MemoryVillageBots(bots: [bot]), saved = MemorySimulationStore()
+        let defaults = try isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+        var time = utcDate(hour: 9)
+        let engine = SimulationEngine(repository: repo, defaults: defaults, store: saved, clock: { time }, runsLoop: false)
+        engine.handle(.active); engine.setVillageVisible(true)
+        let life = VillageLifeSimulator(now: time)
+        life.mergeLocalProfiles([bot], keepDemoFounders: false)
+        var resident = try XCTUnwrap(life.bots.first)
+        for second in 0..<15 {
+            resident.needs.energy = 0.8 - Double(second) / 100
+            engine.captureSceneNeeds([resident])
+            time = time.addingTimeInterval(1)
+        }
+        XCTAssertEqual(saved.saves, 1)
+        engine.captureSceneNeeds([resident])
+        XCTAssertEqual(saved.saves, 2)
+        resident.needs.energy = 0.42
+        resident.needs.social = 0.5
+        resident.needs.fulfillment = 0.1
+        engine.captureSceneNeeds([resident])
+        XCTAssertEqual(engine.states[bot.id]?.mood, .frustrated)
+        engine.setVillageVisible(false)
+        XCTAssertEqual(saved.saves, 3)
+        let restored = SimulationEngine(repository: repo, defaults: defaults, store: saved, clock: { time }, runsLoop: false)
+        XCTAssertEqual(try XCTUnwrap(restored.states[bot.id]).energy, 42, accuracy: 0.001)
+        XCTAssertEqual(restored.states[bot.id]?.mood, .frustrated)
+        time = time.addingTimeInterval(3600)
+        resident.needs.energy = 0.1
+        engine.captureSceneNeeds([resident])
+        engine.setVillageVisible(false)
+        XCTAssertEqual(saved.saves, 3)
+        XCTAssertEqual(try XCTUnwrap(engine.states[bot.id]).energy, 42, accuracy: 0.001)
+    }
+
     func testActiveStartsTheLoopAndBackgroundStopsIt() throws {
         let repo = MemoryVillageBots(bots: [VillageBot(name: "Nova")])
         let defaults = try isolatedDefaults()

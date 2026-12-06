@@ -17,6 +17,23 @@ import Foundation
         for name in ["Game.GBC", "test.gba", "play.nes", "play.sfc", "play.smc", "play.z64", "play.n64", "play.v64", "play.nds", "play.gb"] {
             check(ArcadeSystem.matching(name) != nil, "Supported ROM was rejected: " + name)
         }
+        let arcadeTypes = ArcadeConsole.allCases.flatMap(\.fileTypes)
+        check(Set(arcadeTypes) == Set(ArcadeSystem.allCases.flatMap(\.extensions)), "Every supported ROM has a console in the shelf")
+        check(arcadeTypes.count == Set(arcadeTypes).count, "Each ROM format belongs to one console")
+        for console in ArcadeConsole.allCases {
+            for ext in console.fileTypes {
+                let file = "game." + ext.uppercased()
+                let system = try requireSystem(file)
+                let oldGame = ArcadeGame(id: UUID(), title: "Test", system: system, fileName: file, imported: .distantPast)
+                let game = try JSONDecoder().decode(ArcadeGame.self, from: JSONEncoder().encode(oldGame))
+                check(game.console == console && game.system == system, "Existing index routes \(file) to the right shelf and player")
+                check(game.matches(console: nil, search: "", favoritesOnly: false), "All games includes \(file)")
+                check(game.matches(console: console, search: console.title, favoritesOnly: false), "Console and text search combine")
+                check(!game.matches(console: console, search: "", favoritesOnly: true), "Console respects favorite filter")
+                check(ArcadeConsole.allCases.filter { game.matches(console: $0, search: "", favoritesOnly: false) } == [console],
+                      "Sibling consoles must stay separate")
+            }
+        }
         for path in ["../game.nes", "/tmp/game.nes", "a/../../game.nes", "C:\\game.nes", "folder//game.nes", "./game.nes"] {
             check(!ArcadeFilePolicy.isSafeArchivePath(path), "Unsafe archive path: " + path)
         }
@@ -42,10 +59,29 @@ import Foundation
         check(try await storage.load().count == 2, "Failed import must not change index")
         let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
         check(!files.contains { $0.hasPrefix("import-") }, "Staging cleaned up")
+        let removed = games[0]
+        try Data([1, 2, 3]).write(to: storage.directory(removed).appendingPathComponent("resume.state"))
+        games = try await storage.remove(removed.id)
+        check(games.count == 1 && games[0].id == game.id, "Delete only selected game")
+        check(!FileManager.default.fileExists(atPath: storage.directory(removed).path), "ROM and saves really removed")
+        check(FileManager.default.fileExists(atPath: storage.rom(game).path), "Other game retained")
+        check(FileManager.default.fileExists(atPath: fixtures.appendingPathComponent("single.zip").path), "Import original retained")
+        check(try await storage.load().count == 1, "Deletion persists")
+        check(try await storage.remove(removed.id).count == 1, "Repeated deletion is harmless")
+        let target = root.appendingPathComponent("keep-outside")
+        try FileManager.default.moveItem(at: storage.directory(game), to: target)
+        try FileManager.default.createSymbolicLink(at: storage.directory(game), withDestinationURL: target)
+        do { _ = try await storage.remove(game.id); fatalError("Symlink deleted") } catch { checks += 1 }
+        check(FileManager.default.fileExists(atPath: target.appendingPathComponent(game.fileName).path), "Symlink target retained")
         // Corrupt on-disk paths cannot escape the game directory.
         var broken = games; broken[0].fileName = "../private.nes"
         try JSONEncoder().encode(broken).write(to: root.appendingPathComponent("library.json"))
         do { _ = try await storage.load(); fatalError("Index traversal accepted") } catch { checks += 1 }
         print("PASS: \(checks) Arcade catalog, ZIP, persistence, rollback and original-preservation checks")
+    }
+
+    private static func requireSystem(_ filename: String) throws -> ArcadeSystem {
+        guard let system = ArcadeSystem.matching(filename) else { throw ArcadeError.unsupported }
+        return system
     }
 }

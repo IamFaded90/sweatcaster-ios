@@ -7,22 +7,26 @@ import CastBrowserFeature
     static let shared = AssistantContextStore()
     private var ledger = AssistantContextLedger()
     var current: AssistantWorkingContext? {
-        guard let value = ledger.current() else { return nil }
+        current(selectedAfter: nil)
+    }
+    func current(selectedAfter taskTurn: Date?) -> AssistantWorkingContext? {
+        guard let value = ledger.current(selectedAfter: taskTurn) else { return nil }
         if value.kind == .film {
             let playback = CastLibraryBridge.nowPlaying
             guard value.appliesToFilm(id: playback?.id, position: playback?.position) else { return nil }
         }
         return value
     }
-    func publish(_ value: AssistantWorkingContext) { ledger.publish(value) }
+    func publish(_ value: AssistantWorkingContext, refreshing: Bool = false) { ledger.publish(value, refreshing: refreshing) }
     func dismiss() { ledger.dismiss() }
     func clear() { ledger.clear() }
     func append(to question: String) -> String { current?.append(to: question) ?? question }
 }
 
 struct AssistantContextBadge: View {
+    let context: AssistantWorkingContext?
     var body: some View {
-        if let context = AssistantContextStore.shared.current {
+        if let context {
             HStack(spacing: 8) {
                 Label(context.label + " · " + context.title, systemImage: "link")
                     .font(.caption).lineLimit(1)

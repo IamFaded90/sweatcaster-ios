@@ -11,6 +11,8 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
     @Environment(\.fadedPalette) private var palette
     let turn: ChatTurn
     var photo: Data? = nil
+    var taskOwner: UUID? = nil
+    var liveTaskAnswer = true
     let userBubbleWidth: CGFloat
     let accent: Color
     let attribution: String
@@ -31,6 +33,7 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                 VStack(alignment: .trailing, spacing: FadedSpacing.xs) {
                     messageHeading("Dig", icon: "person.crop.circle.fill", accent: palette.text)
                     if let photo { ChatPhotoPreview(data: photo) }
+                    if let file = turn.attachedFileName { Label(file, systemImage: "doc.text").font(.caption).lineLimit(2) }
                     Text(turn.prompt)
                         .foregroundStyle(FadedColors.deep)
                         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -43,7 +46,7 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                 }
                 .frame(maxWidth: userBubbleWidth, alignment: .trailing)
             }
-            if !turn.reply.isEmpty {
+            if !turn.reply.isEmpty || turn.phoneTaskID != nil {
                 let replyShape = RoundedRectangle(cornerRadius: 18)
                 VStack(alignment: .leading, spacing: FadedSpacing.s) {
                     messageHeading(attribution, icon: icon, accent: palette.isDark ? accent : palette.text)
@@ -53,7 +56,8 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                             Text("Ny version · originalen ligger tidligere i chatten").font(.caption).foregroundStyle(.secondary)
                         }
                     } else {
-                        ChatTranscriptView(reply: turn.reply)
+                        if let id = turn.phoneTaskID, let taskOwner { PhoneAgentTurnStatus(id: id, owner: taskOwner, fallback: turn.reply, liveAnswer: liveTaskAnswer) }
+                        else { ChatTranscriptView(reply: turn.reply) }
                         if let readAlong { ChatReadAlong(progress: readAlong) }
                         if showsWordCount {
                             FadedDetailText("\(turn.reply.split(whereSeparator: \.isWhitespace).count) ord")
@@ -255,7 +259,9 @@ extension ChatView {
         ForEach(filteredTurns) { turn in
             let reading = activeChatPlayback == .reply(turn.id)
             ChatMessageRow(
-                turn: turn, photo: sentPhotos[turn.id], userBubbleWidth: userBubbleWidth, accent: replyColor(turn.source),
+                turn: turn, photo: sentPhotos[turn.id], taskOwner: turn.agentOwnerID ?? PhoneAgentCoordinator.shared.records.first(where: { $0.id == turn.phoneTaskID })?.owner ?? preferenceOwnerID,
+                liveTaskAnswer: turns.last(where: { $0.phoneTaskID == turn.phoneTaskID })?.id == turn.id,
+                userBubbleWidth: userBubbleWidth, accent: replyColor(turn.source),
                 attribution: replyAttribution(for: turn), icon: sourceIcon(turn.source),
                 showsTime: aiTimestamps, showsWordCount: aiWordCount,
                 readAlong: speechBox.playback == .reply(turn.id) ? speechBox.wordProgress : nil,

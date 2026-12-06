@@ -4,6 +4,7 @@ import SwiftUI
     let zone: VillageZoneID
     @ObservedObject var life: VillageLifeSimulator
     let onOpenProfile: (VillageLifeBot) -> Void
+    var onOpenComputer: (VillageLifeBot) -> Void = { _ in }
     @Environment(\.fadedPalette) private var palette
 
     private var imageName: String {
@@ -46,7 +47,10 @@ import SwiftUI
                             .foregroundStyle(palette.secondary)
                     }
                 }
-                ForEach(residents) { bot in residentRow(bot, status: bot.poseLabel) }
+                ForEach(residents) { bot in
+                    residentRow(bot, status: bot.poseLabel)
+                    Button("Åbn \(bot.displayName)s computer", systemImage: "laptopcomputer") { onOpenComputer(bot) }.frame(minHeight: 44)
+                }
                 VillageRoomActivities(residents: residents)
                 if !incoming.isEmpty {
                     Text("På vej hertil").font(.headline)

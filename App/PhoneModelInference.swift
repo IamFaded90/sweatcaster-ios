@@ -88,29 +88,33 @@ extension PhoneModels {
     }
 
     @MainActor static func reply(modelID: String, prompt: String, instructions: String = "",
-                                 history: [ChatExchange] = [], prefixCache: PhonePromptCache.Scope? = nil,
+                                 history: [ChatExchange] = [], prefixCache: PhonePromptCache.Scope? = nil, taskMode: Bool = false,
                                  update: @escaping (String) -> Void) async throws {
         let modelID = selectionID(for: modelID)
-        try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID), label: "Chat · " + textModelName(modelID), prepare: {
+        // Agent JSON/deliverables need more space than ordinary short chat. Reserve RAM before loading.
+        let reserve: UInt64 = taskMode && GGUFPhoneModel.installed(id: modelID) != nil ? 1_024 : 0
+        try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID) + reserve, label: "Chat · " + textModelName(modelID), prepare: {
             await AgentVoiceDownload.releaseSynthesisResources()
             try await PhoneSongEngine.shared.prepareMemory()
         }) {
             try await streamReply(modelID: modelID, prompt: prompt, instructions: instructions, history: history,
-                                  prefixCache: prefixCache, update: update)
+                                  prefixCache: prefixCache, taskMode: taskMode, update: update)
         }
     }
 
     @MainActor private static func streamReply(modelID: String, prompt: String, instructions: String,
-                                              history: [ChatExchange], prefixCache: PhonePromptCache.Scope?,
+                                              history: [ChatExchange], prefixCache: PhonePromptCache.Scope?, taskMode: Bool,
                                               update: @escaping (String) -> Void) async throws {
         var answer = ""
+        let replyLimit = taskMode ? 1_280 : 384
         if modelID == DolphinPhoneRuntime.modelID {
             try await DolphinPhoneRuntime.streamInComputeSlot(prompt: prompt, instructions: instructions,
                                                               history: history, update: update)
             return
         } else if let model = GGUFPhoneModel.installed(id: modelID) {
             _ = try await GGUFPhoneRuntime.generate(model, prompt: prompt, instructions: instructions,
-                                                    history: history, maximumTokens: 384, prefixCache: prefixCache, update: update)
+                                                    history: history, maximumTokens: Int32(replyLimit), prefixCache: prefixCache,
+                                                    taskContext: taskMode, update: update)
             return
         } else if modelID == "apple" {
             guard #available(iOS 26.0, *), appleAvailable else { throw PhoneModelError.unavailable }
@@ -128,7 +132,7 @@ extension PhoneModels {
             guard let folder = installedDirectory(modelID) else { throw PhoneModelError.unavailable }
             if let variant = QwenPhoneRuntime.Variant(modelID: modelID) {
                 _ = try await QwenPhoneRuntime.generate(variant, folder: folder, prompt: prompt, instructions: instructions,
-                                                       history: history, maxTokens: 384, update: update)
+                                                       history: history, maxTokens: replyLimit, update: update)
                 return
             }
             var messages: [CoreMLLLM.Message] = []
@@ -138,7 +142,7 @@ extension PhoneModels {
                 messages.append(.init(role: .assistant, content: exchange.reply))
             }
             messages.append(.init(role: .user, content: prompt))
-            _ = try await streamCoreML(folder: folder, modelID: modelID, messages: messages) {
+            _ = try await streamCoreML(folder: folder, modelID: modelID, messages: messages, maxTokens: replyLimit) {
                 answer = $0
                 update(answer)
             }

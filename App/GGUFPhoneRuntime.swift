@@ -185,14 +185,14 @@ enum GGUFPhoneRuntime {
 
     @MainActor static func generate(
         _ model: GGUFPhoneModel, prompt: String, instructions: String, history: [PhoneModels.ChatExchange],
-        maximumTokens: Int32, prefixCache: PhonePromptCache.Scope? = nil, update: @escaping @MainActor (String) -> Void
+        maximumTokens: Int32, prefixCache: PhonePromptCache.Scope? = nil, taskContext: Bool = false, update: @escaping @MainActor (String) -> Void
     ) async throws -> Report {
         guard PhoneMemoryBudget.assess(model).fit != .unavailable else { throw LocalComputeError.lowMemory }
         LocalCompute.beginModelLoad()
         let messages = (instructions.isEmpty ? [] : [Message("system", instructions)]) +
             history.flatMap { [Message("user", $0.prompt), Message("assistant", $0.reply)] } + [Message("user", prompt)]
         let worker = Task.detached(priority: .userInitiated) {
-            try await run(model, messages: messages, maximumTokens: maximumTokens, prefixCache: prefixCache,
+            try await run(model, messages: messages, maximumTokens: maximumTokens, prefixCache: prefixCache, taskContext: taskContext,
                           ready: { await LocalCompute.didLoadModel() }, update: update)
         }
         return try await withTaskCancellationHandler {
@@ -209,7 +209,7 @@ enum GGUFPhoneRuntime {
     }
 
     private static func run(
-        _ file: GGUFPhoneModel, messages: [Message], maximumTokens: Int32, prefixCache: PhonePromptCache.Scope?,
+        _ file: GGUFPhoneModel, messages: [Message], maximumTokens: Int32, prefixCache: PhonePromptCache.Scope?, taskContext: Bool,
         ready: @Sendable () async -> Void, update: @escaping @MainActor (String) -> Void
     ) async throws -> Report {
         let clock = ContinuousClock()
@@ -228,7 +228,10 @@ enum GGUFPhoneRuntime {
         guard let vocabulary = llama_model_get_vocab(model) else { throw Failure.unsupportedModel }
 
         var contextParameters = llama_context_default_params()
-        contextParameters.n_ctx = file.contextWindow
+        // Only the existing, known long-context GGUF families opt into the agent budget.
+        // Arbitrary imported models retain their declared conservative window.
+        let knownTaskModel = OfflineAgentModels.matches(file) || file.isQwenHauhau || file.isDolphin8B || file.uuid == GGUFPhoneModel.miniCPMFolder
+        contextParameters.n_ctx = taskContext && knownTaskModel ? max(file.contextWindow, 8_192) : file.contextWindow
         contextParameters.n_batch = 256
         contextParameters.n_ubatch = 256
         if file.isQwenHauhau {

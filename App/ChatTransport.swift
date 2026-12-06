@@ -1,6 +1,7 @@
 // Chat send, streaming and dispatch to the selected inference source.
 
 import Foundation
+import PhoneAgentCore
 import SwiftUI
 import CastBrowserFeature
 
@@ -82,15 +83,31 @@ extension ChatView {
         return message + prefix + String(settings) + suffix
     }
 
-    private func phoneHistory(for message: String) -> [PhoneModels.ChatExchange] {
-        let eligible = ChatHandoff.completed(turns)
+    private func phoneHistory(for message: String, from scoped: [ChatTurn]) -> [PhoneModels.ChatExchange] {
+        let eligible = ChatHandoff.completed(scoped)
         let exchanges: [PhoneModels.ChatExchange] = AgentReplyQuality.distinctHistoryIndices(eligible.map(\.reply), limit: 6)
             .map { eligible[$0] }
             .map { PhoneModels.ChatExchange(prompt: $0.prompt, reply: $0.reply) }
         return PhoneModels.ChatExchange.recent(exchanges, for: message)
     }
 
+    var agentScopedTurns: [ChatTurn] {
+        turns.filter { AgentWorkProjection.permitsHistory(owner: preferenceOwnerID, recordedOwner: $0.agentOwnerID,
+            taskID: $0.phoneTaskID, tasks: PhoneAgentCoordinator.shared.records, legacyOwner: Self.mainPreferenceOwnerID) }
+    }
+
     var transportMessage: String { transportMessage(for: effectiveReplySource) }
+
+    func workingContext(for source: ReplySource) -> AssistantWorkingContext? {
+        let selection = AssistantContextStore.shared
+        guard let current = selection.current, current.available(to: preferenceOwnerID) else { return nil }
+        guard source == .phone || (source.location == .cloud && source != .grok),
+              imageRevision == nil, let turn = agentScopedTurns.last, let id = turn.phoneTaskID else {
+            return current
+        }
+        let taskTurn = turn.createdAt ?? PhoneAgentCoordinator.shared.records.first { $0.id == id && $0.owner == preferenceOwnerID }?.updated
+        return selection.current(selectedAfter: taskTurn ?? .distantFuture)
+    }
 
     func transportMessage(for destination: ReplySource) -> String {
         var message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -102,11 +119,20 @@ extension ChatView {
     func send() { send(via: nil) }
 
     func send(via requested: ResolvedRoute?) {
+        guard !ownerNeedsSelection else { chatNotice = "Vælg en AI til samtalen først."; return }
         let route = requested ?? resolvedRoute
-        if handleSongJob(draft.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
-        if stagedPhoto == nil, imageRevision == nil, attachedNote == nil, attachedQuote == nil,
+        if documentImportTask != nil { chatNotice = "Vent til filen er læst, før du sender opgaven."; return }
+        if attachedDocument == nil, handleSongJob(draft.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
+        if stagedPhoto == nil, imageRevision == nil, attachedNote == nil, attachedQuote == nil, attachedDocument == nil,
            handlePreference(draft.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
-        if handleWorkingRevision(draft.trimmingCharacters(in: .whitespacesAndNewlines), route: route) { return }
+        if attachedDocument == nil, handleWorkingRevision(draft.trimmingCharacters(in: .whitespacesAndNewlines), route: route) { return }
+        if attachedDocument != nil {
+            guard imageRevision == nil, stagedPhoto == nil else { chatNotice = "Send fil og foto hver for sig i samme samtale."; return }
+            guard route.source == documentDestination, preferenceOwnerID == documentOwnerID else {
+                chatNotice = "Filen er valgt til en anden AI eller forbindelse. Vælg den igen, eller fjern vedhæftningen før du skifter."; return
+            }
+            guard route.source != .pc, route.source != .grok else { chatNotice = "Vælg iPhone eller en tilsluttet Cloud-tjeneste til filopgaven."; return }
+        }
         if imageRevision != nil {
             guard route.source == .phone || route.source == .pc else {
                 chatNotice = "Vælg iPhone eller PC for at redigere billedet."
@@ -120,7 +146,7 @@ extension ChatView {
         let originalDraft = draft
         let message = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         var outgoing = transportMessage(for: route.source)
-        if !demo, task == nil, attachedNote == nil, attachedQuote == nil,
+        if !demo, task == nil, attachedNote == nil, attachedQuote == nil, attachedDocument == nil,
            let request = FilmPlaybackRequest.parse(message) {
             draft = ""; savedDraft = ""; composerFocused = false
             CastLibraryBridge.play(request)
@@ -135,8 +161,8 @@ extension ChatView {
             chatNotice = "Telefonmodellen er ikke klar. Din kladde bliver gemt."
             return
         }
-        if !demo, (route.source == .phone || route.source == .pc), attachedNote == nil, attachedQuote == nil {
-            outgoing = AssistantContextStore.shared.append(to: outgoing)
+        if !demo, (route.source == .phone || route.source == .pc), attachedNote == nil, attachedQuote == nil, attachedDocument == nil {
+            outgoing = workingContext(for: route.source)?.append(to: outgoing) ?? outgoing
         }
         guard task == nil, !message.isEmpty, outgoing.unicodeScalars.count <= 2000,
               canSend(to: route, explicit: requested != nil) else { return }
@@ -144,32 +170,44 @@ extension ChatView {
         let phoneReplyModel = route.modelID ?? phoneModel
         let pcReplyModel = route.modelID ?? pcDefaultModelID
         let usesLegacyPC = legacyChat
+        let document = attachedDocument, fileDestination = documentDestination, fileOwner = documentOwnerID, fileCount = attachedDocumentCount
+        let sourceText = document?.phoneAgentContext ?? ""
+        let agentPrompt = outgoing + (sourceText.isEmpty ? "" : "\n\n" + sourceText)
         let phoneNote = source == .phone && noteDestination == .phone ? attachedNote : nil
         let phoneQuote = source == .phone && quoteDestination == .phone ? attachedQuote : nil
+        let messagePassages = (document?.passages.map(\.text) ?? []) +
+            [noteDestination == source ? attachedNote : nil, quoteDestination == source ? attachedQuote : nil].compactMap { $0 }
         let routeGrok = source == .grok && !demo
+        let scoped = agentScopedTurns.filter {
+            AgentWorkProjection.permitsTaskContext($0.phoneTaskID, owner: preferenceOwnerID,
+                destination: source == .phone ? nil : source.rawValue, tasks: PhoneAgentCoordinator.shared.records)
+        }
         let collectionQuestion = message.lowercased().hasPrefix("kortsamling:")
         let toolbox = source == .grok || demo ? nil : sharedToolbox(original: message, source: source)
         let toolRules = toolbox.map { AgentLocalTool.instructions + $0.instructions } ?? ""
         let preferences = responsePreferences() + (toolRules.isEmpty ? [] : [toolRules])
         let modelMessage = source == .pc && !collectionQuestion
-            ? enhancedPrompt(ChatHandoff.pcMessage(outgoing, turns: turns), preferences: preferences) : outgoing
+            ? enhancedPrompt(ChatHandoff.pcMessage(outgoing, turns: scoped), preferences: preferences) : outgoing
         clearPCFallbackAction()
         if source == .pc && canQueuePC, let address = pcTargetAddress {
             queuePCMessage(message, outgoing: modelMessage, address: address, modelID: route.modelID)
             return
         }
-        let history = phoneHistory(for: outgoing)
+        let history = phoneHistory(for: outgoing, from: scoped)
         let cloudMessages = routeGrok ? grokMessages(endingWith: outgoing, history: history) : []
         sourceExcerpt = routeGrok || attachedNote != nil ? nil : localReference(for: message)
         attachedNote = nil
         attachedQuote = nil
+        removeChatDocument()
         chatNotice = nil
         draft = ""
         savedDraft = ""
         searchSteps = []
         streamedText = ""
         responseDuration = nil
-        let turn = ChatTurn(prompt: message, createdAt: .now)
+        let owner = preferenceOwnerID
+        let previousPhoneTask = agentScopedTurns.last?.phoneTaskID
+        let turn = ChatTurn(prompt: message, createdAt: .now, agentOwnerID: owner, attachedFileName: document?.name)
         turns.append(turn)
         let turnID = turn.id
         status = "Venter på svar…"
@@ -184,6 +222,7 @@ extension ChatView {
                 task = nil
                 inFlightAutoRoute = nil
                 activePCReplyTarget = nil
+                activePhoneTaskID = nil
                 save()
             }
             do {
@@ -197,11 +236,29 @@ extension ChatView {
                 } else {
                     switch source {
                     case .phone:
-                        try await answerOnPhone(outgoing, original: message, history: history, preferences: preferences,
-                                                modelID: phoneReplyModel, turnID: turnID)
+                        if owner != VillageBot.lumiID || document != nil {
+                            let reply = try await PhoneAgentCoordinator.shared.respond(owner: owner, goal: message,
+                                prompt: agentPrompt, model: phoneReplyModel, history: history, previousTaskID: previousPhoneTask,
+                                messagePassages: messagePassages, sharedFile: document != nil, filePassages: document?.agentSharedPassages ?? [], registered: { id in
+                                    registerPhoneTask(id, in: turnID)
+                                })
+                            if let current = turnIndex(turnID) { turns[current].reply = reply; turns[current].replyModelID = phoneReplyModel }
+                        } else {
+                            try await answerOnPhone(outgoing, original: message, history: history, preferences: preferences,
+                                                    modelID: phoneReplyModel, turnID: turnID)
+                        }
                     case .pc: try await answerOnPC(input, modelID: route.modelID, usesLegacy: usesLegacyPC, turnID: turnID)
                     case .grok: try await answerOnGrok(cloudMessages, turnID: turnID)
                     case .openrouter, .nvidia, .composio, .openAI, .anthropic:
+                        if owner != VillageBot.lumiID || document != nil {
+                            let reply = try await PhoneAgentCoordinator.shared.respond(owner: owner, goal: message,
+                                prompt: agentPrompt, model: route.modelID ?? "", history: history, cloud: source, previousTaskID: previousPhoneTask,
+                                messagePassages: messagePassages, sharedFile: document != nil, filePassages: document?.agentSharedPassages ?? [], registered: { id in
+                                    registerPhoneTask(id, in: turnID)
+                                })
+                            if let current = turnIndex(turnID) { turns[current].reply = reply; turns[current].replyModelID = route.modelID }
+                            break
+                        }
                         try await answerOnCloud(route, message: outgoing, history: history, preferences: preferences, turnID: turnID)
                     }
                     try Task.checkCancellation()
@@ -254,11 +311,16 @@ extension ChatView {
                     } else {
                         turns[index].notice = source == .pc ? pcChatFailure(error, turnID: turnID) : AppErrorPresentation(error).title
                     }
-                    if source == .phone, !demo, !hasPartial, draft.isEmpty, attachedNote == nil, attachedQuote == nil {
+                    let registered = turns[index].phoneTaskID != nil
+                    if !registered, source == .phone, !demo, !hasPartial, draft.isEmpty, attachedNote == nil, attachedQuote == nil {
                         draft = originalDraft
                         savedDraft = originalDraft
                         if let phoneNote { attachedNote = phoneNote; noteDestination = .phone }
                         if let phoneQuote { attachedQuote = phoneQuote; quoteDestination = .phone }
+                    }
+                    if !registered, let document, attachedDocument == nil, !hasPartial {
+                        attachedDocument = document; documentDestination = fileDestination; documentOwnerID = fileOwner; attachedDocumentCount = fileCount
+                        if draft.isEmpty { draft = originalDraft; savedDraft = originalDraft }
                     }
                 }
             }
@@ -267,12 +329,19 @@ extension ChatView {
 
     func turnIndex(_ id: UUID) -> Int? { turns.firstIndex { $0.id == id } }
 
+    func registerPhoneTask(_ id: UUID, in turnID: UUID) {
+        guard let index = turnIndex(turnID) else { return }
+        activePhoneTaskID = id
+        turns[index].phoneTaskID = id
+        save(pending: true)
+    }
+
     @MainActor func generateChatImage(onPC: Bool) {
         let original = draft
         let prompt = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let revision = imageRevision
         guard !demo, task == nil, !dictation.active, !prompt.isEmpty else { return }
-        if stagedPhoto != nil || attachedNote != nil || attachedQuote != nil {
+        if stagedPhoto != nil || attachedNote != nil || attachedQuote != nil || attachedDocument != nil {
             chatNotice = "Fjern vedhæftninger, før du bruger teksten til et billede."
             return
         }
@@ -478,7 +547,7 @@ extension ChatView {
         status = "Telefon · Forbereder svar…"
         let instructions = PhonePromptCache.instructions + " " + preferences.joined(separator: ", ") + "."
         let scope = PhonePromptCache.Scope(sessionID: sessionID, cache: phonePromptCache)
-        let prior = turns.filter { $0.id != turnID && $0.imageRequest != true && $0.notice == nil }.suffix(3).map(\.reply)
+        let prior = agentScopedTurns.filter { $0.id != turnID && $0.imageRequest != true && $0.notice == nil }.suffix(3).map(\.reply)
         for attempt in 0..<2 {
             var candidate = ""
             let rules = attempt == 0 ? instructions : AgentReplyQuality.repairInstructions(original: instructions)

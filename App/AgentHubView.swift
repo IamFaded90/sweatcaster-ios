@@ -35,6 +35,8 @@ import SwiftUI
     @State private var agentListExpanded = false
     @State private var cinematic = true
     @StateObject private var life = VillageLifeSimulator()
+    @ObservedObject private var phoneAgent = PhoneAgentCoordinator.shared
+    @State private var demoVillage = false
     @State private var inspectedLifeBot: VillageLifeBot?
     @State private var showBuilder = false
     @State var offline = false
@@ -75,6 +77,12 @@ import SwiftUI
     }
 
     private var simulation: SimulationEngine { .shared }
+    @State private var visibleVillageSurfaces = Set<String>()
+
+    private var lifeVisible: Bool {
+        villageVisible && !visibleVillageSurfaces.isEmpty && computerBot == nil && localBot == nil && villageChatBot == nil &&
+            !showBuilder && details == nil && !achievements && inspectedLifeBot == nil
+    }
 
     private var botActivityRequest: BotActivityRequest {
         let visible = villageVisible && computerBot == nil && localBot == nil && villageChatBot == nil &&
@@ -100,6 +108,8 @@ import SwiftUI
             .foregroundStyle(palette.text)
             .navigationTitle(villageOnly ? "Landsbyen" : "Agenter")
             .navigationBarBackButtonHidden(true)
+            .onAppear { visibleVillageSurfaces.insert("map") }
+            .onDisappear { visibleVillageSurfaces.remove("map") }
             .toolbarBackground(.hidden, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $showOffice) { office }
@@ -113,7 +123,9 @@ import SwiftUI
                                     reduceMotion: $calmMotion, zoom: $villageZoom)
             }
             .navigationDestination(isPresented: $showBuilding) {
-                VillageBuildingRoomView(zone: selectedBuilding, life: life, onOpenProfile: openLifeProfile)
+                VillageBuildingRoomView(zone: selectedBuilding, life: life, onOpenProfile: openLifeProfile, onOpenComputer: openLifeComputer)
+                    .onAppear { visibleVillageSurfaces.insert("room") }
+                    .onDisappear { visibleVillageSurfaces.remove("room") }
             }
             .sensoryFeedback(.success, trigger: completions) { _, _ in haptics }
             .sheet(isPresented: $showBuilder) { botLibrary }
@@ -124,37 +136,6 @@ import SwiftUI
                 if bot.id == VillageBot.lumiID { LumiStudio(api: api) }
                 else { AgentPhoneChat(bot: bot, api: api) }
             }
-            .task(id: "\(attempt):\(hubPhase == .active):\(api?.queueTargetID ?? "offline")") {
-                resetRemoteIfNeeded()
-                if hubPhase == .active { await followHub() }
-            }
-            .task(id: request) { await followBotActivity(request) }
-            .task(id: villageVisible) {
-                guard villageVisible else { return }
-                while !Task.isCancelled {
-                    life.updateRoundSix(states: simulation.states, activeJobs: simulation.activeJobs,
-                                        chatting: simulation.chattingBots, reduceMotion: reduceMotion || calmMotion)
-                    life.tick(reduceMotion: reduceMotion || calmMotion)
-                    do { try await Task.sleep(for: .seconds(1)) }
-                    catch { return }
-                }
-            }
-            .onChange(of: localBotsData, initial: true) { _, _ in
-                life.mergeLocalProfiles(localVillageBots, keepDemoFounders: false)
-            }
-            .onChange(of: api?.queueTargetID, initial: true) { _, target in
-                life.setDemoClock(target == nil)
-            }
-            .onChange(of: villageVisible, initial: true) { _, visible in
-                life.setActive(visible)
-            }
-            .onChange(of: villageOnly) { _, _ in
-                // Both dock entries share this stack. Leaving a village room
-                // must reveal the agent list, not leave the room over that tab.
-                showOffice = false; showCemetery = false; showTasks = false
-                showVillageSettings = false; showBuilding = false
-            }
-            .onChange(of: villagePause, initial: true) { _, paused in life.setPaused(paused) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     HStack(spacing: 10) {
@@ -180,6 +161,50 @@ import SwiftUI
             .sheet(isPresented: $achievements) {
                 if hasCurrentRemote { achievementPage }
             }
+        }
+        .task(id: "\(attempt):\(isVisible):\(hubPhase == .active):\(api?.queueTargetID ?? "offline")") {
+            resetRemoteIfNeeded()
+            if isVisible && hubPhase == .active { await followHub() }
+        }
+        .task(id: request) { await followBotActivity(request) }
+        .task(id: lifeVisible) {
+            guard lifeVisible else { return }
+            while !Task.isCancelled {
+                if !demoVillage {
+                    life.updateRoundSix(states: simulation.states, activeJobs: simulation.activeJobs,
+                                        chatting: simulation.chattingBots, reduceMotion: reduceMotion || calmMotion)
+                }
+                life.tick(reduceMotion: reduceMotion || calmMotion)
+                if !demoVillage { life.applyPhoneTasks(phoneAgent.records); simulation.captureSceneNeeds(life.bots) }
+                do { try await Task.sleep(for: .seconds(1)) }
+                catch { return }
+            }
+        }
+        .onChange(of: localBotsData, initial: true) { _, _ in
+            if !demoVillage { life.mergeLocalProfiles(localVillageBots, keepDemoFounders: false) }
+        }
+        .onChange(of: api?.queueTargetID, initial: true) { _, target in
+            life.setDemoClock(demoVillage)
+        }
+        .onChange(of: lifeVisible, initial: true) { _, visible in
+            life.setActive(visible)
+            simulation.setVillageVisible(visible && !demoVillage)
+        }
+        .onChange(of: demoVillage) { _, demo in
+            if demo { life.resetDemo() } else { life.mergeLocalProfiles(localVillageBots, keepDemoFounders: false) }
+            life.setDemoClock(demo); simulation.setVillageVisible(lifeVisible && !demo)
+        }
+        .onChange(of: phoneAgent.records) { _, records in if !demoVillage { life.applyPhoneTasks(records) } }
+        .onChange(of: villageOnly) { _, _ in
+            // Both dock entries share this stack. Leaving a village room
+            // must reveal the agent list, not leave the room over that tab.
+            showOffice = false; showCemetery = false; showTasks = false
+            showVillageSettings = false; showBuilding = false
+        }
+        .onChange(of: villagePause, initial: true) { _, paused in life.setPaused(paused) }
+        .onDisappear {
+            visibleVillageSurfaces.removeAll()
+            life.setActive(false); simulation.setVillageVisible(false)
         }
     }
 
@@ -297,12 +322,15 @@ import SwiftUI
 
     private var hubContent: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.action) {
+            Picker("Landsby", selection: $demoVillage) { Text("Min landsby").tag(false); Text("Demo · simuleret").tag(true) }.pickerStyle(.segmented)
+            if let botStatusNotice { Text(botStatusNotice).font(.subheadline).foregroundStyle(palette.secondary) }
             VStack(spacing: 8) {
                 villageMap
                 VillageZoomSlider(zoom: $villageZoom)
                     .padding(.horizontal, 12)
                     .fadedGlassSurface()
             }
+            if !demoVillage { VillagePhoneWorkPanel(bots: localVillageBots, api: api) }
             if !cinematic {
                 if !showOffice && ExperimentalVillageGate.available && experimentalVillageEnabled {
                     ExperimentalVillageView(bots: localVillageBots, api: api, work: experimentalWork, paused: villagePause,
@@ -367,6 +395,8 @@ import SwiftUI
             .background { FadedBackground(variant: .village) }
             .foregroundStyle(palette.text)
             .toolbarVisibility(.visible, for: .navigationBar)
+            .onAppear { visibleVillageSurfaces.insert("office") }
+            .onDisappear { visibleVillageSurfaces.remove("office") }
     }
 
     private func matchedLocalBot(_ bot: VillageLifeBot) -> VillageBot? {
@@ -392,11 +422,13 @@ import SwiftUI
     }
 
     private func openLifeComputer(_ bot: VillageLifeBot) {
+        guard !demoVillage else { botStatusNotice = "Demofiguren har intet privat arbejdsrum. Vælg Min landsby."; return }
         if let local = matchedLocalBot(bot) { openBotComputer(local) }
-        else { openLifeProfile(bot) }
+        else { botStatusNotice = "Figuren er ikke knyttet til en gemt bot. Intet andet arbejdsrum blev åbnet." }
     }
 
     private func openLifeProfile(_ bot: VillageLifeBot) {
+        if demoVillage { inspectedLifeBot = bot; return }
         if let local = matchedLocalBot(bot) { localBot = local }
         else if let agent = snapshot?.agents.first(where: { $0.id == bot.linkedAgentID }) { details = agent }
         else { inspectedLifeBot = bot }

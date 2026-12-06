@@ -17,7 +17,8 @@ import AVFAudio
     private var assistantContext: AssistantWorkingContext {
         .init(id: "project:" + project.id.uuidString, kind: .project,
               title: project.title.isEmpty ? project.kind.rawValue : project.title, fields: [
-                .init(name: "brief", value: project.brief), .init(name: "text", value: String(project.text.prefix(450)))],
+                .init(name: "owner", value: project.botID.uuidString), .init(name: "brief", value: project.brief),
+                .init(name: "text", value: String(project.text.prefix(450)))],
               privateContent: bot.id == VillageBot.lumiID)
     }
     @State private var operation: Task<Void, Never>?
@@ -159,7 +160,7 @@ import AVFAudio
                     }
                 }
                 .onChange(of: assistantContext) { _, value in
-                    if contextVisible { AssistantContextStore.shared.publish(value) }
+                    if contextVisible { AssistantContextStore.shared.publish(value, refreshing: true) }
                 }
                 .onAppear { contextVisible = true; AssistantContextStore.shared.publish(assistantContext) }
                 .onDisappear { contextVisible = false; operation?.cancel(); speech.stop(); audio?.stop() }

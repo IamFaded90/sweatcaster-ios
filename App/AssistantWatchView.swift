@@ -17,7 +17,7 @@ struct AssistantWatchView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Få besked om ændringer og færdige sange.").font(.title3.bold())
+                    Text("Følg pakker, ændringer på sider og færdige sange.").font(.title3.bold())
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             TextField("https://…", text: $link).keyboardType(.URL)
@@ -64,11 +64,15 @@ struct AssistantWatchView: View {
                         }.disabled(work != nil)
                     }.font(.subheadline)
                     Text("Mine overvågninger").font(.headline)
-                    if watches.isEmpty { Text("Tilføj en side eller en sangopgave ovenfor.").foregroundStyle(.secondary) }
+                    if watches.isEmpty { Text("Tilføj en side eller sangopgave her, eller bed agenten følge en PostNord-pakke i chatten.").foregroundStyle(.secondary) }
                     ForEach(watches) { watch in
                         FadedCard {
                             VStack(alignment: .leading, spacing: 10) {
-                                Label(watch.kind == .website ? (URL(string: watch.target)?.host ?? "Hjemmeside") : "Sangopgave", systemImage: watch.kind == .website ? "globe" : "music.note")
+                                switch watch.kind {
+                                case .website: Label(URL(string: watch.target)?.host ?? "Hjemmeside", systemImage: "globe")
+                                case .song: Label("Sangopgave", systemImage: "music.note")
+                                case .parcel: Label("PostNord-pakke · " + String(watch.target.suffix(4)), systemImage: "shippingbox")
+                                }
                                 Text(watch.pcTarget == nil ? "iPhone" : "PC").font(.caption).foregroundStyle(.secondary)
                                 Text(watch.notice).font(.subheadline)
                                 if let date = watch.checked { Text(date, style: .relative).font(.caption) }

@@ -341,11 +341,12 @@ extension AgentPhoneChat {
         var turn = PrivateChatTurn(prompt: prompt, reply: receipt ?? "", source: source, botID: bot.id)
         turn.agentAction = AgentChatAction(kind: kind, receipt: receipt, receiptLink: link)
         turns.append(turn)
-        persistAgentAction(turn)
+        persistChatTurn(turn)
         openAgentAction = turn.id
     }
 
-    private func persistAgentAction(_ turn: PrivateChatTurn) {
+    func persistChatTurn(_ turn: PrivateChatTurn) {
+        guard keepHistory, turn.botID == bot.id else { return }
         do {
             var saved = MigratedAppData.shared.regularStudioTurns()
             if let index = saved.firstIndex(where: { $0.id == turn.id }) { saved[index] = turn }
@@ -364,21 +365,21 @@ extension AgentPhoneChat {
         turns[index].agentAction?.mailDraft = nil
         turns[index].agentAction?.instagramDraft = nil
         turns[index].reply = receipt
-        persistAgentAction(turns[index])
+        persistChatTurn(turns[index])
     }
 
     func updateAgentDraft(_ id: UUID, draft: AgentGmailReply.StoredDraft?) {
         guard let index = turns.firstIndex(where: { $0.id == id }), let action = turns[index].agentAction,
               action.receipt == nil, action.mailDraft != draft else { return }
         turns[index].agentAction?.mailDraft = draft
-        persistAgentAction(turns[index])
+        persistChatTurn(turns[index])
     }
 
     private func saveInstagramDraft(_ id: UUID, draft: AgentInstagramDraft) {
         guard let index = turns.firstIndex(where: { $0.id == id }), let action = turns[index].agentAction,
               action.receipt == nil, action.instagramDraft != draft else { return }
         turns[index].agentAction?.instagramDraft = draft
-        persistAgentAction(turns[index])
+        persistChatTurn(turns[index])
     }
 
     private var trackedInstagramTurns: Set<UUID> {
@@ -530,6 +531,10 @@ extension AgentPhoneChat {
 
     func send() {
         guard !loadingPhoto else { return }
+        guard taskFileImport == nil else { notice = "Vent til filerne er læst."; return }
+        if nextDocument != nil, attachedPhoto != nil || imageRevision != nil {
+            notice = "Send filerne og fotoet hver for sig."; return
+        }
         defer { if usePhoneOnce && (running != nil || cleanDraft.isEmpty) { usePhoneOnce = false } }
         if imageRevision != nil { reviseSelectedImage(); return }
         if let attachedPhoto {

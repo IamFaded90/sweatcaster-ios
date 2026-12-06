@@ -3,6 +3,19 @@ import XCTest
 @testable import SweatCaster
 
 final class AgentInternetTests: XCTestCase {
+    func testThreadEvidenceIsBoundToOneThreadAndLabelsPartialCoverage() throws {
+        let reply: [String: Any] = ["id": "m2", "threadId": "t1", "sender": "Bo", "messageText": "Fragt er ikke aftalt."]
+        let first: [String: Any] = ["id": "m1", "threadId": "t1", "sender": "Eva", "messageText": "Se bilaget."]
+        let result = try AgentInternetPayload.thread(["id": "t1", "messages": [first, reply, reply]], expectedID: "t1")
+        XCTAssertTrue(result.complete)
+        XCTAssertTrue(result.text.contains("Se bilaget.")); XCTAssertTrue(result.text.contains("Fragt er ikke aftalt."))
+        XCTAssertEqual(result.text.components(separatedBy: "Mail m2").count, 2)
+        XCTAssertThrowsError(try AgentInternetPayload.thread(["messages": [first, ["id": "other", "threadId": "t2"]]], expectedID: "t1"))
+        XCTAssertThrowsError(try AgentInternetPayload.thread(["id": "t2", "messages": [first]], expectedID: "t1"))
+        let partial = try AgentInternetPayload.thread(["messages": [first], "nextPageToken": "more"], expectedID: "t1")
+        XCTAssertFalse(partial.complete); XCTAssertTrue(partial.text.contains("delvist læst"))
+        XCTAssertFalse(try AgentInternetPayload.thread(["messages": [["id": "m2", "threadId": "t1", "snippet": "Et uddrag"]]], expectedID: "t1").complete)
+    }
     func testEmptyInboxIsDistinctFromInvalidResponse() throws {
         XCTAssertTrue(try AgentInternetPayload.mails(["messages": [[String: Any]]()]).isEmpty)
         XCTAssertThrowsError(try AgentInternetPayload.mails(["error": "not authorized"]))

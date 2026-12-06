@@ -10,13 +10,13 @@ import Foundation
         let project: CreativeProject?
     }
     static func read(_ context: AssistantWorkingContext, owner fallback: UUID, attached: AgentDocument? = nil) throws -> Source {
-        guard let id = UUID(uuidString: String(context.id.split(separator: ":").last ?? "")) else { throw AgentWorkspace.Failure.missing }
+        guard context.available(to: fallback), fallback != VillageBot.lumiID,
+              let id = UUID(uuidString: String(context.id.split(separator: ":").last ?? "")) else { throw AgentWorkspace.Failure.missing }
         if context.kind == .project {
-            guard let project = try CreativeProject.Store().list().first(where: { $0.id == id && $0.botID != VillageBot.lumiID }) else { throw AgentWorkspace.Failure.missing }
+            guard let project = try CreativeProject.Store().list().first(where: { $0.id == id && $0.botID == fallback }) else { throw AgentWorkspace.Failure.missing }
             return .init(owner: project.botID, id: id, name: project.title, text: project.text, file: nil, project: project)
         }
-        let owner = context.fields.first(where: { $0.name == "owner" }).flatMap { UUID(uuidString: $0.value) } ?? fallback
-        guard owner != VillageBot.lumiID else { throw AgentWorkspace.Failure.missing }
+        let owner = fallback
         if let file = try AgentWorkspace(botID: owner).load().files.first(where: { $0.id == id }) {
             return .init(owner: owner, id: id, name: file.name, text: file.text, file: file, project: nil)
         }
@@ -33,7 +33,7 @@ import Foundation
             guard var previous = try CreativeProject.Store().revisions(project.id).first?.project else { return nil }
             previous.updated = .now
             return (previous.text, .init(id: "project:" + project.id.uuidString, kind: .project, title: project.title,
-                fields: [.init(name: "text", value: String(previous.text.prefix(450)))]))
+                fields: [.init(name: "owner", value: project.botID.uuidString), .init(name: "text", value: String(previous.text.prefix(450)))]))
         }
         guard let parent = source.file?.parentID,
               let file = try AgentWorkspace(botID: source.owner).load().files.first(where: { $0.id == parent }) else { return nil }
@@ -74,7 +74,7 @@ import Foundation
             try CreativeProject.Store().save(project)
             guard try CreativeProject.Store().list().first(where: { $0.id == project.id })?.text == output else { throw AgentWorkspace.Failure.invalid }
             AssistantContextStore.shared.publish(.init(id: "project:" + project.id.uuidString, kind: .project,
-                title: project.title, fields: [.init(name: "text", value: String(output.prefix(450)))]))
+                title: project.title, fields: [.init(name: "owner", value: project.botID.uuidString), .init(name: "text", value: String(output.prefix(450)))]))
         } else {
             let store = AgentWorkspace(botID: source.owner)
             let original: AgentWorkspace.File

@@ -19,5 +19,5 @@ swiftc -Xcc -D_GNU_SOURCE -module-cache-path /tmp/arcade-check/cache -swift-vers
   -I "$zip/Sources/CZLib" "$zip"/Sources/ZIPFoundation/*.swift \
   -emit-module-path /tmp/arcade-check/ArcadeZIPFoundation.swiftmodule -o /tmp/arcade-check/libArcadeZIPFoundation.so
 swiftc -Xcc -D_GNU_SOURCE -module-cache-path /tmp/arcade-check/cache -swift-version 5 -parse-as-library -I /tmp/arcade-check -I "$zip/Sources/CZLib" -L /tmp/arcade-check -lArcadeZIPFoundation \
-  App/ArcadeCatalog.swift App/ArcadeLibrary.swift tools/arcade_storage_checks.swift -o /tmp/arcade-check/checks
+  App/ArcadeCatalog.swift App/LibraryItemDeletion.swift App/ArcadeLibrary.swift tools/arcade_storage_checks.swift -o /tmp/arcade-check/checks
 LD_LIBRARY_PATH=/tmp/arcade-check /tmp/arcade-check/checks /src/.build/arcade-fixtures

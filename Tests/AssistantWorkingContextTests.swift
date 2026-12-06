@@ -5,6 +5,31 @@ final class AssistantWorkingContextTests: XCTestCase {
     private let song = AssistantWorkingContext(id: "song-1", kind: .song, title: "Min sang",
         fields: [.init(name: "style", value: "house"), .init(name: "lyrics", value: "Behold denne tekst")])
 
+    func testTaskRevisionIgnoresEarlierSelectionEvenWhenPlaybackRefreshesIt() {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let chatTurn = start.addingTimeInterval(2)
+        var store = AssistantContextLedger()
+        store.publish(song, now: start)
+        store.publish(song, now: start.addingTimeInterval(3), refreshing: true)
+        XCTAssertNil(store.current(now: start.addingTimeInterval(4), selectedAfter: chatTurn))
+        store.publish(song, now: start.addingTimeInterval(4))
+        XCTAssertEqual(store.current(now: start.addingTimeInterval(5), selectedAfter: chatTurn), song)
+        let file = AssistantWorkingContext(id: "document:2", kind: .document, title: "Ny kladde", fields: [])
+        store.publish(file, now: start.addingTimeInterval(5))
+        XCTAssertEqual(store.current(now: start.addingTimeInterval(6), selectedAfter: chatTurn), file)
+    }
+
+    func testPrivateDocumentSelectionsRequireMatchingOwnerForRevision() {
+        let owner = UUID(), other = UUID()
+        for kind in [AssistantWorkingContext.Kind.document, .project] {
+            let file = AssistantWorkingContext(id: "example", kind: kind, title: "Noter",
+                fields: [.init(name: "owner", value: owner.uuidString)])
+            XCTAssertTrue(file.available(to: owner))
+            XCTAssertFalse(file.available(to: other))
+            XCTAssertFalse(AssistantWorkingContext(id: "example", kind: kind, title: "Noter", fields: []).available(to: owner))
+        }
+    }
+
     func testContextExpiresAndAChangedSelectionReplacesIt() {
         var store = AssistantContextLedger(); let now = Date(timeIntervalSince1970: 10_000)
         store.publish(song, now: now)

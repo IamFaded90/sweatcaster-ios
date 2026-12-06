@@ -1,0 +1,28 @@
+Mixtape music catalogue integration
+Source: https://github.com/alexcding/Mixtape
+Revision: 05753687640ef7cf8af931af4815dd106b63dcaa
+Adapted: Services/API/YTMusicClient.swift; Parsers/RadioQueueParser.swift; Parsers/SearchResponseParser.swift.
+FadedAI uses its own UI, local AI and player. This is not a copy of the Mixtape application.
+
+MIT License
+
+Copyright (c) 2026 alexcding
+Copyright (c) 2025 sozercan (kaset, https://github.com/sozercan/kaset)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

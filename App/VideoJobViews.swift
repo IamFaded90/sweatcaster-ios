@@ -466,9 +466,16 @@ extension Home {
         }
     }
     private var videoFolder: URL { URL.applicationSupportDirectory.appending(path: "SavedVideos", directoryHint: .isDirectory) }
+    private var savedVideoFolders: [URL] { [videoFolder, PhoneVideoStudio.publicOutput] }
+
+    private func savedVideoFolder(for file: URL) -> URL? {
+        savedVideoFolders.first { $0.standardizedFileURL.path == file.deletingLastPathComponent().standardizedFileURL.path }
+    }
 
     func reloadSavedVideos() {
-        let files = (try? FileManager.default.contentsOfDirectory(at: videoFolder, includingPropertiesForKeys: nil)) ?? []
+        PhoneVideoStudio.shared.refresh()
+        let folders = PhoneVideoStudio.shared.busy ? [videoFolder] : savedVideoFolders
+        let files = folders.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
         savedVideos = files.filter {
             $0.pathExtension == "mp4" && (try? LocalFileStore.checkedFileSize($0, maximumBytes: Int.max)) != nil
         }.sorted { $0.lastPathComponent > $1.lastPathComponent }
@@ -572,8 +579,9 @@ extension Home {
                 }
             }.navigationTitle("Gemte videoer")
                 .navigationDestination(for: URL.self) { file in
-                    Preview(media: Media(url: file, demo: false), savedFolder: videoFolder,
-                            onDelete: reloadSavedVideos)
+                    if let folder = savedVideoFolder(for: file) {
+                        Preview(media: Media(url: file, demo: false), savedFolder: folder, onDelete: reloadSavedVideos)
+                    }
                 }
                 .toolbar { Button("Luk") { showSavedVideos = false } }
                 .confirmationDialog("Slet den gemte video fra telefonen?", isPresented: Binding(
@@ -581,7 +589,10 @@ extension Home {
                     set: { if !$0 { pendingLocalDeletion = nil } }
                 ), presenting: pendingLocalDeletion) { file in
                     Button("Slet fra telefonen", role: .destructive) {
-                        do { try LocalFileStore(root: videoFolder).delete(file); reloadSavedVideos() }
+                        do {
+                            guard let folder = savedVideoFolder(for: file) else { throw CocoaError(.fileWriteNoPermission) }
+                            try LocalFileStore(root: folder).delete(file); reloadSavedVideos()
+                        }
                         catch { AppDiagnostics.record(error); localDeletionError = true }
                         pendingLocalDeletion = nil
                     }

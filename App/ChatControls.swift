@@ -414,6 +414,10 @@ extension ChatView {
                                 showComposerTools = false
                             }
                         }
+                        Button { importingChatDocument = true } label: {
+                            ChatToolRow(title: "Filer", detail: "Vedhæft op til fire filer · læses på iPhone", icon: "doc.badge.plus")
+                        }.buttonStyle(.plain).disabled(demo || documentImportTask != nil || effectiveReplySource == .pc || effectiveReplySource == .grok)
+                        if documentImportTask != nil { ProgressView("Læser filen på iPhone…") }
                         Button { choosingNote = true } label: {
                             ChatToolRow(title: "Vedhæft note", detail: "Brug dine egne ord som kontekst", icon: "note.text")
                         }.buttonStyle(.plain)
@@ -439,9 +443,10 @@ extension ChatView {
                             Button("Ryd kladde", role: .destructive) {
                                 draft = ""
                                 attachedNote = nil
+                                removeChatDocument()
                                 attachedQuote = nil
                                 showComposerTools = false
-                            }.frame(minHeight: 44).disabled(draft.isEmpty && attachedNote == nil && attachedQuote == nil)
+                            }.frame(minHeight: 44).disabled(draft.isEmpty && attachedNote == nil && attachedQuote == nil && attachedDocument == nil)
                         }
                     }
                 }.padding(20)
@@ -454,6 +459,9 @@ extension ChatView {
         .presentationDetents(choosingNote ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(palette.background)
+        .fileImporter(isPresented: $importingChatDocument, allowedContentTypes: AgentDocumentIndex.localTypes) { result in
+            importChatDocument(result)
+        }
     }
 
     private var noteChoices: some View {

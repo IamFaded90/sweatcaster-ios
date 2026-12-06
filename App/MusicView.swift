@@ -63,7 +63,7 @@ import Kingfisher
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("Musikvalg", systemImage: "ellipsis") {
                             Button("Skab en sang", systemImage: "waveform") { showSongs = true }
-                            Button("Din musikvært", systemImage: "sparkles") { showMix = true }
+                            Button("Dit mix · lokal AI", systemImage: "music.note.list") { showMix = true }
                             Button("Ny playliste", systemImage: "text.badge.plus") { showPlaylistName = true }
                             Menu("Sovetimer", systemImage: "moon.zzz") {
                                 ForEach([15, 30, 45, 60], id: \.self) { minutes in
@@ -139,7 +139,7 @@ import Kingfisher
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 8))
         return layout {
-            musicAction("Mix til din stemning", icon: "sparkles") { showMix = true }
+            musicAction("Dit mix · lokal AI", icon: "music.note.list") { showMix = true }
             musicAction("Sangstudie og remix", icon: "waveform") { showSongs = true }
         }
     }
@@ -218,7 +218,7 @@ import Kingfisher
     private var playlistShelf: some View {
         shelf("Dine playlister") {
             ForEach(library.saved.playlists) { list in
-                Button { player.play(list.tracks) } label: {
+                Button { player.play(list.tracks, playlistID: list.id) } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         if let first = list.tracks.first { artwork(first, size: shelfWidth) }
                         else {
@@ -335,11 +335,11 @@ import Kingfisher
             }.padding(14).fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
             ForEach(library.saved.playlists) { playlist in
                 DisclosureGroup(playlist.name + " · \(playlist.tracks.count)") {
-                    Button("Afspil playliste", systemImage: "play.fill") { player.play(playlist.tracks) }
+                    Button("Afspil playliste", systemImage: "play.fill") { player.play(playlist.tracks, playlistID: playlist.id) }
                         .disabled(playlist.tracks.isEmpty).frame(minHeight: 44)
                     ForEach(playlist.tracks) { track in
                         HStack {
-                            trackRow(track) { player.play(playlist.tracks, at: playlist.tracks.firstIndex(of: track) ?? 0) }
+                            trackRow(track) { player.play(playlist.tracks, at: playlist.tracks.firstIndex(of: track) ?? 0, playlistID: playlist.id) }
                             Button("Fjern fra playliste", systemImage: "minus.circle") { library.remove(track, from: playlist.id) }
                                 .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                         }

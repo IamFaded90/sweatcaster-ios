@@ -24,6 +24,7 @@ import UIKit
     @ObservedObject private var ambience = VillageAmbienceHub.shared
     @State private var ambienceOpen = false
     @State private var followingID: String?
+    @State private var onscreen = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -129,6 +130,8 @@ import UIKit
         .shadow(color: .black.opacity(0.38), radius: 16, y: 7)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Landsbykort")
+        .onAppear { onscreen = true }
+        .onDisappear { onscreen = false }
         .modifier(VillageAmbienceLifecycle(scene: "village"))
         .sheet(isPresented: $ambienceOpen) { VillageAmbienceView(scene: "village", title: "landsbyen") }
     }
@@ -403,7 +406,7 @@ import UIKit
         return Button {
             onSelect(bot)
         } label: {
-            VillageBotSprite(bot: bot, size: figureSize, animateWalk: !paused && !reduceMotion, facing: facing)
+            VillageBotSprite(bot: bot, size: figureSize, animateWalk: onscreen && !paused && !reduceMotion, facing: facing)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {

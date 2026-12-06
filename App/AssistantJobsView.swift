@@ -20,6 +20,10 @@ import SwiftUI
     }
 
     var body: some View {
+        if owner != VillageBot.lumiID { PhoneAgentTaskButton(owner: owner, api: api) }
+        else { legacyBody }
+    }
+    private var legacyBody: some View {
         VStack(alignment: .leading, spacing: 8) {
             AssistantWatchButton(owner: owner, api: api)
             Button {
@@ -200,7 +204,7 @@ extension ChatView {
               AssistantSongRequest.accepts(message) else { return false }
         do {
             let receipt = try AssistantJobs.shared.startSong(owner: preferenceOwnerID, original: message,
-                context: AssistantContextStore.shared.current, api: api as? LiveAPI)
+                context: workingContext(for: effectiveReplySource), api: api as? LiveAPI)
             var turn = ChatTurn(prompt: message, createdAt: .now); turn.reply = receipt
             turns.append(turn); draft = ""; savedDraft = ""; composerFocused = false; dictation.stop(); save()
         } catch { chatNotice = error.localizedDescription }
@@ -270,7 +274,7 @@ extension AgentPhoneChat {
               AssistantSongRequest.accepts(message) else { return false }
         do {
             let receipt = try AssistantJobs.shared.startSong(owner: bot.id, original: message,
-                context: AssistantContextStore.shared.current, api: api)
+                context: chatWorkingContext(source: source), api: api)
             let turn = PrivateChatTurn(prompt: message, reply: receipt, botID: bot.id)
             turns.append(turn); draft = ""; composerFocused = false; appleDictation.stop(); saveDraft()
             try MigratedAppData.shared.saveRegularStudioTurns(MigratedAppData.shared.regularStudioTurns() + [turn])

@@ -1,0 +1,47 @@
+description: FadedAI iPhone agent contracts (scripted model, real Swift runtime and GRDB)
+prompts:
+  - '{{scenario}}'
+providers:
+  - exec:python3 provider.py
+tests:
+  - vars: {scenario: revision}
+    assert:
+      - type: javascript
+        value: JSON.parse(output).state === 'completed' && JSON.parse(output).sameTask && JSON.parse(output).revision === 1 && JSON.parse(output).taskCount === 1 && JSON.parse(output).calls === 1
+  - vars: {scenario: read-loop}
+    assert:
+      - type: javascript
+        value: JSON.parse(output).state === 'needsHelp' && JSON.parse(output).calls === 1 && JSON.parse(output).sameTask
+  - vars: {scenario: scope}
+    assert:
+      - type: javascript
+        value: JSON.parse(output).crossOwnerBlocked === true
+  - vars: {scenario: notification}
+    assert:
+      - type: javascript
+        value: >-
+          !JSON.parse(output).failedAccepted && JSON.parse(output).retried && JSON.parse(output).reopened && JSON.parse(output).attempts === 2
+  - vars: {scenario: workflow}
+    assert:
+      - type: javascript
+        value: JSON.parse(output).state === 'completed' && JSON.parse(output).verified && JSON.parse(output).calls === 5 && JSON.parse(output).memoryCount === 5
+  - vars: {scenario: approval}
+    assert:
+      - type: javascript
+        value: JSON.parse(output).state === 'awaitingApproval' && JSON.parse(output).calls === 0 && JSON.parse(output).pending
+  - vars: {scenario: malformed}
+    assert:
+      - type: javascript
+        value: JSON.parse(output).state === 'paused' && JSON.parse(output).calls === 0
+  - vars: {scenario: invented}
+    assert:
+      - type: javascript
+        value: JSON.parse(output).state !== 'completed' && !JSON.parse(output).verified
+  - vars: {scenario: cancel}
+    assert:
+      - type: javascript
+        value: JSON.parse(output).state === 'paused' && JSON.parse(output).pending
+  - vars: {scenario: unverified}
+    assert:
+      - type: javascript
+        value: JSON.parse(output).state !== 'completed' && !JSON.parse(output).verified

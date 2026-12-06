@@ -78,7 +78,7 @@ struct AssistantArtifactEditor: View {
             return .clip(clip, instruction, comparison)
         case .project:
             guard let id = UUID(uuidString: String(context.id.dropFirst(8))),
-                  var project = try CreativeProject.Store().list().first(where: { $0.id == id }) else { throw AgentWorkspace.Failure.missing }
+                  var project = try CreativeProject.Store().list().first(where: { $0.id == id && context.available(to: $0.botID) }) else { throw AgentWorkspace.Failure.missing }
             if case .edit(let instruction) = intent { project.brief = String((project.brief + "\nØnsket ændring: " + instruction).prefix(2_000)) }
             return .project(project)
         default: return nil

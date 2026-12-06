@@ -62,6 +62,7 @@ struct ChatView: View {
     @State var agentMode = false
     @State var agentUsesPC = false
     @State var selectedTaskAgent: UUID?
+    @State var needsOwnerChoice = false
     @State var showSongStudio = false
     @State var artifactRevision: AssistantArtifactDestination?
     @State var pendingHubDestination: ChatHubDestination?
@@ -83,6 +84,7 @@ struct ChatView: View {
     @State var streamedText = ""
     @State var responseDuration: (turnID: UUID, seconds: Int)?
     @State var task: Task<Void, Never>?
+    @State var activePhoneTaskID: UUID?
     @State var busyPCTurn: UUID?
     @State var searchSteps: [String] = []
     @State var loaded = false
@@ -141,6 +143,12 @@ struct ChatView: View {
     @State var newNote = ""
     @State var attachedNote: String?
     @State var attachedQuote: String?
+    @State var attachedDocument: AgentDocument?
+    @State var documentDestination: ReplySource?
+    @State var documentOwnerID: UUID?
+    @State var importingChatDocument = false
+    @State var documentImportTask: Task<Void, Never>?
+    @State var attachedDocumentCount = 0
     @State var noteDestination: ReplySource?
     @State var quoteDestination: ReplySource?
     @State var imageHandoff: String?
@@ -425,7 +433,8 @@ struct ChatView: View {
                 chatAgentWorkspace
             } else {
                 transcriptScroll(userBubbleWidth: userBubbleWidth)
-                composer(compact: compactEditing, showHistoryShortcut: !wide).layoutPriority(1)
+                if ownerNeedsSelection { chooseChatOwner }
+                else { composer(compact: compactEditing, showHistoryShortcut: !wide).layoutPriority(1) }
             }
         }
         return column
@@ -483,6 +492,7 @@ struct ChatView: View {
             }
             .onDisappear {
                 chatVisible = false
+                documentImportTask?.cancel()
                 phonePromptCache = PhonePromptCache()
                 ChatScreenWake.hold(wakeID, whileReplying: false)
                 onComposerFocusChange?(false)

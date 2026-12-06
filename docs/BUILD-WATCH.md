@@ -27,4 +27,8 @@ Example (supply the exact commit and your existing conversation id locally):
 python tools/watch_github_build.py --branch codex/ipa-ui-polish-20261120 --sha $commit --output .build/build-watch/$commit --notify-thread $thread
 ```
 
+The watcher defaults to builds triggered by a push. For a manually started build,
+add `--event workflow_dispatch` and use the exact branch and commit from that run.
+This only changes which run the watcher reads.
+
 Tests: `python -m unittest discover -s tools -p test_watch_github_build.py -q`.
