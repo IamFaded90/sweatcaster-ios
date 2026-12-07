@@ -1,0 +1,71 @@
+name: OpenMinis ARM64 simulator library check
+on:
+  push:
+    branches: [test/openminis-arm64-compile]
+    paths: [.github/workflows/openminis-arm64-check.yml]
+permissions: {}
+jobs:
+  compile:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      OPENMINIS_REV: 1a71df0f381cefde80bf912b723de6f9831bc177
+      ISH_REV: 0fd17a135e78b7a0cf08a4f5831217bbb76ed22f
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: Fetch and verify public upstream pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-path
+          work="$RUNNER_TEMP/openminis"
+          git init "$work"
+          git -C "$work" fetch --no-tags --depth=1 https://github.com/OpenMinis/OpenMinis.git "$OPENMINIS_REV"
+          git -C "$work" checkout --detach FETCH_HEAD
+          test "$(git -C "$work" rev-parse HEAD)" = "$OPENMINIS_REV"
+          test "$(git -C "$work" rev-parse HEAD:deps/ish)" = "$ISH_REV"
+          git -C "$work" submodule update --init --recursive --depth 1 -- deps/ish
+          test "$(git -C "$work/deps/ish" rev-parse HEAD)" = "$ISH_REV"
+          git -C "$work/deps/ish" submodule status --recursive
+          if git -C "$work/deps/ish" submodule status --recursive | grep -Eq '^[-+U]'; then exit 1; fi
+      - name: Build simulator libraries and verify Linux guest VDSO
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/openminis"
+          command -v ninja
+          command -v meson || brew install meson
+          llvm="$(brew --prefix llvm@20)/bin"
+          test -x "$llvm/clang"
+          test -x "$llvm/llvm-readelf"
+          # The pinned Meson file otherwise searches unversioned paths.
+          python3 - "$work/deps/ish/vdso/arm64/meson.build" "$llvm/clang" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          before = path.read_text()
+          anchor = "clang = find_program("
+          assert before.count(anchor) == 1
+          path.write_text(before.replace(anchor, anchor + repr(sys.argv[2]) + ", ", 1))
+          PY
+          export PATH="$llvm:$PATH"
+          if ! command -v ld.lld >/dev/null; then
+            brew install lld
+            export PATH="$(brew --prefix lld)/bin:$PATH"
+          fi
+          command -v ld.lld
+          bash "$work/deps/build_ish.sh" release --simulator
+          for lib in libish.a libish_emu.a libfakefs.a; do
+            p="$work/deps/libs/iphonesimulator/$lib"
+            test -s "$p"
+            xcrun lipo -verify_arch arm64 "$p"
+          done
+          vdso="$work/deps/resources/libvdso.so.elf"
+          test -s "$vdso"
+          "$llvm/llvm-readelf" -h "$vdso" | tee "$RUNNER_TEMP/openminis-vdso.txt"
+          grep -Eq 'Machine:.*AArch64' "$RUNNER_TEMP/openminis-vdso.txt"
+          grep -Eq 'Type:.*DYN' "$RUNNER_TEMP/openminis-vdso.txt"
+          printf '%s\n' 'ARM64 simulator libraries and guest VDSO verified; not linked or boot-tested.' >> "$GITHUB_STEP_SUMMARY"
