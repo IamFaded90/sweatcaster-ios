@@ -56,6 +56,23 @@ final class AgentPDFPageCheckpointTests: XCTestCase {
         XCTAssertEqual(reopened.pages.map(\.number), [1, 2, 3, 4, 5, 6])
     }
 
+    func testCoverageSeparatesUnreadPagesFromPartialTextAndPageLimit() throws {
+        let id = UUID()
+        var bounded = AgentPDFPageCheckpoint.restore(nil, sourceID: id, fingerprint: "coverage", pageCount: 34)
+        try bounded.process(read: { number, _ in
+            if (2...4).contains(number) { return .unavailable }
+            return .text("Side \(number)", attemptedOCR: false)
+        }, persist: { _ in })
+        XCTAssertEqual(bounded.coverageNotice, "Ingen læsbar tekst fra side: 2–4, 31–34.")
+        var truncated = AgentPDFPageCheckpoint.restore(nil, sourceID: id, fingerprint: "partial", pageCount: 3)
+        try truncated.process(read: { _, _ in .text(String(repeating: "x", count: 25_001), attemptedOCR: false) },
+                              persist: { _ in })
+        XCTAssertEqual(truncated.coverageNotice, "Ingen læsbar tekst fra side: 2–3. Kun delvist læst: side 1.")
+        var complete = AgentPDFPageCheckpoint.restore(nil, sourceID: id, fingerprint: "complete", pageCount: 1)
+        try complete.process(read: { _, _ in .text("Hele siden", attemptedOCR: false) }, persist: { _ in })
+        XCTAssertNil(complete.coverageNotice)
+    }
+
     func testSaveFailureNeverAdvancesAndLimitsStayInPlace() throws {
         let source = UUID()
         var checkpoint = AgentPDFPageCheckpoint.restore(nil, sourceID: source, fingerprint: "long", pageCount: 90)

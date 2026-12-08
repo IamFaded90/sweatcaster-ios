@@ -22,7 +22,7 @@ extension ChatView {
                 attachedDocumentCount = combined.chatFileCount ?? 1
                 documentDestination = destination; documentOwnerID = owner
                 AssistantContextStore.shared.clear() // The explicit new material replaces a stale media-selection hint, not its saved work.
-                chatNotice = nil; showComposerTools = false
+                chatNotice = combined.readingNotice; showComposerTools = false
             } catch is CancellationError { }
             catch let error as CocoaError where error.code == .userCancelled { }
             catch { chatNotice = error.localizedDescription }

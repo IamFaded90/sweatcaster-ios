@@ -30,6 +30,30 @@ public struct AgentPDFPageCheckpoint: Codable, Equatable, Sendable {
     public var supportedPages: Int { min(pageCount, Self.maximumPages) }
     public var truncated: Bool { pages.count < pageCount || pages.contains(where: \.incomplete) }
 
+    public var coverageNotice: String? {
+        guard truncated else { return nil }
+        let missing = pages.filter { $0.incomplete && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map(\.number)
+        let partial = pages.filter { $0.incomplete && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map(\.number)
+        var unread = Self.pageRanges(missing)
+        if pages.count < pageCount {
+            let start = pages.count + 1
+            unread.append(start == pageCount ? String(start) : "\(start)–\(pageCount)")
+        }
+        let messages = [unread.isEmpty ? nil : "Ingen læsbar tekst fra side: " + unread.joined(separator: ", ") + ".",
+                        partial.isEmpty ? nil : "Kun delvist læst: side " + Self.pageRanges(partial).joined(separator: ", ") + "."]
+        return messages.compactMap { $0 }.joined(separator: " ")
+    }
+
+    private static func pageRanges(_ numbers: [Int]) -> [String] {
+        var ranges: [ClosedRange<Int>] = []
+        for number in numbers {
+            if let last = ranges.last, last.upperBound + 1 == number {
+                ranges[ranges.count - 1] = last.lowerBound...number
+            } else { ranges.append(number...number) }
+        }
+        return ranges.map { $0.lowerBound == $0.upperBound ? String($0.lowerBound) : "\($0.lowerBound)–\($0.upperBound)" }
+    }
+
     public static func restore(_ data: Data?, sourceID: UUID, fingerprint: String, pageCount: Int, ocrPageLimit: Int = 3) -> Self {
         let boundedOCR = min(max(ocrPageLimit, 0), maximumPages)
         let fresh = Self(format: 1, sourceID: sourceID, fingerprint: fingerprint, pageCount: pageCount, pages: [], ocrLimit: boundedOCR)

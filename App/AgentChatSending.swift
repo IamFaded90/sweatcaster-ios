@@ -27,7 +27,7 @@ extension AgentPhoneChat {
                 try Task.checkCancellation()
                 guard source == .phone, bot.id == owner, nextDocument?.id == prior?.id, running == nil else { return }
                 nextDocument = document; documentDestination = .phone; web = false
-                notice = nil
+                notice = document.readingNotice
             } catch is CancellationError { }
             catch let error as CocoaError where error.code == .userCancelled { }
             catch { notice = error.localizedDescription }

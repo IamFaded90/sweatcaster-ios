@@ -28,7 +28,7 @@ Landsbyen/Pixel Agents kommer kun tilbage i udviklingsopgaven, når ejeren selv 
 
 OpenIntelligence SearchPassagesIntent, MIT, revision 0078645328416f6f60dcdfa67ea2d8bf2ac90b29: et begrænset, struktureret resultat med faktiske passager, ikke et modelskrevet søgesvar. I FadedAI søges kun i de filer, der er valgt til den konkrete opgave, med den eksisterende lokale rangering og filtilladelse. Resultatet åbnes på opgaven med navn, side eller Office-lokation, uddrag og præcist tegnindeks. Brug ikke et søgetræf som bevis for, at hele dokumentet er læst. Ingen ny model eller server.
 
-En PDF delt til FadedAI gemmer nu hver færdiglæst side i den allerede valgte dels private område og genoptager fra sidste gemte side. Teknikken følger OpenIntelligences fingeraftryksbundne streaming-checkpoint. Status for Office står nedenfor. Tydelig visning af ikke-indlæste sider og fysisk iPhone-afprøvning er endnu ikke dækket.
+En PDF delt til FadedAI gemmer nu hver færdiglæst side i den allerede valgte dels private område og genoptager fra sidste gemte side. Teknikken følger OpenIntelligences fingeraftryksbundne streaming-checkpoint. Status for Office står nedenfor. PDF viser nu præcise sidebegrænsninger. Fysisk iPhone-afprøvning udestår.
 
 Lokalt: 149 Swift/GRDB/MCP-kontroller bestod, bl.a. to nye kontroller af PDF-/Office-lokationer, filer med samme tekst, genåbning og ejeradskillelse. App-filerne er syntaksparset; projektets statiske kontrol godkendte 1313 objekter. Ikke en iPhone-build.
 
@@ -51,3 +51,9 @@ Almindelig chat, agentchat og deling bruger samme lokale Office-læser. Excel ge
 iPhone-prøve: Afbryd import af flere Excel-ark og PowerPoint-dias, vælg samme fil igen, og kontrollér rækkefølge og kildehenvisninger. En ændret fil med samme navn må ikke genbruge det gamle indhold. Prøv begge chattyper og en delt fil.
 
 11 lokale Office/CSV/JSON-kontroller bestod med den eksisterende ZIPFoundation. Det inkluderer tre nye afbrydelses-/genoptagelseskontroller med XLSX, PPTX og DOCX. Native indgange bestod Swift-syntakskontrol, ikke iPhone-test.
+
+## PDF-læsedækning og samlet iPhone-prøve
+
+Chat og delingsindbakke viser, hvilke PDF-sider der ikke gav tekst, og hvilke der kun blev læst delvist. Vedhæftningen giver agenten den samme besked, men kun rigtige tekstafsnit indekseres som kilder. I testen på iPhone vælges en PDF med en side uden tekst mellem to sider med tekst, samt en stor PDF via deling. Kontrollér sidetallene og at en ulæst side ikke vises som en verificeret kilde.
+
+Telefonprøven samles i én AltStore-IPA med den eksisterende ekstra RAM-anmodning. Før der spørges om en build, skal alle aftalte krav på den separate gren være gennemgået, og den samlede testliste skal angive lokale resultater og iPhone-prøver for hvert punkt. Punkt 6 bruger fortsat den oprindelige løsning. Landsbyen er ikke en del af denne omgang. Ingen push eller workflow-kørsel uden særskilt godkendelse. Ved senere godkendelse verificeres både kildecommit og RAM-anmodning for det endelige artefakt, ikke blot filnavnet. Apppakken anmoder om ekstra RAM, men om den er tilladt efter AltStores signering, hører til iPhone-prøven.

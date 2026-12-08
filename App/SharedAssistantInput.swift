@@ -123,7 +123,7 @@ struct SharedAssistantInput: Identifiable, Sendable {
             return try document([(nil, value, nil)], truncated: value.unicodeScalars.count > Self.textLimit)
         case .pdf:
             let readable = try readPDF(attachment())
-            return try document(readable.pages.map { ($0.0, $0.1, nil) }, truncated: readable.truncated)
+            return try document(readable.pages.map { ($0.0, $0.1, nil) }, truncated: readable.truncated, readingNotice: readable.notice)
         case .image:
             let image = try Self.thumbnail(attachment())
             return try document([(nil, Self.recognizeText(image), nil)], truncated: false)
@@ -182,7 +182,7 @@ struct SharedAssistantInput: Identifiable, Sendable {
         return parts.url
     }
 
-    private func document(_ pages: [(Int?, String, String?)], truncated: Bool) throws -> Prepared {
+    private func document(_ pages: [(Int?, String, String?)], truncated: Bool, readingNotice: String? = nil) throws -> Prepared {
         var remaining = Self.textLimit
         var wasTruncated = truncated
         var passages: [AgentDocument.Passage] = []
@@ -206,13 +206,13 @@ struct SharedAssistantInput: Identifiable, Sendable {
             }
         }
         guard !passages.isEmpty else { throw Failure.noReadableText }
-        let document = AgentDocument(id: id, name: title, model: nil, passages: passages)
+        let document = AgentDocument(id: id, name: title, model: nil, passages: passages, readingNotice: readingNotice)
         let excerpt = passages.prefix(4).map(\.text).joined(separator: "\n\n")
         return Prepared(id: id, title: title, kind: kind, document: document, url: nil, excerpt: excerpt,
-                        notice: wasTruncated ? "De første læsbare sider eller tegn er klar til chatten." : nil)
+                        notice: readingNotice ?? (wasTruncated ? "De første læsbare sider eller tegn er klar til chatten." : nil))
     }
 
-    private func readPDF(_ bytes: Data) throws -> (pages: [(Int?, String)], truncated: Bool) {
+    private func readPDF(_ bytes: Data) throws -> (pages: [(Int?, String)], truncated: Bool, notice: String?) {
         Self.pdfImportLock.lock()
         defer { Self.pdfImportLock.unlock() }
         try Task.checkCancellation()
@@ -237,7 +237,7 @@ struct SharedAssistantInput: Identifiable, Sendable {
             let file = folder.appending(path: Self.pdfCheckpointFile, directoryHint: .notDirectory)
             try completed.serialized().write(to: file, options: [.atomic, .completeFileProtection])
         })
-        return (progress.pages.map { ($0.number, $0.text) }, progress.truncated)
+        return (progress.pages.map { ($0.number, $0.text) }, progress.truncated, progress.coverageNotice)
     }
 
     static func recognizePage(_ page: PDFPage) throws -> String {
