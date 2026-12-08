@@ -23,7 +23,8 @@ extension ChatView {
     func composer(compact: Bool, showHistoryShortcut: Bool) -> some View {
         let inputLayout = AnyLayout(HStackLayout(spacing: FadedSpacing.xs))
         return VStack(alignment: .leading, spacing: 6) {
-            if !demo { AssistantJobsView(owner: preferenceOwnerID, api: api as? LiveAPI) }
+            if !demo { AssistantJobsView(owner: preferenceOwnerID, api: api as? LiveAPI,
+                taskID: agentScopedTurns.last?.source == effectiveReplySource.rawValue ? agentScopedTurns.last?.phoneTaskID : nil) }
             if !demo, imageRevision == nil, stagedPhoto == nil, attachedNote == nil, attachedQuote == nil, attachedDocument == nil {
                 AssistantContextBadge(context: workingContext(for: effectiveReplySource))
             }

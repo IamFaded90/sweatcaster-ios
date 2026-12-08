@@ -16,15 +16,23 @@ enum AssistantToolLoop {
 
     static func run<Call: Hashable>(first: String, isolation: isolated (any Actor)? = #isolation,
                                    budget: Budget = .standard, onStep: (Step) -> Void = { _ in },
+                                   repair: (() async throws -> String)? = nil,
+                                   failureMessage: (Error) -> String = { _ in "Værktøjet stoppede. Ingen automatisk genkørsel er foretaget." },
                                    parse: (String) -> [Call]?,
                                    resolve: (Call) async throws -> String?,
                                    followUp: ([String], Bool) async throws -> String,
                                    display: (String) -> String) async throws -> String {
         var reply = first, seen = Set<Call>(), results: [String] = []
-        while true {
+        var repaired = false
+        rounds: while true {
             try Task.checkCancellation()
             guard let calls = parse(reply) else {
                 let shown = display(reply)
+                if shown != reply, results.isEmpty, !repaired, let repair {
+                    repaired = true
+                    reply = try await repair()
+                    continue
+                }
                 return !results.isEmpty && shown != reply ? results.joined(separator: "\n") : shown
             }
             for call in calls {
@@ -38,6 +46,13 @@ enum AssistantToolLoop {
                     guard let result = try await resolve(call) else {
                         try Task.checkCancellation()
                         onStep(.unavailable(step))
+                        // Only an unexecuted/unknown call can be repaired. Never
+                        // repeat an executed action or an uncertain network request.
+                        if results.isEmpty, !repaired, let repair {
+                            repaired = true
+                            reply = try await repair()
+                            continue rounds
+                        }
                         return results.isEmpty ? display(reply) : results.joined(separator: "\n")
                     }
                     try Task.checkCancellation()
@@ -50,7 +65,7 @@ enum AssistantToolLoop {
                 } catch {
                     onStep(.interrupted(step))
                     try Task.checkCancellation()
-                    return (results + ["Værktøjet stoppede. Ingen automatisk genkørsel er foretaget."]).joined(separator: "\n")
+                    return (results + [failureMessage(error)]).joined(separator: "\n")
                 }
             }
             do { reply = try await followUp(results, seen.count == budget.rawValue) }

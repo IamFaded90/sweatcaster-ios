@@ -13,6 +13,8 @@ import UserNotifications
     private(set) var store: AgentTaskStore?
     private var loop: PhoneAgentLoop?
     private var work: [UUID: Task<AgentRecord?, Never>] = [:]
+    // One steering slot per task: adapted from Pi agent.ts and agent-loop.ts (MIT).
+    private var pendingSteering: [UUID: UUID] = [:]
     private var tail: Task<AgentRecord?, Never>?
     private var foregroundResume = Set<UUID>()
     private var observers: [NSObjectProtocol] = []
@@ -142,16 +144,26 @@ import UserNotifications
         record.requiresArtifact = AgentIntent.needsSavedArtifact(goal)
         record.messageNotes = AgentMessageDraft.notes(request: goal, passages: messagePassages)
         record.cloudProvider = cloud?.rawValue
+        let hasSharedMaterial = sharedFile || !filePassages.isEmpty || !messagePassages.isEmpty
+        let independentGreeting = AgentContinuation.isIndependentGreeting(goal, hasSharedMaterial: hasSharedMaterial)
         if let previousTaskID, let previous = try? store.load(previousTaskID, owner: owner) {
             guard cloud == nil || previous.cloudProvider == cloud?.rawValue else {
                 throw PhoneAgentError.invalid("Opgaven tilhører en anden modelplacering. Fortsæt dér, eller start en ny samtale, før du deler materiale med denne cloudtjeneste.")
             }
-            let decision = try await Self.classify(previous, message: goal, model: model, cloud: cloud)
-            if decision.relation != .newTask {
-                guard work[previousTaskID] == nil else { throw PhoneAgentError.active }
-                record = try store.revise(previousTaskID, owner: owner, message: goal, context: prompt == goal ? "" : prompt,
-                                          inspection: decision.relation == .inspect, edit: decision.edit, expected: previous)
-                record.model = model; record.cloudProvider = cloud?.rawValue
+            if !independentGreeting {
+                let explicitExplanation = AgentContinuation.explicitExplanation(goal, previous: previous, hasSharedMaterial: hasSharedMaterial)
+                let decision: AgentContinuation.Decision
+                if let explicit = explicitExplanation ?? AgentContinuation.explicitShortening(goal, previous: previous, hasSharedMaterial: hasSharedMaterial) {
+                    decision = explicit
+                } else {
+                    decision = try await Self.classify(previous, message: goal, model: model, cloud: cloud)
+                }
+                if decision.relation != .newTask {
+                    guard work[previousTaskID] == nil else { throw PhoneAgentError.active }
+                    record = try store.revise(previousTaskID, owner: owner, message: goal, context: prompt == goal ? "" : prompt,
+                                              inspection: decision.relation == .inspect, edit: decision.edit, contextOnly: explicitExplanation != nil, expected: previous)
+                    record.model = model; record.cloudProvider = cloud?.rawValue
+                }
             }
         }
         if sharedFile { record.hasSharedFile = true }
@@ -181,6 +193,7 @@ import UserNotifications
                 history: history.map { .init(prompt: $0.prompt, reply: $0.reply) }, taskMode: true) { text = $0 }
         } catch {
             if error is CancellationError { throw error }
+            if case .contextLimit? = error as? PhoneModelError { throw PhoneAgentContextError.tooLong }
             throw PhoneAgentError.invalid(PhoneModels.replyFailureMessage(error, modelID: model, hasPartial: false))
         }
         return text
@@ -284,7 +297,8 @@ import UserNotifications
                     try await PhoneAgentMCP.call(call, task: record, specs: catalog) { call, record in
                         try await PhoneAgentTools.execute(call, task: record, store: store)
                     }
-                }, validate: PhoneAgentTools.validate, useMemory: PhoneAgentToolAccess.enabled("Hukommelse", owner: task.owner))
+                }, validate: PhoneAgentTools.validate, useMemory: PhoneAgentToolAccess.enabled("Hukommelse", owner: task.owner),
+                    steeringPending: { [weak self] in self?.pendingSteering[id] != nil })
             } catch {
                 self?.notice = error.localizedDescription
                 if var record = try? store.load(id) {
@@ -299,12 +313,33 @@ import UserNotifications
         return job
     }
     func resume(_ id: UUID) { _ = start(id) }
-    func stop(_ id: UUID) { foregroundResume.remove(id); work[id]?.cancel() }
+    func stop(_ id: UUID) { pendingSteering[id] = nil; foregroundResume.remove(id); work[id]?.cancel() }
     func stopOwner(_ owner: UUID) { for task in records where task.owner == owner { stop(task.id) } }
     func approve(_ id: UUID, call: UUID) {
         do { try loop?.approve(id, callID: call); resume(id) } catch { notice = error.localizedDescription }
         reload()
     }
+    func stopAndClarify(_ id: UUID, owner: UUID, text: String) async throws {
+        let correction = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !correction.isEmpty, correction.count <= 2000 else { throw PhoneAgentError.tooLarge }
+        guard let store else { throw PhoneAgentError.missing }
+        _ = try store.load(id, owner: owner)
+        guard pendingSteering[id] == nil else { throw PhoneAgentError.active }
+        let ticket = UUID()
+        pendingSteering[id] = ticket
+        defer { if pendingSteering[id] == ticket { pendingSteering[id] = nil } }
+        if let current = work[id] { _ = await current.value }
+        try Task.checkCancellation()
+        guard pendingSteering[id] == ticket else { throw CancellationError() }
+        guard work[id] == nil else { throw PhoneAgentError.active }
+        let stopped = try store.load(id, owner: owner)
+        // The store refuses to revise an unfinished or uncertain side effect.
+        let updated = try store.revise(id, owner: owner, message: correction, expected: stopped)
+        pendingSteering[id] = nil
+        reload()
+        resume(updated.id)
+    }
+
     func clarify(_ seen: AgentRecord, text: String, model: String) async throws {
         guard let store else { throw PhoneAgentError.missing }
         guard work[seen.id] == nil else { throw PhoneAgentError.active }

@@ -4,16 +4,17 @@ import PhoneAgentCore
 @MainActor struct PhoneAgentTaskButton: View {
     let owner: UUID
     let api: LiveAPI?
+    var taskID: UUID? = nil
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
     @State private var show = false
-    private var latest: AgentRecord? { AgentWorkProjection.latest(owner: owner, tasks: agent.records) }
+    private var latest: AgentRecord? { agent.records.first { $0.id == taskID && $0.owner == owner } }
     var body: some View {
         Button { show = true } label: {
             HStack(spacing: 12) {
                 Image(systemName: latest?.state == .running ? "gearshape.2" : "checklist")
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("FadedAI på iPhone").font(.subheadline.weight(.semibold))
-                    Text(latest?.message ?? "Opgaver, hukommelse og opfølgning").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(latest == nil ? "Opgaver og resultater" : "Denne samtales opgave").font(.subheadline.weight(.semibold))
+                    Text(latest?.message ?? "Gemte opgaver, hukommelse og opfølgning").font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer(); Image(systemName: "chevron.right")
             }.padding(12).frame(minHeight: 44)
@@ -126,6 +127,26 @@ import PhoneAgentCore
                         Text("Godkendelsen gælder kun de viste oplysninger.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                if task.state == .running || task.state == .queued {
+                    Section("Ret den igangværende opgave") {
+                        TextField("Hvad skal ændres?", text: $clarification, axis: .vertical)
+                        Button(readingCorrection ? "Venter på et sikkert stop" : "Ret næste trin", systemImage: "pencil") {
+                            let submitted = clarification
+                            correctionError = nil
+                            readingCorrection = true
+                            Task {
+                                defer { readingCorrection = false }
+                                do {
+                                    try await agent.stopAndClarify(task.id, owner: task.owner, text: submitted)
+                                    if clarification == submitted { clarification = "" }
+                                } catch { correctionError = error.localizedDescription }
+                            }
+                        }.disabled(readingCorrection || clarification.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Text("Det igangværende trin bliver færdigt, før rettelsen bruges. Opgaven fortsætter derefter med de nye krav.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let correctionError { Text(correctionError).font(.footnote) }
+                    }
+                }
                 if task.state != .running && task.state != .queued {
                     Section("Fortsæt opgaven") {
                         if let provider = task.cloudProvider { Text("Godkendt cloud: " + provider) }
@@ -163,11 +184,28 @@ import PhoneAgentCore
                 if task.monitorID != nil {
                     Section("Pakkeopfølgning") { AssistantWatchButton(owner: owner, api: nil) }
                 }
+                PhoneAgentCostSourcesView(versions: task.visibleCostCitations(taskID: id, owner: owner))
+                if let comparison = task.answerDiffInput(taskID: id, owner: owner) {
+                    Section("Sammenlign svar") { PhoneAgentAnswerDiffView(input: comparison) }
+                }
                 Section("Udførte trin") {
                     ForEach(task.receipts) { result in
                         VStack(alignment: .leading, spacing: 8) {
-                            Label(PhoneAgentTools.specs.first { $0.name == result.tool }?.title ?? result.tool, systemImage: result.verified ? "checkmark.circle" : "exclamationmark.circle")
-                            Text(result.output).font(.subheadline).textSelection(.enabled)
+                            let title = PhoneAgentTools.specs.first { $0.name == result.tool }?.title ?? result.tool
+                            if let error = result.inlineToolError(title: title) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Label(error.heading, systemImage: "exclamationmark.circle")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.orange)
+                                    if let detail = error.detail {
+                                        Text(detail).font(.subheadline).textSelection(.enabled)
+                                    }
+                                }
+                                .accessibilityElement(children: .combine)
+                            } else if result.verified {
+                                Label(title, systemImage: "checkmark.circle")
+                                Text(result.output).font(.subheadline).textSelection(.enabled)
+                            }
                             if task.deletedResults.contains(result.id) { Text("Resultatet er slettet").font(.caption).foregroundStyle(.secondary) }
                             else if PhoneAgentTools.canDelete(result.tool) {
                                 Button("Slet dette resultat", systemImage: "trash", role: .destructive) { deletingResult = result.id }
@@ -315,5 +353,75 @@ import PhoneAgentCore
                 NavigationStack { PhoneAgentTaskDetail(id: id, owner: owner).toolbar { Button("Luk") { show = false } } }
             }
         } else { Text(fallback.isEmpty ? "Opgaven er slettet fra denne telefon." : fallback) }
+    }
+}
+
+private struct PhoneAgentCostSourcesView: View {
+    let versions: [AgentCostCitationView]
+    var body: some View {
+        if !versions.isEmpty {
+            Section("Kilder til prissammenligningen") {
+                ForEach(versions) { version in
+                    DisclosureGroup("Version " + String(version.id + 1)) {
+                        ForEach(version.rows) { row in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(row.label).font(.subheadline.weight(.semibold))
+                                if let source = row.source {
+                                    DisclosureGroup(row.token + " · " + source.title) {
+                                        Text(source.excerpt).textSelection(.enabled)
+                                    }
+                                } else {
+                                    Text("Den oprindelige priskilde er ikke tilgængelig.").font(.caption)
+                                }
+                                if let correction = row.correction {
+                                    DisclosureGroup(row.correctedTotal ? "Din rettelse af totalprisen" : "Din fragtbesked") {
+                                        Text(correction).textSelection(.enabled)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct PhoneAgentAnswerDiffView: View {
+    let input: AgentAnswerDiff.Input
+    @State private var displayed: AgentAnswerDiff?
+    @State private var loadedInput: AgentAnswerDiff.Input?
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup("Se hvad rettelsen ændrede", isExpanded: $expanded) {
+            if loadedInput == input, let displayed {
+                switch displayed {
+                case .unchanged: Text("Ingen tekstændringer.")
+                case .tooLarge: Text("Udgaverne er for store til sammenligning her.")
+                case .cancelled: EmptyView()
+                case .changes(let rows):
+                    Text("Sammenligner svarteksten, som den blev vist. Det er ikke en kontrol af filerne eller af indholdets rigtighed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(rows) { row in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label((row.kind == .removed ? "Fjernet" : "Tilføjet") + " · linje \(row.number) · \(row.ending)",
+                                  systemImage: row.kind == .removed ? "minus.circle" : "plus.circle")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(row.text.isEmpty ? "(tom linje)" : row.text).textSelection(.enabled)
+                        }
+                    }
+                }
+            } else {
+                ProgressView("Sammenligner udgaver")
+            }
+        }
+        .task(id: expanded ? input : nil) {
+            guard expanded else { return }
+            let result = await input.compare()
+            guard !Task.isCancelled else { return }
+            loadedInput = input
+            displayed = result
+        }
     }
 }

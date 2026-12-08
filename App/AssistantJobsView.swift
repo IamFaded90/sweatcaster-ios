@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor struct AssistantJobsView: View {
     let owner: UUID
     let api: LiveAPI?
+    let taskID: UUID?
     @ObservedObject private var jobs = AssistantJobs.shared
     @StateObject private var workspace: AgentWorkspaceRunner
     @State private var expanded = false
@@ -14,13 +15,13 @@ import SwiftUI
             ?? workspace.snapshot.jobs.last { $0.kind == .document || $0.kind == .research }
     }
 
-    init(owner: UUID, api: LiveAPI?) {
-        self.owner = owner; self.api = api
+    init(owner: UUID, api: LiveAPI?, taskID: UUID? = nil) {
+        self.owner = owner; self.api = api; self.taskID = taskID
         _workspace = StateObject(wrappedValue: AgentWorkspaceRunner.shared(for: owner))
     }
 
     var body: some View {
-        if owner != VillageBot.lumiID { PhoneAgentTaskButton(owner: owner, api: api) }
+        if owner != VillageBot.lumiID { PhoneAgentTaskButton(owner: owner, api: api, taskID: taskID) }
         else { legacyBody }
     }
     private var legacyBody: some View {

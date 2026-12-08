@@ -113,11 +113,224 @@ import XCTest
         let result = try await loop.run(task.id, tools: [], model: { _, _ in "Done!" }, execute: { _, _ in XCTFail(); throw PhoneAgentError.missing })
         XCTAssertEqual(result.state, .paused); XCTAssertTrue(result.receipts.isEmpty)
     }
+    func testModelFailureKeepsVerifiedWorkAndResumesWithoutRepeatingIt() async throws {
+        let (store, loop, task) = try setup()
+        let spec = [AgentToolSpec("read", "Read a source")]
+        var requests = 0
+        var reads = 0
+        let paused = try await loop.run(task.id, tools: spec, model: { _, _ in
+            requests += 1
+            if requests == 1 { return #"{"tool":"read","input":"offer"}"# }
+            throw URLError(.timedOut)
+        }, execute: { call, _ in
+            reads += 1
+            return .init(call: call, output: "Prisen er 42 kr.", verified: true)
+        })
+        XCTAssertEqual(paused.state, .paused)
+        XCTAssertTrue(paused.message.contains("kontrollerede delresultater er gemt"))
+        XCTAssertEqual(reads, 1)
+        let saved = try store.load(task.id, owner: task.owner)
+        let receipt = try XCTUnwrap(saved.receipts.first)
+        XCTAssertTrue(receipt.verified)
+        let resumed = try await loop.run(task.id, tools: spec, model: { _, _ in
+            "{\"finish\":\"Prisen er 42 kr.\",\"evidence\":[\"\(receipt.id)\"]}"
+        }, execute: { _, _ in XCTFail("No completed step replay"); throw PhoneAgentError.missing })
+        XCTAssertEqual(resumed.id, task.id)
+        XCTAssertEqual(resumed.state, .completed)
+        XCTAssertEqual(resumed.receipts.map(\.id), [receipt.id])
+    }
+
+    func testMobileLLMUTF8BudgetRetainsUserRequirementsWithMultilingualSources() throws {
+        XCTAssertEqual(PhoneAgentLoop.estimatedContextTokens(utf8Bytes: 0), 0)
+        XCTAssertEqual(PhoneAgentLoop.estimatedContextTokens(utf8Bytes: 24), 9)
+        XCTAssertGreaterThan(PhoneAgentLoop.estimatedContextTokens(utf8Bytes: UInt64("日本語".utf8.count)),
+                             PhoneAgentLoop.estimatedContextTokens(utf8Bytes: UInt64("abc".utf8.count)))
+        let (_, _, task) = try setup()
+        var long = task
+        long.clarifications = ["Vis DKK.", "Regn fragt med."]
+        for _ in 0..<10 {
+            let call = AgentCall(tool: "source_read", input: "")
+            long.receipts.append(.init(call: call, output: String(repeating: "日本語", count: 410), verified: true))
+        }
+        let prompt = PhoneAgentLoop.prompt(long, memories: "", compact: true)
+        XCTAssertLessThanOrEqual(prompt.utf8.count, 6_400)
+        XCTAssertTrue(prompt.contains(try XCTUnwrap(long.receipts.last).id.uuidString))
+        XCTAssertTrue(prompt.contains("日本語"))
+        XCTAssertTrue(prompt.contains("Vis DKK."))
+        XCTAssertTrue(prompt.contains("LATEST USER MESSAGE (overrides earlier values): Regn fragt med."))
+    }
+
+    func testPiSteeringWaitsForVerifiedStepButSkipsTheNextTool() async throws {
+        for arrivesDuringInference in [true, false] {
+            let (store, loop, task) = try setup()
+            var waiting = false
+            var executions = 0
+            let paused = try await loop.run(task.id, tools: [.init("read", "Læs")], model: { _, _ in
+                if arrivesDuringInference { waiting = true }
+                return #"{"tool":"read","input":"offer"}"#
+            }, execute: { call, _ in
+                executions += 1
+                waiting = true
+                return .init(call: call, output: "42 DKK", verified: true)
+            }, steeringPending: { waiting })
+            XCTAssertEqual(paused.state, .paused)
+            XCTAssertTrue(paused.message.contains("nye rettelse"))
+            XCTAssertEqual(executions, arrivesDuringInference ? 0 : 1)
+            XCTAssertEqual(paused.receipts.count, executions)
+            let revised = try store.revise(task.id, owner: task.owner, message: "Kun automatgear.", expected: paused)
+            XCTAssertEqual(revised.id, task.id)
+            XCTAssertEqual(revised.receipts, paused.receipts)
+        }
+    }
+
+    func testPhoneClawExplicitExplanationIsBoundToCurrentResultWithoutTools() async throws {
+        let (store, loop, task) = try setup()
+        var delivered = task
+        delivered.state = .completed
+        delivered.answer = "Aster er billigst, når fragt er 25 kr."
+        delivered.deliveredDocumentID = UUID()
+        try store.save(delivered)
+        let request = "Forklar dit sidste svar."
+        let forced = try XCTUnwrap(AgentContinuation.explicitExplanation(request, previous: delivered, hasSharedMaterial: false))
+        XCTAssertEqual(forced.relation, .inspect)
+        XCTAssertNil(AgentContinuation.explicitExplanation(request, previous: delivered, hasSharedMaterial: true))
+        XCTAssertNil(AgentContinuation.explicitExplanation("Forklar resultatet og søg igen", previous: delivered, hasSharedMaterial: false))
+        let same = try store.revise(task.id, owner: task.owner, message: request, inspection: true, contextOnly: true, expected: delivered)
+        XCTAssertEqual(same.id, delivered.id)
+        XCTAssertEqual(same.previousAnswer, delivered.answer)
+        XCTAssertEqual(same.deliveredDocumentID, delivered.deliveredDocumentID)
+        var inference = 0
+        let result = try await loop.run(task.id, tools: [.init("web_search", "Lookup"), .init("send", "Send", changesData: true)],
+            model: { prompt, _ in
+                inference += 1
+                XCTAssertTrue(prompt.contains(delivered.answer))
+                return inference == 1 ? #"{"tool":"web_search","input":"offer"}"# : #"{"finish":"Fragt på 25 kr. er medregnet.","evidence":[]}"#
+            }, execute: { _, _ in XCTFail("An explicit explanation must not use a tool"); throw PhoneAgentError.missing })
+        XCTAssertEqual(result.state, .completed)
+        XCTAssertEqual(result.deliveredDocumentID, delivered.deliveredDocumentID)
+        XCTAssertTrue(result.calls.isEmpty)
+    }
+
+    func testPocketPalInlineToolErrorDistinguishesUnverifiedResults() throws {
+        let call = AgentCall(tool: "document_create", input: "")
+        let uncertain = AgentReceipt(call: call, output: "Ingen kvittering", verified: false, changesData: true)
+        let block = try XCTUnwrap(uncertain.inlineToolError(title: "Gem dokument"))
+        XCTAssertEqual(block.heading, "Udfaldet er ikke bekræftet: Gem dokument")
+        XCTAssertEqual(block.detail, "Ingen kvittering")
+        XCTAssertNil(uncertain.inlineToolError(title: " "))
+        let withoutDetail = AgentReceipt(call: call, output: " ", verified: false)
+        XCTAssertNotNil(withoutDetail.inlineToolError(title: "Læs fil"))
+        XCTAssertNil(withoutDetail.inlineToolError(title: "Læs fil")?.detail)
+        let confirmed = AgentReceipt(call: call, output: "Gemning kontrolleret", verified: true, changesData: true)
+        XCTAssertNil(confirmed.inlineToolError(title: "Gem dokument"))
+    }
+
+    func testContextOverflowRetriesOnlyInferenceOnceWithoutDroppingRequirements() async throws {
+        for retrySucceeds in [true, false] {
+            let (store, loop, task) = try setup()
+            var prior = AgentRecord(id: task.id, owner: task.owner, goal: "Forklar planen. Behold [KRAV: DKK].",
+                model: task.model, context: String(repeating: "supplerende materiale ", count: 260))
+            prior.requiresEvidence = false
+            try store.save(prior)
+            var seen: [String] = []
+            let result = try await loop.run(task.id, tools: [], model: { prompt, _ in
+                seen.append(prompt)
+                if seen.count == 1 || !retrySucceeds { throw PhoneAgentContextError.tooLong }
+                return #"{"finish":"Planen er i DKK.","evidence":[]}"#
+            }, execute: { _, _ in XCTFail("No tools during inference recovery"); throw PhoneAgentError.missing })
+            XCTAssertEqual(seen.count, 2)
+            XCTAssertTrue(seen.allSatisfy { $0.contains("[KRAV: DKK]") })
+            XCTAssertLessThan(seen[1].unicodeScalars.count, seen[0].unicodeScalars.count)
+            XCTAssertEqual(result.state, retrySucceeds ? .completed : .paused)
+        }
+    }
+
+    func testLongContextKeepsLatestVerifiedSourceEvenAfterFailedRead() throws {
+        let (_, _, task) = try setup()
+        var long = task
+        long.context = String(repeating: "gammel kontekst ", count: 1000)
+        long.clarifications = ["Kun tilbud i DKK.", "Regn fragt med."]
+        for _ in 0..<8 {
+            let call = AgentCall(tool: "calculator", input: String(repeating: "123+", count: 90))
+            long.calls.append(call)
+            long.receipts.append(.init(call: call, output: String(repeating: "123 ", count: 300), verified: true))
+        }
+        let source = AgentCall(tool: "source_read", input: "tilbud")
+        let older = long.receipts[0].id
+        long.calls.append(source)
+        long.receipts.append(.init(call: source, output: String(repeating: "side ", count: 350) + "AKTUEL DOKUMENTERET FRAGT: 25 DKK", verified: true))
+        let failed = AgentCall(tool: "web_read", input: "test")
+        long.calls.append(failed)
+        long.receipts.append(.init(call: failed, output: "Simuleret fejl i web-opslag.", verified: false))
+        let prompt = PhoneAgentLoop.prompt(long, memories: "")
+        XCTAssertLessThanOrEqual(prompt.unicodeScalars.count, 9500)
+        XCTAssertTrue(prompt.contains("AKTUEL DOKUMENTERET FRAGT: 25 DKK"))
+        XCTAssertTrue(prompt.contains("Simuleret fejl i web-opslag."))
+        XCTAssertTrue(prompt.contains("Kun tilbud i DKK."))
+        XCTAssertTrue(prompt.contains("LATEST USER MESSAGE (overrides earlier values): Regn fragt med."))
+        if let old = prompt.range(of: older.uuidString), let page = prompt.range(of: source.id.uuidString) {
+            XCTAssertLessThan(old.lowerBound, page.lowerBound)
+        }
+    }
+
+    func testMidRunCorrectionPreservesReceiptsAndRejectsAnUncertainWrite() throws {
+        let (store, _, task) = try setup()
+        var stopped = task
+        stopped.state = .paused
+        let read = AgentCall(tool: "read", input: "offer")
+        stopped.receipts = [.init(call: read, output: "42", verified: true)]
+        stopped.pending = .init(tool: "send", input: "draft")
+        stopped.executing = true
+        try store.save(stopped)
+        XCTAssertThrowsError(try store.revise(task.id, owner: owner, message: "Kun automatgear.", expected: stopped))
+        XCTAssertEqual(try store.load(task.id, owner: owner).pending?.id, stopped.pending?.id)
+        stopped.executing = false
+        try store.save(stopped)
+        let revised = try store.revise(task.id, owner: owner, message: "Kun automatgear.", expected: stopped)
+        XCTAssertEqual(revised.id, task.id)
+        XCTAssertEqual(revised.receipts.map(\.id), stopped.receipts.map(\.id))
+        XCTAssertNil(revised.pending)
+        XCTAssertTrue(revised.userRequest.contains("Kun automatgear."))
+    }
+
+    func testExplicitShorteningKeepsTaskAndDoesNotInterpretMixedRequests() throws {
+        let (_, _, task) = try setup()
+        var delivered = task
+        delivered.state = .completed
+        delivered.answer = "Aftalen er torsdag kl. 16.30. Intet sendes uden godkendelse."
+        for message in ["Gør den kortere.", "Gør svaret kortere!", "make it shorter"] {
+            let decision = try XCTUnwrap(AgentContinuation.explicitShortening(message, previous: delivered, hasSharedMaterial: false))
+            XCTAssertEqual(decision.relation, .revise)
+            XCTAssertEqual(decision.edit, .shorten)
+            let revised = try AgentContinuation.revised(delivered, owner: delivered.owner, message: message, edit: decision.edit)
+            XCTAssertEqual(revised.id, delivered.id)
+            XCTAssertEqual(revised.previousAnswer, delivered.answer)
+            XCTAssertEqual(revised.editKind, .shorten)
+            XCTAssertNil(AgentContinuation.explicitShortening(message, previous: delivered, hasSharedMaterial: true))
+            XCTAssertNil(AgentContinuation.explicitShortening(message, previous: task, hasSharedMaterial: false))
+        }
+        XCTAssertNil(AgentContinuation.explicitShortening("Gør den kortere og send den", previous: delivered, hasSharedMaterial: false))
+    }
+
+    func testOnlyStandaloneGreetingsBypassPreviousTaskClassification() {
+        for message in ["Hej", "  HEJ!  ", "Hej med dig", "Godmorgen! Hvordan går det?", "Hello."] {
+            XCTAssertTrue(AgentContinuation.isIndependentGreeting(message, hasSharedMaterial: false), message)
+            XCTAssertFalse(AgentContinuation.isIndependentGreeting(message, hasSharedMaterial: true), message)
+        }
+        for message in ["Hej, fortsæt", "Hej! Find det billigste tilbud", "Hvad skete der?",
+                        "Hej, er den færdig?", "Hej https://example.test", ""] {
+            XCTAssertFalse(AgentContinuation.isIndependentGreeting(message, hasSharedMaterial: false), message)
+        }
+    }
+
     func testPlainConversationIsNotLabelledVerified() async throws {
         let (store, loop, original) = try setup()
         var task = original; task.requiresEvidence = false; try store.save(task)
-        let result = try await loop.run(task.id, tools: [], model: { _, _ in "{\"finish\":\"Hej\",\"evidence\":[]}" }, execute: { _, _ in throw PhoneAgentError.missing })
+        let result = try await loop.run(task.id, tools: [.init("calculator", "Calculate"), .init("source_read", "Read a source")],
+            model: { _, _ in "{\"finish\":\"Hej\",\"evidence\":[]}" }, execute: { _, _ in XCTFail("Conversation must not execute a tool"); throw PhoneAgentError.missing })
         XCTAssertEqual(result.state, .completed); XCTAssertFalse(result.resultsChecked)
+        XCTAssertEqual(result.answer, "Hej"); XCTAssertTrue(result.calls.isEmpty)
+        XCTAssertEqual(try store.load(task.id, owner: task.owner).answer, "Hej")
     }
     func testAGUIEventOrderingAndJSON() async throws {
         let (store, loop, task) = try setup()

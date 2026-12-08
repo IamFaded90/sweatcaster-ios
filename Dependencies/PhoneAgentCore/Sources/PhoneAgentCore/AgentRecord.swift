@@ -19,6 +19,16 @@ public struct AgentReceipt: Codable, Equatable, Sendable, Identifiable {
     /// Result links returned as structured metadata by an approved public search.
     public var sourceURLs: [String]? = nil
     public var completeMailThreadID: String? = nil
+
+    /// Swift presentation port of PocketPal AI ToolErrorBlock.tsx (MIT, f83a9095fc24439153e404aecff66a3828b1d0d2).
+    /// nil means no error block; a heading without detail remains useful.
+    public func inlineToolError(title: String) -> (heading: String, detail: String?)? {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !verified, !name.isEmpty else { return nil }
+        let message = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let heading = changesData ? "Udfaldet er ikke bekræftet: " : "Trin ikke bekræftet: "
+        return (heading + name, message.isEmpty ? nil : message)
+    }
     public init(call: AgentCall, output: String, verified: Bool, changesData: Bool = false) {
         id = call.id; tool = call.tool; self.output = String(output.prefix(12_000))
         self.verified = verified; self.changesData = changesData
@@ -77,6 +87,10 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
     public var revision: Int? = nil
     public var revisionReceiptStart: Int? = nil
     public var previousAnswer: String? = nil
+    var previousAnswerRevision: Int? = nil
+    var previousAnswerDocumentID: UUID? = nil
+    var costCitations: [AgentCostCitationRevision]? = nil
+    public var contextOnlyTurn: Bool? = nil
     public var deliveredDocumentID: UUID? = nil
     public var editKind: AgentRevisionEdit.Kind? = nil
     public var executing = false

@@ -51,9 +51,14 @@ public final class AgentTaskStore: @unchecked Sendable {
             for payload in try Data.fetchAll(db, sql: "SELECT payload FROM task") {
                 var task = try JSONDecoder().decode(AgentRecord.self, from: payload)
                 guard task.owner == owner, !activeTaskIDs.contains(task.id), task.state != .running, task.state != .queued else { continue }
-                let missing = Set(task.receipts.filter {
+                let missingOutputs = Set(task.receipts.filter {
                     $0.verified && $0.changesData && ["document_create", "run_javascript"].contains($0.tool) && !existingFileIDs.contains($0.id)
-                }.map(\.id)).subtracting(task.deletedResults)
+                }.map(\.id))
+                let missingSources = (task.costCitations ?? []).flatMap(\.rows).compactMap { row -> UUID? in
+                    guard row.receiptID != nil, !existingFileIDs.contains(row.sourceID) else { return nil }
+                    return row.sourceID
+                }
+                let missing = missingOutputs.union(missingSources).subtracting(task.deletedResults)
                 guard !missing.isEmpty else { continue }
                 task.deletedResults.formUnion(missing); task.updated = .now
                 if task.state == .completed { task.message = "Et tidligere resultat er fjernet fra denne AIs filer. Opgavehistorikken er bevaret." }
@@ -63,7 +68,7 @@ public final class AgentTaskStore: @unchecked Sendable {
         }
     }
     @discardableResult public func revise(_ id: UUID, owner: UUID, message: String, context: String = "",
-                                          inspection: Bool = false, edit: AgentRevisionEdit.Kind? = nil,
+                                          inspection: Bool = false, edit: AgentRevisionEdit.Kind? = nil, contextOnly: Bool = false,
                                           expected: AgentRecord? = nil, addingPhoto: UUID? = nil, photoModel: String? = nil) throws -> AgentRecord {
         try db.write { db in
             guard let data = try Data.fetchOne(db, sql: "SELECT payload FROM task WHERE id=?", arguments: [id.uuidString]) else { throw PhoneAgentError.missing }
@@ -86,6 +91,10 @@ public final class AgentTaskStore: @unchecked Sendable {
             }
             if inspection {
                 task.readOnlyTurn = true; task.requiresArtifact = false
+                if contextOnly {
+                    task.contextOnlyTurn = true
+                    task.exchanges.append("Brug det leverede svar som data. Ingen nye opslag eller værktøjer. Afslut med forklaring og tom evidensliste.")
+                }
                 task.exchanges.append("Besvar kun det seneste spørgsmål om resultatet; udfør ikke den oprindelige opgave igen.")
             }
             let payload = try JSONEncoder().encode(task)
@@ -104,14 +113,8 @@ public final class AgentTaskStore: @unchecked Sendable {
         let ids = Set(try tasks(owner: owner).map(\.id))
         return try memories(query: query).filter { ids.contains($0.taskID) }
     }
-    public func contextMemories(owner: UUID, query: String) throws -> [AgentFact] {
-        let all = try memories(owner: owner)
-        let preferences = all.filter { fact in
-            ["foretrækker", "altid", "priser i", "prefer", "always"].contains(where: fact.text.lowercased().contains)
-        }
-        let relevant = try memories(owner: owner, query: query)
-        var seen = Set<UUID>()
-        return (preferences + relevant).filter { seen.insert($0.id).inserted }
+    public func contextMemories(owner: UUID, query: String, corrections: [String] = []) throws -> [AgentFact] {
+        AgentRelevantMemory.select(try memories(owner: owner), goal: query, recent: corrections)
     }
     public func reviseMemory(_ id: UUID, owner: UUID, text: String) throws {
         guard let previous = try memories(owner: owner).first(where: { $0.id == id }),

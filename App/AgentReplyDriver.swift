@@ -31,7 +31,7 @@ import Foundation
             if case .computer(let api) = provider, fallbackModel != nil { _ = try await api.health() }
             let answer = try await responseText(to: prompt, instructions: instructions, history: history,
                                                 showsPartialText: showsPartialText, update: update)
-            if usesTools, AgentLocalTool.requests(answer) != nil {
+            if usesTools, Self.isToolPayload(answer) {
                 return try await finishTools(first: answer, prompt: prompt, original: original, instructions: instructions,
                                              history: history, readCalendar: readCalendar)
             }
@@ -85,6 +85,12 @@ import Foundation
         let budget = toolRuntime?.callBudget ?? .standard
         let answer = try await Self.finishToolRounds(first: first, budget: budget, onStep: { step in
             if case .started(let number) = step { toolNumber = number }
+        }, repair: {
+            onActivity?("Retter svarets format")
+            return try await request(prompt, instructions: Self.formatRepairInstructions + "\n" + instructions,
+                history: history) { _ in }
+        }, failureMessage: { error in
+            "Værktøjet stoppede: " + AppErrorPresentation(error).title
         }) { request in
             let label: String
             switch request.tool {
@@ -120,18 +126,36 @@ import Foundation
 
     static func finishToolRounds(first: String, budget: AssistantToolLoop.Budget = .standard,
                                  onStep: (AssistantToolLoop.Step) -> Void = { _ in },
+                                 repair: (() async throws -> String)? = nil,
+                                 failureMessage: (Error) -> String = { _ in "Værktøjet stoppede. Ingen automatisk genkørsel er foretaget." },
                                  resolve: (AgentLocalTool.Request) async throws -> String?,
                                  followUp: ([String], Bool) async throws -> String) async throws -> String {
-        try await AssistantToolLoop.run(first: first, budget: budget, onStep: onStep, parse: AgentLocalTool.requests,
+        try await AssistantToolLoop.run(first: first, budget: budget, onStep: onStep, repair: repair,
+                                       failureMessage: failureMessage, parse: AgentLocalTool.requests,
                                        resolve: resolve, followUp: followUp, display: displayText)
     }
 
     nonisolated static func displayText(_ reply: String) -> String {
-        isToolPayload(reply) ? "Jeg fik ikke gennemført handlingen. Prøv at skrive, hvad du vil have mig til at gøre, eller vælg opgaven i chatmenuen." : reply
+        isToolPayload(reply) ? "Modellens værktøjskald blev ikke gennemført. Der er ikke bekræftet nogen handling. Prøv at sende beskeden igen." : reply
     }
 
-    private nonisolated static func isToolPayload(_ reply: String) -> Bool {
+    nonisolated static let formatRepairInstructions = "Dit værktøjskald havde forkert format. Intet blev udført. Besvar beskeden på ny: almindelig tekst til samtale; ellers ét JSON-kald med nøglerne tool og input, uden tekst omkring. Eksempel: {\"tool\":\"web_search\",\"input\":\"søgeord fra brugerens besked\"}. Kun værktøjer fra listen. Ingen opdigtede resultater."
+
+    nonisolated static func isConversationText(_ reply: String) -> Bool {
+        !reply.isEmpty && !isToolPayload(reply)
+            && !reply.hasPrefix("Jeg fik ikke gennemført handlingen.")
+            && !reply.hasPrefix("Modellens værktøjskald blev ikke gennemført.")
+    }
+
+    nonisolated static func isToolPayload(_ reply: String) -> Bool {
         let text = String(decoding: ModelJSON.payload(reply), as: UTF8.self)
+        var toolNames: [String] = ["tool", "calculator", "date", "calendar"]
+        for id in AssistantToolCatalog.ID.allCases { toolNames.append(id.rawValue) }
+        let names = toolNames.joined(separator: "|")
+        // Mixed prose plus a call is not executed, but gets one format repair.
+        // Otherwise it would be shown as an answer despite no tool having run.
+        let pattern = #"\{\s*"(?:"# + names + #")"\s*:"#
+        if text.range(of: pattern, options: .regularExpression) != nil { return true }
         guard text.first == "{" || text.first == "[" else { return false }
         return text.range(of: #""tool"\s*:"#, options: .regularExpression) != nil
     }
@@ -211,8 +235,19 @@ extension AgentLocalTool {
     }
 
     static func requests(_ text: String) -> [Request]? {
-        let data = ModelJSON.payload(text)
+        var data = ModelJSON.payload(text)
         guard data.count <= 24_000 else { return nil }
+        // Some local models use {"web_search":"query"}. Accept only a single
+        // recognized name and a string, then apply the same bounds and tool gate.
+        // Prose, unknown aliases and multi-key objects are never extracted/executed.
+        if let decoded = try? JSONSerialization.jsonObject(with: data),
+           let object = decoded as? [String: Any], object.count == 1,
+           let name = object.keys.first, let input = object[name] as? String {
+            let known = AssistantToolCatalog.ID(rawValue: name) != nil || ["calculator", "date", "calendar"].contains(name)
+            if known, let normalized = try? JSONSerialization.data(withJSONObject: ["tool": name, "input": input]) {
+                data = normalized
+            }
+        }
         let decoder = JSONDecoder()
         if let call = try? decoder.decode(Request.self, from: data) {
             if call.tool == "run_javascript", call.input.utf8.count <= 12_000 { return [call] }

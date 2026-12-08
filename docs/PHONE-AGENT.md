@@ -1,5 +1,7 @@
 # FadedAI: én opgavemotor på iPhone
 
+Lokal rettelse efter build 143: [almindelig samtale og værktøjskald](CHAT-REPLY-REGRESSION.md). Notatet adskiller de lokale tests fra den endnu manglende iPhone-verifikation og beskriver de vurderede åbne projekter.
+
 Status: implementeret lokalt, ikke udgivet i en ny IPA. Der er ikke startet Xcode-, IPA- eller GitHub-build. Lumi og PC/iPhone-forbindelsen er bevaret. Der er endnu ikke dokumentation for samme opgavekvalitet som Grok Bot, dot eller Muse.
 
 ## Den personlige agent i chatten

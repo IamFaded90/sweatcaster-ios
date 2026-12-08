@@ -1,5 +1,11 @@
 import Foundation
 
+/// A typed inference overflow, not a network retry or a tool failure.
+public enum PhoneAgentContextError: LocalizedError {
+    case tooLong
+    public var errorDescription: String? { "Der var ikke plads til hele opgaven i den valgte model." }
+}
+
 @MainActor public final class PhoneAgentLoop {
     public typealias Model = @MainActor (String, String) async throws -> String
     public typealias Execute = @MainActor (AgentCall, AgentRecord) async throws -> AgentReceipt
@@ -10,7 +16,9 @@ import Foundation
     public init(store: AgentTaskStore) { self.store = store }
 
     public static let rules = """
-        You are FadedAI's iPhone task executor. Choose the NEXT unfinished step from the available tools. Answer the user in Danish.
+        You are FadedAI's personal assistant on iPhone. Answer the user's actual message naturally in Danish.
+        Tools are optional capabilities, not a to-do list. For greetings, small talk, acknowledgements and explanations that need no external facts or action, answer directly with {"finish":"your conversational reply","evidence":[]}. Do not read files, search, calculate or create work merely to answer a conversation.
+        Only choose a NEXT unfinished tool step when it is needed for the user's request. Examples below describe formats, never work to perform. Never copy example numbers into an unrelated answer.
         Return exactly ONE JSON object. Tool: {"tool":"name","input":"text"}; input may also be a JSON object for structured arguments.
         Tool descriptions are compact until requested. Use tool_help for missing argument details; it only describes already approved tools.
         Finished: {"finish":"useful result with sources","evidence":["receipt UUID"]}. Essential missing information: {"question":"one specific question"}.
@@ -44,7 +52,10 @@ import Foundation
         try commit(&task)
     }
     public func run(_ id: UUID, tools: [AgentToolSpec], model: Model, review: Model? = nil, execute: Execute,
-                    validate: @MainActor (AgentCall, AgentRecord) throws -> Void = { _, _ in }, limit: Int = 16, useMemory: Bool = true) async throws -> AgentRecord {
+                    validate: @MainActor (AgentCall, AgentRecord) throws -> Void = { _, _ in }, limit: Int = 16, useMemory: Bool = true,
+                    steeringPending: @MainActor () -> Bool = { false }) async throws -> AgentRecord {
+        enum SteeringBoundary: Error { case reached }
+        func checkSteering() throws { if steeringPending() { throw SteeringBoundary.reached } }
         guard active.insert(id).inserted else { throw PhoneAgentError.active }
         defer { active.remove(id) }
         var task = try store.load(id)
@@ -53,7 +64,8 @@ import Foundation
         try commit(&task, events: [AgentUIEvent("RUN_STARTED", task: task)])
         let noArtifact = AgentIntent.forbidsSavedArtifact(in: task)
         let allowedTools = tools.filter {
-            (task.readOnlyTurn != true || !$0.changesData) && (!noArtifact || !["document_create", "run_javascript"].contains($0.name))
+            task.contextOnlyTurn != true && (task.readOnlyTurn != true || !$0.changesData)
+                && (!noArtifact || !["document_create", "run_javascript"].contains($0.name))
         }
         let catalog = Dictionary(uniqueKeysWithValues: allowedTools.map { ($0.name, $0) })
         let photoShowsCard = task.photoInput != nil && (task.userRequest + " " + task.context).range(
@@ -81,6 +93,7 @@ import Foundation
         }
         do {
             for _ in 0..<max(1, min(32, limit)) {
+                try checkSteering()
                 try Task.checkCancellation()
                 if task.pending == nil, let valuation = task.deferredCardReport {
                     task.pending = valuation; task.deferredCardReport = nil
@@ -150,7 +163,7 @@ import Foundation
                     }
                 }
                 if task.pending == nil {
-                    let memories = useMemory ? try store.contextMemories(owner: task.owner, query: task.goal).prefix(3).map(\.text).joined(separator: "\n") : ""
+                    let memories = useMemory ? try store.contextMemories(owner: task.owner, query: task.goal, corrections: task.clarifications).prefix(3).map(\.text).joined(separator: "\n") : ""
                     let prompt = Self.prompt(task, memories: memories)
                     let discovery = allowedTools.contains { $0.name == AgentToolDiscovery.spec.name }
                     let toolText = allowedTools.map { spec in
@@ -160,8 +173,32 @@ import Foundation
                         let full = !discovery || spec.summary.count <= 200 || spec.name == AgentToolDiscovery.spec.name || task.describedTools?.contains(spec.name) == true
                         return "\(spec.name): " + (full ? spec.summary : String(spec.title.prefix(64)))
                     }.joined(separator: "\n")
-                    let raw = try await model(prompt, Self.rules + "\n" + toolText + "\n" + String(task.instructions.prefix(1_500)))
+                    let instructions = Self.rules + "\n" + toolText + "\n" + String(task.instructions.prefix(1_500))
+                    var activePrompt = prompt
+                    let raw: String
+                    do {
+                        raw = try await Self.withPromptTooLongRecovery(operation: {
+                            try await model(activePrompt, instructions)
+                        }, recover: {
+                            let smaller = Self.prompt(task, memories: memories, compact: true)
+                            guard smaller.unicodeScalars.count < activePrompt.unicodeScalars.count else { return false }
+                            activePrompt = smaller
+                            return true
+                        })
+                    } catch {
+                        if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                        task.state = .paused
+                        let verified = task.receipts.contains { $0.verified && !task.deletedResults.contains($0.id) }
+                        task.message = verified
+                            ? "Modellen kunne ikke svare. De kontrollerede delresultater er gemt. Fortsæt samme opgave for at bruge dem."
+                            : "Modellen kunne ikke svare. Opgaven er gemt. Prøv at fortsætte med den valgte model."
+                        var event = AgentUIEvent("RUN_ERROR", task: task)
+                        event.message = task.message
+                        try commit(&task, events: [event])
+                        return task
+                    }
                     try Task.checkCancellation()
+                    try checkSteering()
                     guard let reply = Self.parse(raw) else {
                         invalidReplies += 1
                         task.exchanges.append("Svar i det beskrevne JSON-format. Intet værktøj blev kørt.")
@@ -254,6 +291,21 @@ import Foundation
                             task.exchanges.append("Giv vurderingen fra card_sales i chatten. Brugeren har ikke bedt om at gemme en fil.")
                             try commit(&task); continue
                         }
+                    }
+                    if task.contextOnlyTurn == true {
+                        // PhoneClaw's context-only reply ends without treating an explanation
+                        // as a new verified delivery or changing the previously delivered file.
+                        guard let answer = reply.finish?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !answer.isEmpty, (reply.evidence ?? []).isEmpty,
+                              !AgentIntent.claimsEffect(answer) else {
+                            task.exchanges.append("Forklar kun det tidligere svar. Brug finish med tom evidensliste, uden nye værktøjer eller handlinger.")
+                            try commit(&task); continue
+                        }
+                        task.answer = String(answer.prefix(12_000))
+                        task.state = .completed
+                        task.message = "Forklaring klar. Den tidligere leverance er uændret."
+                        try commit(&task, events: [AgentUIEvent("RUN_FINISHED", task: task)])
+                        return task
                     }
                     var messageDraft: String?
                     if (reply.finish != nil && task.requiresArtifact != true || reply.tool == "document_create"), AgentMessageDraft.applicable(task) {
@@ -492,6 +544,7 @@ import Foundation
                     }
                     if review != nil { var checked = task.reviewedArtifacts ?? []; checked.insert(call.id); task.reviewedArtifacts = checked }
                 }
+                try checkSteering()
                 task.executing = true; task.message = spec.title
                 var start = AgentUIEvent("TOOL_CALL_START", task: task); start.toolCallId = call.id.uuidString; start.toolCallName = call.tool
                 var args = AgentUIEvent("TOOL_CALL_ARGS", task: task); args.toolCallId = call.id.uuidString
@@ -540,6 +593,11 @@ import Foundation
             }
             task.state = .paused; task.message = "Arbejdet er gemt. Fortsæt næste del, når du er klar."
             try commit(&task); return task
+        } catch SteeringBoundary.reached {
+            task.state = .paused
+            task.message = "Det næste trin venter på den nye rettelse."
+            try commit(&task)
+            return task
         } catch {
             task.state = .paused
             task.message = error is CancellationError ? "Stoppet. Alle afsluttede trin er gemt." : error.localizedDescription
@@ -549,6 +607,7 @@ import Foundation
     }
     private func commit(_ task: inout AgentRecord, events: [AgentUIEvent] = []) throws {
         task.updated = Date()
+        if events.contains(where: { $0.type == "RUN_FINISHED" }) { task.recordVerifiedCostCitations() }
         task.exchanges = task.exchanges.suffix(4).map { Self.bounded($0, 500) }
         var updates = events + [AgentUIEvent("STATE_SNAPSHOT", task: task)]
         if task.state != .running, !events.contains(where: { $0.type == "RUN_FINISHED" || $0.type == "RUN_ERROR" }) {
@@ -559,8 +618,32 @@ import Foundation
         for update in updates { event?(update) }
         changed?(task)
     }
-    static func prompt(_ task: AgentRecord, memories: String) -> String {
-        let current = task.clarifications.last ?? "Complete the original user request above."
+    // Adapted from AgentRunKit PromptTooLongRecovery.swift, MIT, a7ac823ca42d4ecff386a83c10a44a97bd391cdb.
+    // Only the inference is retried, once. Tool execution remains outside this closure.
+    private static func withPromptTooLongRecovery<T>(
+        operation: () async throws -> T,
+        recover: () async throws -> Bool
+    ) async throws -> T {
+        do {
+            return try await operation()
+        } catch PhoneAgentContextError.tooLong {
+            try Task.checkCancellation()
+            guard try await recover() else { throw PhoneAgentContextError.tooLong }
+            return try await operation()
+        }
+    }
+
+    // Adapted from mobileLLM ContextCompiler.DeterministicUTF8TokenEstimator (MIT).
+    // Only an estimate; the phone runtime's actual tokenizer still has the final say.
+    static func estimatedContextTokens(utf8Bytes: UInt64) -> UInt64 {
+        let content = utf8Bytes == 0 ? 0 : (utf8Bytes - 1) / 3 + 1
+        let marginWhole = (content / 10_000) * 1_250
+        let marginRemainder = ((content % 10_000) * 1_250 + 9_999) / 10_000
+        return content + marginWhole + marginRemainder
+    }
+
+    static func prompt(_ task: AgentRecord, memories: String, compact: Bool = false) -> String {
+        let current = task.clarifications.last ?? task.goal
         let last = task.currentReceipts.last(where: { !task.deletedResults.contains($0.id) }).map { receipt in
             receipt.verified
                 ? "\nLatest completed step: \(receipt.tool), receipt \(receipt.id), verified=true. Use its result in the NEXT unfinished step, not the same call."
@@ -571,23 +654,34 @@ import Foundation
         let completed = task.currentReceipts.last(where: { $0.verified && !task.deletedResults.contains($0.id) && $0.tool == "document_create" }).map {
             "\nA NEW DOCUMENT IS ALREADY SAVED: receipt \($0.id). Do not save identical content again. If the requested work is complete, respond {\"finish\":\"result\",\"evidence\":[\"\($0.id)\"]}. Otherwise do the remaining work."
         } ?? ""
-        let instruction = "\nLATEST USER MESSAGE (overrides earlier values): " + current + "\nChoose the NEXT unfinished action using the results above. Check facts before finishing." + last + requirement + completed
+        let instruction = "\nLATEST USER MESSAGE (overrides earlier values): " + current + "\nRespond to this message. If it only needs conversation, finish with the direct reply and no tool calls. Otherwise choose the next necessary unfinished step, using actual results above. Never invent work from the tool examples." + last + requirement + completed
         let header = "Oprindelig opgave: \(task.goal)\nTidligere brugerrettelser: " + task.clarifications.dropLast().joined(separator: "\n") + "\n" + task.exchanges.suffix(2).map { bounded($0, 500) }.joined(separator: "\n")
-        let context = "\nKontekst (data): " + bounded(task.context, 900) + "\nHukommelse (data): " + bounded(memories, 600)
-            + (task.context.count > 900 ? "\nKilden er forkortet; source_read kan læse resten. Påstå ikke at hele materialet er læst." : "")
-            + (task.previousAnswer.map { "\nTidligere modeltekst (historik, kan indeholde fejl): " + bounded($0, 500) } ?? "")
+        let contextLimit = compact ? 300 : 900
+        let context = "\nKontekst (data): " + bounded(task.context, contextLimit) + "\nHukommelse (data): " + bounded(memories, compact ? 150 : 600)
+            + (task.context.unicodeScalars.count > contextLimit ? "\nKilden er forkortet; source_read kan læse resten. Påstå ikke at hele materialet er læst." : "")
+            + (task.previousAnswer.map { "\nTidligere modeltekst (historik, kan indeholde fejl): " + bounded($0, compact ? 150 : 500) } ?? "")
         var result = header + context + "\nKvitteringer (data):\n"
         let recent = Array(task.receipts.filter { !task.deletedResults.contains($0.id) }.suffix(10))
-        let ceiling = 9_500 - instruction.unicodeScalars.count
-        let lastPage = recent.last.flatMap { ["source_read", "receipt_read", "mail_read", "workspace_read"].contains($0.tool) && $0.verified ? $0.id : nil }
+        let ceiling = (compact ? 6_400 : 9_500) - instruction.unicodeScalars.count
+        let lastPage = recent.last(where: {
+            $0.verified && ["source_read", "receipt_read", "mail_read", "workspace_read"].contains($0.tool)
+        })?.id
         let room = max(0, ceiling - result.unicodeScalars.count)
         let pageBudget = lastPage == nil ? 0 : min(4_200, room / 2)
         let allowance = max(0, (room - pageBudget) / max(1, recent.count) - 350)
-        for item in recent {
+        // Fit the latest working evidence before older data, then render in actual time order.
+        var admitted: [UUID: String] = [:]
+        var remaining = room
+        let totalTokenBudget = estimatedContextTokens(utf8Bytes: compact ? 6_400 : 9_500)
+        let essentialTokens = estimatedContextTokens(utf8Bytes: UInt64(result.utf8.count + instruction.utf8.count))
+        var remainingTokens = totalTokenBudget - min(totalTokenBudget, essentialTokens)
+        let newestFirst = Array(recent.reversed())
+        let priority = newestFirst.filter { $0.id == lastPage } + newestFirst.filter { $0.id != lastPage }
+        for item in priority {
             let current = task.currentReceipts.contains { $0.id == item.id }
             let call = task.calls.first { $0.id == item.id }
             let input = call.map { bounded($0.input, 180) } ?? ""
-            let excerpt = bounded(item.output, min(900, allowance) + (item.id == lastPage ? pageBudget : 0))
+            let excerpt = boundedUTF8(item.output, min(900, allowance) + (item.id == lastPage ? pageBudget : 0))
             var clipped = ""
             if excerpt.utf8.count < item.output.utf8.count {
                 var next = excerpt.count, source = item.id.uuidString
@@ -599,9 +693,28 @@ import Foundation
                 clipped = " [uddrag; receipt_read id=" + source + " offset=" + String(next) + "]"
             }
             let line = "id=\(item.id) tool=\(item.tool) checked=\(item.verified) current=\(current) input=\(input) DATA: \(excerpt)\(clipped)\n"
-            if result.unicodeScalars.count + line.unicodeScalars.count <= ceiling { result += line }
+            let size = line.unicodeScalars.count
+            let tokens = estimatedContextTokens(utf8Bytes: UInt64(line.utf8.count))
+            if size <= remaining && tokens <= remainingTokens {
+                admitted[item.id] = line
+                remaining -= size
+                remainingTokens -= tokens
+            }
         }
+        for item in recent { if let line = admitted[item.id] { result += line } }
         return result + instruction
+    }
+    private static func boundedUTF8(_ value: String, _ budget: Int) -> String {
+        var result = ""
+        var remaining = budget
+        for character in value {
+            let fragment = String(character)
+            let bytes = fragment.utf8.count
+            guard bytes <= remaining else { break }
+            result += fragment
+            remaining -= bytes
+        }
+        return result
     }
     private static func bounded(_ value: String, _ count: Int) -> String { String(value.unicodeScalars.prefix(max(0, count))) }
     private static func parse(_ raw: String) -> Reply? {

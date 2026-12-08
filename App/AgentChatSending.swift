@@ -432,7 +432,7 @@ extension AgentPhoneChat {
                     destination: nil, tasks: PhoneAgentCoordinator.shared.records)
         }
         let eligibleHistory = scopedHistory.filter {
-            !$0.reply.isEmpty && $0.imageName == nil && $0.documentSources == nil && $0.agentAction == nil &&
+            AgentReplyDriver.isConversationText($0.reply) && $0.imageName == nil && $0.documentSources == nil && $0.agentAction == nil &&
                 (source != .composio || !AgentLocalTool.asksAboutOwnCalendar($0.prompt))
         }
         let history = AgentReplyQuality.distinctHistoryIndices(eligibleHistory.map(\.reply), limit: extendedHistory ? 8 : 4)

@@ -248,7 +248,8 @@ extension AgentPhoneChat {
 
     var composer: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if keepHistory { AssistantJobsView(owner: bot.id, api: api) }
+            if keepHistory { AssistantJobsView(owner: bot.id, api: api,
+                taskID: source == .phone ? turns.last?.phoneTaskID : nil) }
             if keepHistory, nextDocument == nil, attachedPhoto == nil, imageRevision == nil, !web {
                 AssistantContextBadge(context: chatWorkingContext(source: source))
             }

@@ -7,7 +7,7 @@ import CastBrowserFeature
 
 enum ChatHandoff {
     static func completed(_ turns: [ChatTurn]) -> [ChatTurn] {
-        turns.filter { $0.notice == nil && $0.imageRequest != true && !$0.reply.isEmpty }
+        turns.filter { $0.notice == nil && $0.imageRequest != true && AgentReplyDriver.isConversationText($0.reply) }
     }
 
     /// The paired API accepts 2,000 scalars. Keep the new question intact and include
@@ -185,7 +185,8 @@ extension ChatView {
         let collectionQuestion = message.lowercased().hasPrefix("kortsamling:")
         let toolbox = source == .grok || demo ? nil : sharedToolbox(original: message, source: source)
         let toolRules = toolbox.map { AgentLocalTool.instructions + $0.instructions } ?? ""
-        let preferences = responsePreferences() + (toolRules.isEmpty ? [] : [toolRules])
+        let preferences = responsePreferences()
+        let modelPreferences = preferences + (toolRules.isEmpty ? [] : [toolRules])
         let modelMessage = source == .pc && !collectionQuestion
             ? enhancedPrompt(ChatHandoff.pcMessage(outgoing, turns: scoped), preferences: preferences) : outgoing
         clearPCFallbackAction()
@@ -244,10 +245,11 @@ extension ChatView {
                                 })
                             if let current = turnIndex(turnID) { turns[current].reply = reply; turns[current].replyModelID = phoneReplyModel }
                         } else {
-                            try await answerOnPhone(outgoing, original: message, history: history, preferences: preferences,
+                            try await answerOnPhone(outgoing, original: message, history: history, preferences: modelPreferences,
                                                     modelID: phoneReplyModel, turnID: turnID)
                         }
-                    case .pc: try await answerOnPC(input, modelID: route.modelID, usesLegacy: usesLegacyPC, turnID: turnID)
+                    case .pc: try await answerOnPC(input, modelID: pcReplyModel, usesLegacy: usesLegacyPC, turnID: turnID,
+                        prompt: outgoing, history: history, preferences: preferences, toolbox: toolbox)
                     case .grok: try await answerOnGrok(cloudMessages, turnID: turnID)
                     case .openrouter, .nvidia, .composio, .openAI, .anthropic:
                         if owner != VillageBot.lumiID || document != nil {
@@ -259,10 +261,13 @@ extension ChatView {
                             if let current = turnIndex(turnID) { turns[current].reply = reply; turns[current].replyModelID = route.modelID }
                             break
                         }
-                        try await answerOnCloud(route, message: outgoing, history: history, preferences: preferences, turnID: turnID)
+                        try await answerOnCloud(route, message: outgoing, history: history, preferences: modelPreferences, turnID: turnID)
                     }
                     try Task.checkCancellation()
-                    if let toolbox, let index = turnIndex(turnID), AgentLocalTool.requests(turns[index].reply) != nil {
+                    // The coordinator and modern PC driver already completed their
+                    // tool loop. Never reinterpret a delivered artifact as a new call.
+                    let needsLegacyToolLoop = source == .pc ? usesLegacyPC : (owner == VillageBot.lumiID && document == nil && source != .grok)
+                    if needsLegacyToolLoop, let toolbox, let index = turnIndex(turnID), AgentReplyDriver.isToolPayload(turns[index].reply) {
                         let provider: AgentReplyDriver.Provider
                         if source == .pc {
                             guard let live = api as? LiveAPI else {
@@ -280,7 +285,7 @@ extension ChatView {
                         }
                         let driver = AgentReplyDriver(provider: provider, model: chosen, toolRuntime: toolbox)
                         let result = try await driver.finishTools(first: turns[index].reply, prompt: outgoing, original: message,
-                            instructions: "Svar på dansk. " + preferences.joined(separator: ", "), history: history)
+                            instructions: "Svar på dansk. " + modelPreferences.joined(separator: ", "), history: history)
                         try Task.checkCancellation()
                         if let current = turnIndex(turnID) { turns[current].reply = safeText(result, complete: true) }
                     }
@@ -580,7 +585,9 @@ extension ChatView {
         throw AgentReplyQuality.Failure.repeated
     }
 
-    private func answerOnPC(_ input: ChatRequest, modelID: String?, usesLegacy: Bool, turnID: UUID) async throws {
+    private func answerOnPC(_ input: ChatRequest, modelID: String?, usesLegacy: Bool, turnID: UUID,
+                            prompt: String, history: [PhoneModels.ChatExchange], preferences: [String],
+                            toolbox: AssistantToolRuntime?) async throws {
         guard let index = turnIndex(turnID) else { return }
         guard let api else {
             turns[index].notice = "Denne besked kræver en model, der er klar. Forbind til PC’en, eller vælg en lokal model i Indstillinger."
@@ -589,15 +596,24 @@ extension ChatView {
         turns[index].source = "PC"
         status = "PC · Venter på svar…"
         if let live = api as? LiveAPI, !usesLegacy {
-            let request = try V2ChatRequest(message: input.message, sessionID: input.session_id?.uuidString, modelID: modelID)
-            try await live.v2Chat(request) { event in
-                await MainActor.run {
-                    guard !Task.isCancelled, let index = turnIndex(turnID) else { return }
-                    if let reported = live.reportedReplyModelID(for: event) { turns[index].replyModelID = reported }
-                    receive(type: event.type.rawValue, content: event.content, index: index)
+            // The legacy container behind /v2/chat keeps only 800 characters and
+            // mixes history with instructions. Reuse agent chat's paired endpoint:
+            // role-separated history, selected PC model, bounded app-tool runtime.
+            guard let modelID else { throw APIError.input }
+            let rules = try AgentModelContract.chatInstructions(preferences: preferences,
+                tools: AgentLocalTool.instructions + (toolbox?.instructions ?? ""))
+            let driver = AgentReplyDriver(provider: .computer(live), model: modelID, toolRuntime: toolbox,
+                onActivity: { step in status = "PC · " + step })
+            let answer = try await driver.respond(to: prompt, original: prompt, instructions: rules,
+                history: history, usesTools: toolbox != nil, showsPartialText: true) { partial in
+                    guard !Task.isCancelled, let current = turnIndex(turnID) else { return }
+                    turns[current].reply = safeText(partial)
                 }
-            }
             try Task.checkCancellation()
+            if let current = turnIndex(turnID) {
+                turns[current].reply = safeText(answer, complete: true)
+                turns[current].replyModelID = modelID
+            }
             pcEngineOffline = false
         } else {
             await run(api, input: input, turnID: turnID)

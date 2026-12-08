@@ -2,6 +2,15 @@ import Foundation
 
 enum AgentModelContract {
     static let followUpReserve = 384
+    /// Keep mandatory tool schemas whole, instead of a suffix cut mid-JSON by
+    /// the legacy PC chat transport. Optional preferences are whole blocks too.
+    static func chatInstructions(preferences: [String], tools: String) throws -> String {
+        try pack([
+            .init(id: "conversation", text: "Svar på dansk. Følg brugerens aktuelle besked. Hilsner og almindelig samtale besvares direkte. Meld kun handlinger som udført med en konkret værktøjskvittering.", required: true),
+            .init(id: "tools", text: tools, required: true)
+        ] + preferences.enumerated().map { .init(id: "preference-\($0.offset)", text: $0.element) },
+        limit: Route.computer.instructionLimit - followUpReserve).text
+    }
     enum Route { case phone, computer, cloud
         var instructionLimit: Int { switch self { case .phone: 10_000; case .computer: 3_000; case .cloud: 10_000 } }
         var promptLimit: Int { switch self { case .phone: 10_000; case .computer: 2_000; case .cloud: 16_000 } }

@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import SwiftUI
 import VideoEditorKit
+import PhoneAgentCore
 
 struct GamingClip: Codable, Identifiable, Sendable {
     struct Revision: Codable, Sendable {
@@ -34,10 +35,11 @@ struct GamingClip: Codable, Identifiable, Sendable {
 }
 
 enum GamingClipError: LocalizedError {
-    case invalidVideo, invalidLibrary, noTrack, exportFailed, selection, invalidAudio, sourceClipRemoved
+    case invalidVideo, invalidLibrary, noTrack, exportFailed, selection, invalidAudio, sourceClipRemoved, incompleteCopy
     var errorDescription: String? {
         switch self {
         case .invalidVideo: "Videoen kunne ikke åbnes. Vælg en lokal video fra Fotos eller Filer."
+        case .incompleteCopy: "Kopien blev ikke komplet. Originalen er bevaret. Prøv at importere klippet igen."
         case .invalidLibrary: "Klipbiblioteket kunne ikke læses. Dine videofiler er bevaret."
         case .noTrack: "Et af klippene mangler et læsbart videospor."
         case .exportFailed: "Videoen kunne ikke gemmes. Tjek ledig plads, og prøv igen."
@@ -86,14 +88,20 @@ actor GamingClipStorage {
         return remaining
     }
     func importClip(_ source: URL, title: String? = nil, parentID: UUID? = nil, id: UUID = UUID(),
-                    subtitleText: String? = nil) async throws -> [GamingClip] {
+                    subtitleText: String? = nil,
+                    progress: (@MainActor @Sendable (AgentMediaImportCheck.Phase) -> Void)? = nil) async throws -> [GamingClip] {
         let access = source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }
+        await progress?(.validating)
+        try Task.checkCancellation()
         let asset = AVURLAsset(url: source)
         let duration = try await asset.load(.duration).seconds
         guard duration.isFinite, duration > 0, !(try await asset.loadTracks(withMediaType: .video)).isEmpty else { throw GamingClipError.invalidVideo }
         try Task.checkCancellation()
         let ext = ["mov", "mp4", "m4v"].contains(source.pathExtension.lowercased()) ? source.pathExtension.lowercased() : "mov"
+        let sourceBytes = try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        await progress?(.copying)
+        try Task.checkCancellation()
         var clips = try load()
         guard !clips.contains(where: { $0.id == id }) else { throw GamingClipError.invalidLibrary }
         if let parentID, !clips.contains(where: { $0.id == parentID }) { throw GamingClipError.sourceClipRemoved }
@@ -106,6 +114,9 @@ actor GamingClipStorage {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         do {
             try FileManager.default.copyItem(at: source, to: original(clip))
+            guard AgentMediaImportCheck.acceptsCopy(at: original(clip), expectedBytes: sourceBytes) else {
+                throw GamingClipError.incompleteCopy
+            }
             if let subtitleText, let url = subtitleURL(clip) {
                 try Data(subtitleText.utf8).write(to: url, options: .atomic)
                 guard try String(contentsOf: url, encoding: .utf8) == subtitleText else { throw GamingClipError.exportFailed }
@@ -192,7 +203,15 @@ actor GamingClipStorage {
         guard !working else { return }
         working = true; notice = "Importerer video …"
         defer { working = false }
-        do { clips = try await GamingClipStorage.shared.importClip(url, title: title); notice = "Klar til at redigere." }
+        do {
+            clips = try await GamingClipStorage.shared.importClip(url, title: title, progress: { [weak self] phase in
+                switch phase {
+                case .validating: self?.notice = "Kontrollerer videofilen."
+                case .copying: self?.notice = "Kopierer videoen til klipbiblioteket."
+                }
+            })
+            notice = "Klar til at redigere."
+        }
         catch { notice = error.localizedDescription }
     }
     func save(_ result: SavedVideo, for id: UUID) async {

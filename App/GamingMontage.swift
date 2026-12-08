@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import PhoneAgentCore
 
 enum GamingMontageFormat: String, CaseIterable, Identifiable {
     case landscape = "16:9", portrait = "9:16", square = "1:1"
@@ -17,7 +18,7 @@ enum GamingMontageFormat: String, CaseIterable, Identifiable {
 /// Edits already saved by VideoEditorKit become the montage inputs.
 @MainActor final class GamingMontage: ObservableObject {
     @Published private(set) var working = false
-    @Published private(set) var fraction: Double = 0
+    @Published private(set) var exportProgress: AgentMediaExportProgress?
     @Published private(set) var status = ""
     @Published var result: URL?
     private var task: Task<Void, Never>?
@@ -25,10 +26,10 @@ enum GamingMontageFormat: String, CaseIterable, Identifiable {
     func start(clips: [GamingClip], format: GamingMontageFormat, mix: GamingAudioMix = .init()) {
         guard !working else { return }
         guard (2...12).contains(clips.count) else { status = GamingClipError.selection.localizedDescription; return }
-        working = true; fraction = 0; status = "Forbereder klippene …"; result = nil
+        working = true; exportProgress = nil; status = "Forbereder klippene …"; result = nil
         task = Task {
             let output = FileManager.default.temporaryDirectory.appendingPathComponent("montage-" + UUID().uuidString + ".mp4")
-            defer { working = false; export = nil; task = nil }
+            defer { working = false; export = nil; exportProgress = nil; task = nil }
             do {
                 let composition = AVMutableComposition()
                 guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw GamingClipError.noTrack }
@@ -73,12 +74,15 @@ enum GamingMontageFormat: String, CaseIterable, Identifiable {
                 session.videoComposition = rendering; session.shouldOptimizeForNetworkUse = true
                 export = session; status = "Samler din montage på iPhone …"
                 let progress = Task { @MainActor in
-                    while !Task.isCancelled { fraction = Double(session.progress); try? await Task.sleep(for: .milliseconds(250)) }
+                    while !Task.isCancelled {
+                        exportProgress = AgentMediaExportProgress(Double(session.progress))
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
                 }
                 defer { progress.cancel() }
                 try await session.export(to: output, as: .mp4)
                 try Task.checkCancellation()
-                fraction = 1; status = "Gemmer montagen i dit bibliotek …"
+                progress.cancel(); exportProgress = nil; status = "Gemmer montagen i dit bibliotek …"
                 // Persist before advertising success. Keep montage as its own new project.
                 _ = try await GamingClipStorage.shared.importClip(output, title: "Min montage")
                 await GamingClipLibrary.shared.refresh()
