@@ -420,3 +420,69 @@ enum CodeWorkshopPreviewKind: Equatable, Sendable {
         }
     }
 }
+
+
+struct CodeWorkshopAIContext: Sendable {
+    struct Result: Decodable {
+        let replacement: String
+    }
+
+    private struct Input: Encodable {
+        let request: String
+        let selectedText: String
+    }
+
+    let projectID: UUID
+    let fileID: UUID
+    let name: String
+    let selectedText: String
+    private let baseline: String
+    private let selection: NSRange
+
+    init(projectID: UUID, fileID: UUID, name: String, baseline: String, selection: NSRange) throws {
+        guard baseline.utf8.count <= CodeWorkshopState.maxFileBytes,
+              selection.location >= 0, selection.location <= baseline.utf16.count, selection.length > 0,
+              selection.length <= baseline.utf16.count - selection.location,
+              let range = Range(selection, in: baseline) else { throw CodeWorkshopState.Failure.invalidSelection }
+        let text = String(baseline[range])
+        guard text.utf8.count <= 6_000 else { throw CodeWorkshopState.Failure.limit }
+        self.projectID = projectID
+        self.fileID = fileID
+        self.name = name
+        self.baseline = baseline
+        self.selection = selection
+        selectedText = text
+    }
+
+    func prompt(request: String) throws -> String {
+        let clean = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.utf8.count <= 1_200 else { throw CodeWorkshopState.Failure.limit }
+        return String(decoding: try JSONEncoder().encode(Input(request: clean, selectedText: selectedText)), as: UTF8.self)
+    }
+
+    func decodeResult(_ answer: String) throws -> String {
+        guard answer.utf8.count <= 30_000 else { throw CodeWorkshopState.Failure.limit }
+        let clean = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let json: String
+        let lines = clean.split(whereSeparator: \.isNewline)
+        let fence = "```"
+        if lines.count >= 3, lines[0] == Substring(fence + "json"), lines[lines.count - 1] == Substring(fence) {
+            json = lines.dropFirst().dropLast().joined(separator: "\n")
+        } else {
+            json = clean
+        }
+        let replacement = try JSONDecoder().decode(Result.self, from: Data(json.utf8)).replacement
+        _ = try applying(replacement, to: baseline, projectID: projectID, fileID: fileID)
+        return replacement
+    }
+
+    func applying(_ replacement: String, to current: String, projectID: UUID, fileID: UUID) throws -> String {
+        guard self.projectID == projectID, self.fileID == fileID,
+              baseline.utf8.elementsEqual(current.utf8), let range = Range(selection, in: current)
+        else { throw CodeWorkshopState.Failure.versionChanged }
+        guard !replacement.contains("\0"), replacement.utf8.count <= 12_000,
+              replacement.utf8.count <= CodeWorkshopState.maxFileBytes - current.utf8.count + selectedText.utf8.count
+        else { throw CodeWorkshopState.Failure.limit }
+        return current.replacingCharacters(in: range, with: replacement)
+    }
+}

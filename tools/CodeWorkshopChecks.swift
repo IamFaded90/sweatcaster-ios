@@ -63,6 +63,31 @@ import Foundation
         precondition(reopened.project(first)!.active == firstFile)
         precondition(reopened.project(first)!.files[0].text.utf8.elementsEqual("original\n".utf8))
         precondition(reopened.project(second)!.files[0].text == "andet")
+        let baseline = "privat før | 40 kr. 🧪 | privat efter"
+        let selected = baseline.range(of: "40 kr. 🧪")!
+        let context = try CodeWorkshopAIContext(projectID: first, fileID: firstFile, name: "private-name.txt",
+                                                baseline: baseline, selection: NSRange(selected, in: baseline))
+        let prompt = try context.prompt(request: "Skift fragt til 240 kr.")
+        precondition(prompt.contains("40 kr.") && !prompt.contains("privat") && !prompt.contains("private-name"))
+        let response = try context.decodeResult(#"{"replacement":"240 kr. 🧪"}"#)
+        let fence = "```"
+        let fenced = try context.decodeResult(fence + "json\r\n" + #"{"replacement":"240 kr. 🧪"}"# + "\r\n" + fence)
+        precondition(fenced == response)
+        do {
+            _ = try context.decodeResult(fence + "json\n" + fence)
+            fatalError("Empty fenced model answer accepted")
+        } catch is DecodingError {}
+        let edited = try context.applying(response, to: baseline, projectID: first, fileID: firstFile)
+        precondition(edited == "privat før | 240 kr. 🧪 | privat efter")
+        do {
+            _ = try context.applying(response, to: baseline + "!", projectID: first, fileID: firstFile)
+            fatalError("Changed draft accepted")
+        } catch CodeWorkshopState.Failure.versionChanged {}
+        do {
+            _ = try context.applying(response, to: baseline, projectID: second, fileID: firstFile)
+            fatalError("Foreign project accepted")
+        } catch CodeWorkshopState.Failure.versionChanged {}
+        print("PASS: model input carries only the selection; applying preserves surrounding text and rejects stale or foreign context")
         try reopened.close(firstFile, in: first)
         precondition(reopened.project(first)!.active == secondFile)
         try reopened.validate()
