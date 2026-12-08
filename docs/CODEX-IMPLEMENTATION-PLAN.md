@@ -17,7 +17,7 @@ Arbejdet foregår kun på den separate lokale gren codex/fadedai-codex-implement
 | 5 | mobileLLM | Lang samtale: prioritér aktive krav og kilder inden for budget. | Afgrænset eksisterende port bevaret. |
 | 6 | OpenMinis | Agenternes computer: arbejdsrum, browser, filer, godkendte telefonværktøjer og synlig aktivitet. | Behold den oprindelige løsning uændret efter ejerens beslutning. Ingen OpenMinis-motor eller yderligere arbejde under punktet. |
 | 7 | OpenIntelligence | Dokumentassistent på iPhone: PDF, billeder, Office, struktur, søgning på tværs, trykbare passagehenvisninger og genoptagelse af større importer. | Eksisterende lokale ekstraktorer bevares. Se delmilepæl nedenfor. Genoptagelig PDF-delingsimport er implementeret og kontrolleret lokalt. Andre importveje og komplette iPhone-forløb er endnu ikke leveret. |
-| 8 | Neon Vision Editor | Code Bot-projekter med flere filer, faner og genoptagelse, HTML/Markdown/SVG-preview, filændringer og AI med valgt kontekst. | Ikke udført i denne omgang. |
+| 8 | Neon Vision Editor | Code Bot-projekter med flere filer, faner og genoptagelse, HTML/Markdown/SVG-preview, filændringer og AI med valgt kontekst. | Første del: projekter, lokale filer, gemte faner. Se nedenfor. |
 | 9 | RisuAI | Privat chat: personlighed, lang kontekst, brugerafgrænset viden, frivillige gruppesamtaler og medier. | Ikke udført i denne omgang; intet GPL-materiale importeret. |
 | 10 | Provenance | Arkaden: identificér spil, vis omslag og oplysninger, gemte spiltilstande, controllere og organiseret konsolbibliotek. | Ikke udført i denne omgang. Eksisterende emulatorer bevares. |
 | 11 | Cronica | Film: se-liste, episodehistorik, favoritter/samlinger, relevante udgivelsespåmindelser og film-/serieoplysninger. | Ikke udført i denne omgang. Eksisterende bogmærker og afspilning bevares. |
@@ -66,3 +66,11 @@ Telefonprøven samles i én AltStore-IPA med den eksisterende ekstra RAM-anmodni
 3. Med pc'en slukket: Åbn FadedAI fra kold start, vælg den aftalte lokale model, og brug **Indstillinger → PC og ressourcer → Eksportér fejllog**. Notér model, pc-forbindelse, appens RAM-forbrug og ledig RAM til appen. Gennemfør én af de aftalte lokale dokumentopgaver uden pc, og notér resultatet. En enkelt måling viser pladsen i den aktuelle kørsel, ikke hvor meget RAM-grænsen er steget.
 
 Kilder: [AltStore Classic](https://faq.altstore.io/release-notes/altstore) · [Apples RAM-anmodning](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.kernel.increased-memory-limit) · [Apples klargøringsprofiler](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles).
+
+## Code Bot: lokale projekter, første del
+
+Code Bot har en selvstændig indgang til projekter på iPhone. Der kan oprettes flere projekter, importeres kopier af UTF-8-filer, redigeres og gemmes tekst samt lukkes og genåbnes dokumentfaner. Åbne faner og aktiv fil gemmes på telefonen. Standardvejen kræver ikke PC, opretter ingen job og kører ingen kode. Importerede originaler ændres ikke. Den oprindelige Linux-terminal, PC-projekter og Byg en fane er ikke ændret.
+
+Lokalt kontrolleret: Swift 6 prøve for genindlæsning af faner og redigerede bytes, bevarelse af original, afvisning af filer fra et andet projekt, navnevalidering og størrelsesgrænse. Swift-syntaks og projektreferencer kontrolleret. Ikke en Xcode-appbuild eller fysisk telefonprøve.
+
+Denne ændring er strukturen til dokumentforløbet, ikke en fuld Neon-port. Ophavsbelagt Neon-kode er ikke importeret i denne del. Forhåndsvisning, visuel sammenligning og AI begrænset til valgt kontekst udestår. Test på iPhone med PC slukket: opret to projekter med hver deres index.html, redigér og gem den ene, luk/genåbn værkstedet, kontrollér at faner vender tilbage, og at den anden fil og originalen i Filer er uændrede.

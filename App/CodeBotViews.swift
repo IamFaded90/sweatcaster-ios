@@ -252,6 +252,14 @@ struct CodeWorkspaceView: View {
     private func workspaceHome(useSplit: Bool) -> some View {
         VStack(alignment: .leading, spacing: FadedSpacing.edge) {
             CodeWorkspaceHero(connected: pcConnected ?? true)
+            NavigationLink {
+                CodeWorkshopView()
+            } label: {
+                workspaceRow("Projekter på iPhone", detail: "Redigér filer og genoptag faner uden PC", icon: "folder")
+                    .padding(.horizontal, FadedSpacing.m)
+                    .fadedGlassSurface(radius: FadedRadius.card, border: palette.cyan.opacity(0.35))
+            }
+            .buttonStyle(.plain)
             if pcConnected == false, let onConnect {
                 FadedSecondaryButton("Åbn forbindelser", icon: "link", action: onConnect)
             }
