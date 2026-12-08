@@ -9,7 +9,7 @@ import UserNotifications
         AgentToolDiscovery.spec,
         .init("date", "Dato/klokkeslæt. input: helt antal dage fra nu, fx 0 eller 1."),
         .init("calculator", "Beregn et udtryk, fx 859*0.17."),
-        AgentSourceAccess.listSpec, AgentSourceAccess.readSpec, AgentSourceAccess.sourceSpec,
+        AgentSourceAccess.listSpec, AgentSourceAccess.readSpec, AgentSourceAccess.sourceSpec, AgentSharedDocumentSearch.spec,
         .init("receipt_read", "Læs en hel kvittering fra samme opgave. input JSON: id (UUID), offset (tegnposition som streng, fx 0). Brug ved store kilder og tidligere resultater."),
         .init("document_create", "Gem et nyt dokument. input: tekst, eller JSON med text og valgfri title. Manglende titel dannes fra opgaven. Originaler bevares.", changesData: true),
         .init("memory_search", "Find tidligere gemte oplysninger. input: søgeord."),
@@ -34,6 +34,8 @@ import UserNotifications
     static func validate(_ call: AgentCall, task: AgentRecord) throws {
         guard PhoneAgentToolAccess.allowed(call.tool, owner: task.owner) else { throw PhoneAgentError.invalid("Dette værktøj er slået fra for denne bot. Ret adgangen i dens iPhone-computer.") }
         switch call.tool {
+        case "source_search":
+            _ = try AgentSharedDocumentSearch.Request.decode(call.input)
         case "document_create":
             _ = try AgentDocumentInput.decode(call.input)
         case "calendar_create", "reminder_create", "follow_up":
@@ -101,6 +103,16 @@ import UserNotifications
         case "workspace_read":
             guard let id = UUID(uuidString: call.input), let file = try workspace.load().files.first(where: { $0.id == id }) else { throw PhoneAgentError.missing }
             return receipt("Fil \(file.id) · \(file.name)\n" + String(file.text.prefix(10_000)) + (file.text.count > 10_000 ? "\n[Uddrag; resten er ikke læst]" : ""))
+        case "source_search":
+            let request = try AgentSharedDocumentSearch.Request.decode(call.input)
+            let hits = try AgentSharedDocumentSearch.search(request, in: task) { query, candidates in
+                try LocalTextRanking.lexicalOrder(query: query, texts: candidates)
+            }
+            var result = receipt(hits.isEmpty ? "Ingen passager matcher i de dokumentuddrag, der er delt i denne opgave."
+                                 : "Uddrag fra opgavens valgte dokumenter. Søgningen beviser ikke, at hele filen er læst.\n\n"
+                                 + hits.map(\.toolText).joined(separator: "\n\n"))
+            result.sharedDocumentHits = hits
+            return result
         case "source_read":
             return receipt(try AgentSourceAccess.attachment(task.context, input: call.input))
         case "receipt_read":
@@ -362,7 +374,7 @@ import UserNotifications
 @MainActor enum PhoneAgentToolAccess {
     static let groups = ["Filer", "Hukommelse", "Kalender", "Påmindelser", "Kontakter", "Web", "Mail"]
     static func group(_ tool: String) -> String? {
-        if tool.hasPrefix("workspace") || ["document_create", "source_read", "receipt_read", "run_javascript"].contains(tool) { return "Filer" }
+        if tool.hasPrefix("workspace") || ["document_create", "source_read", "source_search", "receipt_read", "run_javascript"].contains(tool) { return "Filer" }
         if tool.hasPrefix("memory") || tool == "task_recall" { return "Hukommelse" }
         if tool.hasPrefix("calendar") { return "Kalender" }
         if tool.hasPrefix("reminder") { return "Påmindelser" }

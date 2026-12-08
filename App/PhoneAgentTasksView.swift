@@ -184,6 +184,7 @@ import PhoneAgentCore
                 if task.monitorID != nil {
                     Section("Pakkeopfølgning") { AssistantWatchButton(owner: owner, api: nil) }
                 }
+                PhoneSharedDocumentCitations(hits: AgentSharedDocumentSearch.verifiedHits(in: task, taskID: id, owner: owner))
                 Section("Udførte trin") {
                     ForEach(task.receipts) { result in
                         VStack(alignment: .leading, spacing: 8) {
@@ -349,5 +350,20 @@ import PhoneAgentCore
                 NavigationStack { PhoneAgentTaskDetail(id: id, owner: owner).toolbar { Button("Luk") { show = false } } }
             }
         } else { Text(fallback.isEmpty ? "Opgaven er slettet fra denne telefon." : fallback) }
+    }
+}
+
+private struct PhoneSharedDocumentCitations: View {
+    let hits: [AgentSharedDocumentSearch.Hit]
+    var body: some View {
+        if !hits.isEmpty {
+            Section("Fund i opgavens dokumenter") {
+                ForEach(hits) { hit in
+                    DisclosureGroup(hit.title) {
+                        Text(hit.excerpt).textSelection(.enabled)
+                    }
+                }
+            }
+        }
     }
 }

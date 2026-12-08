@@ -19,6 +19,7 @@ public struct AgentReceipt: Codable, Equatable, Sendable, Identifiable {
     /// Result links returned as structured metadata by an approved public search.
     public var sourceURLs: [String]? = nil
     public var completeMailThreadID: String? = nil
+    public var sharedDocumentHits: [AgentSharedDocumentSearch.Hit]? = nil
 
     /// Swift presentation port of PocketPal AI ToolErrorBlock.tsx (MIT, f83a9095fc24439153e404aecff66a3828b1d0d2).
     /// nil means no error block; a heading without detail remains useful.

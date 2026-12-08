@@ -1,0 +1,33 @@
+# FadedAI: Codex-planens 11 projekter
+
+Produktmål og anvendelse følger Codex-tråden **FadedAI iOS-app**. Det er ikke nok, at et projektnavn kan knyttes til en tilfældig ændring. Mærk delvis integration som delvis. Skift ikke funktion eller fane uden aftale med ejeren.
+
+## Tilbagerulning
+
+Den lokale gren codex/fadedai-codex-plan-local bevarer den tidligere revision i Git og fjerner sideløbende substitutionsarbejde i commit 70f8ce1. De aftalte chatdele er bevaret. Windows-arbejdet er ikke taget med. Den allerede startede #144 bygger den tidligere revision, ikke denne tilbageførte gren. Ingen ny push eller app-build.
+
+## Oprindelige mål
+
+| Nr. | Projekt | Målet fra Codex | Status |
+| --- | --- | --- | --- |
+| 1 | AgentRunKit | Naturlig almindelig chat og overgang til opgaver. | Afgrænset eksisterende port bevaret. |
+| 2 | PocketPal AI | Stabil udførelse og tydelige fejl for lokale modeller. | Afgrænset eksisterende port bevaret. |
+| 3 | PhoneClaw | Opfølgninger og kontekst, uden at originalopgaven gentages. | Afgrænset eksisterende port bevaret. |
+| 4 | Pi | Ret agenten, mens den arbejder, ved et sikkert trin. | Afgrænset eksisterende port bevaret. |
+| 5 | mobileLLM | Lang samtale: prioritér aktive krav og kilder inden for budget. | Afgrænset eksisterende port bevaret. |
+| 6 | OpenMinis | Agenternes computer: arbejdsrum, browser, filer, godkendte telefonværktøjer og synlig aktivitet. | Motorforsøget stoppet efter aftale; øvrige eksisterende funktioner bevares, ikke markeret færdig. |
+| 7 | OpenIntelligence | Dokumentassistent på iPhone: PDF, billeder, Office, struktur, søgning på tværs, trykbare passagehenvisninger og genoptagelse af større importer. | Eksisterende lokale ekstraktorer bevares. Se delmilepæl nedenfor. Genoptagelig import og komplette iPhone-forløb er ikke leveret her. |
+| 8 | Neon Vision Editor | Code Bot-projekter med flere filer, faner og genoptagelse, HTML/Markdown/SVG-preview, filændringer og AI med valgt kontekst. | Ikke udført i denne omgang. |
+| 9 | RisuAI | Privat chat: personlighed, lang kontekst, brugerafgrænset viden, frivillige gruppesamtaler og medier. | Ikke udført i denne omgang; intet GPL-materiale importeret. |
+| 10 | Provenance | Arkaden: identificér spil, vis omslag og oplysninger, gemte spiltilstande, controllere og organiseret konsolbibliotek. | Ikke udført i denne omgang. Eksisterende emulatorer bevares. |
+| 11 | Cronica | Film: se-liste, episodehistorik, favoritter/samlinger, relevante udgivelsespåmindelser og film-/serieoplysninger. | Ikke udført i denne omgang. Eksisterende bogmærker og afspilning bevares. |
+
+Landsbyen/Pixel Agents kommer kun tilbage i udviklingsopgaven, når ejeren selv siger til. Behold eksisterende telefonagent, data, rettigheder og standardopsætning.
+
+## Første delmilepæl: dokumentpassager i den fælles opgave
+
+OpenIntelligence SearchPassagesIntent, MIT, revision 0078645328416f6f60dcdfa67ea2d8bf2ac90b29: et begrænset, struktureret resultat med faktiske passager, ikke et modelskrevet søgesvar. I FadedAI søges kun i de filer, der er valgt til den konkrete opgave, med den eksisterende lokale rangering og filtilladelse. Resultatet åbnes på opgaven med navn, side eller Office-lokation, uddrag og præcist tegnindeks. Brug ikke et søgetræf som bevis for, at hele dokumentet er læst. Ingen ny model eller server.
+
+Næste mangler for punkt 7: dokumenteret genoptagelse af afbrudt større import, klart overblik over ikke-indlæste sider og native afprøvning af PDF/OCR og Office med PC slukket.
+
+Lokalt: 149 Swift/GRDB/MCP-kontroller bestod, bl.a. to nye kontroller af PDF-/Office-lokationer, filer med samme tekst, genåbning og ejeradskillelse. App-filerne er syntaksparset; projektets statiske kontrol godkendte 1313 objekter. Ikke en iPhone-build.
