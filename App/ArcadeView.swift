@@ -277,6 +277,14 @@ struct ArcadeView: View {
                         .accessibilityHidden(true)
                     Text(game.title).font(.headline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     Text(game.console.title).font(.caption).foregroundStyle(palette.secondary)
+                    if let identity = game.headerIdentity {
+                        if let name = identity.title, name.localizedCaseInsensitiveCompare(game.title) != .orderedSame {
+                            Text(name).font(.caption).lineLimit(1).accessibilityLabel("Titel fra spilfilen: \(name)")
+                        }
+                        if let code = identity.productCode {
+                            Text(code).font(.caption2.monospaced()).accessibilityLabel("Spilkode \(code)")
+                        }
+                    }
                     Label("Spil", systemImage: "play.fill").font(.caption.weight(.semibold))
                 }
                 .multilineTextAlignment(.leading)

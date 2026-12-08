@@ -68,6 +68,7 @@ struct ArcadeGame: Codable, Identifiable, Equatable, Sendable {
     var lastPlayed: Date?
     var favorite = false
     var coverFileName: String?
+    var headerIdentity: ArcadeHeaderIdentity?
 
     var console: ArcadeConsole {
         switch system {
@@ -83,6 +84,8 @@ struct ArcadeGame: Codable, Identifiable, Equatable, Sendable {
     func matches(console filter: ArcadeConsole?, search: String, favoritesOnly: Bool) -> Bool {
         guard filter == nil || filter == console, !favoritesOnly || favorite else { return false }
         return search.isEmpty || title.localizedStandardContains(search) || console.title.localizedStandardContains(search)
+            || headerIdentity?.title?.localizedStandardContains(search) == true
+            || headerIdentity?.productCode?.localizedStandardContains(search) == true
             || (system != .gameBoy && system.title.localizedStandardContains(search))
     }
 
@@ -123,5 +126,61 @@ enum ArcadeError: LocalizedError {
         case .multipleGames: "ZIP-filen indeholder flere spil. Pak den ud i Filer, og vælg det spil, du vil importere."
         case .missingFile: "Spilfilen eller den gemte position mangler."
         }
+    }
+}
+
+
+/// Read-only identification from a bounded ROM header, never from a network lookup.
+struct ArcadeHeaderIdentity: Codable, Equatable, Sendable {
+    let title: String?
+    let productCode: String?
+
+    static let readLimit = 0x160
+
+    static func parse(_ data: Data, system: ArcadeSystem) -> Self? {
+        let bytes = Array(data.prefix(readLimit))
+        func ascii(_ range: Range<Int>) -> String? {
+            guard range.lowerBound >= 0, range.upperBound <= bytes.count else { return nil }
+            let text = bytes[range].prefix { $0 != 0 }
+            guard !text.isEmpty, text.allSatisfy({ (32...126).contains($0) }) else { return nil }
+            let value = String(decoding: text, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+            return value.rangeOfCharacter(from: .alphanumerics) == nil ? nil : value
+        }
+        let title: String?
+        let code: String?
+        switch system {
+        case .gameBoy:
+            guard bytes.count >= 0x150 else { return nil }
+            let sum = bytes[0x134..<0x14d].reduce(UInt8(0)) { ($0 &- $1) &- 1 }
+            guard sum == bytes[0x14d] else { return nil }
+            let color = bytes[0x143] == 0x80 || bytes[0x143] == 0xc0
+            let manufacturer = color ? ascii(0x13f..<0x143) : nil
+            let qualified = manufacturer.flatMap { $0.count == 4 && $0.utf8.allSatisfy(isCodeByte) ? $0 : nil }
+            title = ascii(0x134..<(qualified != nil ? 0x13f : color ? 0x143 : 0x144))
+            code = qualified
+        case .gameBoyAdvance:
+            guard bytes.count >= 0xc0, bytes[0xb2] == 0x96 else { return nil }
+            let check = bytes[0xa0..<0xbd].reduce(UInt8(0)) { $0 &- $1 } &- 0x19
+            guard check == bytes[0xbd] else { return nil }
+            title = ascii(0xa0..<0xac)
+            code = ascii(0xac..<0xb0).flatMap { $0.count == 4 && $0.utf8.allSatisfy(isCodeByte) ? $0 : nil }
+        case .ds:
+            guard bytes.count >= 0x160 else { return nil }
+            let crc = bytes[0..<0x15e].reduce(UInt16(0xffff)) { partial, byte in
+                var current = partial ^ UInt16(byte)
+                for _ in 0..<8 { current = (current >> 1) ^ ((current & 1) == 1 ? 0xa001 : 0) }
+                return current
+            }
+            guard crc == UInt16(bytes[0x15e]) | (UInt16(bytes[0x15f]) << 8) else { return nil }
+            title = ascii(0..<12)
+            code = ascii(12..<16).flatMap { $0.count == 4 && $0.utf8.allSatisfy(isCodeByte) ? $0 : nil }
+        case .nes, .snes, .n64:
+            return nil
+        }
+        return title == nil && code == nil ? nil : .init(title: title, productCode: code)
+    }
+
+    private static func isCodeByte(_ value: UInt8) -> Bool {
+        (48...57).contains(value) || (65...90).contains(value)
     }
 }

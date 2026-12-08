@@ -64,14 +64,15 @@ actor ArcadeStorage {
         guard bytes <= ArcadeFilePolicy.maximumROMBytes else { throw ArcadeError.tooLarge }
         let handle = try FileHandle(forReadingFrom: input)
         defer { try? handle.close() }
-        let header = try handle.read(upToCount: 4) ?? Data()
+        let metadata = try handle.read(upToCount: ArcadeHeaderIdentity.readLimit) ?? Data()
+        let header = Data(metadata.prefix(4))
         if system == .nes, header != Data([0x4e, 0x45, 0x53, 0x1a]) { throw ArcadeError.invalidFile }
         if system == .n64, ![Data([0x80, 0x37, 0x12, 0x40]), Data([0x37, 0x80, 0x40, 0x12]), Data([0x40, 0x12, 0x37, 0x80])].contains(header) {
             throw ArcadeError.invalidFile
         }
         let ext = URL(fileURLWithPath: finalName).pathExtension.lowercased()
         let game = ArcadeGame(id: UUID(), title: ArcadeFilePolicy.readableTitle(finalName), system: system,
-                              fileName: "game." + ext, imported: Date())
+                              fileName: "game." + ext, imported: Date(), headerIdentity: ArcadeHeaderIdentity.parse(metadata, system: system))
         let folder = directory(game)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         do {
