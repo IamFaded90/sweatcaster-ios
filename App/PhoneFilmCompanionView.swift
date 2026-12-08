@@ -30,6 +30,7 @@ import SwiftUI
     @State private var limit: Task<Void, Never>?
     @State private var busy = false
     @State private var contextVisible = false
+    @State private var useViewingShelf = false
     private var assistantContext: AssistantWorkingContext? {
         guard !filmTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let playback = CastLibraryBridge.nowPlaying
@@ -102,6 +103,9 @@ import SwiftUI
                                 Text("Skuespilleropslag bruger internettet og virker også uden PC.").font(.caption).foregroundStyle(.secondary)
                             }
                             if !actorMode {
+                            Toggle("Brug min se-liste som baggrund", isOn: $useViewingShelf)
+                                .disabled(busy)
+                                .accessibilityHint("Gælder kun et entydigt titelmatch og den lokale model.")
                             Button("Brug tilgængeligt filmforløb", systemImage: "film.stack") { loadDialogue() }
                                 .disabled(busy || whisper.active || whisper.starting || whisper.processing)
                             DisclosureGroup("Tilføj et lyduddrag fra TV’et, hvis der mangler kontekst") {
@@ -336,6 +340,13 @@ import SwiftUI
         }
         guard !busy else { return }
         let lookup = actorMode
+        let shelfContext: String? = if useViewingShelf, !lookup {
+            {
+                let viewing = FilmViewingShelfStore()
+                guard (try? viewing.load()) != nil else { return nil }
+                return viewing.shelf.companionContext(exactTitle: CastLibraryBridge.nowPlaying?.title ?? filmTitle)
+            }()
+        } else { nil }
         let person = actor.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !lookup || !person.isEmpty else { return }
         guard lookup || PhoneModels.isReady(model) else { notice = "Vælg først en klar telefonmodel."; return }
@@ -364,7 +375,10 @@ import SwiftUI
                         try Task.checkCancellation(); sources = research.sources
                         evidence = FilmCastExtraction.instructions(person: person, evidence: research.context, currentFilm: movie)
                     }
-                } else { evidence = PhoneFilmContext.instructions(transcript: input, question: prompt) }
+                } else {
+                    evidence = PhoneFilmContext.instructions(transcript: input, question: prompt)
+                        + (shelfContext.map { "\nStatus fra din se-liste er kun baggrund; drøft ikke scener, som ikke står i uddraget: " + $0 } ?? "")
+                }
                 let result = try await driver.respond(to: lookup ? "Hvem er " + person + ", og hvilke andre film og serier er vedkommende kendt fra?" : prompt, original: prompt,
                     instructions: evidence, history: [],
                     usesTools: false, showsPartialText: false) { _ in }

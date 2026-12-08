@@ -11,6 +11,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
 
 @MainActor public struct CastBrowserScreen: View {
     @StateObject private var model: CastAppModel
+    @State private var showLibrary = false
     @State private var browserOpened = false
     @State private var showSettings = false
     @State private var showAdvisor = false
@@ -23,20 +24,24 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
     private let onBack: (() -> Void)?
     private let isVisible: Bool
     private let filmAdvisor: CastFilmAdvisor?
+    private let filmLibrary: (@MainActor () -> AnyView)?
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     public init() {
         onBack = nil
         isVisible = true
         filmAdvisor = nil
+        filmLibrary = nil
         _ = Self.castContext
         _model = StateObject(wrappedValue: CastAppModel())
     }
 
-    init(model: CastAppModel, onBack: (() -> Void)? = nil, isVisible: Bool = true, filmAdvisor: CastFilmAdvisor? = nil) {
+    init(model: CastAppModel, onBack: (() -> Void)? = nil, isVisible: Bool = true,
+         filmAdvisor: CastFilmAdvisor? = nil, filmLibrary: (@MainActor () -> AnyView)? = nil) {
         self.onBack = onBack
         self.isVisible = isVisible
         self.filmAdvisor = filmAdvisor
+        self.filmLibrary = filmLibrary
         _ = Self.castContext
         _model = StateObject(wrappedValue: model)
     }
@@ -83,12 +88,19 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if filmLibrary != nil {
+                        Button("Min se-liste", systemImage: "list.bullet.rectangle") { showLibrary = true }
+                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    }
                     Button("Indstillinger til Film", systemImage: "gearshape") { showSettings = true }
                         .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                     CastButton().frame(width: 44, height: 44).accessibilityLabel("Vælg Chromecast")
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsSheet(model: model).filmPresentation() }
+            .sheet(isPresented: $showLibrary) {
+                if let filmLibrary { filmLibrary().filmPresentation() }
+            }
             .sheet(isPresented: $showAdvisor, onDismiss: takeAdvisedPlayback) {
                 if let filmAdvisor {
                     filmAdvisor { request in
@@ -183,6 +195,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
     private let phoneFilmHelp: (@MainActor () -> AnyView)?
     private let phoneFilmPrompt: (@MainActor (CastFilmCompanionPrompt) -> AnyView)?
     private let filmAdvisor: CastFilmAdvisor?
+    private let filmLibrary: (@MainActor () -> AnyView)?
     private let content: () -> Content
     @Environment(\.scenePhase) private var phase
     @State private var model: CastAppModel?
@@ -197,6 +210,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                 phoneFilmHelp: (@MainActor () -> AnyView)? = nil,
                 phoneFilmPrompt: (@MainActor (CastFilmCompanionPrompt) -> AnyView)? = nil,
                 filmAdvisor: CastFilmAdvisor? = nil,
+                filmLibrary: (@MainActor () -> AnyView)? = nil,
                 @ViewBuilder content: @escaping () -> Content) {
         self.isSelected = isSelected
         self.background = background
@@ -212,13 +226,15 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         self.phoneFilmHelp = phoneFilmHelp
         self.phoneFilmPrompt = phoneFilmPrompt
         self.filmAdvisor = filmAdvisor
+        self.filmLibrary = filmLibrary
         self.content = content
     }
 
     public var body: some View {
         ZStack {
             if let model {
-                CastBrowserScreen(model: model, onBack: onBack, isVisible: isSelected, filmAdvisor: filmAdvisor)
+                CastBrowserScreen(model: model, onBack: onBack, isVisible: isSelected,
+                                  filmAdvisor: filmAdvisor, filmLibrary: filmLibrary)
                     .opacity(isSelected ? 1 : 0)
                     .animation(nil, value: isSelected)
                     .allowsHitTesting(isSelected)
