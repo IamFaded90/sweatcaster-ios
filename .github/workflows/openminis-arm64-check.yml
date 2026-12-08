@@ -98,6 +98,13 @@ jobs:
           archive="$RUNNER_TEMP/alpine-minirootfs-3.21.10-aarch64.tar.gz"
           curl --fail --silent --show-error --location --retry 2 --max-time 60 -o "$archive" "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/$(basename "$archive")"
           printf '%s  %s\n' fc957a820e80660eec7c1dde2b619385f153f1c04d0eb537449eb6b6c24ba107 "$archive" | shasum -a 256 -c -
+          # fakefsify is not a Meson target unless native libarchive is found.
+          brew list --versions libarchive >/dev/null 2>&1 || brew install libarchive
+          archive_prefix="$(brew --prefix libarchive)"
+          test -f "$archive_prefix/lib/pkgconfig/libarchive.pc"
+          export PKG_CONFIG_PATH="$archive_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          pkg-config --print-errors --exists libarchive
+          printf 'Native libarchive: %s\n' "$(pkg-config --modversion libarchive)"
           meson setup "$ish/build-native" "$ish" --buildtype=release -Dlog="" -Dkernel=ish -Dengine=asbestos -Dguest_arch=arm64
           ninja -C "$ish/build-native" tools/fakefsify
           root="$RUNNER_TEMP/openminis-smoke-root"
