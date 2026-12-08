@@ -20,7 +20,7 @@ extension AgentPhoneChat {
                 let worker = Task.detached(priority: .userInitiated) {
                     try AgentDocument.chatAttachment(adding: urls.map { url in
                         try Task.checkCancellation()
-                        return try AgentDocumentIndex.ingest(url)
+                        return try AgentDocumentIndex.ingest(url, resumePDFFor: owner)
                     }, to: prior)
                 }
                 let document = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }

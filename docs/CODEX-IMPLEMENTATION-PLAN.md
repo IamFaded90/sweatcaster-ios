@@ -15,7 +15,7 @@ Arbejdet foregår kun på den separate lokale gren codex/fadedai-codex-implement
 | 3 | PhoneClaw | Opfølgninger og kontekst, uden at originalopgaven gentages. | Afgrænset eksisterende port bevaret. |
 | 4 | Pi | Ret agenten, mens den arbejder, ved et sikkert trin. | Afgrænset eksisterende port bevaret. |
 | 5 | mobileLLM | Lang samtale: prioritér aktive krav og kilder inden for budget. | Afgrænset eksisterende port bevaret. |
-| 6 | OpenMinis | Agenternes computer: arbejdsrum, browser, filer, godkendte telefonværktøjer og synlig aktivitet. | Motorforsøget stoppet efter aftale; øvrige eksisterende funktioner bevares, ikke markeret færdig. |
+| 6 | OpenMinis | Agenternes computer: arbejdsrum, browser, filer, godkendte telefonværktøjer og synlig aktivitet. | Behold den oprindelige løsning uændret efter ejerens beslutning. Ingen OpenMinis-motor eller yderligere arbejde under punktet. |
 | 7 | OpenIntelligence | Dokumentassistent på iPhone: PDF, billeder, Office, struktur, søgning på tværs, trykbare passagehenvisninger og genoptagelse af større importer. | Eksisterende lokale ekstraktorer bevares. Se delmilepæl nedenfor. Genoptagelig PDF-delingsimport er implementeret og kontrolleret lokalt. Andre importveje og komplette iPhone-forløb er endnu ikke leveret. |
 | 8 | Neon Vision Editor | Code Bot-projekter med flere filer, faner og genoptagelse, HTML/Markdown/SVG-preview, filændringer og AI med valgt kontekst. | Ikke udført i denne omgang. |
 | 9 | RisuAI | Privat chat: personlighed, lang kontekst, brugerafgrænset viden, frivillige gruppesamtaler og medier. | Ikke udført i denne omgang; intet GPL-materiale importeret. |
@@ -28,10 +28,18 @@ Landsbyen/Pixel Agents kommer kun tilbage i udviklingsopgaven, når ejeren selv 
 
 OpenIntelligence SearchPassagesIntent, MIT, revision 0078645328416f6f60dcdfa67ea2d8bf2ac90b29: et begrænset, struktureret resultat med faktiske passager, ikke et modelskrevet søgesvar. I FadedAI søges kun i de filer, der er valgt til den konkrete opgave, med den eksisterende lokale rangering og filtilladelse. Resultatet åbnes på opgaven med navn, side eller Office-lokation, uddrag og præcist tegnindeks. Brug ikke et søgetræf som bevis for, at hele dokumentet er læst. Ingen ny model eller server.
 
-En PDF delt til FadedAI gemmer nu hver færdiglæst side i den allerede valgte dels private område og genoptager fra sidste gemte side. Teknikken følger OpenIntelligences fingeraftryksbundne streaming-checkpoint. PDF-filer fra andre indgange, Office-genoptagelse, tydelig visning af ikke-indlæste sider og fysisk iPhone-afprøvning er endnu ikke dækket.
+En PDF delt til FadedAI gemmer nu hver færdiglæst side i den allerede valgte dels private område og genoptager fra sidste gemte side. Teknikken følger OpenIntelligences fingeraftryksbundne streaming-checkpoint. Office-genoptagelse, tydelig visning af ikke-indlæste sider og fysisk iPhone-afprøvning er endnu ikke dækket.
 
 Lokalt: 149 Swift/GRDB/MCP-kontroller bestod, bl.a. to nye kontroller af PDF-/Office-lokationer, filer med samme tekst, genåbning og ejeradskillelse. App-filerne er syntaksparset; projektets statiske kontrol godkendte 1313 objekter. Ikke en iPhone-build.
 
 På den adskilte gren bestod 151 lokale Swift/GRDB/MCP-kontroller. De to nye prøver kontrollerer genoptagelse fra sidste gemte side, dokumentidentitet, fastholdt OCR-budget og stop ved mislykket checkpoint-skrivning. Projektreferencer og Swift-syntaks bestod. Det er ikke en kørsel af appen på iPhone.
 
 Den kombinerede Swift-regression med to valgte PDF-kilder og en ikke-valgt kilde bestod: Afbrudt laesning genoptages uden dubletter, og citaterne bevarer hver sin kilde og side efter genaabning. Alle 152 lokale kontroller bestod. Proeven bruger syntetiske sidetekster; PDFKit og fysisk iPhone er ikke testet.
+
+## PDF-genoptagelse fra chatternes filvælgere
+
+Både almindelig chat og agentchat genbruger nu mekanismen til at gemme sidefremskridt, når samme PDF vælges igen efter en afbrydelse. Genoptagelse kræver samme ejer og samme filindhold, ikke bare samme navn. Der gemmes ingen reference til den valgte original og ingen kopi af PDF'en. Beskyttet, midlertidig sidetekst fjernes efter vellykket læsning og indeksering. På en senere import opryddes cacheposter ældre end et døgn, og der beholdes højst 12 poster. Hvis cachen ikke er tilgængelig, prøves almindelig import uden genoptagelse. Bibliotekets og arbejdsrummets øvrige filvælgere er uændrede.
+
+iPhone-prøve: Vælg en lokal, flersidet PDF i almindelig chat og igen i agentchat, afbryd, og vælg derefter samme fil hos samme ejer. Kontroller sidetal og kilder. Prøv en anden PDF med samme navn og samme PDF under en anden ejer. Ingen af dem må genbruge checkpointet. Afprøv også lokale filer og iCloud-filer separat. Ingen push eller ny iPhone-build.
+
+Lokalt: 153 Swift-kontroller bestod. De aendrede app-filer bestod Swift-syntakskontrol, og 1313 projektreferencer blev godkendt. Selve iPhone-filvaelgeren og PDFKit afventer afproevning.

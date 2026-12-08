@@ -18,7 +18,6 @@ public struct AgentPDFPageCheckpoint: Codable, Equatable, Sendable {
 
     public static let storedByteLimit = 200_000
     private static let maximumPages = 30
-    private static let maximumOCRPages = 3
     private static let maximumText = 24_000
 
     private let format: Int
@@ -26,30 +25,34 @@ public struct AgentPDFPageCheckpoint: Codable, Equatable, Sendable {
     public let fingerprint: String
     public let pageCount: Int
     public private(set) var pages: [Page]
+    private var ocrLimit: Int?
 
     public var supportedPages: Int { min(pageCount, Self.maximumPages) }
     public var truncated: Bool { pages.count < pageCount || pages.contains(where: \.incomplete) }
 
-    public static func restore(_ data: Data?, sourceID: UUID, fingerprint: String, pageCount: Int) -> Self {
-        let fresh = Self(format: 1, sourceID: sourceID, fingerprint: fingerprint, pageCount: pageCount, pages: [])
+    public static func restore(_ data: Data?, sourceID: UUID, fingerprint: String, pageCount: Int, ocrPageLimit: Int = 3) -> Self {
+        let boundedOCR = min(max(ocrPageLimit, 0), maximumPages)
+        let fresh = Self(format: 1, sourceID: sourceID, fingerprint: fingerprint, pageCount: pageCount, pages: [], ocrLimit: boundedOCR)
         guard let data, data.count <= storedByteLimit,
               let value = try? JSONDecoder().decode(Self.self, from: data),
               value.format == 1, value.sourceID == sourceID,
               value.fingerprint == fingerprint, value.pageCount == pageCount,
               value.pages.count <= max(0, fresh.supportedPages),
               value.pages.enumerated().allSatisfy({ $0.offset + 1 == $0.element.number }),
-              value.pages.filter(\.attemptedOCR).count <= maximumOCRPages,
+              (value.ocrLimit ?? 3) == boundedOCR,
+              value.pages.filter(\.attemptedOCR).count <= boundedOCR,
               value.pages.reduce(0, { $0 + $1.text.unicodeScalars.count }) <= maximumText else { return fresh }
         return value
     }
 
     public mutating func process(
+        continueAtTextLimit: Bool = false,
         read: (Int, Bool) throws -> Extraction,
         persist: (Self) throws -> Void
     ) throws {
         var remainingText = Self.maximumText - pages.reduce(0) { $0 + $1.text.unicodeScalars.count }
-        var remainingOCR = Self.maximumOCRPages - pages.filter(\.attemptedOCR).count
-        while pages.count < supportedPages, remainingText > 0 {
+        var remainingOCR = (ocrLimit ?? 3) - pages.filter(\.attemptedOCR).count
+        while pages.count < supportedPages, remainingText > 0 || continueAtTextLimit {
             try Task.checkCancellation()
             let number = pages.count + 1
             let extraction = try read(number, remainingOCR > 0)

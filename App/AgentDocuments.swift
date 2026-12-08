@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import NaturalLanguage
 import PhoneAgentCore
@@ -247,8 +248,9 @@ enum AgentDocumentIndex {
         }
     }
 
-    static func ingest(_ url: URL) throws -> AgentDocument {
+    static func ingest(_ url: URL, resumePDFFor owner: UUID? = nil) throws -> AgentDocument {
         let bytes = try read(url), type = url.pathExtension.lowercased()
+        if type == "pdf", let owner { return try resumablePDF(bytes, name: url.lastPathComponent, owner: owner) }
         let pages: [(Int?, String, String?)]
         if officeExtensions.contains(type) {
             pages = try OfficeDocumentLoader.load(bytes, type: type).map { (nil, $0.text, $0.location) }
@@ -298,6 +300,77 @@ enum AgentDocumentIndex {
         }
         guard !passages.isEmpty else { throw Failure.noText }
         return AgentDocument(id: UUID(), name: String(name.prefix(100)), model: model?.modelIdentifier, passages: passages)
+    }
+
+    private static let pickerPDFLock = NSLock()
+
+    /// Only reselecting the same bytes from Files, in the same agent context, can reuse a checkpoint.
+    /// No bookmark or copy of the original is kept; the disposable text cache stays on the iPhone.
+    private static func resumablePDF(_ bytes: Data, name: String, owner: UUID) throws -> AgentDocument {
+        pickerPDFLock.lock()
+        defer { pickerPDFLock.unlock() }
+        try Task.checkCancellation()
+        guard let pdf = PDFDocument(data: bytes), !pdf.isLocked else { throw Failure.unsupported }
+        guard (1...30).contains(pdf.pageCount) else { throw Failure.tooLong }
+        let fingerprint = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let root = URL.cachesDirectory.appending(path: "PickerPDFProgress", directoryHint: .isDirectory)
+        let file = root.appending(path: "\(owner.uuidString)-\(fingerprint).json")
+        let manager = FileManager.default
+        do {
+            try manager.createDirectory(at: root, withIntermediateDirectories: true)
+            let store = LocalFileStore(root: root, maximumBytes: AgentPDFPageCheckpoint.storedByteLimit)
+            let expiresBefore = Date().addingTimeInterval(-24 * 60 * 60)
+            let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
+            var active: [(URL, Date)] = []
+            for entry in try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys)) {
+                guard entry.pathExtension == "json",
+                      let info = try? entry.resourceValues(forKeys: keys), info.isRegularFile == true,
+                      info.isSymbolicLink != true, let modified = info.contentModificationDate else { continue }
+                if modified < expiresBefore { try store.delete(entry) }
+                else if entry.lastPathComponent != file.lastPathComponent { active.append((entry, modified)) }
+            }
+            for (entry, _) in active.sorted(by: { $0.1 > $1.1 }).dropFirst(11) { try store.delete(entry) }
+            let previous: Data?
+            if store.exists(file) {
+                let safe = try LocalFileStore.safeWriteURL(file, within: root)
+                previous = try LocalFileStore.readBytes(from: safe, maximumBytes: AgentPDFPageCheckpoint.storedByteLimit)
+            } else { previous = nil }
+            var progress = AgentPDFPageCheckpoint.restore(previous, sourceID: owner, fingerprint: fingerprint,
+                                                           pageCount: pdf.pageCount, ocrPageLimit: 30)
+            var remaining = 24_000 - progress.pages.reduce(0) { $0 + $1.text.unicodeScalars.count }
+            do {
+                try progress.process(continueAtTextLimit: true, read: { number, mayOCR in
+                    guard let page = pdf.page(at: number - 1) else { return .unavailable }
+                    return try autoreleasepool {
+                        let readable = page.string ?? ""
+                        let needsOCR = readable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        let text = needsOCR && mayOCR ? try SharedAssistantInput.recognizePage(page) : readable
+                        let count = text.unicodeScalars.count
+                        guard count <= remaining else { throw Failure.tooLong }
+                        remaining -= count
+                        return .text(text, attemptedOCR: needsOCR && mayOCR)
+                    }
+                }, persist: { completed in
+                    try LocalFileStore.writeBytes(completed.serialized(), to: file, within: root)
+                })
+                guard progress.pages.count == pdf.pageCount else { throw Failure.tooLong }
+                let result = try index(progress.pages.map { ($0.number, $0.text, nil) }, name: name)
+                try store.delete(file)
+                return result
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try? store.delete(file)
+                throw error
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as Failure {
+            throw error
+        } catch {
+            // If transient cache I/O fails, an ordinary explicit import still works.
+            return try index(textPages(bytes, type: "pdf").map { ($0.0, $0.1, nil) }, name: name)
+        }
     }
 
     private static func textPages(_ bytes: Data, type: String) throws -> [(Int?, String)] {
