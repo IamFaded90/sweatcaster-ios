@@ -10,6 +10,7 @@ struct CodeWorkshopFile: Codable, Identifiable, Sendable {
 }
 
 struct CodeWorkshopProject: Codable, Identifiable, Sendable {
+    var copiedTab: UUID? = nil
     let id: UUID
     let name: String
     var files: [CodeWorkshopFile] = []
@@ -60,6 +61,30 @@ struct CodeWorkshopState: Codable, Sendable {
         let project = CodeWorkshopProject(id: UUID(), name: name)
         projects.append(project)
         activeProject = project.id
+    }
+
+    mutating func openTabCopy(id: UUID, name: String, html: String) throws {
+        if let existing = projects.first(where: { $0.copiedTab == id }) {
+            try selectProject(existing.id)
+            return
+        }
+        let usable = name.unicodeScalars.prefix(20).map { scalar in
+            scalar == "/" || scalar == "\\" || CharacterSet.controlCharacters.contains(scalar) ? " " : String(scalar)
+        }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (usable.isEmpty ? "Webfane" : usable) + " (fanekopi)"
+        var unique = title
+        var ordinal = 2
+        while projects.contains(where: { $0.name.caseInsensitiveCompare(unique) == .orderedSame }) {
+            unique = title + " " + String(ordinal)
+            ordinal += 1
+        }
+        var next = self
+        try next.createProject(named: unique)
+        guard let project = next.activeProject, let index = next.projects.firstIndex(where: { $0.id == project })
+        else { throw Failure.invalidSelection }
+        next.projects[index].copiedTab = id
+        try next.addFile(named: "index.html", text: html, to: project)
+        self = next
     }
 
     mutating func removeProject(_ id: UUID) throws {
@@ -119,6 +144,7 @@ struct CodeWorkshopState: Codable, Sendable {
     func validate() throws {
         guard projects.count <= Self.maxProjects, contentBytes <= Self.maxContentBytes,
               Set(projects.map(\.id)).count == projects.count,
+              Set(projects.compactMap(\.copiedTab)).count == projects.compactMap(\.copiedTab).count,
               Set(projects.map { $0.name.lowercased() }).count == projects.count,
               activeProject.map({ project($0) != nil }) ?? projects.isEmpty else { throw Failure.unreadable }
         for project in projects {

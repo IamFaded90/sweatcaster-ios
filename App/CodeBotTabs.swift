@@ -327,6 +327,7 @@ struct CodeBotTab: Codable, Equatable, Identifiable, Sendable {
                                     savedVersion: library.tabs.first { $0.id == tab.id })
                 }
                 ViewThatFits(in: .horizontal) {
+
                     HStack { draftActions(tab) }
                     VStack(alignment: .leading, spacing: FadedSpacing.s) { draftActions(tab) }
                 }
@@ -334,7 +335,17 @@ struct CodeBotTab: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    private func tabCopyLink(_ tab: CodeBotTab) -> some View {
+        NavigationLink {
+            CodeWorkshopView(copiedTab: tab)
+        } label: {
+            Label("Åbn projektkopi på iPhone", systemImage: "doc.on.doc")
+        }
+        .accessibilityHint("Åbner en separat kopi, som ikke ændrer fanen i hjulet.")
+    }
+
     @ViewBuilder private func draftActions(_ tab: CodeBotTab) -> some View {
+        tabCopyLink(tab)
         FadedSecondaryButton("Beskriv en ændring", icon: "pencil") { revise(tab) }
             .disabled(work.working || api == nil)
         Menu("Udkastvalg", systemImage: "ellipsis") {
@@ -356,6 +367,7 @@ struct CodeBotTab: Codable, Equatable, Identifiable, Sendable {
                 VStack(alignment: .leading, spacing: FadedSpacing.s) {
                     FadedSectionHeader(tab.page.title, detail: tab.page.summary)
                     ViewThatFits(in: .horizontal) {
+
                         HStack(spacing: FadedSpacing.s) { savedActions(tab) }
                         VStack(alignment: .leading, spacing: FadedSpacing.s) { savedActions(tab) }
                     }
@@ -365,6 +377,7 @@ struct CodeBotTab: Codable, Equatable, Identifiable, Sendable {
     }
 
     @ViewBuilder private func savedActions(_ tab: CodeBotTab) -> some View {
+        tabCopyLink(tab)
         FadedSecondaryButton("Forhåndsvisning", icon: "eye") {
             editing = false
             preview = .init(tab: tab, allowsInstall: false)

@@ -90,6 +90,17 @@ import Foundation
         print("PASS: model input carries only the selection; applying preserves surrounding text and rejects stale or foreign context")
         try reopened.close(firstFile, in: first)
         precondition(reopened.project(first)!.active == secondFile)
+        let sourceID = UUID()
+        try reopened.openTabCopy(id: sourceID, name: "Bil / tilbud", html: "<body>40</body>")
+        let projectID = reopened.activeProject!
+        let copied = reopened.project(projectID)!.active!
+        try reopened.edit("<body>240</body>", file: copied, in: projectID)
+        try reopened.openTabCopy(id: sourceID, name: "Bil / tilbud", html: "<body>125</body>")
+        precondition(reopened.activeProject == projectID)
+        precondition(reopened.project(projectID)!.files.first?.text == "<body>240</body>")
+        precondition(reopened.project(projectID)!.files.first?.original == "<body>40</body>")
+        print("PASS: tab project copy is local, stable and never overwrites an edited version")
+        precondition(reopened.project(first)!.active == secondFile)
         try reopened.validate()
         print("PASS: restore tabs and edited bytes, original retained, project isolation, invalid paths, duplicates and limits")
     }

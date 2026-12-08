@@ -3,6 +3,8 @@ import UniformTypeIdentifiers
 import WebKit
 
 @MainActor struct CodeWorkshopView: View {
+    var copiedTab: CodeBotTab? = nil
+    @State private var openedTabCopy = false
     @State private var state = CodeWorkshopState()
     @State private var loaded = false
     @State private var error: String?
@@ -47,7 +49,14 @@ import WebKit
                 selection = nil
             }
         }
-        .task { if !loaded { openStore() } }
+        .task {
+            if !loaded { openStore() }
+            if loaded, !openedTabCopy, let copiedTab,
+               change({ try $0.openTabCopy(id: copiedTab.id, name: copiedTab.page.title, html: copiedTab.page.html) }) {
+                openedTabCopy = true
+                syncEditor()
+            }
+        }
         .alert("Nyt projekt", isPresented: $newProject) {
             TextField("Projektnavn", text: $name)
             Button("Opret") { if change({ try $0.createProject(named: name) }) { syncEditor() } }
