@@ -33,3 +33,5 @@ En PDF delt til FadedAI gemmer nu hver færdiglæst side i den allerede valgte d
 Lokalt: 149 Swift/GRDB/MCP-kontroller bestod, bl.a. to nye kontroller af PDF-/Office-lokationer, filer med samme tekst, genåbning og ejeradskillelse. App-filerne er syntaksparset; projektets statiske kontrol godkendte 1313 objekter. Ikke en iPhone-build.
 
 På den adskilte gren bestod 151 lokale Swift/GRDB/MCP-kontroller. De to nye prøver kontrollerer genoptagelse fra sidste gemte side, dokumentidentitet, fastholdt OCR-budget og stop ved mislykket checkpoint-skrivning. Projektreferencer og Swift-syntaks bestod. Det er ikke en kørsel af appen på iPhone.
+
+Den kombinerede Swift-regression med to valgte PDF-kilder og en ikke-valgt kilde bestod: Afbrudt laesning genoptages uden dubletter, og citaterne bevarer hver sin kilde og side efter genaabning. Alle 152 lokale kontroller bestod. Proeven bruger syntetiske sidetekster; PDFKit og fysisk iPhone er ikke testet.

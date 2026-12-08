@@ -47,4 +47,59 @@ final class AgentSharedDocumentSearchTests: XCTestCase {
             return [0]
         }.isEmpty)
     }
+
+    func testResumedSelectedPDFsKeepDistinctPageCitations() throws {
+        enum Interrupted: Error { case stop }
+        let owner = UUID(), a = UUID(), b = UUID(), unselected = UUID()
+        let phrase = "Levering koster 50 kr."
+        func extract(_ source: UUID, name: String, matchingPage: Int, interrupt: Bool) throws -> [AgentSharedPassage] {
+            var data: Data?
+            let fingerprint = source.uuidString
+            var checkpoint = AgentPDFPageCheckpoint.restore(nil, sourceID: source, fingerprint: fingerprint, pageCount: 3)
+            func read(_ page: Int, _ mayOCR: Bool) -> AgentPDFPageCheckpoint.Extraction {
+                .text(page == matchingPage ? phrase : "Overskrift side \(page)", attemptedOCR: false)
+            }
+            if interrupt {
+                XCTAssertThrowsError(try checkpoint.process(read: { page, mayOCR in
+                    if page == 2 { throw Interrupted.stop }
+                    return read(page, mayOCR)
+                }, persist: { data = try $0.serialized() }))
+                checkpoint = AgentPDFPageCheckpoint.restore(data, sourceID: source, fingerprint: fingerprint, pageCount: 3)
+            }
+            var reads: [Int] = []
+            try checkpoint.process(read: { page, mayOCR in
+                reads.append(page)
+                return read(page, mayOCR)
+            }, persist: { data = try $0.serialized() })
+            XCTAssertEqual(reads, interrupt ? [2, 3] : [1, 2, 3])
+            XCTAssertEqual(checkpoint.pages.map(\.number), [1, 2, 3])
+            return checkpoint.pages.map { page in
+                .init(id: source, name: name, text: page.text, page: page.number,
+                      layoutPrefix: "\(name), side \(page.number)\n")
+            }
+        }
+        let selected = try extract(a, name: "Tilbud A.pdf", matchingPage: 1, interrupt: true)
+                     + extract(b, name: "Tilbud B.pdf", matchingPage: 3, interrupt: false)
+        let outside = try extract(unselected, name: "Ikke valgt.pdf", matchingPage: 2, interrupt: false)
+        let context = (selected + outside).map { ($0.layoutPrefix ?? "") + $0.text }.joined(separator: "\n\n")
+        var task = AgentRecord(owner: owner, goal: "Find levering", model: "fixture", context: context)
+        task.indexSharedPassages(selected, in: context)
+        let request = try AgentSharedDocumentSearch.Request.decode(#"{"query":"levering"}"#)
+        let hits = try AgentSharedDocumentSearch.search(request, in: task) { _, passages in
+            XCTAssertEqual(passages.count, 6)
+            return passages.indices.filter { passages[$0].contains(phrase) }
+        }
+        XCTAssertEqual(hits.map(\.sourceID), [a, b])
+        XCTAssertEqual(hits.map(\.page), [1, 3])
+        XCTAssertFalse(hits.contains { $0.sourceID == unselected })
+        let call = AgentCall(tool: AgentSharedDocumentSearch.spec.name, input: "fixture")
+        var receipt = AgentReceipt(call: call, output: "fixture", verified: true)
+        receipt.sharedDocumentHits = hits
+        task.calls = [call]; task.receipts = [receipt]
+        let store = try AgentTaskStore()
+        try store.save(task)
+        let reopened = try store.load(task.id, owner: owner)
+        XCTAssertEqual(AgentSharedDocumentSearch.verifiedHits(in: reopened, taskID: task.id, owner: owner), hits)
+    }
+
 }
