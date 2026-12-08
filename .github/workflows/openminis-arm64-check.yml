@@ -142,7 +142,7 @@ jobs:
           s = p.read_text()
           key = "    if not meson.is_cross_build()\n        # AOT images are not part of ish:"
           assert s.count(key) == 1
-          entry = "    if meson.is_cross_build()\n        executable('openminis-smoke', 'openminis-smoke.c', dependencies: ish)\n    endif\n\n"
+          entry = "    if meson.is_cross_build()\n        executable('openminis-smoke', 'openminis-smoke.c', dependencies: ish, link_args: ['-framework', 'Foundation', '-framework', 'CoreFoundation'])\n    endif\n\n"
           p.write_text(s.replace(key, entry + key, 1))
           PY
           ninja -C "$ish/build-ios-sim" openminis-smoke
