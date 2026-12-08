@@ -70,6 +70,58 @@ final class StructuredDocumentLoaderTests: XCTestCase {
         XCTAssertEqual(pages.map(\.text), ["Første dias", "Andet dias"])
     }
 
+    func testWordReusesCompletedBodyWithoutAnotherCheckpointWrite() throws {
+        let data = try archive(["word/document.xml": "<document><body><p><t>Hej fra Word</t></p></body></document>"])
+        var saved: Data?
+        let original = try OfficeDocumentLoader.load(data, type: "docx",
+            progress: .init(saved: nil, persist: { saved = $0 }))
+        let checkpoint = try XCTUnwrap(saved)
+        let reopened = try OfficeDocumentLoader.load(data, type: "docx",
+            progress: .init(saved: checkpoint, persist: { _ in XCTFail("Already parsed") }))
+        XCTAssertEqual(reopened, original)
+        XCTAssertEqual(reopened.first?.location, "Afsnit 1")
+    }
+
+    func testResumedPowerPointKeepsRealSlideOrderAndDoesNotSaveFirstSlideTwice() throws {
+        let data = try archive([
+            "ppt/presentation.xml": #"<p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId r:id="r2"/><p:sldId r:id="r1"/></p:sldIdLst></p:presentation>"#,
+            "ppt/_rels/presentation.xml.rels": #"<Relationships><Relationship Id="r1" Type="urn:relationships/slide" Target="slides/a.xml"/><Relationship Id="r2" Type="urn:relationships/slide" Target="slides/b.xml"/></Relationships>"#,
+            "ppt/slides/a.xml": "<sld><spTree><p><t>Andet</t></p></spTree></sld>",
+            "ppt/slides/b.xml": "<sld><spTree><p><t>Første</t></p></spTree></sld>"
+        ])
+        try assertResumes(data, type: "pptx", locations: ["Dias 1", "Dias 2"], texts: ["Første", "Andet"])
+    }
+
+    func testResumedExcelKeepsSheetNamesAndCellAddresses() throws {
+        let data = try archive([
+            "xl/workbook.xml": #"<workbook xmlns:r="urn:r"><sheets><sheet name="Budget" r:id="r1"/><sheet name="Salg" r:id="r2"/></sheets></workbook>"#,
+            "xl/_rels/workbook.xml.rels": #"<Relationships><Relationship Id="r1" Type="urn:relationships/worksheet" Target="worksheets/first.xml"/><Relationship Id="r2" Type="urn:relationships/worksheet" Target="worksheets/second.xml"/></Relationships>"#,
+            "xl/worksheets/first.xml": #"<worksheet><sheetData><row r="7"><c r="A7"><v>12</v></c></row></sheetData></worksheet>"#,
+            "xl/worksheets/second.xml": #"<worksheet><sheetData><row r="9"><c r="B9"><v>24</v></c></row></sheetData></worksheet>"#
+        ])
+        try assertResumes(data, type: "xlsx", locations: ["Ark Budget · række 7", "Ark Salg · række 9"],
+                          texts: ["A7: 12", "B9: 24"])
+    }
+
+    private func assertResumes(_ data: Data, type: String, locations: [String], texts: [String]) throws {
+        var saved: Data?
+        let interrupted = OfficeDocumentLoader.Progress(saved: nil) { next in
+            if saved != nil { throw CancellationError() }
+            saved = next
+        }
+        XCTAssertThrowsError(try OfficeDocumentLoader.load(data, type: type, progress: interrupted)) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+        let checkpoint = try XCTUnwrap(saved)
+        var newWrites = 0
+        let resumed = OfficeDocumentLoader.Progress(saved: checkpoint) { _ in newWrites += 1 }
+        let result = try OfficeDocumentLoader.load(data, type: type, progress: resumed)
+        XCTAssertEqual(newWrites, 1)
+        XCTAssertEqual(result.map(\.location), locations)
+        XCTAssertEqual(result.map(\.text), texts)
+        XCTAssertEqual(result, try OfficeDocumentLoader.load(data, type: type))
+    }
+
     func testOfficeRejectsEntitiesAndPartsOverDecompressionBudget() throws {
         let entity = #"<!DOCTYPE document [<!ENTITY note "Hej">]><document/>"#
         let unsafe = try archive(["word/document.xml": entity])

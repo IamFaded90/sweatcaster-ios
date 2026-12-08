@@ -28,7 +28,7 @@ Landsbyen/Pixel Agents kommer kun tilbage i udviklingsopgaven, når ejeren selv 
 
 OpenIntelligence SearchPassagesIntent, MIT, revision 0078645328416f6f60dcdfa67ea2d8bf2ac90b29: et begrænset, struktureret resultat med faktiske passager, ikke et modelskrevet søgesvar. I FadedAI søges kun i de filer, der er valgt til den konkrete opgave, med den eksisterende lokale rangering og filtilladelse. Resultatet åbnes på opgaven med navn, side eller Office-lokation, uddrag og præcist tegnindeks. Brug ikke et søgetræf som bevis for, at hele dokumentet er læst. Ingen ny model eller server.
 
-En PDF delt til FadedAI gemmer nu hver færdiglæst side i den allerede valgte dels private område og genoptager fra sidste gemte side. Teknikken følger OpenIntelligences fingeraftryksbundne streaming-checkpoint. Office-genoptagelse, tydelig visning af ikke-indlæste sider og fysisk iPhone-afprøvning er endnu ikke dækket.
+En PDF delt til FadedAI gemmer nu hver færdiglæst side i den allerede valgte dels private område og genoptager fra sidste gemte side. Teknikken følger OpenIntelligences fingeraftryksbundne streaming-checkpoint. Status for Office står nedenfor. Tydelig visning af ikke-indlæste sider og fysisk iPhone-afprøvning er endnu ikke dækket.
 
 Lokalt: 149 Swift/GRDB/MCP-kontroller bestod, bl.a. to nye kontroller af PDF-/Office-lokationer, filer med samme tekst, genåbning og ejeradskillelse. App-filerne er syntaksparset; projektets statiske kontrol godkendte 1313 objekter. Ikke en iPhone-build.
 
@@ -43,3 +43,11 @@ Både almindelig chat og agentchat genbruger nu mekanismen til at gemme sidefrem
 iPhone-prøve: Vælg en lokal, flersidet PDF i almindelig chat og igen i agentchat, afbryd, og vælg derefter samme fil hos samme ejer. Kontroller sidetal og kilder. Prøv en anden PDF med samme navn og samme PDF under en anden ejer. Ingen af dem må genbruge checkpointet. Afprøv også lokale filer og iCloud-filer separat. Ingen push eller ny iPhone-build.
 
 Lokalt: 153 Swift-kontroller bestod. De aendrede app-filer bestod Swift-syntakskontrol, og 1313 projektreferencer blev godkendt. Selve iPhone-filvaelgeren og PDFKit afventer afproevning.
+
+## Office-genoptagelse
+
+Almindelig chat, agentchat og deling bruger samme lokale Office-læser. Excel genoptager ved næste ark og PowerPoint ved næste dias. Word genbruger dokumentteksten, hvis selve dokumentdelen allerede var læst før en afbrydelse; en afbrudt gennemgang midt i Word-teksten starter forfra. Excel og PowerPoint genlæser metadata og eventuelle fælles tabeller, ikke allerede behandlede ark eller dias. Ordren og de præcise kildehenvisninger bevares. Cache-genbrug kræver matchende filindhold og samme ejer i filvælgeren eller samme element i delingsindbakken. En færdig fil i chatten sletter filvælgerens midlertidige cache; delingsindbakkens cache følger det delte elements sletning. Dokumentet behandles uden pc, modelupload eller ny afhængighed.
+
+iPhone-prøve: Afbryd import af flere Excel-ark og PowerPoint-dias, vælg samme fil igen, og kontrollér rækkefølge og kildehenvisninger. En ændret fil med samme navn må ikke genbruge det gamle indhold. Prøv begge chattyper og en delt fil.
+
+11 lokale Office/CSV/JSON-kontroller bestod med den eksisterende ZIPFoundation. Det inkluderer tre nye afbrydelses-/genoptagelseskontroller med XLSX, PPTX og DOCX. Native indgange bestod Swift-syntakskontrol, ikke iPhone-test.

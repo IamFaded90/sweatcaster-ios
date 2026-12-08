@@ -45,6 +45,7 @@ struct SharedAssistantInput: Identifiable, Sendable {
     private static let fileLimit = 10 * 1_024 * 1_024
     private static let textLimit = 24_000
     private static let pdfImportLock = NSLock()
+    private static let officeImportLock = NSLock()
     private static let pdfCheckpointFile = "pdf-page-checkpoint.json"
     private static let manifestLimit = 128 * 1_024
 
@@ -129,7 +130,20 @@ struct SharedAssistantInput: Identifiable, Sendable {
         case .office:
             guard let filename = manifest.filename else { throw Failure.malformed }
             let type = (filename as NSString).pathExtension.lowercased()
-            let segments = try OfficeDocumentLoader.load(attachment(), type: type)
+            Self.officeImportLock.lock()
+            defer { Self.officeImportLock.unlock() }
+            try Task.checkCancellation()
+            let bytes = try attachment()
+            let fingerprint = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            let checkpoint = "office1-\(fingerprint)-\(type).json"
+            let previous = try? Self.readFile(checkpoint, in: folder, limit: OfficeDocumentLoader.Progress.byteLimit)
+            let progress = OfficeDocumentLoader.Progress(saved: previous, persist: { data in
+                let info = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard info.isDirectory == true, info.isSymbolicLink != true else { throw Failure.malformed }
+                let file = folder.appending(path: checkpoint, directoryHint: .notDirectory)
+                try? LocalFileStore.writeBytes(data, to: file, within: folder)
+            })
+            let segments = try OfficeDocumentLoader.load(bytes, type: type, progress: progress)
             return try document(segments.map { (nil, $0.text, $0.location) }, truncated: false)
         }
     }

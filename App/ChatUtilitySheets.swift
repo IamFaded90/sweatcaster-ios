@@ -10,7 +10,7 @@ extension ChatView {
             defer { documentImportTask = nil }
             do {
                 let url = try result.get()
-                let worker = Task.detached(priority: .userInitiated) { try AgentDocumentIndex.ingest(url, resumePDFFor: owner) }
+                let worker = Task.detached(priority: .userInitiated) { try AgentDocumentIndex.ingest(url, resumeDocumentFor: owner) }
                 let document = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 try Task.checkCancellation()
                 guard sessionID == session, preferenceOwnerID == owner, task == nil else { throw CancellationError() }

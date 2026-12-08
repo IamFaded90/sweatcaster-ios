@@ -10,7 +10,7 @@ import ZIPFoundation
 
 /// Source-aware native loaders; no second model stack or server required.
 enum StructuredDocumentLoader {
-    struct Segment: Equatable, Sendable { let location: String; let text: String }
+    struct Segment: Codable, Equatable, Sendable { let location: String; let text: String }
     enum Failure: LocalizedError {
         case format, size
         var errorDescription: String? { self == .format ? "Filen har et ugyldigt JSON- eller CSV-format. Kontrollér især citationstegn og kolonner." : "Del filen op i mindre dele med højst 24.000 tegn." }
@@ -115,15 +115,67 @@ enum OfficeDocumentLoader {
         }
     }
 
-    static func load(_ bytes: Data, type: String) throws -> [Segment] {
+    final class Progress {
+        struct Part: Codable {
+            let path: String
+            let segments: [Segment]
+        }
+
+        static let byteLimit = 200_000
+        private let persist: (Data) throws -> Void
+        private var previous: [Part]
+        private var accepted: [Part] = []
+        private var count = 0
+        private var characters = 0
+
+        init(saved: Data?, persist: @escaping (Data) throws -> Void) {
+            self.persist = persist
+            if let saved, saved.count <= Self.byteLimit,
+               let parts = try? JSONDecoder().decode([Part].self, from: saved), parts.count <= 30 {
+                let segments = parts.flatMap(\.segments)
+                previous = segments.count <= 100 && segments.reduce(0, { $0 + $1.text.unicodeScalars.count }) <= OfficeDocumentLoader.textLimit
+                    ? parts : []
+            } else { previous = [] }
+        }
+
+        fileprivate func part(_ path: String, onReuse: () throws -> Void,
+                              read: () throws -> [Segment]) throws -> [Segment] {
+            try Task.checkCancellation()
+            let offset = accepted.count
+            let reused = previous.indices.contains(offset) && previous[offset].path == path
+            let result: [Segment]
+            if reused {
+                try onReuse()
+                result = previous[offset].segments
+            } else {
+                previous = []
+                result = try read()
+            }
+            try Task.checkCancellation()
+            let text = result.reduce(0) { $0 + $1.text.unicodeScalars.count }
+            guard count + result.count <= 100, characters + text <= OfficeDocumentLoader.textLimit else { throw Failure.oversized }
+            let next = accepted + [Part(path: path, segments: result)]
+            if !reused {
+                let encoded = try JSONEncoder().encode(next)
+                if encoded.count <= Self.byteLimit { try persist(encoded) }
+            }
+            accepted = next
+            count += result.count
+            characters += text
+            return result
+        }
+    }
+
+    static func load(_ bytes: Data, type: String, progress: Progress? = nil) throws -> [Segment] {
         guard bytes.count <= fileLimit else { throw Failure.oversized }
         do {
             let package = try Parts(bytes)
             let output: [Segment]
             switch type {
-            case "docx": output = try word(package)
-            case "xlsx": output = try workbook(package)
-            case "pptx": output = try presentation(package)
+            case "docx":
+                output = try readPart("word/document.xml", in: package, progress: progress) { try word(package) }
+            case "xlsx": output = try workbook(package, progress: progress)
+            case "pptx": output = try presentation(package, progress: progress)
             default: throw Failure.invalid
             }
             guard !output.isEmpty else { throw Failure.empty }
@@ -134,6 +186,12 @@ enum OfficeDocumentLoader {
         } catch is CancellationError { throw CancellationError() }
         catch let failure as Failure { throw failure }
         catch { throw Failure.invalid }
+    }
+
+    private static func readPart(_ path: String, in package: Parts, progress: Progress?,
+                                 read: () throws -> [Segment]) throws -> [Segment] {
+        guard let progress else { return try read() }
+        return try progress.part(path, onReuse: { try package.chargeReusedPart(path) }, read: read)
     }
 
     private final class Parts {
@@ -152,6 +210,12 @@ enum OfficeDocumentLoader {
             }
             self.archive = archive
             entries = files
+        }
+
+        func chargeReusedPart(_ path: String) throws {
+            guard let entry = entries[path], entry.uncompressedSize > 0 else { throw Failure.invalid }
+            guard entry.uncompressedSize <= UInt64(min(partLimit, remaining)) else { throw Failure.oversized }
+            remaining -= Int(entry.uncompressedSize)
         }
 
         func read(_ path: String) throws -> Data {
@@ -198,17 +262,19 @@ enum OfficeDocumentLoader {
         return output
     }
 
-    private static func presentation(_ package: Parts) throws -> [Segment] {
+    private static func presentation(_ package: Parts, progress: Progress?) throws -> [Segment] {
         let paths = try relationships(package.read("ppt/_rels/presentation.xml.rels"), root: "ppt", kind: "slide")
         var order: [String] = []
         try XML.walk(package.read("ppt/presentation.xml"), start: { stack, attributes in
             if stack.last == "sldId", stack.contains("sldIdLst"), let key = relationID(attributes) { order.append(key) }
             guard order.count <= 30 else { throw Failure.oversized }
         })
-        return try order.enumerated().compactMap { index, id in
+        return try order.enumerated().flatMap { index, id in
             guard let path = paths[id] else { throw Failure.invalid }
-            let text = try paragraphs(in: package.read(path), scope: "spTree").filter { !$0.isEmpty }.joined(separator: "\n")
-            return text.isEmpty ? nil : .init(location: "Dias \(index + 1)", text: text)
+            return try readPart(path, in: package, progress: progress) {
+                let text = try paragraphs(in: package.read(path), scope: "spTree").filter { !$0.isEmpty }.joined(separator: "\n")
+                return text.isEmpty ? [] : [.init(location: "Dias \(index + 1)", text: text)]
+            }
         }
     }
 
@@ -239,7 +305,7 @@ enum OfficeDocumentLoader {
         return paragraphs
     }
 
-    private static func workbook(_ package: Parts) throws -> [Segment] {
+    private static func workbook(_ package: Parts, progress: Progress?) throws -> [Segment] {
         let rels = try package.read("xl/_rels/workbook.xml.rels")
         let paths = try relationships(rels, root: "xl", kind: "worksheet")
         let strings = try relationships(rels, root: "xl", kind: "sharedStrings")
@@ -263,7 +329,10 @@ enum OfficeDocumentLoader {
         for sheet in sheets {
             // Chart sheets have no cell data and are omitted.
             guard let path = paths[sheet.key] else { continue }
-            for row in try worksheet(package.read(path), name: sheet.name, values: values, dateStyles: dateStyles, date1904: date1904) {
+            let rows = try readPart(path, in: package, progress: progress) {
+                try worksheet(package.read(path), name: sheet.name, values: values, dateStyles: dateStyles, date1904: date1904)
+            }
+            for row in rows {
                 total += row.text.unicodeScalars.count
                 guard total <= textLimit, output.count < 100 else { throw Failure.oversized }
                 output.append(row)

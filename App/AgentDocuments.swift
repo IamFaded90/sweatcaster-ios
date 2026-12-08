@@ -248,11 +248,14 @@ enum AgentDocumentIndex {
         }
     }
 
-    static func ingest(_ url: URL, resumePDFFor owner: UUID? = nil) throws -> AgentDocument {
+    static func ingest(_ url: URL, resumeDocumentFor owner: UUID? = nil) throws -> AgentDocument {
         let bytes = try read(url), type = url.pathExtension.lowercased()
         if type == "pdf", let owner { return try resumablePDF(bytes, name: url.lastPathComponent, owner: owner) }
         let pages: [(Int?, String, String?)]
         if officeExtensions.contains(type) {
+            if let owner {
+                return try resumableOffice(bytes, type: type, name: url.lastPathComponent, owner: owner)
+            }
             pages = try OfficeDocumentLoader.load(bytes, type: type).map { (nil, $0.text, $0.location) }
         } else if ["csv", "json"].contains(type) {
             pages = try StructuredDocumentLoader.load(bytes, type: type).map { (nil, $0.text, $0.location) }
@@ -302,39 +305,68 @@ enum AgentDocumentIndex {
         return AgentDocument(id: UUID(), name: String(name.prefix(100)), model: model?.modelIdentifier, passages: passages)
     }
 
-    private static let pickerPDFLock = NSLock()
+    private static let pickerImportLock = NSLock()
+
+    private static func resumableOffice(_ bytes: Data, type: String, name: String, owner: UUID) throws -> AgentDocument {
+        pickerImportLock.lock()
+        defer { pickerImportLock.unlock() }
+        try Task.checkCancellation()
+        let fingerprint = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let root = URL.cachesDirectory.appending(path: "PickerPDFProgress", directoryHint: .isDirectory)
+        let file = root.appending(path: "\(owner.uuidString)-\(fingerprint)-office1-\(type).json")
+        let cache = try? openPickerCache(root: root, file: file)
+        let progress = cache.map { _, saved in
+            OfficeDocumentLoader.Progress(saved: saved, persist: { data in
+                // The cache is optional; a write failure must not block reading the selected file.
+                try? LocalFileStore.writeBytes(data, to: file, within: root)
+            })
+        }
+        do {
+            let parts = try OfficeDocumentLoader.load(bytes, type: type, progress: progress)
+            let result = try index(parts.map { (nil, $0.text, $0.location) }, name: name)
+            if let (store, _) = cache { try? store.delete(file) }
+            return result
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if let (store, _) = cache { try? store.delete(file) }
+            throw error
+        }
+    }
+
+    private static func openPickerCache(root: URL, file: URL) throws -> (LocalFileStore, Data?) {
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = LocalFileStore(root: root, maximumBytes: AgentPDFPageCheckpoint.storedByteLimit)
+        let expiresBefore = Date().addingTimeInterval(-24 * 60 * 60)
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
+        var active: [(URL, Date)] = []
+        for entry in try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys)) {
+            guard entry.pathExtension == "json",
+                  let info = try? entry.resourceValues(forKeys: keys), info.isRegularFile == true,
+                  info.isSymbolicLink != true, let modified = info.contentModificationDate else { continue }
+            if modified < expiresBefore { try store.delete(entry) }
+            else if entry.lastPathComponent != file.lastPathComponent { active.append((entry, modified)) }
+        }
+        for (entry, _) in active.sorted(by: { $0.1 > $1.1 }).dropFirst(11) { try store.delete(entry) }
+        guard store.exists(file) else { return (store, nil) }
+        let safe = try LocalFileStore.safeWriteURL(file, within: root)
+        return (store, try LocalFileStore.readBytes(from: safe, maximumBytes: AgentPDFPageCheckpoint.storedByteLimit))
+    }
 
     /// Only reselecting the same bytes from Files, in the same agent context, can reuse a checkpoint.
     /// No bookmark or copy of the original is kept; the disposable text cache stays on the iPhone.
     private static func resumablePDF(_ bytes: Data, name: String, owner: UUID) throws -> AgentDocument {
-        pickerPDFLock.lock()
-        defer { pickerPDFLock.unlock() }
+        pickerImportLock.lock()
+        defer { pickerImportLock.unlock() }
         try Task.checkCancellation()
         guard let pdf = PDFDocument(data: bytes), !pdf.isLocked else { throw Failure.unsupported }
         guard (1...30).contains(pdf.pageCount) else { throw Failure.tooLong }
         let fingerprint = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let root = URL.cachesDirectory.appending(path: "PickerPDFProgress", directoryHint: .isDirectory)
         let file = root.appending(path: "\(owner.uuidString)-\(fingerprint).json")
-        let manager = FileManager.default
         do {
-            try manager.createDirectory(at: root, withIntermediateDirectories: true)
-            let store = LocalFileStore(root: root, maximumBytes: AgentPDFPageCheckpoint.storedByteLimit)
-            let expiresBefore = Date().addingTimeInterval(-24 * 60 * 60)
-            let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
-            var active: [(URL, Date)] = []
-            for entry in try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys)) {
-                guard entry.pathExtension == "json",
-                      let info = try? entry.resourceValues(forKeys: keys), info.isRegularFile == true,
-                      info.isSymbolicLink != true, let modified = info.contentModificationDate else { continue }
-                if modified < expiresBefore { try store.delete(entry) }
-                else if entry.lastPathComponent != file.lastPathComponent { active.append((entry, modified)) }
-            }
-            for (entry, _) in active.sorted(by: { $0.1 > $1.1 }).dropFirst(11) { try store.delete(entry) }
-            let previous: Data?
-            if store.exists(file) {
-                let safe = try LocalFileStore.safeWriteURL(file, within: root)
-                previous = try LocalFileStore.readBytes(from: safe, maximumBytes: AgentPDFPageCheckpoint.storedByteLimit)
-            } else { previous = nil }
+            let (store, previous) = try openPickerCache(root: root, file: file)
             var progress = AgentPDFPageCheckpoint.restore(previous, sourceID: owner, fingerprint: fingerprint,
                                                            pageCount: pdf.pageCount, ocrPageLimit: 30)
             var remaining = 24_000 - progress.pages.reduce(0) { $0 + $1.text.unicodeScalars.count }
