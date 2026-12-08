@@ -77,7 +77,7 @@ jobs:
           for lib in libish.a libish_emu.a libfakefs.a; do
             p="$work/deps/libs/iphonesimulator/$lib"
             test -s "$p"
-            xcrun lipo -verify_arch arm64 "$p"
+            xcrun lipo "$p" -verify_arch arm64
           done
           vdso="$work/deps/resources/libvdso.so.elf"
           test -s "$vdso"
@@ -85,3 +85,92 @@ jobs:
           grep -Eq 'Machine:.*AArch64' "$RUNNER_TEMP/openminis-vdso.txt"
           grep -Eq 'Type:.*DYN' "$RUNNER_TEMP/openminis-vdso.txt"
           printf '%s\n' 'ARM64 simulator libraries and guest VDSO verified; not linked or boot-tested.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Run a fixed synthetic task in the simulator guest
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/openminis"
+          ish="$work/deps/ish"
+          export PATH="$(brew --prefix llvm@20)/bin:$PATH"
+          if ! command -v ld.lld >/dev/null; then export PATH="$(brew --prefix lld)/bin:$PATH"; fi
+          command -v meson || export PATH="$(brew --prefix meson)/bin:$PATH"
+          archive="$RUNNER_TEMP/alpine-minirootfs-3.21.10-aarch64.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 -o "$archive" "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/$(basename "$archive")"
+          printf '%s  %s\n' fc957a820e80660eec7c1dde2b619385f153f1c04d0eb537449eb6b6c24ba107 "$archive" | shasum -a 256 -c -
+          meson setup "$ish/build-native" "$ish" --buildtype=release -Dlog="" -Dkernel=ish -Dengine=asbestos -Dguest_arch=arm64
+          ninja -C "$ish/build-native" tools/fakefsify
+          root="$RUNNER_TEMP/openminis-smoke-root"
+          "$ish/build-native/tools/fakefsify" "$archive" "$root"
+          test -d "$root/data" && test -s "$root/meta.db"
+          cat > "$ish/openminis-smoke.c" <<'C'
+          /* Simulator-only test entrypoint. Uses pinned upstream headers and libraries. */
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include "xX_main_Xx.h"
+
+          int main(int argc, char **argv) {
+              if (argc != 3 || argv[1][0] != '/' || argv[2][0] == '\0') return 64;
+              char *args[] = {argv[0], "-f", argv[1], "-d", "/tmp",
+                              "/bin/sh", "-c", argv[2], NULL};
+              const char env[] = "HOME=/root\0PATH=/bin:/usr/bin\0LC_ALL=C\0";
+              int ret = xX_main_Xx((int)(sizeof(args) / sizeof(args[0])) - 1, args, env);
+              if (ret != 0) {
+                  fprintf(stderr, "OpenMinis setup/guest exec failed: %d\n", ret);
+                  return 65;
+              }
+              task_run_current();
+              fprintf(stderr, "Guest returned without process exit\n");
+              return 66;
+          }
+          C
+          python3 - "$ish/meson.build" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          s = p.read_text()
+          key = "    if not meson.is_cross_build()\n        # AOT images are not part of ish:"
+          assert s.count(key) == 1
+          entry = "    if meson.is_cross_build()\n        executable('openminis-smoke', 'openminis-smoke.c', dependencies: ish)\n    endif\n\n"
+          p.write_text(s.replace(key, entry + key, 1))
+          PY
+          ninja -C "$ish/build-ios-sim" openminis-smoke
+          launcher="$ish/build-ios-sim/openminis-smoke"
+          xcrun lipo "$launcher" -verify_arch arm64
+          xcrun vtool -show-build "$launcher" | grep -Eq 'platform[[:space:]]+IOSSIMULATOR'
+          codesign --force --sign - "$launcher"
+          cat > "$RUNNER_TEMP/offers.sh" <<'SH'
+          set -eu
+          aster=$((830 + 25))
+          birk=$((890 + 10))
+          corrected=$((830 + 125))
+          test "$aster" -lt "$birk"
+          test "$corrected" -gt "$birk"
+          printf 'Aster,%s\nBirk,%s\nAster,%s\n' "$aster" "$birk" "$corrected"
+          SH
+          cat > "$RUNNER_TEMP/verify.py" <<'PY'
+          import subprocess, sys
+          from pathlib import Path
+
+          def verify(exit_code: int, output: bytes) -> None:
+              expected = b"Aster,855\nBirk,900\nAster,955\n"
+              if exit_code or output != expected:
+                  raise ValueError(f"Guest did not pass: exit={exit_code}; stdout={output[:256]!r}")
+
+          if __name__ == "__main__":
+              simulator, launcher, rootfs, script = sys.argv[1:]
+              result = subprocess.run(
+                  ["xcrun", "simctl", "spawn", simulator, launcher, rootfs,
+                   Path(script).read_text(encoding="utf-8")],
+                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                  timeout=30, check=False,
+              )
+              verify(result.returncode, result.stdout)
+              print("OpenMinis ran /bin/sh and matched exit status and all three output lines.")
+
+          PY
+          sim="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k,ds in sorted(groups.items(),reverse=True) if ".iOS-" in k for d in ds if d["name"].startswith("iPhone") and d.get("isAvailable")))')"
+          trap 'xcrun simctl shutdown "$sim" >/dev/null 2>&1 || true' EXIT
+          xcrun simctl boot "$sim"
+          xcrun simctl bootstatus "$sim" -b
+          python3 "$RUNNER_TEMP/verify.py" "$sim" "$launcher" "$root" "$RUNNER_TEMP/offers.sh"
