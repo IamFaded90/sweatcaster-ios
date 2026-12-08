@@ -260,6 +260,13 @@ import UIKit
         }
         if keepHistory {
             ToolbarItem(placement: .topBarTrailing) { agentActionShortcuts.labelStyle(.iconOnly) }
+        } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Personlighed og privat samtale", systemImage: "person.crop.circle.badge.sparkles") {
+                    interactiveTool = .personality
+                }
+                .disabled(running != nil)
+            }
         }
         if api != nil && keepHistory {
             ToolbarItem(placement: .topBarTrailing) {
