@@ -40,6 +40,24 @@ import Foundation
         let pair = try JSONEncoder().encode(state)
         var reopened = try JSONDecoder().decode(CodeWorkshopState.self, from: pair)
         try reopened.validate()
+        let diff = CodeWorkshopDiffBuilder.build(leftContent: "behold\r\nfør\r\nsamme\r\n",
+                                                rightContent: "behold\r\nefter\r\nsamme\r\n")!
+        precondition(diff.hunks.count == 1)
+        let changes = diff.rows.filter(\.isChanged)
+        precondition(changes.count == 1 && changes[0].leftLineNumber == 2 && changes[0].rightLineNumber == 2)
+        precondition(changes[0].leftText.utf8.elementsEqual("før\r".utf8))
+        precondition(changes[0].rightText.utf8.elementsEqual("efter\r".utf8))
+        precondition(CodeWorkshopDiffBuilder.build(leftContent: "tekst\r\n", rightContent: "tekst\n")!.hunks.count == 1)
+        precondition(CodeWorkshopDiffBuilder.build(leftContent: "e\u{301}", rightContent: "é")!.hunks.count == 1)
+        precondition(CodeWorkshopDiffBuilder.build(leftContent: String(repeating: "\n", count: 2_401), rightContent: "") == nil)
+        precondition(CodeWorkshopPreviewKind(filename: "README.MD") == .markdown)
+        precondition(CodeWorkshopPreviewKind(filename: "settings.json") == nil)
+        let preview = CodeWorkshopPreviewKind.html.offlinePage(for: #""><p>Simple side</p>"#)!
+        precondition(preview.contains(" sandbox ") && preview.contains("&quot;&gt;&lt;p&gt;Simple side"))
+        precondition(preview.contains("default-src 'none'") && !preview.contains("<p>Simple side"))
+        let svg = CodeWorkshopPreviewKind.svg.offlinePage(for: "<svg/>")!
+        precondition(svg.contains("data:image/svg+xml;base64,PHN2Zy8+") && !svg.contains("<svg/>"))
+        print("PASS: file comparison, literal Unicode and line endings, limits and isolated preview document construction")
         precondition(reopened.activeProject == first)
         precondition(reopened.project(first)!.tabs == [firstFile, secondFile])
         precondition(reopened.project(first)!.active == firstFile)

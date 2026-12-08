@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import WebKit
 
 @MainActor struct CodeWorkshopView: View {
     @State private var state = CodeWorkshopState()
@@ -12,6 +13,7 @@ import UniformTypeIdentifiers
     @State private var importProject: UUID?
     @State private var draft = ""
     @State private var removeProject = false
+    @State private var review: WorkshopReview?
 
     private let root = URL.applicationSupportDirectory.appending(path: "FadedAI", directoryHint: .isDirectory)
     private var store: LocalFileStore { .init(root: root, maximumBytes: 10_000_000) }
@@ -35,6 +37,7 @@ import UniformTypeIdentifiers
         .background { FadedBackground(variant: .terminal) }
         .navigationTitle("Projekter på iPhone")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $review) { WorkshopReviewView(review: $0) }
         .task { if !loaded { openStore() } }
         .alert("Nyt projekt", isPresented: $newProject) {
             TextField("Projektnavn", text: $name)
@@ -134,6 +137,17 @@ import UniformTypeIdentifiers
                     .textInputAutocapitalization(.never)
                     .accessibilityLabel("Redigér \(file.name)")
                 FadedSecondaryButton("Gem fil", icon: "checkmark") { _ = saveEditor() }
+                HStack {
+                    Button("Sammenlign") {
+                        review = WorkshopReview(filename: file.name, original: file.original, edited: draft, mode: .compare)
+                    }
+                    if let kind = CodeWorkshopPreviewKind(filename: file.name) {
+                        Button("Forhåndsvisning") {
+                            review = WorkshopReview(filename: file.name, original: file.original, edited: draft, mode: .preview(kind))
+                        }
+                    }
+                }
+                .disabled(draft.utf8.count > CodeWorkshopState.maxFileBytes)
                 if !draft.utf8.elementsEqual(file.text.utf8) { FadedDetailText("Ikke gemt endnu") }
             } else {
                 FadedDetailText("Åbn en fil, eller tilføj en i menuen Filer.")
@@ -189,6 +203,143 @@ import UniformTypeIdentifiers
         } catch {
             self.error = error.localizedDescription
             return false
+        }
+    }
+}
+
+private struct WorkshopReview: Identifiable {
+    enum Mode { case compare, preview(CodeWorkshopPreviewKind) }
+    let id = UUID()
+    let filename: String
+    let original: String
+    let edited: String
+    let mode: Mode
+}
+
+@MainActor private struct WorkshopReviewView: View {
+    let review: WorkshopReview
+    @Environment(\.dismiss) private var dismiss
+    @State private var diff: CodeWorkshopDiff?
+    @State private var finished = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch review.mode {
+                case .compare: comparison
+                case .preview(.markdown):
+                    ScrollView {
+                        let formatted = try? AttributedString(markdown: review.edited,
+                            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+                        Text(formatted ?? AttributedString(review.edited))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                    }
+                    .environment(\.openURL, OpenURLAction { _ in .discarded })
+                case .preview(let kind):
+                    if let html = kind.offlinePage(for: review.edited) {
+                        WorkshopOfflineWebPreview(html: html)
+                    } else { FadedDetailText("Filen er for stor til forhåndsvisning.") }
+                }
+            }
+            .navigationTitle(review.filename)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+        }
+        .task(id: review.id) {
+            guard case .compare = review.mode else { return }
+            let original = review.original
+            let edited = review.edited
+            let task = Task.detached(priority: .userInitiated) {
+                CodeWorkshopDiffBuilder.build(leftContent: original, rightContent: edited)
+            }
+            let result = await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+            guard !Task.isCancelled else { return }
+            diff = result
+            finished = true
+        }
+    }
+
+    private var comparison: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: FadedSpacing.m) {
+                if let diff {
+                    if diff.hunks.isEmpty { FadedDetailText("Ingen ændringer fra originalen.") }
+                    ForEach(diff.rows.filter(\.isChanged)) { row in
+                        VStack(alignment: .leading, spacing: 5) {
+                            if let line = row.leftLineNumber { version("Original", line, row.leftText) }
+                            if let line = row.rightLineNumber { version("Redigeret", line, row.rightText) }
+                        }
+                    }
+                } else if finished {
+                    FadedDetailText("For mange linjer til lokal sammenligning.")
+                } else {
+                    ProgressView("Sammenligner filen")
+                }
+            }.padding()
+        }
+    }
+
+    private func version(_ title: String, _ line: Int, _ content: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(title) · linje \(line)").font(.caption.bold())
+            Text(verbatim: content.isEmpty ? "⟨tom⟩" : content.replacingOccurrences(of: "\r", with: "␍"))
+                .font(.system(.body, design: .monospaced))
+                .textSelection(.enabled)
+        }
+    }
+}
+
+@MainActor private struct WorkshopOfflineWebPreview: View {
+    let html: String
+    @State private var rules: WKContentRuleList?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let rules { WorkshopStaticWebView(html: html, rules: rules) }
+            else if failed { FadedDetailText("Kunne ikke åbne den isolerede forhåndsvisning.") }
+            else { ProgressView("Åbner forhåndsvisning") }
+        }
+        .task {
+            do {
+                let rule = #"[{"trigger":{"url-filter":"^(https?|wss?|ftp|file):"},"action":{"type":"block"}}]"#
+                rules = try await WKContentRuleListStore.default().compileContentRuleList(
+                    forIdentifier: "fadedai-workshop-offline-v1", encodedContentRuleList: rule
+                )
+                failed = rules == nil
+            } catch { failed = true }
+        }
+    }
+}
+
+@MainActor private struct WorkshopStaticWebView: UIViewRepresentable {
+    let html: String
+    let rules: WKContentRuleList
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.userContentController.add(rules)
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = context.coordinator
+        view.allowsLinkPreview = false
+        view.loadHTMLString(html, baseURL: nil)
+        return view
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            let url = action.request.url?.absoluteString
+            let internalDocument = url == "about:blank" || url == "about:srcdoc"
+            decisionHandler(action.navigationType == .other && internalDocument ? .allow : .cancel)
         }
     }
 }

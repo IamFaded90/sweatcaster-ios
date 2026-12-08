@@ -74,3 +74,9 @@ Code Bot har en selvstændig indgang til projekter på iPhone. Der kan oprettes 
 Lokalt kontrolleret: Swift 6 prøve for genindlæsning af faner og redigerede bytes, bevarelse af original, afvisning af filer fra et andet projekt, navnevalidering og størrelsesgrænse. Swift-syntaks og projektreferencer kontrolleret. Ikke en Xcode-appbuild eller fysisk telefonprøve.
 
 Denne ændring er strukturen til dokumentforløbet, ikke en fuld Neon-port. Ophavsbelagt Neon-kode er ikke importeret i denne del. Forhåndsvisning, visuel sammenligning og AI begrænset til valgt kontekst udestår. Test på iPhone med PC slukket: opret to projekter med hver deres index.html, redigér og gem den ene, luk/genåbn værkstedet, kontrollér at faner vender tilbage, og at den anden fil og originalen i Filer er uændrede.
+
+### Code Bot: filsammenligning og statiske previews
+
+Den åbne fils oprindelige kopi sammenlignes nu med editorens indhold, også inden det er gemt. Neon Vision Editors DocumentDiffBuilder er tilpasset fra f9300d112588091e455e5fa7c77f2cefd19e90ae (Apache-2.0; licensen følger i docs). Sammenligningen er bytepræcis, viser gamle/nye linjenumre og har grænser for hukommelse og linjeantal. Ingen fil skrives fra visningen.
+
+HTML og SVG vises statisk i en separat WebKit-visning med JavaScript slået fra, net- og filindlæsning blokeret og navigation afvist. Markdown vises lokalt med grundlæggende inline-formatering og uden åbning af links. Det er ikke en ændring af den eksisterende interaktive webfane. Projektressourcer henvises ikke automatisk til. Lokal prøve dækker sammenligning og dokumentkonstruktion; WebKits faktiske rendering og blokering kræver iPhone-test. AI med udvalgt kontekst udestår.
