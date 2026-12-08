@@ -57,3 +57,12 @@ iPhone-prøve: Afbryd import af flere Excel-ark og PowerPoint-dias, vælg samme 
 Chat og delingsindbakke viser, hvilke PDF-sider der ikke gav tekst, og hvilke der kun blev læst delvist. Vedhæftningen giver agenten den samme besked, men kun rigtige tekstafsnit indekseres som kilder. I testen på iPhone vælges en PDF med en side uden tekst mellem to sider med tekst, samt en stor PDF via deling. Kontrollér sidetallene og at en ulæst side ikke vises som en verificeret kilde.
 
 Telefonprøven samles i én AltStore-IPA med den eksisterende ekstra RAM-anmodning. Før der spørges om en build, skal alle aftalte krav på den separate gren være gennemgået, og den samlede testliste skal angive lokale resultater og iPhone-prøver for hvert punkt. Punkt 6 bruger fortsat den oprindelige løsning. Landsbyen er ikke en del af denne omgang. Ingen push eller workflow-kørsel uden særskilt godkendelse. Ved senere godkendelse verificeres både kildecommit og RAM-anmodning for det endelige artefakt, ikke blot filnavnet. Apppakken anmoder om ekstra RAM, men om den er tilladt efter AltStores signering, hører til iPhone-prøven.
+
+
+### RAM-test i samme iPhone-runde
+
+1. Kontrollér SHA-256 og den godkendte commit for den færdige `FadedAI-AltStore-memory-request.ipa`. Pipelinekontrollen bekræfter, at artefaktet anmoder om `com.apple.developer.kernel.increased-memory-limit`. Det er ikke kontrol af AltStores endelige signatur.
+2. Installér via AltStore Classic, når den ene build er godkendt. Ved skift fra en anden installationsmetode: Kontrollér backup af vigtige appdata før installationen. Kontrollér, at den installerede app åbner. Hvis den endeligt signerede pakke er tilgængelig, kontrollér at signaturen stadig anmoder om ekstra RAM, og at klargøringsprofilen tillader det. Ellers markeres det trin som ikke verificeret.
+3. Med pc'en slukket: Åbn FadedAI fra kold start, vælg den aftalte lokale model, og brug **Indstillinger → PC og ressourcer → Eksportér fejllog**. Notér model, pc-forbindelse, appens RAM-forbrug og ledig RAM til appen. Gennemfør én af de aftalte lokale dokumentopgaver uden pc, og notér resultatet. En enkelt måling viser pladsen i den aktuelle kørsel, ikke hvor meget RAM-grænsen er steget.
+
+Kilder: [AltStore Classic](https://faq.altstore.io/release-notes/altstore) · [Apples RAM-anmodning](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.kernel.increased-memory-limit) · [Apples klargøringsprofiler](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles).
