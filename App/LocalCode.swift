@@ -38,8 +38,6 @@ struct AgentComputerScreen: Equatable {
         // Guest boot output can contain terminal colour/cursor sequences.
         let tail = String(text.suffix(16_000))
             .replacingOccurrences(of: "\r\n", with: "\n")
-            // Hide terminal title and hyperlink metadata, including a partial final sequence.
-            .replacingOccurrences(of: #"\x1B\](?:[^\x07\x1B]|\x1B(?!\\))*+(?:\x07|\x1B\\|\z)"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\x1B\[[0-?]*[ -/]*[@-~]"#, with: "", options: .regularExpression)
         return String(String.UnicodeScalarView(tail.unicodeScalars.filter { $0.value >= 32 || $0 == "\n" || $0 == "\t" }))
     }

@@ -184,10 +184,6 @@ import PhoneAgentCore
                 if task.monitorID != nil {
                     Section("Pakkeopfølgning") { AssistantWatchButton(owner: owner, api: nil) }
                 }
-                PhoneAgentCostSourcesView(versions: task.visibleCostCitations(taskID: id, owner: owner))
-                if let comparison = task.answerDiffInput(taskID: id, owner: owner) {
-                    Section("Sammenlign svar") { PhoneAgentAnswerDiffView(input: comparison) }
-                }
                 Section("Udførte trin") {
                     ForEach(task.receipts) { result in
                         VStack(alignment: .leading, spacing: 8) {
@@ -353,75 +349,5 @@ import PhoneAgentCore
                 NavigationStack { PhoneAgentTaskDetail(id: id, owner: owner).toolbar { Button("Luk") { show = false } } }
             }
         } else { Text(fallback.isEmpty ? "Opgaven er slettet fra denne telefon." : fallback) }
-    }
-}
-
-private struct PhoneAgentCostSourcesView: View {
-    let versions: [AgentCostCitationView]
-    var body: some View {
-        if !versions.isEmpty {
-            Section("Kilder til prissammenligningen") {
-                ForEach(versions) { version in
-                    DisclosureGroup("Version " + String(version.id + 1)) {
-                        ForEach(version.rows) { row in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(row.label).font(.subheadline.weight(.semibold))
-                                if let source = row.source {
-                                    DisclosureGroup(row.token + " · " + source.title) {
-                                        Text(source.excerpt).textSelection(.enabled)
-                                    }
-                                } else {
-                                    Text("Den oprindelige priskilde er ikke tilgængelig.").font(.caption)
-                                }
-                                if let correction = row.correction {
-                                    DisclosureGroup(row.correctedTotal ? "Din rettelse af totalprisen" : "Din fragtbesked") {
-                                        Text(correction).textSelection(.enabled)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct PhoneAgentAnswerDiffView: View {
-    let input: AgentAnswerDiff.Input
-    @State private var displayed: AgentAnswerDiff?
-    @State private var loadedInput: AgentAnswerDiff.Input?
-    @State private var expanded = false
-
-    var body: some View {
-        DisclosureGroup("Se hvad rettelsen ændrede", isExpanded: $expanded) {
-            if loadedInput == input, let displayed {
-                switch displayed {
-                case .unchanged: Text("Ingen tekstændringer.")
-                case .tooLarge: Text("Udgaverne er for store til sammenligning her.")
-                case .cancelled: EmptyView()
-                case .changes(let rows):
-                    Text("Sammenligner svarteksten, som den blev vist. Det er ikke en kontrol af filerne eller af indholdets rigtighed.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    ForEach(rows) { row in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label((row.kind == .removed ? "Fjernet" : "Tilføjet") + " · linje \(row.number) · \(row.ending)",
-                                  systemImage: row.kind == .removed ? "minus.circle" : "plus.circle")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text(row.text.isEmpty ? "(tom linje)" : row.text).textSelection(.enabled)
-                        }
-                    }
-                }
-            } else {
-                ProgressView("Sammenligner udgaver")
-            }
-        }
-        .task(id: expanded ? input : nil) {
-            guard expanded else { return }
-            let result = await input.compare()
-            guard !Task.isCancelled else { return }
-            loadedInput = input
-            displayed = result
-        }
     }
 }

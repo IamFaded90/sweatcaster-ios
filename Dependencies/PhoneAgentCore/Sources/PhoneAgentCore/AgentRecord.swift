@@ -87,9 +87,6 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
     public var revision: Int? = nil
     public var revisionReceiptStart: Int? = nil
     public var previousAnswer: String? = nil
-    var previousAnswerRevision: Int? = nil
-    var previousAnswerDocumentID: UUID? = nil
-    var costCitations: [AgentCostCitationRevision]? = nil
     public var contextOnlyTurn: Bool? = nil
     public var deliveredDocumentID: UUID? = nil
     public var editKind: AgentRevisionEdit.Kind? = nil

@@ -383,13 +383,7 @@ private struct GamingMontageView: View {
                 }
                 Section {
                     if montage.working {
-                        if let progress = montage.exportProgress {
-                            ProgressView(value: progress.fraction) { Text("Eksporterer video") }
-                                currentValueLabel: { Text("\(progress.percent) %").monospacedDigit() }
-                                .accessibilityValue(Text("\(progress.percent) procent af eksporten"))
-                        } else {
-                            ProgressView("Arbejder med montagen")
-                        }
+                        ProgressView(value: montage.fraction)
                         Button("Stop", role: .destructive) { montage.cancel() }
                     } else {
                         Button("Saml \(selected.count) klip", systemImage: "film.stack") {

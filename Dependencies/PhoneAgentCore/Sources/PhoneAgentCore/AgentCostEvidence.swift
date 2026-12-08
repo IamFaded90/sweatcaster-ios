@@ -28,10 +28,6 @@ public enum AgentCostEvidence {
         let base: Decimal
         var shipping: Decimal?
         let bundledDelivery: Bool
-        let sourceID: UUID
-        let receiptID: UUID?
-        var correctionIndex: Int? = nil
-        var correctedTotal = false
         var total: Decimal? { shipping.map { base + $0 } }
     }
 
@@ -146,13 +142,11 @@ public enum AgentCostEvidence {
         let files = task.receipts.filter { $0.verified && $0.tool == "workspace_read" && !task.deletedResults.contains($0.id) }
         let outputs = Set(task.receipts.filter { $0.changesData }.map(\.id))
         var sources = task.readSharedFiles
-        var sourceReceipts: [UUID: UUID] = [:]
         for file in files {
             guard let source = task.calls.last(where: { $0.id == file.id }), let id = UUID(uuidString: source.input),
                   let newline = file.output.firstIndex(of: "\n"), file.output.hasPrefix("Fil \(id) · ") else { return nil }
             let filename = String(file.output[..<newline].dropFirst("Fil \(id) · ".count))
-            if !outputs.contains(id), !task.deletedResults.contains(id) {
-                sourceReceipts[id] = file.id
+            if !outputs.contains(id) {
                 sources.append((id: id, name: filename, text: String(file.output[file.output.index(after: newline)...])))
             }
         }
@@ -168,14 +162,12 @@ public enum AgentCostEvidence {
             let deferred = has(body, #"(fragt\w*|levering\w*|porto\w*)[^.\n]{0,50}(?:oplyses|oplyst senere|ukendt|ikke oplyst|mangler|afhænger|tilkommer|efter adresse)|(?:ukendt|manglende)\s+(?:fragt|levering)"#)
             guard included != deferred else { return nil }
             let explicitlyFree = has(body, #"\b(?:gratis (?:fragt|levering)|fragtfri|fri fragt)\b"#)
-            guard !task.deletedResults.contains(id) else { continue }
-            byID[id] = Quote(label: label, base: base, shipping: included ? 0 : nil,
-                             bundledDelivery: included && !explicitlyFree, sourceID: id, receiptID: sourceReceipts[id])
+            byID[id] = Quote(label: label, base: base, shipping: included ? 0 : nil, bundledDelivery: included && !explicitlyFree)
         }
         var quotes = byID.values.sorted { $0.label < $1.label }
         guard quotes.count > 1, Set(quotes.map { $0.label.lowercased() }).count == quotes.count else { return nil }
         var unresolved: (label: String?, question: String)?
-        for (correctionIndex, correction) in task.clarifications.enumerated() {
+        for correction in task.clarifications {
             // Only a correction naming one source and the monetary delivery field
             // may replace that source's cost. Ambiguity goes back to normal planning.
             let values = amounts(correction)
@@ -194,16 +186,12 @@ public enum AgentCostEvidence {
             }
             let index = matches[0], label = quotes[index].label
             if deliveredTotal || (unresolved?.label == label && quotes[index].bundledDelivery) {
-                let prior = quotes[index]
-                quotes[index] = Quote(label: label, base: values[0], shipping: 0, bundledDelivery: true,
-                                      sourceID: prior.sourceID, receiptID: prior.receiptID,
-                                      correctionIndex: correctionIndex, correctedTotal: true)
+                quotes[index] = Quote(label: label, base: values[0], shipping: 0, bundledDelivery: true)
             } else if quotes[index].bundledDelivery {
                 unresolved = (label, "Den tidligere pris for \(label) inkluderer levering. Hvad er den nye totalpris i DKK inklusive fragt?")
                 continue
             } else {
                 quotes[index].shipping = values[0]
-                quotes[index].correctionIndex = correctionIndex
             }
             if unresolved?.label == nil || unresolved?.label == label { unresolved = nil }
         }

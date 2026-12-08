@@ -101,8 +101,6 @@ public enum AgentContinuation {
         if AgentIntent.forbidsSavedArtifact(text) { task.requiresArtifact = false }
         if original.state == .completed, original.readOnlyTurn != true, !task.answer.isEmpty {
             task.previousAnswer = task.answer
-            task.previousAnswerRevision = original.revision ?? 0
-            task.previousAnswerDocumentID = original.deliveredDocumentID
         }
         task.editKind = task.previousAnswer == nil ? nil : (AgentRevisionEdit.Kind.inferred(from: text) ?? edit)
         // A new input to a prior calculation can change the evidence behind the

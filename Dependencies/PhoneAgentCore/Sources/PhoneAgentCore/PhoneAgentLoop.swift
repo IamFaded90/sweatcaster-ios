@@ -163,7 +163,7 @@ public enum PhoneAgentContextError: LocalizedError {
                     }
                 }
                 if task.pending == nil {
-                    let memories = useMemory ? try store.contextMemories(owner: task.owner, query: task.goal, corrections: task.clarifications).prefix(3).map(\.text).joined(separator: "\n") : ""
+                    let memories = useMemory ? try store.contextMemories(owner: task.owner, query: task.goal).prefix(3).map(\.text).joined(separator: "\n") : ""
                     let prompt = Self.prompt(task, memories: memories)
                     let discovery = allowedTools.contains { $0.name == AgentToolDiscovery.spec.name }
                     let toolText = allowedTools.map { spec in
@@ -607,7 +607,6 @@ public enum PhoneAgentContextError: LocalizedError {
     }
     private func commit(_ task: inout AgentRecord, events: [AgentUIEvent] = []) throws {
         task.updated = Date()
-        if events.contains(where: { $0.type == "RUN_FINISHED" }) { task.recordVerifiedCostCitations() }
         task.exchanges = task.exchanges.suffix(4).map { Self.bounded($0, 500) }
         var updates = events + [AgentUIEvent("STATE_SNAPSHOT", task: task)]
         if task.state != .running, !events.contains(where: { $0.type == "RUN_FINISHED" || $0.type == "RUN_ERROR" }) {
