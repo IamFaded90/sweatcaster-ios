@@ -42,6 +42,18 @@ enum PhoneFilmLibrary {
         let title: String
         let airsAt: Date?
         let airDate: String?
+
+        func canMarkSeen(at now: Date) -> Bool {
+            if let airsAt { return airsAt <= now }
+            guard let airDate else { return true }
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+            let fields = utc.dateComponents([.year, .month, .day], from: now)
+            guard let year = fields.year, let month = fields.month, let day = fields.day,
+                  airDate.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
+            else { return true }
+            return airDate <= String(format: "%04d-%02d-%02d", year, month, day)
+        }
     }
 
     struct Entry: Codable, Equatable, Identifiable, Sendable {
@@ -89,7 +101,7 @@ enum PhoneFilmLibrary {
 
         mutating func markEpisode(_ id: Int, at date: Date) {
             guard kind == .series, episodes.contains(where: {
-                $0.id == id && ($0.airsAt.map { $0 <= date } ?? true)
+                $0.id == id && $0.canMarkSeen(at: date)
             }) else { return }
             if watchedEpisodes[id] == nil { watchedEpisodes[id] = date }
             else { watchedEpisodes[id] = nil }

@@ -19,6 +19,9 @@ import Foundation
         precondition(show.upcoming(asOf: now)?.id == 5)
         show.markEpisode(5, at: now)
         precondition(show.watchedEpisodes[5] == nil)
+        let dated = PhoneFilmLibrary.Episode(id: 8, season: 4, number: 1, title: "Future date only",
+                                            airsAt: nil, airDate: "2099-12-30")
+        precondition(!dated.canMarkSeen(at: now))
         show.markEpisode(3, at: now)
         precondition(show.nextEpisode(asOf: now) == nil)
         show.favorite = true

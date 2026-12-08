@@ -482,7 +482,7 @@ private enum PhoneFilmMetadata {
                             Image(systemName: item.watchedEpisodes[episode.id] == nil ? "circle" : "checkmark.circle.fill")
                         }
                     }
-                    .disabled(episode.airsAt.map { $0 > .now } ?? false)
+                    .disabled(!episode.canMarkSeen(at: .now))
                     .accessibilityHint(item.watchedEpisodes[episode.id] == nil ? "Markér som set" : "Fortryd set")
                 }
             }
