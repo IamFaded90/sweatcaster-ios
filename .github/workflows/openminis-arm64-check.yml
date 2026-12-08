@@ -29,8 +29,24 @@ jobs:
           test "$(git -C "$work" rev-parse HEAD:deps/ish)" = "$ISH_REV"
           git -C "$work" submodule update --init --recursive --depth 1 -- deps/ish
           test "$(git -C "$work/deps/ish" rev-parse HEAD)" = "$ISH_REV"
-          git -C "$work/deps/ish" submodule status --recursive
-          if git -C "$work/deps/ish" submodule status --recursive | grep -Eq '^[-+U]'; then exit 1; fi
+          ish="$work/deps/ish"
+          # This build uses -Dkernel=ish, not the optional external Linux kernel.
+          linux_pin=8ec9bf17f89c6dba818f3ed2427de4223e78644a
+          test "$(git -C "$ish" rev-parse HEAD:deps/linux)" = "$linux_pin"
+          test "$(git -C "$ish" config -f .gitmodules --get submodule.deps/linux.update)" = none
+          for dep in deps/libapps deps/libarchive; do
+            expected="$(git -C "$ish" rev-parse "HEAD:$dep")"
+            actual="$(git -C "$ish/$dep" rev-parse HEAD)"
+            test "$actual" = "$expected"
+          done
+          status="$(git -C "$ish" submodule status --recursive)"
+          printf '%s\n' "$status"
+          while IFS= read -r line; do
+            case "$line" in
+              "-$linux_pin deps/linux") ;;
+              [-+U]*) printf 'Unexpected submodule state: %s\n' "$line" >&2; exit 1 ;;
+            esac
+          done <<< "$status"
       - name: Build simulator libraries and verify Linux guest VDSO
         shell: bash
         run: |
