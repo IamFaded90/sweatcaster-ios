@@ -125,11 +125,13 @@ jobs:
               char *args[] = {argv[0], "-f", argv[1], "-d", "/tmp",
                               "/bin/sh", "-c", argv[2], NULL};
               const char env[] = "HOME=/root\0PATH=/bin:/usr/bin\0LC_ALL=C\0";
+              fprintf(stderr, "OpenMinis stage: entering guest setup\n");
               int ret = xX_main_Xx((int)(sizeof(args) / sizeof(args[0])) - 1, args, env);
               if (ret != 0) {
                   fprintf(stderr, "OpenMinis setup/guest exec failed: %d\n", ret);
                   return 65;
               }
+              fprintf(stderr, "OpenMinis stage: running the guest\n");
               task_run_current();
               fprintf(stderr, "Guest returned without process exit\n");
               return 66;
@@ -160,7 +162,7 @@ jobs:
           printf 'Aster,%s\nBirk,%s\nAster,%s\n' "$aster" "$birk" "$corrected"
           SH
           cat > "$RUNNER_TEMP/verify.py" <<'PY'
-          import subprocess, sys
+          import json, subprocess, sys, time
           from pathlib import Path
 
           def verify(exit_code: int, output: bytes) -> None:
@@ -168,15 +170,67 @@ jobs:
               if exit_code or output != expected:
                   raise ValueError(f"Guest did not pass: exit={exit_code}; stdout={output[:256]!r}")
 
+          def report_crash(simulator: str, started: float) -> None:
+              from time import sleep
+              home = Path.home()
+              device = home / "Library/Developer/CoreSimulator/Devices" / simulator / "data/Library/Logs"
+              roots = [home / "Library/Logs/DiagnosticReports", home / "Library/Logs/DiagnosticReports/Retired",
+                       device / "DiagnosticReports", device / "CrashReporter"]
+              decoder = json.JSONDecoder()
+              for attempt in range(13):
+                  for root in roots:
+                      for file in sorted(root.glob("openminis-smoke*.ips")):
+                          try:
+                              stat = file.stat()
+                              if stat.st_mtime < started - 1 or stat.st_size > 4_000_000:
+                                  continue
+                              payload = file.read_text(encoding="utf-8-sig").strip()
+                              meta, end = decoder.raw_decode(payload)
+                              body = json.loads(payload[end:].strip()) if payload[end:].strip() else meta
+                              if body.get("procName") != "openminis-smoke":
+                                  continue
+                              exception = body.get("exception", {})
+                              print("Simulator crash:", exception.get("type"), exception.get("signal"), flush=True)
+                              threads = body.get("threads", [])
+                              idx = body.get("faultingThread")
+                              selected = threads[idx] if isinstance(idx, int) and 0 <= idx < len(threads) else next((t for t in threads if t.get("triggered")), {})
+                              images = body.get("usedImages", [])
+                              for frame in selected.get("frames", [])[:18]:
+                                  n = frame.get("imageIndex")
+                                  image = images[n] if isinstance(n, int) and 0 <= n < len(images) else {}
+                                  print("  frame", image.get("name", ""), frame.get("symbol", ""),
+                                        "imageOffset", frame.get("imageOffset", ""), flush=True)
+                              return
+                          except (OSError, ValueError, TypeError, AttributeError):
+                              continue
+                  if attempt != 12:
+                      sleep(1)
+              print("No matching .ips report found; checking simulator log for the test process only.", flush=True)
+              try:
+                  log = subprocess.run(["xcrun", "simctl", "spawn", simulator, "log", "show",
+                                        "--last", "3m", "--style", "compact", "--predicate",
+                                        'process == "openminis-smoke"'], capture_output=True,
+                                       timeout=20, check=False)
+                  lines = log.stdout.decode("utf-8", "replace").splitlines()
+                  for line in lines[-24:]:
+                      print(line[:512], flush=True)
+              except (OSError, subprocess.TimeoutExpired) as error:
+                  print("Simulator log unavailable:", type(error).__name__, flush=True)
+
           if __name__ == "__main__":
               simulator, launcher, rootfs, script = sys.argv[1:]
+              started = time.time()
               result = subprocess.run(
                   ["xcrun", "simctl", "spawn", simulator, launcher, rootfs,
                    Path(script).read_text(encoding="utf-8")],
                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                   timeout=30, check=False,
               )
-              verify(result.returncode, result.stdout)
+              try:
+                  verify(result.returncode, result.stdout)
+              except ValueError:
+                  report_crash(simulator, started)
+                  raise
               print("OpenMinis ran /bin/sh and matched exit status and all three output lines.")
 
           PY
