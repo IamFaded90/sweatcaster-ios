@@ -114,6 +114,10 @@ jobs:
           /* Simulator-only test entrypoint. Uses pinned upstream headers and libraries. */
           #include <stdio.h>
           #include <stdlib.h>
+          #include <pthread.h>
+          #include "kernel/task.h"
+          #include "kernel/calls.h"
+          #include "kernel/errno.h"
           #include "xX_main_Xx.h"
 
           int main(int argc, char **argv) {
