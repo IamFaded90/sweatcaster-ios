@@ -1,7 +1,9 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import PDFKit
+import PhoneAgentCore
 import Vision
 
 /// Reads user-selected content delivered by the Share extension. Extraction stays on the phone.
@@ -42,8 +44,8 @@ struct SharedAssistantInput: Identifiable, Sendable {
     static let appGroup = FadedSharedContainer.identifier
     private static let fileLimit = 10 * 1_024 * 1_024
     private static let textLimit = 24_000
-    private static let pageLimit = 30
-    private static let scannedPageLimit = 3
+    private static let pdfImportLock = NSLock()
+    private static let pdfCheckpointFile = "pdf-page-checkpoint.json"
     private static let manifestLimit = 128 * 1_024
 
     private let manifest: Manifest
@@ -119,7 +121,7 @@ struct SharedAssistantInput: Identifiable, Sendable {
             guard let value = manifest.value else { throw Failure.malformed }
             return try document([(nil, value, nil)], truncated: value.unicodeScalars.count > Self.textLimit)
         case .pdf:
-            let readable = try Self.readPDF(attachment())
+            let readable = try readPDF(attachment())
             return try document(readable.pages.map { ($0.0, $0.1, nil) }, truncated: readable.truncated)
         case .image:
             let image = try Self.thumbnail(attachment())
@@ -196,29 +198,32 @@ struct SharedAssistantInput: Identifiable, Sendable {
                         notice: wasTruncated ? "De første læsbare sider eller tegn er klar til chatten." : nil)
     }
 
-    private static func readPDF(_ bytes: Data) throws -> (pages: [(Int?, String)], truncated: Bool) {
+    private func readPDF(_ bytes: Data) throws -> (pages: [(Int?, String)], truncated: Bool) {
+        Self.pdfImportLock.lock()
+        defer { Self.pdfImportLock.unlock() }
+        try Task.checkCancellation()
         guard let document = PDFDocument(data: bytes), !document.isLocked, document.pageCount > 0 else { throw Failure.malformed }
-        var pages: [(Int?, String)] = []
-        var scanned = 0
-        var remaining = textLimit
-        var truncated = document.pageCount > pageLimit
-        for index in 0..<min(document.pageCount, pageLimit) {
-            try Task.checkCancellation()
-            guard remaining > 0 else { truncated = true; break }
-            guard let page = document.page(at: index) else { continue }
-            let recognized: String
-            if let readable = page.string, !readable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                recognized = readable
-            } else if scanned < scannedPageLimit {
-                scanned += 1
-                recognized = try recognizePage(page)
-            } else { truncated = true; continue }
-            let capped = recognized.unicodeScalars.prefix(remaining)
-            remaining -= capped.count
-            truncated = truncated || capped.count < recognized.unicodeScalars.count
-            pages.append((index + 1, String(capped)))
-        }
-        return (pages, truncated)
+        let fingerprint = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let prior = try? Self.readFile(Self.pdfCheckpointFile, in: folder, limit: AgentPDFPageCheckpoint.storedByteLimit)
+        var progress = AgentPDFPageCheckpoint.restore(prior, sourceID: id, fingerprint: fingerprint, pageCount: document.pageCount)
+        try progress.process(read: { number, mayOCR in
+            guard let page = document.page(at: number - 1) else { return .unavailable }
+            return try autoreleasepool {
+                if let readable = page.string, !readable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return .text(readable, attemptedOCR: false)
+                }
+                guard mayOCR else { return .unavailable }
+                return .text(try Self.recognizePage(page), attemptedOCR: true)
+            }
+        }, persist: { completed in
+            let info = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard info.isDirectory == true, info.isSymbolicLink != true else { throw Failure.malformed }
+            // Never recreate a share folder after the user removes it. Reuse the
+            // existing share lifetime and write the checkpoint atomically.
+            let file = folder.appending(path: Self.pdfCheckpointFile, directoryHint: .notDirectory)
+            try completed.serialized().write(to: file, options: [.atomic, .completeFileProtection])
+        })
+        return (progress.pages.map { ($0.number, $0.text) }, progress.truncated)
     }
 
     static func recognizePage(_ page: PDFPage) throws -> String {
