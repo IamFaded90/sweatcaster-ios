@@ -69,6 +69,16 @@ struct ArcadeGame: Codable, Identifiable, Equatable, Sendable {
     var favorite = false
     var coverFileName: String?
     var headerIdentity: ArcadeHeaderIdentity?
+    var controllerLayout: ArcadeControllerLayout?
+
+    var resolvedLayout: ArcadeControllerLayout { controllerLayout ?? .standard }
+
+    var safeCoverFileName: String? {
+        guard let coverFileName, coverFileName.hasPrefix("cover-"), coverFileName.hasSuffix(".jpg"),
+              UUID(uuidString: String(coverFileName.dropFirst(6).dropLast(4))) != nil
+        else { return nil }
+        return coverFileName
+    }
 
     var console: ArcadeConsole {
         switch system {
@@ -182,5 +192,41 @@ struct ArcadeHeaderIdentity: Codable, Equatable, Sendable {
 
     private static func isCodeByte(_ value: UInt8) -> Bool {
         (48...57).contains(value) || (65...90).contains(value)
+    }
+}
+
+
+enum ArcadeControllerLayout: String, Codable, CaseIterable, Identifiable, Sendable {
+    case standard, swapAB
+    var id: String { rawValue }
+    var title: String { self == .standard ? "Standard" : "Byt A og B" }
+
+    func mapped(_ standardButton: String) -> String {
+        guard self == .swapAB else { return standardButton }
+        if standardButton == "a" { return "b" }
+        if standardButton == "b" { return "a" }
+        return standardButton
+    }
+}
+
+enum ArcadeSaveSlot: String, CaseIterable, Identifiable, Sendable {
+    case resume, checkpoint
+    var id: String { rawValue }
+    var title: String { self == .resume ? "Seneste position" : "Checkpoint" }
+    var stateFile: String { rawValue + ".state" }
+    var thumbnailFile: String { rawValue + "-thumbnail.json" }
+}
+
+struct ArcadeStateThumbnail: Codable, Sendable {
+    let savedAt: Date
+    let stateBytes: Int
+    let jpeg: Data
+
+    static let maximumImageBytes = 250_000
+    static let maximumFileBytes = 400_000
+
+    func matches(savedAt: Date, stateBytes: Int) -> Bool {
+        self.savedAt == savedAt && self.stateBytes == stateBytes && stateBytes > 0
+            && !jpeg.isEmpty && jpeg.count <= Self.maximumImageBytes
     }
 }

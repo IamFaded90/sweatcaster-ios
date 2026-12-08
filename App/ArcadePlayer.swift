@@ -76,6 +76,7 @@ final class ArcadeGameController: GameViewController, GameViewControllerDelegate
         guard !restored, !finished else { return }
         restored = true
         guard startEmulation(), emulatorCore != nil else { showFailure("Spillet kunne ikke starte."); return }
+        connectControllers()
         let state = saveDirectory.appendingPathComponent("resume.state")
         if FileManager.default.fileExists(atPath: state.path) {
             pauseEmulation()
@@ -86,12 +87,12 @@ final class ArcadeGameController: GameViewController, GameViewControllerDelegate
     }
     deinit { NotificationCenter.default.removeObserver(self) }
 
-    func finish() {
+    func finish(savePosition: Bool = true) {
         guard !finished else { return }
         highlights.stop()
         pauseEmulation()
         // Closing must not silently discard a failed save; exitGame reports failures first.
-        try? saveState(named: "resume")
+        if savePosition { try? saveState(in: .resume) }
         emulatorCore?.save()
         emulatorCore?.stop()
         disconnectControllers()
@@ -99,28 +100,31 @@ final class ArcadeGameController: GameViewController, GameViewControllerDelegate
     }
     @objc private func exitGame() {
         pauseEmulation()
-        do { try saveState(named: "resume") }
+        do { try saveState(in: .resume) }
         catch { showFailure("Kunne ikke gemme spilpositionen: " + error.localizedDescription); return }
-        finish(); close()
+        finish(savePosition: false); close()
     }
     @objc private func saveOnBackground() {
         guard !finished, restored else { return }
         highlights.stop()
         pauseEmulation()
-        do { try saveState(named: "resume"); emulatorCore?.save() }
+        do { try saveState(in: .resume); emulatorCore?.save() }
         catch { showFailure("Den automatiske spilposition kunne ikke gemmes.") }
     }
-    private func saveState(named name: String) throws {
+    private func saveState(in slot: ArcadeSaveSlot) throws {
         guard let core = emulatorCore, restored else { throw ArcadeError.missingFile }
         let staging = saveDirectory.appendingPathComponent(UUID().uuidString + ".state")
         defer { try? FileManager.default.removeItem(at: staging) }
         core.saveSaveState(to: staging)
         guard let size = try staging.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else { throw ArcadeError.invalidFile }
-        let destination = saveDirectory.appendingPathComponent(name + ".state")
+        let destination = saveDirectory.appendingPathComponent(slot.stateFile)
         if FileManager.default.fileExists(atPath: destination.path) {
             _ = try FileManager.default.replaceItemAt(destination, withItemAt: staging)
         } else { try FileManager.default.moveItem(at: staging, to: destination) }
         core.save()
+        // A missing thumbnail must never turn a valid save into a failed save.
+        let image = core.videoManager.snapshot()?.jpegData(compressionQuality: 0.72)
+        try? ArcadeStorage.recordThumbnail(image, in: saveDirectory, slot: slot)
     }
     @objc private func showGameMenu() {
         guard !finished, presentedViewController == nil, highlights.state != .saving else { return }
@@ -132,7 +136,7 @@ final class ArcadeGameController: GameViewController, GameViewControllerDelegate
         menu.addAction(UIAlertAction(title: "Fortsæt", style: .cancel) { [weak self] _ in self?.resumeGame() })
         menu.addAction(UIAlertAction(title: "Gem et checkpoint", style: .default) { [weak self] _ in
             guard let self else { return }
-            do { try saveState(named: "checkpoint"); resumeGame() }
+            do { try saveState(in: .checkpoint); resumeGame() }
             catch { showFailure("Checkpointet kunne ikke gemmes.") }
         })
         if FileManager.default.fileExists(atPath: saveDirectory.appendingPathComponent("checkpoint.state").path) {
@@ -198,9 +202,26 @@ final class ArcadeGameController: GameViewController, GameViewControllerDelegate
     @objc private func connectControllers() {
         guard let core = emulatorCore else { return }
         for controller in ExternalGameControllerManager.shared.connectedControllers {
-            controller.addReceiver(core); controller.addReceiver(self)
+            if let mapping = remappedButtons(controller) { controller.addReceiver(core, inputMapping: mapping) }
+            else { controller.addReceiver(core) }
+            controller.addReceiver(self)
         }
     }
+    private func remappedButtons(_ controller: GameController) -> GameControllerInputMapping? {
+        let layout = record.resolvedLayout
+        guard layout != .standard,
+              let original = controller.defaultInputMapping as? GameControllerInputMapping,
+              original.gameControllerInputType == controller.inputType else { return nil }
+        var changed = original
+        for input in original.supportedControllerInputs {
+            guard let mapped = original.input(forControllerInput: input), mapped.type == .controller(.standard),
+                  mapped.stringValue == "a" || mapped.stringValue == "b",
+                  let replacement = StandardGameControllerInput(rawValue: layout.mapped(mapped.stringValue)) else { continue }
+            changed.set(replacement, forControllerInput: input)
+        }
+        return changed
+    }
+
     private func disconnectControllers() {
         for controller in ExternalGameControllerManager.shared.connectedControllers {
             controller.removeReceiver(self)

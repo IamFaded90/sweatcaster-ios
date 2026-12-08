@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import UniformTypeIdentifiers
 
 struct ArcadeView: View {
@@ -9,6 +10,8 @@ struct ArcadeView: View {
     @State private var showImport = false
     @State private var showBrowser = false
     @State private var playing: ArcadeGame?
+    @State private var details: ArcadeGame?
+    @State private var playAfterDetails: ArcadeGame?
     @State private var query = ""
     @State private var favoritesOnly = false
     @State private var selectedConsole: ArcadeConsole?
@@ -83,6 +86,17 @@ struct ArcadeView: View {
         }
         .sheet(isPresented: $showBrowser) { ArcadeBrowser() }
         .sheet(isPresented: $showCredits) { ArcadeCredits() }
+        .sheet(item: $details, onDismiss: {
+            if let game = playAfterDetails {
+                playAfterDetails = nil
+                play(game)
+            }
+        }) { game in
+            ArcadeGameDetails(id: game.id) { selected in
+                playAfterDetails = selected
+                details = nil
+            }
+        }
         .fullScreenCover(item: $playing) { game in ArcadePlaySession(game: game) { playing = nil } }
     }
 
@@ -266,7 +280,7 @@ struct ArcadeView: View {
         ZStack(alignment: .topTrailing) {
             Button { play(game) } label: {
                 VStack(alignment: .leading, spacing: 8) {
-                    ArcadeConsoleArt(console: game.console)
+                    ArcadeCover(game: game)
                         .frame(height: 54)
                         .frame(maxWidth: .infinity, minHeight: 74)
                         .background {
@@ -305,6 +319,12 @@ struct ArcadeView: View {
             .accessibilityHint(game.title)
         }
         .fadedGlassSurface(radius: 20)
+        .overlay(alignment: .topLeading) {
+            Button("Spiloplysninger", systemImage: "info.circle") { details = game }
+                .labelStyle(.iconOnly).buttonStyle(.plain)
+                .frame(width: 44, height: 44).padding(5)
+                .accessibilityLabel("Spiloplysninger om \(game.title)")
+        }
         .overlay(alignment: .bottomTrailing) {
             Button("Slet spil", systemImage: "trash", role: .destructive) { deletingGame = game }
                 .labelStyle(.iconOnly).frame(width: 44, height: 44)
@@ -462,5 +482,131 @@ struct ArcadeCredits: View {
             if let url = Bundle.main.url(forResource: "ArcadeNotices", withExtension: "txt"), let text = try? String(contentsOf: url, encoding: .utf8) { notices = text }
             else { notices = "Licenserne kunne ikke indlæses." }
         }
+    }
+}
+
+
+private struct ArcadeCover: View {
+    let game: ArcadeGame
+    @State private var bytes: Data?
+
+    var body: some View {
+        Group {
+            if let bytes, let image = UIImage(data: bytes) {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else {
+                ArcadeConsoleArt(console: game.console)
+            }
+        }
+        .task(id: game.coverFileName) {
+            bytes = nil
+            let data = try? await ArcadeStorage.shared.cover(game)
+            guard !Task.isCancelled else { return }
+            bytes = data
+        }
+    }
+}
+
+@MainActor private struct ArcadeGameDetails: View {
+    let id: UUID
+    let play: (ArcadeGame) -> Void
+    @ObservedObject private var library = ArcadeLibrary.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var photo: PhotosPickerItem?
+    @State private var saves: [ArcadeStorage.SaveInfo] = []
+    @State private var error: String?
+    @State private var saving = false
+    @State private var dropCover = false
+    private var game: ArcadeGame? { library.games.first { $0.id == id } }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let game {
+                    Section("Spilbibliotek") {
+                        ArcadeCover(game: game).frame(maxWidth: .infinity, minHeight: 92, maxHeight: 156)
+                        LabeledContent("Konsol", value: game.console.title)
+                        if let title = game.headerIdentity?.title { LabeledContent("Titel i spilfilen", value: title) }
+                        if let code = game.headerIdentity?.productCode { LabeledContent("Kode i spilfilen", value: code) }
+                        PhotosPicker("Vælg omslag fra Fotos", selection: $photo, matching: .images).disabled(saving)
+                        if game.safeCoverFileName != nil {
+                            Button("Fjern omslag", role: .destructive) { dropCover = true }.disabled(saving)
+                        }
+                    }
+                    Section("Controller") {
+                        Picker("Ekstern controller", selection: Binding(
+                            get: { self.game?.resolvedLayout ?? .standard },
+                            set: { layout in
+                                guard !saving else { return }
+                                saving = true
+                                Task {
+                                    defer { saving = false }
+                                    do { try await library.saveLayout(game, layout: layout); error = nil }
+                                    catch { self.error = "Controllerlayout kunne ikke gemmes." }
+                                }
+                            }
+                        )) { ForEach(ArcadeControllerLayout.allCases) { Text($0.title).tag($0) } }
+                            .disabled(saving)
+                        Text("Gælder dette spil, næste gang du åbner det, på understøttede controllere. Skærmstyring og menu ændres ikke.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Section("Gemte positioner") {
+                        if saves.isEmpty { Text("Ingen gemte positioner endnu.") }
+                        ForEach(saves) { save in
+                            VStack(alignment: .leading) {
+                                if let bytes = save.image, let image = UIImage(data: bytes) {
+                                    Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 140)
+                                        .accessibilityLabel("Spilbillede ved \(save.slot.title.lowercased())")
+                                }
+                                Text(save.slot.title).font(.headline)
+                                Text(save.date.formatted(date: .abbreviated, time: .shortened)).font(.caption)
+                            }
+                        }
+                        Button(saves.contains { $0.slot == .resume } ? "Fortsæt spil" : "Åbn spil", systemImage: "play.fill") {
+                            play(game)
+                        }.disabled(saving)
+                        if saves.contains(where: { $0.slot == .checkpoint }) {
+                            Text("Et checkpoint vælges inde i spilmenuen. Fortsæt spil åbner den seneste position.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
+            }
+            .navigationTitle(game?.title ?? "Spiloplysninger")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+        }
+        .task {
+            do { saves = try await ArcadeStorage.shared.saves(id) }
+            catch { self.error = "Gemte positioner kunne ikke læses." }
+        }
+        .task(id: photo) {
+            guard let item = photo, let game else { return }
+            saving = true
+            defer { saving = false }
+            do {
+                guard let input = try await item.loadTransferable(type: StudioPhotoInput.self) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                try Task.checkCancellation()
+                let jpeg = try CameraGuideImage.normalize(input.data)
+                try await library.setCover(game, data: jpeg)
+                error = nil
+            } catch {
+                if !Task.isCancelled { self.error = "Omslaget kunne ikke gemmes. Dit gamle omslag er bevaret." }
+            }
+        }
+        .confirmationDialog("Fjern det valgte omslag?", isPresented: $dropCover) {
+            Button("Fjern omslag", role: .destructive) {
+                guard let game, !saving else { return }
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do { try await library.setCover(game, data: nil); error = nil }
+                    catch { self.error = "Omslaget kunne ikke fjernes." }
+                }
+            }
+        } message: { Text("Originalbilledet i Fotos beholdes.") }
     }
 }

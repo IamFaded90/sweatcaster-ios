@@ -87,6 +87,116 @@ actor ArcadeStorage {
             throw error
         }
     }
+
+    func selectLayout(_ id: UUID, _ layout: ArcadeControllerLayout) throws -> [ArcadeGame] {
+        var games = try load()
+        guard let index = games.firstIndex(where: { $0.id == id }) else { throw ArcadeError.missingFile }
+        games[index].controllerLayout = layout == .standard ? nil : layout
+        try persist(games)
+        return games
+    }
+
+    private static let coverBytes = 2_000_000
+
+    func cover(_ game: ArcadeGame) throws -> Data? {
+        guard let filename = game.safeCoverFileName else { return nil }
+        let folder = directory(game)
+        guard Self.regularDirectory(folder) else { throw ArcadeError.invalidFile }
+        return try Self.readAsset(folder.appendingPathComponent(filename), limit: Self.coverBytes)
+    }
+
+    func setCover(_ id: UUID, jpeg: Data?) throws -> [ArcadeGame] {
+        var games = try load()
+        guard let index = games.firstIndex(where: { $0.id == id }) else { throw ArcadeError.missingFile }
+        let folder = directory(games[index])
+        guard Self.regularDirectory(folder) else { throw ArcadeError.invalidFile }
+        let old = games[index].safeCoverFileName.map { folder.appendingPathComponent($0) }
+        var written: URL?
+        if let jpeg {
+            guard (3...Self.coverBytes).contains(jpeg.count), jpeg.prefix(3) == Data([255, 216, 255])
+            else { throw ArcadeError.invalidFile }
+            let name = "cover-" + UUID().uuidString.lowercased() + ".jpg"
+            let location = folder.appendingPathComponent(name)
+            try Self.writeAsset(jpeg, to: location)
+            written = location
+            games[index].coverFileName = name
+        } else {
+            games[index].coverFileName = nil
+        }
+        do { try persist(games) }
+        catch {
+            if let written { try? FileManager.default.removeItem(at: written) }
+            throw error
+        }
+        if let old { try? FileManager.default.removeItem(at: old) }
+        return games
+    }
+
+    struct SaveInfo: Identifiable, Sendable {
+        let slot: ArcadeSaveSlot
+        let date: Date
+        let image: Data?
+        var id: ArcadeSaveSlot { slot }
+    }
+
+    func saves(_ id: UUID) throws -> [SaveInfo] {
+        guard let game = try load().first(where: { $0.id == id }) else { throw ArcadeError.missingFile }
+        let folder = directory(game)
+        guard Self.regularDirectory(folder) else { throw ArcadeError.invalidFile }
+        return ArcadeSaveSlot.allCases.compactMap { slot in
+            guard let stamp = Self.stateStamp(in: folder, slot: slot) else { return nil }
+            let url = folder.appendingPathComponent(slot.thumbnailFile)
+            let data = try? Self.readAsset(url, limit: ArcadeStateThumbnail.maximumFileBytes)
+            let receipt = data.flatMap { try? JSONDecoder().decode(ArcadeStateThumbnail.self, from: $0) }
+            let image = receipt.flatMap { $0.matches(savedAt: stamp.date, stateBytes: stamp.size) ? $0.jpeg : nil }
+            return SaveInfo(slot: slot, date: stamp.date, image: image)
+        }
+    }
+
+    nonisolated static func recordThumbnail(_ jpeg: Data?, in folder: URL, slot: ArcadeSaveSlot) throws {
+        guard regularDirectory(folder) else { throw ArcadeError.invalidFile }
+        let url = folder.appendingPathComponent(slot.thumbnailFile)
+        guard let jpeg, !jpeg.isEmpty, jpeg.count <= ArcadeStateThumbnail.maximumImageBytes,
+              let stamp = stateStamp(in: folder, slot: slot) else {
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            return
+        }
+        let receipt = ArcadeStateThumbnail(savedAt: stamp.date, stateBytes: stamp.size, jpeg: jpeg)
+        try writeAsset(JSONEncoder().encode(receipt), to: url)
+    }
+
+    private nonisolated static func stateStamp(in folder: URL, slot: ArcadeSaveSlot) -> (date: Date, size: Int)? {
+        let location = folder.appendingPathComponent(slot.stateFile)
+        guard let info = try? location.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]),
+              info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize, size > 0,
+              let date = info.contentModificationDate else { return nil }
+        return (date, size)
+    }
+
+    private nonisolated static func regularDirectory(_ folder: URL) -> Bool {
+        guard let info = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+        return info.isDirectory == true && info.isSymbolicLink != true
+    }
+
+    private nonisolated static func readAsset(_ url: URL, limit: Int) throws -> Data {
+        guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              info.isRegularFile == true, info.isSymbolicLink != true,
+              let size = info.fileSize, (1...limit).contains(size) else { throw ArcadeError.invalidFile }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard (1...limit).contains(data.count) else { throw ArcadeError.invalidFile }
+        return data
+    }
+
+    private nonisolated static func writeAsset(_ data: Data, to url: URL) throws {
+        #if canImport(Darwin)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
+    }
+
     private func extractGame(_ source: URL, into staging: URL) throws -> URL {
         let archive = try Archive(url: source, accessMode: .read, pathEncoding: nil)
         var candidates: [Entry] = []
@@ -151,6 +261,15 @@ actor ArcadeStorage {
         do { games = try await storage.remove(game.id); notice = "\(game.title) og dets gemte spil er slettet fra FadedAI. Originalfilen er bevaret." }
         catch { notice = "Spillet kunne ikke slettes: " + error.localizedDescription }
     }
+
+    func setCover(_ game: ArcadeGame, data: Data?) async throws {
+        games = try await storage.setCover(game.id, jpeg: data)
+    }
+
+    func saveLayout(_ game: ArcadeGame, layout: ArcadeControllerLayout) async throws {
+        games = try await storage.selectLayout(game.id, layout)
+    }
+
     func played(_ game: ArcadeGame) async {
         do { games = try await storage.update(game.id, played: true) } catch { notice = error.localizedDescription }
     }

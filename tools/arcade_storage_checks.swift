@@ -50,6 +50,30 @@ import Foundation
         _ = try await storage.update(game.id, toggleFavorite: true)
         games = try await storage.update(game.id, played: true)
         check(games[0].favorite && games[0].lastPlayed != nil, "Playing cannot overwrite the favorite")
+        let jpeg = Data([255, 216, 255, 10, 11])
+        let oldBytes = try Data(contentsOf: storage.rom(game))
+        games = try await storage.setCover(game.id, jpeg: jpeg)
+        check(games[0].safeCoverFileName != nil, "Cover path is generated")
+        let firstCover = games[0]
+        check(try await storage.cover(firstCover) == jpeg, "Cover round trip")
+        do { _ = try await storage.setCover(game.id, jpeg: Data([1, 2, 3])); fatalError("Invalid cover accepted") }
+        catch { checks += 1 }
+        check(try await storage.cover(firstCover) == jpeg, "Failed cover leaves the previous image")
+        games = try await storage.setCover(game.id, jpeg: nil)
+        check(try await storage.cover(games[0]) == nil, "Removed cover falls back to console art")
+        games = try await storage.selectLayout(game.id, .swapAB)
+        check(games[0].resolvedLayout == .swapAB, "Per-game controller layout round trip")
+        check(ArcadeControllerLayout.swapAB.mapped("a") == "b" && ArcadeControllerLayout.swapAB.mapped("b") == "a", "Face buttons swapped")
+        check(ArcadeControllerLayout.swapAB.mapped("menu") == "menu" && ArcadeControllerLayout.standard.mapped("a") == "a", "Menu and standard mappings unchanged")
+        check(try await storage.selectLayout(game.id, .standard)[0].controllerLayout == nil, "Can return to default")
+        let gameFolder = storage.directory(game)
+        let resume = gameFolder.appendingPathComponent(ArcadeSaveSlot.resume.stateFile)
+        try Data([1, 2, 3]).write(to: resume)
+        try ArcadeStorage.recordThumbnail(jpeg, in: gameFolder, slot: .resume)
+        check(try await storage.saves(game.id).first?.image == jpeg, "Thumbnail bound to correct state")
+        try Data([1, 2, 3, 4]).write(to: resume, options: .atomic)
+        check(try await storage.saves(game.id).first?.image == nil, "State change hides obsolete image")
+        check(try Data(contentsOf: storage.rom(game)) == oldBytes, "Changes never replace ROM")
         games = try await storage.importGame(fixtures.appendingPathComponent("single.zip"))
         check(games.count == 2, "Nested ZIP import")
         check(games[0].title == "Nested Game", "ZIP member filename")
@@ -71,6 +95,8 @@ import Foundation
         let target = root.appendingPathComponent("keep-outside")
         try FileManager.default.moveItem(at: storage.directory(game), to: target)
         try FileManager.default.createSymbolicLink(at: storage.directory(game), withDestinationURL: target)
+        do { _ = try await storage.setCover(game.id, jpeg: Data([255, 216, 255])); fatalError("Cover escaped through symlink") }
+        catch { checks += 1 }
         do { _ = try await storage.remove(game.id); fatalError("Symlink deleted") } catch { checks += 1 }
         check(FileManager.default.fileExists(atPath: target.appendingPathComponent(game.fileName).path), "Symlink target retained")
         // Corrupt on-disk paths cannot escape the game directory.
