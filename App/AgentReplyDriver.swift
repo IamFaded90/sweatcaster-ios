@@ -275,6 +275,11 @@ extension AgentLocalTool {
         let input: String
         private enum Field: String, CodingKey { case tool, input }
 
+        init(tool: String, input: String) {
+            self.tool = tool
+            self.input = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Field.self)
             tool = try fields.decode(String.self, forKey: .tool)

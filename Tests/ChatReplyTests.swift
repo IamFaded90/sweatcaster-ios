@@ -6,6 +6,13 @@ import PhoneAgentCore
 @testable import SweatCaster
 
 final class ChatReplyTests: XCTestCase {
+    func testRebuiltPublicLookupMatchesDecodedRequest() throws {
+        let request = try JSONDecoder().decode(AgentLocalTool.Request.self,
+            from: Data(#"{"tool":"web_search","input":"Aalborg"}"#.utf8))
+        let rebuilt = AgentLocalTool.Request(tool: request.tool, input: " Aalborg\n")
+        XCTAssertEqual(rebuilt, request)
+    }
+
     func testIntentDistinguishesConversationLookupClarificationAndAttachments() {
         let fixtures: [(String, AgentChatIntent)] = [
             ("Hej 👋", .conversation), ("Tak for hjælpen!", .conversation),
