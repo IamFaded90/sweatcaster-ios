@@ -24,10 +24,10 @@ enum AgentMilestone: String, CaseIterable, Identifiable {
     }
 
     static func match(_ input: String) -> Self? {
-        let text = AgentChatIntent.normalize(input)
+        let text = AgentActionIntent.normalize(input)
         guard text.range(of: #"^(?:(?:(?:kan|vil|skal|må) du|du (?:må|skal))\s+)?(?:ikke|lad være(?: med at)?)\b"#,
                          options: .regularExpression) == nil else { return nil }
-        if let command = allCases.first(where: { AgentChatIntent.normalize($0.title) == text }) { return command }
+        if let command = allCases.first(where: { AgentActionIntent.normalize($0.title) == text }) { return command }
         if AgentRoomIntent.matches(input) { return .room }
         if AgentCaseIntent.matches(input) { return .casework }
         let target = #"\b(?:fadedai|appen|ios|iphone-app\w*|swift|xcode|projekt\w*|appfejl|\.ips|build\w*)\b"#

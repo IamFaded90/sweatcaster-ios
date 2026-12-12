@@ -515,7 +515,7 @@ enum AgentDocumentIndex {
     }
 
     private static func requestsOverview(_ question: String) -> Bool {
-        let text = AgentChatIntent.normalize(question).folding(options: .diacriticInsensitive, locale: Locale(identifier: "da_DK"))
+        let text = AgentActionIntent.normalize(question).folding(options: .diacriticInsensitive, locale: Locale(identifier: "da_DK"))
         let subject = #"(?:(?:mit|min|dette|denne) )?(?:dokument(?:et)?|brev(?:et)?|tekst(?:en)?|fil(?:en)?|pdf(?:['’]?en)?)|det|den"#
         let action = #"(?:(?:kan|vil) du (?:lige )?)?(?:opsummer(?:e)?|sammenfat(?:te)?|(?:lav(?:e)?|giv(?:e)? mig) et (?:kort )?(?:resume|overblik)(?: af| over)?)"#
         let danish = action + "(?: (?:" + subject + "))?(?: kort)?(?: tak)?"

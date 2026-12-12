@@ -66,7 +66,7 @@ enum AgentMailRevision {
     private static let time = #"(?:\s+(?:kl(?:okken)?\.?\s*)?\d{1,2}(?:(?:[.:])\d{2})?(?:\s*(?:om formiddagen|om eftermiddagen|om aftenen))?)?"#
 
     static func matches(_ instruction: String) -> Bool {
-        let text = AgentChatIntent.normalize(instruction)
+        let text = AgentActionIntent.normalize(instruction)
         if ["gør det kortere", "gør svaret kortere", "gør kladden kortere", "skriv det kortere"].contains(text) { return true }
         return text.hasPrefix("ret kladden, så der står ") || text.hasPrefix("skriv i stedet, at ")
             || text.range(of: "^("+day+")"+time+#"\s+i stedet\b"#, options: .regularExpression) != nil
@@ -233,10 +233,10 @@ extension AgentPhoneChat {
         composerFocused = true
     }
 
-    func chatIntent(_ message: String) -> AgentChatIntent? {
+    func chatIntent(_ message: String) -> AgentActionIntent? {
         guard keepHistory, !web, !answerAsCard, nextDocument == nil else { return nil }
         if editableMailTurn() != nil, AgentMailRevision.matches(message) { return .reviseMail(message) }
-        guard let intent = AgentChatIntent.match(message) else { return nil }
+        guard let intent = AgentActionIntent.match(message) else { return nil }
         if case .scheduleInstagram = intent, editableInstagramTurn() == nil { return nil }
         if case .resume(let topic) = intent, !topic.isEmpty, matchingAgentAction(topic) == nil { return nil }
         return intent
@@ -256,14 +256,14 @@ extension AgentPhoneChat {
     }
 
     private func matchingAgentAction(_ topic: String) -> PrivateChatTurn? {
-        let words = AgentChatIntent.topicWords(topic)
+        let words = AgentActionIntent.topicWords(topic)
         return turns.last { turn in
             guard turn.agentAction?.canFollowUp == true else { return false }
-            return words.isEmpty || !words.isDisjoint(with: AgentChatIntent.topicWords(AgentChatIntent.normalize(turn.prompt)))
+            return words.isEmpty || !words.isDisjoint(with: AgentActionIntent.topicWords(AgentActionIntent.normalize(turn.prompt)))
         }
     }
 
-    func startAgentAction(_ intent: AgentChatIntent, prompt: String) {
+    func startAgentAction(_ intent: AgentActionIntent, prompt: String) {
         if handsFree { stopVoice() }
         composerFocused = false
         appleDictation.stop()
@@ -479,7 +479,7 @@ extension AgentPhoneChat {
         case .today:
             AgentTodayOverview(api: api, botName: bot.name)
         case .appointmentCheck:
-            AgentAvailabilityCheck(api: api, prompt: AgentChatIntent.normalize(turn.prompt))
+            AgentAvailabilityCheck(api: api, prompt: AgentActionIntent.normalize(turn.prompt))
         case .meetingPrep:
             AgentMeetingPrep(prompt: turn.prompt)
         case .mailReminder:

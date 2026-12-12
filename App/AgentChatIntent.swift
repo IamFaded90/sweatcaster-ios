@@ -1,6 +1,6 @@
 import Foundation
 
-enum AgentChatIntent {
+enum AgentActionIntent {
     case action(AgentChatAction.Kind)
     case windowHelp
     case phoneScreen

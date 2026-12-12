@@ -17,6 +17,22 @@ assert len(rows) >= 35
 external_ids = verify_arcade_projects(root, rows)
 for ref in re.findall(r"\b[0-9A-F]{24}\b", pbx):
     assert ref in rows or ref in external_ids, ref
+# App-level declarations shadow imported agent types, even in unrelated files.
+# Check the combined namespaces that the portable package tests run separately.
+def swift_types(directory, access):
+    pattern = re.compile(
+        rf"^(?:@[\w.]+ +)*{access}(?:(?:final|indirect|nonisolated) +)*"
+        r"(?:enum|struct|class|actor|protocol|typealias) +(\w+)", re.M)
+    return {name for path in directory.rglob("*.swift")
+            for name in pattern.findall(path.read_text(encoding="utf-8"))}
+
+
+core_types = swift_types(root / "Dependencies/PhoneAgentCore/Sources/PhoneAgentCore", r"(?:public|open) +")
+assert "AgentChatIntent" in core_types, "PhoneAgentCore intent declaration missing"
+for target in ("App", "Tests"):
+    collisions = core_types & swift_types(root / target, r"(?:(?:internal|public|open) +)?")
+    assert not collisions, f"{target} shadows PhoneAgentCore types: {sorted(collisions)}"
+
 for folder in ("App", "Tests"):
     for source in (root / folder).glob("*.swift"):
         ref, = [key for key, row in rows.items()

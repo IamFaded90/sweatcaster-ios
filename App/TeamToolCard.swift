@@ -33,7 +33,7 @@ enum TeamActionPanel: String, Identifiable {
 
     static func match(_ input: String) -> Self? {
         let text = TeamChatPolicy.toolPrompt(input)
-        if let intent = AgentChatIntent.match(text) {
+        if let intent = AgentActionIntent.match(text) {
             switch intent {
             case .appointmentChange: return .panel(.appointmentChange)
             case .gmailCleanup: return .panel(.gmailCleanup)

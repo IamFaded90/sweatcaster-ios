@@ -87,7 +87,7 @@ struct AgentTasteRequest {
         #"^(?:(?:kan|vil) du (?:lige )?)?(?:find(?:e)?|vælg(?:e)?|sammenlign(?:e)?|prøv(?:e)?|test(?:e)?|hjælp mig med at vælge) (?:lige )?(?:(?:en|et|to|ny|nye|anden|andre|dansk|danske|bedre) )*(stemmer?|billedstil(?:e)?|landsbyfigur(?:er)?)(?: (?:til|for) (.{1,60}))?$"#)
 
     static func parse(_ message: String) -> Self? {
-        let text = AgentChatIntent.normalize(message)
+        let text = AgentActionIntent.normalize(message)
         guard let match = command?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let noun = Range(match.range(at: 1), in: text) else { return nil }
         let recipient = Range(match.range(at: 2), in: text).map { String(text[$0]) }

@@ -119,49 +119,49 @@ final class AgentChatActionTests: XCTestCase {
     }
 
     @MainActor func testAgentMilestonesSelectAnActionInsteadOfAnOrdinaryReply() {
-        guard case .milestone(.repair)? = AgentChatIntent.match("Find og ret en appfejl i FadedAI") else {
+        guard case .milestone(.repair)? = AgentActionIntent.match("Find og ret en appfejl i FadedAI") else {
             return XCTFail("Projektfejl skal åbne appreparation")
         }
-        guard case .milestone(.room)? = AgentChatIntent.match("Byg et rum fra en skitse") else {
+        guard case .milestone(.room)? = AgentActionIntent.match("Byg et rum fra en skitse") else {
             return XCTFail("Et rum skal åbne rumbyggeren")
         }
-        guard case .milestone(.casework)? = AgentChatIntent.match("Tag dig af en sag") else {
+        guard case .milestone(.casework)? = AgentActionIntent.match("Tag dig af en sag") else {
             return XCTFail("Sagen skal åbne sagsforløbet")
         }
-        if case .milestone? = AgentChatIntent.match("Du skal ikke reparere appen nu") { XCTFail("Ingen opgave") }
+        if case .milestone? = AgentActionIntent.match("Du skal ikke reparere appen nu") { XCTFail("Ingen opgave") }
     }
 
     @MainActor func testNewWorkflowsRouteBeforeChatAndKeepPCsSeparate() {
-        guard case .appointmentChange? = AgentChatIntent.match("Tandlægen har flyttet min tid — få styr på det.") else {
+        guard case .appointmentChange? = AgentActionIntent.match("Tandlægen har flyttet min tid — få styr på det.") else {
             return XCTFail("Flyttet aftale skal åbne Gmail og iPhone-gennemgang")
         }
-        guard case .gmailCleanup? = AgentChatIntent.match("Ryd op i min e-mail") else { return XCTFail("Mailoprydning") }
-        guard case .pcRepair? = AgentChatIntent.match("Fix billedmotoren på min PC") else { return XCTFail("PC-reparation") }
-        guard case .agentComputer(let task)? = AgentChatIntent.match("Brug din egen PC til at samle filerne") else {
+        guard case .gmailCleanup? = AgentActionIntent.match("Ryd op i min e-mail") else { return XCTFail("Mailoprydning") }
+        guard case .pcRepair? = AgentActionIntent.match("Fix billedmotoren på min PC") else { return XCTFail("PC-reparation") }
+        guard case .agentComputer(let task)? = AgentActionIntent.match("Brug din egen PC til at samle filerne") else {
             return XCTFail("Agentens computer")
         }
         XCTAssertEqual(task, "at samle filerne")
-        guard case .windowHelp? = AgentChatIntent.match("Tag over på min PC") else { return XCTFail("Min PC") }
-        XCTAssertNil(AgentChatIntent.match("Tandlægen har flyttet min tid."))
+        guard case .windowHelp? = AgentActionIntent.match("Tag over på min PC") else { return XCTFail("Min PC") }
+        XCTAssertNil(AgentActionIntent.match("Tandlægen har flyttet min tid."))
     }
 
     @MainActor func testWindowHelpOpensOnAnInvitation() {
         for prompt in ["Se mit PC-vindue", "Tag over på min PC"] {
-            guard case .windowHelp? = AgentChatIntent.match(prompt) else { return XCTFail(prompt) }
+            guard case .windowHelp? = AgentActionIntent.match(prompt) else { return XCTFail(prompt) }
         }
         for prompt in ["Adam, se lige min skærm.", "Åbn skærmhjælp",
                        "Adam, se lige min skærm, jeg kan ikke åbne filen", "Del min iPhone skærm"] {
-            guard case .phoneScreen? = AgentChatIntent.match(prompt) else { return XCTFail(prompt) }
+            guard case .phoneScreen? = AgentActionIntent.match(prompt) else { return XCTFail(prompt) }
         }
         for prompt in ["Se ikke min skærm", "Du må ikke se min skærm", "Min skærm er mørk", "Hvad koster et nyt vindue?"] {
-            if case .windowHelp? = AgentChatIntent.match(prompt) { XCTFail(prompt) }
-            if case .phoneScreen? = AgentChatIntent.match(prompt) { XCTFail(prompt) }
+            if case .windowHelp? = AgentActionIntent.match(prompt) { XCTFail(prompt) }
+            if case .phoneScreen? = AgentActionIntent.match(prompt) { XCTFail(prompt) }
         }
     }
 
     @MainActor func testTasteCommandUsesNamedAgentAndLeavesOrdinaryRequestsInChat() throws {
         let adam = VillageBot(name: "Adam"), eva = VillageBot(name: "Eva")
-        guard case .taste(let request)? = AgentChatIntent.match("Find en dansk stemme til Eva.") else {
+        guard case .taste(let request)? = AgentActionIntent.match("Find en dansk stemme til Eva.") else {
             return XCTFail("Stemmeprøven skal kunne åbnes direkte fra chatten")
         }
         XCTAssertEqual(request.target(in: [adam, eva], current: adam)?.id, eva.id)
@@ -223,14 +223,14 @@ final class AgentChatActionTests: XCTestCase {
         XCTAssertEqual(weekend.publish, try date(21, 17, 15))
         XCTAssertEqual(weekend.followUp, try date(23, 12))
         XCTAssertNil(AgentInstagramTiming.requested(in: "Post på Instagram med teksten Fest på fredag!", now: now, calendar: calendar))
-        guard case .scheduleInstagram? = AgentChatIntent.match(message) else { return XCTFail(message) }
-        guard case .action(.instagramPlans)? = AgentChatIntent.match("Vis mine planlagte Instagram-opslag") else {
+        guard case .scheduleInstagram? = AgentActionIntent.match(message) else { return XCTFail(message) }
+        guard case .action(.instagramPlans)? = AgentActionIntent.match("Vis mine planlagte Instagram-opslag") else {
             return XCTFail("Planlisten skal kunne åbnes fra chatten")
         }
-        guard case .action(.instagramPost)? = AgentChatIntent.match("Planlæg et Instagram-opslag fredag") else {
+        guard case .action(.instagramPost)? = AgentActionIntent.match("Planlæg et Instagram-opslag fredag") else {
             return XCTFail("Et nyt opslag skal kunne planlægges fra chatten")
         }
-        if case .scheduleInstagram? = AgentChatIntent.match("Læg det i min kalender fredag") { XCTFail("Kalenderen er en anden opgave") }
+        if case .scheduleInstagram? = AgentActionIntent.match("Læg det i min kalender fredag") { XCTFail("Kalenderen er en anden opgave") }
     }
 
     func testScheduledPublicationWaitsForActualMetricsAndEmail() throws {
@@ -257,17 +257,17 @@ final class AgentChatActionTests: XCTestCase {
     @MainActor func testInstagramChatSeparatesSignupDraftAndAdvice() {
         for question in ["Lav et Instagram-opslag om min kaffe", "Kan du poste et foto på Instagram?",
                          "Skriv en billedtekst til min kone"] {
-            let intent = AgentChatIntent.match(question)
+            let intent = AgentActionIntent.match(question)
             if question.hasSuffix("kone") { XCTAssertNil(intent); continue }
             guard case .action(.instagramPost)? = intent else { return XCTFail(question) }
         }
         for prompt in ["Opret din egen Instagram-konto", "Kan du lave en konto på Instagram?",
                        "Tilmeld dig på https://instagram.com/accounts/emailsignup/"] {
-            guard case .action(.instagramAccount)? = AgentChatIntent.match(prompt) else { return XCTFail(prompt) }
+            guard case .action(.instagramAccount)? = AgentActionIntent.match(prompt) else { return XCTFail(prompt) }
         }
         for prompt in ["Hvordan poster man på Instagram?", "Du skal ikke poste på Instagram",
                        "Lav en opskrift på instagramvenlige kager"] {
-            XCTAssertNil(AgentChatIntent.match(prompt), prompt)
+            XCTAssertNil(AgentActionIntent.match(prompt), prompt)
         }
         XCTAssertEqual(AgentInstagramIntent.draft(from: "Lav et opslag på Instagram med teksten Godmorgen, Århus!").caption,
                        "Godmorgen, Århus!")
@@ -310,26 +310,26 @@ final class AgentChatActionTests: XCTestCase {
 
     @MainActor func testAgentAddressAndSignupUseTheAgentsOwnMail() {
         for prompt in ["Opret din egen e-mail", "Kan du lave en mailadresse til dig selv?"] {
-            guard case .action(.agentEmail(.address))? = AgentChatIntent.match(prompt) else {
+            guard case .action(.agentEmail(.address))? = AgentActionIntent.match(prompt) else {
                 return XCTFail(prompt)
             }
         }
-        guard case .action(.agentEmail(.mailbox))? = AgentChatIntent.match("Opret din egen postkasse") else {
+        guard case .action(.agentEmail(.mailbox))? = AgentActionIntent.match("Opret din egen postkasse") else {
             return XCTFail("Agenten skal kunne oprette en selvstændig postkasse")
         }
-        guard case .action(.agentEmail(.signup))? = AgentChatIntent.match("Tilmeld dig på https://eksempel.dk/nyt") else {
+        guard case .action(.agentEmail(.signup))? = AgentActionIntent.match("Tilmeld dig på https://eksempel.dk/nyt") else {
             return XCTFail("Tilmelding skal åbne agentens formular")
         }
         for prompt in ["Opret din egen postkasse", "Kan du lave en selvstændig postkasse?", "Create your own mailbox"] {
-            guard case .action(.agentEmail(.mailbox))? = AgentChatIntent.match(prompt) else {
+            guard case .action(.agentEmail(.mailbox))? = AgentActionIntent.match(prompt) else {
                 return XCTFail(prompt)
             }
         }
-        guard case .action(.agentEmail(.inbox))? = AgentChatIntent.match("Tjek din egen indbakke") else {
+        guard case .action(.agentEmail(.inbox))? = AgentActionIntent.match("Tjek din egen indbakke") else {
             return XCTFail("Agentens post skal kunne læses i chatten")
         }
         for prompt in ["Tjek min mail", "Du skal ikke tilmelde dig", "Hvordan opretter jeg en konto?"] {
-            XCTAssertNil(AgentEmailRequest.match(AgentChatIntent.normalize(prompt)))
+            XCTAssertNil(AgentEmailRequest.match(AgentActionIntent.normalize(prompt)))
         }
         XCTAssertEqual(AgentSignupPage.siteURL("eksempel.dk/nyt")?.absoluteString, "https://eksempel.dk/nyt")
         XCTAssertNil(AgentSignupPage.siteURL("http://eksempel.dk"))
@@ -343,7 +343,7 @@ final class AgentChatActionTests: XCTestCase {
                         "Hvad har jeg på programmet i dag?", "Lav en dagsplan", "Morgenoverblik",
                         "Vis mit morgenoverblik", "Godmorgen, giv mig et morgenoverblik."]
         for text in requests {
-            guard case .action(.today)? = AgentChatIntent.match(text) else {
+            guard case .action(.today)? = AgentActionIntent.match(text) else {
                 XCTFail("Dagens overblik blev ikke åbnet: \(text)")
                 continue
             }
@@ -351,7 +351,7 @@ final class AgentChatActionTests: XCTestCase {
         for text in ["Hvordan får jeg et overblik over min dag?", "Hvad sker der i verden i dag?",
                      "Hvad skal jeg huske i morgen?", "Hvad er klokken i dag?", "Godmorgen!",
                      "Slå morgenoverblik fra", "Skriv et morgenoverblik til fredag"] {
-            XCTAssertNil(AgentChatIntent.match(text), text)
+            XCTAssertNil(AgentActionIntent.match(text), text)
         }
     }
 
@@ -438,20 +438,20 @@ final class AgentChatActionTests: XCTestCase {
     }
 
     @MainActor func testUserExamplesRouteToActions() {
-        guard case .action(.gmailReply)? = AgentChatIntent.match("Svar tandlægen, at fredag passer.") else {
+        guard case .action(.gmailReply)? = AgentActionIntent.match("Svar tandlægen, at fredag passer.") else {
             return XCTFail("The reply should open Gmail review")
         }
-        guard case .action(.gmailReply)? = AgentChatIntent.match("Kan du svare tandlægen at fredag passer?") else {
+        guard case .action(.gmailReply)? = AgentActionIntent.match("Kan du svare tandlægen at fredag passer?") else {
             return XCTFail("A polite request should open Gmail review")
         }
         XCTAssertFalse(AgentGmailReply.matches("Svar tandlægen at   "))
-        guard case .action(.gmailReply)? = AgentChatIntent.match("Find lige den mail fra ham med bilen og sig, at torsdag er fin") else {
+        guard case .action(.gmailReply)? = AgentActionIntent.match("Find lige den mail fra ham med bilen og sig, at torsdag er fin") else {
             return XCTFail("Natural phrasing should open Gmail review")
         }
-        guard case .action(.phone)? = AgentChatIntent.match("Find en ledig time på torsdag.") else {
+        guard case .action(.phone)? = AgentActionIntent.match("Find en ledig time på torsdag.") else {
             return XCTFail("Free time should open the calendar tool")
         }
-        guard case .action(.today)? = AgentChatIntent.match("Hvad skal jeg nå i dag?") else {
+        guard case .action(.today)? = AgentActionIntent.match("Hvad skal jeg nå i dag?") else {
             return XCTFail("The prompt should open today's overview")
         }
     }
@@ -471,32 +471,32 @@ final class AgentChatActionTests: XCTestCase {
     @MainActor func testQuestionsAboutHowToUseTheToolsStayInOrdinaryChat() {
         let prompts = ["Hvordan sender jeg svar til tandlægen?", "Hvordan sætter jeg alarm på iPhone?",
                        "Hvad er klokken hos mig i dag?", "Skriv en guide til at oprette en aftale"]
-        for prompt in prompts { XCTAssertNil(AgentChatIntent.match(prompt), prompt) }
+        for prompt in prompts { XCTAssertNil(AgentActionIntent.match(prompt), prompt) }
     }
 
     @MainActor func testAssistantSkillsAreChosenFromNaturalDanish() {
-        guard case .action(.appointmentCheck)? = AgentChatIntent.match("Kan jeg nå tandlægen torsdag?") else {
+        guard case .action(.appointmentCheck)? = AgentActionIntent.match("Kan jeg nå tandlægen torsdag?") else {
             return XCTFail("Calendar and Gmail should use one appointment check")
         }
-        guard case .action(.meetingPrep)? = AgentChatIntent.match("Hvad skal jeg have med til tandlægen på torsdag?") else {
+        guard case .action(.meetingPrep)? = AgentActionIntent.match("Hvad skal jeg have med til tandlægen på torsdag?") else {
             return XCTFail("Preparation should use the meeting skill")
         }
-        guard case .action(.mailReminder)? = AgentChatIntent.match("Mind mig om at hente den pakke") else {
+        guard case .action(.mailReminder)? = AgentActionIntent.match("Mind mig om at hente den pakke") else {
             return XCTFail("The package reminder should look up a Gmail source")
         }
-        guard case .action(.followups)? = AgentChatIntent.match("Hvem har ikke svaret?") else {
+        guard case .action(.followups)? = AgentActionIntent.match("Hvem har ikke svaret?") else {
             return XCTFail("The agent should open sent thread follow-up")
         }
-        XCTAssertNil(AgentChatIntent.match("Kan jeg nå at lære guitar på en måned?"))
+        XCTAssertNil(AgentActionIntent.match("Kan jeg nå at lære guitar på en måned?"))
         XCTAssertEqual(AgentAvailabilityQuery.match("kan jeg nå tandlægen torsdag")?.terms, ["tandlæge"])
     }
 
     @MainActor func testWorkshopQuestionCanRecoverTheOriginalSubject() {
-        guard case .resume(let topic)? = AgentChatIntent.match("Hvad blev der af det med bilen?") else {
+        guard case .resume(let topic)? = AgentActionIntent.match("Hvad blev der af det med bilen?") else {
             return XCTFail("The prompt should reopen a stored action")
         }
-        XCTAssertFalse(AgentChatIntent.topicWords(topic).isDisjoint(with:
-            AgentChatIntent.topicWords("få en tid på værksted i næste uge")))
+        XCTAssertFalse(AgentActionIntent.topicWords(topic).isDisjoint(with:
+            AgentActionIntent.topicWords("få en tid på værksted i næste uge")))
     }
 
     func testReceiptPersistsAndOlderTurnsStillDecode() throws {

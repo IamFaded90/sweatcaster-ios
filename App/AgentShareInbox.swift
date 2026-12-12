@@ -60,7 +60,7 @@ struct AgentShareAttachment {
 
 enum AgentSharedCalendar {
     static func matches(_ prompt: String) -> Bool {
-        let text = AgentChatIntent.normalize(prompt)
+        let text = AgentActionIntent.normalize(prompt)
         let pattern = #"^(?:læg|skriv|sæt|tilføj)(?: lige)? (?:(?:den|denne|den dér|det) )?(?:dato(?:en)?|aftale(?:n)?) i (?:min kalender|kalenderen)(?:[: ]+\s*(?:20\d\d-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]20\d\d))?$"#
         return text.range(of: pattern, options: .regularExpression) != nil
     }

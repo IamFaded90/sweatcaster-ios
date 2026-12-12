@@ -76,12 +76,12 @@ final class AgentShoppingTests: XCTestCase {
 
     @MainActor func testIndividualAndTeamRouting() {
         let add = "Skriv mælk og kaffe på indkøbslisten"
-        guard case .action(.shopping(.add(let items)))? = AgentChatIntent.match(add),
+        guard case .action(.shopping(.add(let items)))? = AgentActionIntent.match(add),
               case .shopping(.add(let teamItems))? = TeamTool.match(add) else { return XCTFail("Indkøb blev ikke genkendt") }
         XCTAssertEqual(items, ["mælk", "kaffe"])
         XCTAssertEqual(teamItems, items)
         let compare = "Hvad er billigst: 1 kg til 40 kr eller 500 g til 30 kr?"
-        guard case .action(.unitPrice(let answer))? = AgentChatIntent.match(compare),
+        guard case .action(.unitPrice(let answer))? = AgentActionIntent.match(compare),
               case .unitPrice(let teamAnswer)? = TeamTool.match(compare) else { return XCTFail("Tilbudsregneren blev ikke valgt") }
         XCTAssertEqual(answer, teamAnswer)
     }

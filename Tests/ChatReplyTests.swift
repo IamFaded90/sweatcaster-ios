@@ -1,5 +1,8 @@
 import Foundation
 import XCTest
+#if canImport(PhoneAgentCore)
+import PhoneAgentCore
+#endif
 @testable import SweatCaster
 
 final class ChatReplyTests: XCTestCase {

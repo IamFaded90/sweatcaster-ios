@@ -4,7 +4,7 @@ import SwiftUI
 
 enum AgentAppointmentChangeIntent {
     static func matches(_ input: String) -> Bool {
-        let text = AgentChatIntent.normalize(input)
+        let text = AgentActionIntent.normalize(input)
         if ["ret en flyttet aftale", "find en flyttet aftale"].contains(text) { return true }
         if text.range(of: #"^(?:(?:kan|vil) du\s+)?(?:ikke|lad være med at)\b"#, options: .regularExpression) != nil { return false }
         let mentionsChange = text.range(of: #"\b(?:flyttet|rykket|ombooket|ændret|rescheduled)\b"#, options: .regularExpression) != nil
@@ -14,7 +14,7 @@ enum AgentAppointmentChangeIntent {
     }
 
     static func query(_ input: String) -> String {
-        let text = AgentChatIntent.normalize(input)
+        let text = AgentActionIntent.normalize(input)
         if let match = ["tandlægen", "værkstedet", "lægen"].first(where: { word in
             text.range(of: "\\b" + word + "\\b", options: .regularExpression) != nil
         }) { return match }
