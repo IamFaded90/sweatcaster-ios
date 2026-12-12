@@ -18,6 +18,36 @@ final class GroundedReplyTests: XCTestCase {
         return t
     }
 
+    @MainActor func testEarlyFinishSavesOnlyVerifiedDraftOnce() async throws {
+        let store = try AgentTaskStore()
+        var t = try task(goal: "Brug mailtråden og den vedhæftede fil. Skriv et svar til Noor om aftalen og den oplysning der mangler. Gem svaret.")
+        let find = AgentCall(tool: "mail_find", input: "Noor")
+        let selection = AgentMailEvidence(accountID: "test", messageIDs: ["m"], summary: "Noor", threadIDs: ["f1"], messageThreads: ["m":"f1"])
+        let output = String(decoding: try JSONEncoder().encode(selection), as: UTF8.self)
+        t.calls.insert(find, at: 0)
+        t.receipts.insert(.init(call: find, output: output, verified: true), at: 0)
+        t.requiresArtifact = true
+        XCTAssertNil(AgentMailEvidence.unfinishedSource(in: t))
+        let expected = try XCTUnwrap(AgentGroundedReply.render(for: t))
+        XCTAssertNil(AgentMessageDraft.deliveryIssue(expected, task: t))
+        try store.save(t)
+        var calls: [AgentCall] = []
+        let result = try await PhoneAgentLoop(store: store).run(t.id, tools: [
+            .init("document_create", "Gem", changesData: true),
+            .init("send", "Send", changesData: true, approval: true)
+        ], model: { _, _ in
+            #"{"finish":"Hej Noor, jeg sender filen i morgen. Hilsen Test","evidence":[]}"#
+        }, execute: { call, _ in
+            XCTAssertEqual(call.tool, "document_create")
+            XCTAssertEqual(try AgentDocumentInput.decode(call.input).text, expected)
+            calls.append(call)
+            return .init(call: call, output: "Gemt og genlæst", verified: true, changesData: true)
+        }, limit: 3)
+        XCTAssertEqual(calls.count, 1, result.message + result.exchanges.suffix(2).joined())
+        XCTAssertEqual(result.state, .completed)
+        XCTAssertEqual(result.receipts.filter(\.changesData).count, 1)
+    }
+
     func testComposesFromInspectedSourcesAndIgnoresUnverifiedModelClaims() throws {
         let t = try task(goal: "Brug mailtråden og den vedhæftede fil. Skriv et svar til Noor om aftalen og den oplysning der mangler. Gem svaret.")
         let result = try XCTUnwrap(AgentGroundedReply.render(for: t))

@@ -139,7 +139,9 @@ def test_followup_baseline_new_mail_retry_and_pause(tmp_path):
     ids, attached, notes, compared = ["old"], [], {}, []
     def action(body):
         if body["action"] == "mailSearch": return {"messages": [{"id": key} for key in ids]}
+        assert body["role"] == "auto"
         attached.append(body["messageID"])
+        return {"attachedRole": "offer", "criteria": ["krav"]}
     def compare(key):
         compared.append(key)
         if len(compared) == 1: raise RuntimeError("model busy")

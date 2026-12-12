@@ -122,6 +122,7 @@ struct Home: View {
     @State var pendingMoreDestination: FadedMoreDestination?
     @State var enteredWithoutPC = false
     @State var showSettings = false
+    @State var showPages = false
     @State var showPCStatus = false
     @State var showCodeAddOns = false
     @State var showingBackupTools = false
@@ -312,6 +313,13 @@ struct Home: View {
             guard !model.isDemo, phase == .active, !privateStudioPresented else { return }
             while !Task.isCancelled {
                 await AssistantWatches.shared.check(api: model.api as? LiveAPI)
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            }
+        }
+        .task(id: "pages:\(model.isDemo):\(phase == .active && !privateStudioPresented)") {
+            guard !model.isDemo, phase == .active, !privateStudioPresented else { return }
+            while !Task.isCancelled {
+                await AssistantPageUpdates.checkDue()
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
             }
         }

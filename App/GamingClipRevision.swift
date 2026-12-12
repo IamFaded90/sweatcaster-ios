@@ -3,6 +3,38 @@ import FadedAIWhisperRuntime
 import SwiftUI
 import UIKit
 
+/// Same segment boundaries as export, with original-track offsets accounted for.
+enum GamingClipTimeline {
+    static func trim(_ existing: GamingEditPlan?, from start: Double, to end: Double,
+                     duration: Double) throws -> GamingEditPlan {
+        var plan = existing ?? .initial(duration: duration)
+        plan.trimStart = start
+        plan.trimEnd = end
+        _ = try plan.segments(duration: duration)
+        return plan
+    }
+
+    static func switchTime(for plan: GamingEditPlan, current: Double, sourceStart: Double,
+                           duration: Double, showingSource: Bool) -> Double? {
+        guard current.isFinite, sourceStart.isFinite,
+              let segments = try? plan.segments(duration: duration) else { return nil }
+        var cursor = 0.0
+        for segment in segments {
+            let source = sourceStart + segment.start
+            if showingSource {
+                if current <= source + segment.length {
+                    return cursor + max(0, current - source) / segment.rate
+                }
+            } else if current <= cursor + segment.renderedLength {
+                return source + max(0, current - cursor) * segment.rate
+            }
+            cursor += segment.renderedLength
+        }
+        // Outside the selection, restart at its beginning rather than a blank final frame.
+        return showingSource ? 0 : sourceStart + plan.trimStart
+    }
+}
+
 enum GamingClipComposition {
     static func make(source: URL, plan: GamingEditPlan, mix: GamingAudioMix) async throws -> (AVMutableComposition, AVAudioMix) {
         let asset = AVURLAsset(url: source)
@@ -199,6 +231,22 @@ enum GamingClipComposition {
     }
 
     func closeHighlightPreview() { highlightItem = nil; highlightSelection = nil }
+
+    func trim(from start: Double, to end: Double, duration: Double, mix: GamingAudioMix) {
+        guard !busy else { return }
+        do {
+            var edit = try GamingClipTimeline.trim(plan, from: start, to: end, duration: duration)
+            edit.gameVolume = Double(mix.gameVolume)
+            edit.musicVolume = Double(mix.musicVolume)
+            _ = try edit.segments(duration: duration)
+            guard edit != plan else { return }
+            discardPreview()
+            closeHighlightPreview()
+            plan = edit
+            history.append("Valgt på tidslinjen: " + edit.summary)
+            status = "Udsnittet er valgt. Lav en forhåndsvisning, før du gemmer."
+        } catch { status = error.localizedDescription }
+    }
 
     func propose(for clip: GamingClip, soundtrack: GamingSoundtrack) {
         let request = draft.trimmingCharacters(in: .whitespacesAndNewlines)

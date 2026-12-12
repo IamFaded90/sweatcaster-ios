@@ -28,6 +28,32 @@ final class MessageDraftTests: XCTestCase {
         XCTAssertThrowsError(try AgentMessageDraft.layout(#"{"facts":["Klar kl. 16.30."],"conditions":[],"open":[],"omit":[]}"#, notes: [notes[0], notes[0]]))
     }
 
+    @MainActor func testUnsupportedFileCitationCannotReplaceActualDraftOrBypassRead() async throws {
+        let store = try AgentTaskStore()
+        let notes = "Krav fra mig: Ring først. Status fra Mia: Afhentning kl. 16.30."
+        var task = AgentRecord(owner: UUID(), goal: "Skriv en besked om afhentning. Gem en kladde til mig.", model: "test", context: notes)
+        task.requiresArtifact = true
+        task.messageNotes = AgentMessageDraft.notes(request: task.goal, passages: [notes])
+        try store.save(task)
+        let result = try await PhoneAgentLoop(store: store).run(task.id, tools: [
+            .init("source_read", "Læs noter"), .init("document_create", "Gem", changesData: true)
+        ], model: { _, rules in
+            if rules == AgentMessageDraft.rules {
+                return #"{"conditions":[1],"facts":[2],"open":[],"omit":[]}"#
+            }
+            return #"{"finish":"Jeg har sendt kladden til en butik.","evidence":["doc-placeholder"]}"#
+        }, execute: { call, _ in
+            .init(call: call, output: call.tool == "source_read" ? notes : "Gemt og genlæst",
+                  verified: true, changesData: call.tool == "document_create")
+        })
+        XCTAssertEqual(result.state, .completed, result.message)
+        XCTAssertEqual(result.calls.map(\.tool), ["source_read", "document_create"])
+        XCTAssertTrue(result.answer.contains("Ring først."))
+        XCTAssertTrue(result.answer.contains("16.30"))
+        XCTAssertFalse(result.answer.contains("butik"))
+        XCTAssertEqual(result.deliveredDocumentID, result.calls.last?.id)
+    }
+
     @MainActor func testSharedNotesBecomeChatDraftWithoutSavingOrIncludingHistory() async throws {
         let db = try AgentTaskStore()
         var task = AgentRecord(owner: UUID(), goal: "Skriv en besked om tilbuddet, som jeg selv kan sende.", model: "test",

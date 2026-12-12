@@ -182,6 +182,7 @@ import UniformTypeIdentifiers
         switch page {
         case .models:
             phoneAIHero
+            extraModelsLink
             if allowsImageDownloads, let image = StudioImageDownloads.shared.activeModel {
                 FadedSecondaryButton("Vis billedhentning · \(image.title)", icon: "photo") { page = .images }
             }
@@ -197,7 +198,6 @@ import UniformTypeIdentifiers
                 importSection
             }
             otherInstalledModels
-            extraModelsLink
             if !PhoneModels.isReady("imported") || !showSpecial("imported", ready: true) || (onSelection == nil && allowsImageDownloads) {
                 FadedCard(size: .compact) {
                     DisclosureGroup("Administrér modeller", isExpanded: $manageModels) {
@@ -376,7 +376,7 @@ import UniformTypeIdentifiers
         NavigationLink {
             GGUFModelsView(privateSessionModel: privateSessionModel, onSelection: ggufSelection)
         } label: {
-            Label("Find eller importér flere modeller", systemImage: "magnifyingglass")
+            Label("Hugging Face-modelcenter", systemImage: "square.stack.3d.up")
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(FadedButtonStyle(kind: .secondary))

@@ -92,8 +92,7 @@ struct V0PowerHubView: View {
 
     private var searchField: some View {
         TextField(page == .shortcuts ? "Søg genveje" : "Søg værktøjer", text: $query)
-            .textFieldStyle(.roundedBorder)
-            .frame(minHeight: 44)
+            .textFieldStyle(.fadedTask)
     }
 
     @ViewBuilder private var shortcutPage: some View {
@@ -487,11 +486,13 @@ struct V0LocalToolSheet: View {
             FadedFieldLabel(field.label)
             switch field.kind {
             case .multiline:
-                TextEditor(text: value).frame(minHeight: 110).accessibilityLabel(field.label)
+                TextEditor(text: value).frame(minHeight: 110)
+                    .scrollContentBackground(.hidden).padding(8).fadedInputSurface()
+                    .accessibilityLabel(field.label)
             case .text:
-                TextField(field.label, text: value).frame(minHeight: 44)
+                TextField(field.label, text: value).textFieldStyle(.fadedTask)
             case .number:
-                TextField(field.label, text: value).keyboardType(.numbersAndPunctuation).frame(minHeight: 44)
+                TextField(field.label, text: value).keyboardType(.numbersAndPunctuation).textFieldStyle(.fadedTask)
             }
         }
     }

@@ -3,6 +3,102 @@ import XCTest
 @testable import SweatCaster
 
 final class ChatReplyTests: XCTestCase {
+    func testIntentDistinguishesConversationLookupClarificationAndAttachments() {
+        let fixtures: [(String, AgentChatIntent)] = [
+            ("Hej 👋", .conversation), ("Tak for hjælpen!", .conversation),
+            ("Hvordan er vejret i dag?", .clarifyWeather), ("Regner det i dag?", .clarifyWeather),
+            ("Regner det i Aalborg i eftermiddag?", .publicLookup),
+            ("Hej, find aktuelle brugte biler i Aalborg", .publicLookup),
+            ("Find brugt biler i Nordjylland til omkring 60 70.000 hvor de tager en polo i bytte", .publicLookup),
+            ("Hvilke forhandlere omkring Aalborg tager en bil i bytte?", .publicLookup),
+            ("Hvad er den aktuelle valutakurs?", .publicLookup),
+            ("Hvorfor regner det?", .conversation), ("Hvad betyder ordet indbytning?", .conversation),
+            ("Hvad betyder vejret i dag som udtryk?", .automatic),
+            ("Find seneste bilannoncer og gem listen", .automatic), ("Læs bilaget", .automatic)
+        ]
+        for (text, expected) in fixtures {
+            XCTAssertEqual(AgentChatIntent.classify(text, hasSharedMaterial: false), expected, text)
+            XCTAssertEqual(AgentChatIntent.classify(text, hasSharedMaterial: true), .automatic, text)
+        }
+    }
+
+    func testWeatherClarificationUsesTheSameConversationsLatestReply() {
+        let previous = "Hvordan bliver vejret i morgen?"
+        let goal = AgentChatIntent.lookupGoal("Nørre Sundby", previousPrompt: previous, previousReply: AgentChatIntent.weatherQuestion)
+        XCTAssertEqual(goal, "Hvordan bliver vejret i morgen i Nørre Sundby")
+        XCTAssertEqual(AgentChatIntent.classify(goal, hasSharedMaterial: false), .publicLookup)
+        XCTAssertEqual(AgentChatIntent.lookupGoal("Aalborg", previousPrompt: previous, previousReply: nil), "Aalborg")
+        XCTAssertEqual(AgentChatIntent.lookupGoal("Aalborg", previousPrompt: "Vis mig en fil", previousReply: AgentChatIntent.weatherQuestion), "Aalborg")
+        XCTAssertEqual(AgentChatIntent.lookupGoal("Hej", previousPrompt: previous, previousReply: AgentChatIntent.weatherQuestion), "Hej")
+        XCTAssertEqual(AgentChatIntent.lookupGoal("Gem min fil", previousPrompt: previous, previousReply: AgentChatIntent.weatherQuestion), "Gem min fil")
+    }
+
+    func testPublicLookupRejectsClaimsAndUnrelatedCallsBeforeExecution() async throws {
+        let call = #"{"tool":"web_search","input":"vejret Aalborg i dag"}"#
+        let accepted = try await AgentReplyDriver.publicLookupReply { retry in retry ? call : "Det bliver solskin." }
+        XCTAssertEqual(accepted, call)
+        let rejected = try await AgentReplyDriver.publicLookupReply { _ in #"{"tool":"save_note","input":"Vejr"}"# }
+        XCTAssertNil(rejected)
+    }
+
+    func testReadOnlyPublicLookupRecoversOneTrailingCallAndKeepsQueryBoundToRequest() async throws {
+        let call = #"{"tool":"web_search","input":"vejr Aalborg i dag"}"#
+        let reply = try await AgentReplyDriver.publicLookupReply { _ in "Jeg vil slå det op. " + call }
+        XCTAssertEqual(reply, call)
+        XCTAssertNil(PublicLookupEvidence.trailingSearch("Eksempel " + call + " bagefter."))
+        XCTAssertNil(PublicLookupEvidence.trailingSearch("Eksempel " + call + "\n" + call))
+        XCTAssertNil(PublicLookupEvidence.trailingSearch(#"Jeg starter. {"tool":"save_note","input":"vejret"}"#))
+        XCTAssertEqual(PublicLookupEvidence.alignQuery("vejr Aalborg i dag", to: "Vejret i Aalborg i dag"), "vejret Aalborg i dag")
+        XCTAssertEqual(PublicLookupEvidence.alignQuery("vejr Skagen i morgen", to: "Vejret i Aalborg i dag"), "vejret Skagen i morgen")
+    }
+
+    func testPublicEvidencePreservesTheQuotedTimeAndNeverAddsACourseOrForecast() {
+        let url = "https://example.test/aalborg"
+        let answer = PublicLookupEvidence.render(question: "Regner det i dag?", context: "[1] Vejr\n" + url + "\nSidens tekst: Nu: 0 mm.\n\n[2] Ukendt\nhttps://other.test/x\nKommer med sikkerhed ikke til at regne.",
+                                                 urls: [url])
+        XCTAssertTrue(answer.contains("Nu: 0 mm."))
+        XCTAssertTrue(answer.contains("kun noget om det tidspunkt"))
+        XCTAssertFalse(answer.contains("med sikkerhed"))
+        let unrelated = PublicLookupEvidence.render(question: "Valutakurs SEK DKK",
+            context: url + "\n2026-12-11 1 EUR = 7,46 DKK", urls: [url])
+        XCTAssertFalse(unrelated.contains("7,46"))
+        XCTAssertTrue(unrelated.contains("ikke en verificerbar dagskurs"))
+        let datedPair = PublicLookupEvidence.render(question: "Valutakurs SEK DKK",
+            context: url + "\nFiktiv testkilde: 2026-12-11 1 SEK = 0,68 DKK", urls: [url])
+        XCTAssertTrue(datedPair.contains("2026-12-11 1 SEK = 0,68 DKK"))
+    }
+
+    func testCurrencyFallbackUsesOnlyExplicitPublicPairWhenModelDoesNotCallATool() async throws {
+        let query = "Find den aktuelle valutakurs SEK DKK i dag."
+        let raw = try await AgentReplyDriver.publicLookupReply(original: query) { _ in "En kurs uden kilde." }
+        XCTAssertEqual(raw.flatMap { AgentLocalTool.requests($0)?.first?.input }, "valutakurs sek dkk i dag")
+        for ambiguous in ["Hvad er min aktuelle valutakurs SEK DKK?", "Find valutakurs SEK DKK og min konto.",
+                          "Find valutakurs SEK DKK. test@example.test"] {
+            XCTAssertNil(PublicLookupEvidence.currencyQuery(ambiguous))
+        }
+    }
+
+    func testPlainConversationRetriesOnceAndRejectsToolPayloads() async throws {
+        var attempts: [Bool] = []
+        let tool = #"{"tool":"web_search","input":"hej"}"#
+        let reply = try await AgentReplyDriver.conversationReply { retry in
+            attempts.append(retry)
+            return retry ? "Hej! Hvordan går det?" : tool
+        }
+        XCTAssertEqual(attempts, [false, true])
+        XCTAssertEqual(reply, "Hej! Hvordan går det?")
+        let invalid = try await AgentReplyDriver.conversationReply { _ in tool }
+        XCTAssertNil(invalid)
+    }
+
+    func testPlainPCInstructionsDoNotAdvertiseTools() throws {
+        let plain = try AgentModelContract.chatInstructions(preferences: ["Svar kort."], tools: "")
+        XCTAssertTrue(plain.contains(AgentModelContract.plainConversation))
+        XCTAssertFalse(plain.contains("web_search"))
+        let work = try AgentModelContract.chatInstructions(preferences: [], tools: "web_search")
+        XCTAssertTrue(work.contains(AgentModelContract.toolChoice))
+        XCTAssertTrue(work.contains("web_search"))
+    }
     func testConversationNeverExecutesATool() async throws {
         for answer in ["Hej! Hvad har du lyst til at tale om?", "Det betyder, at tallet er afrundet."] {
             let result = try await AgentReplyDriver.finishToolRounds(first: answer, repair: {

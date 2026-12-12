@@ -2,6 +2,18 @@ import XCTest
 @testable import SweatCaster
 
 final class AssistantToolCatalogTests: XCTestCase {
+    func testPublicSearchNormalizesThousandsButRejectsUnrequestedYears() {
+        let question = "Find brugte biler i Nordjylland til 60.000–70.000 kr., hvor de tager min Polo i bytte."
+        var gate = AssistantToolGate()
+        XCTAssertEqual(gate.admit(.web, input: "brugte biler Nordjylland bytte Polo 60000-70000 kr",
+                                  offered: [.web], original: question), .allowed)
+        XCTAssertEqual(gate.admit(.web, input: "brugte biler Nordjylland Polo 60000 2024",
+                                  offered: [.web], original: question), .needsPublicSearch)
+        XCTAssertEqual(gate.admit(.web, input: "åbningstider bibliotek 2024", offered: [.web],
+                                  original: "åbningstider bibliotek 2.024"), .needsPublicSearch)
+        XCTAssertEqual(gate.admit(.web, input: "brugte biler 75.000", offered: [.web],
+                                  original: question), .needsPublicSearch)
+    }
     func testDiscoveryOffersOnlyRelevantAvailableActions() {
         let tools = AssistantToolCatalog.discover("Ret den her sang", kind: .song, workspace: false, actions: [.song], web: false)
         XCTAssertTrue(tools.contains(.song)); XCTAssertFalse(tools.contains(.images))

@@ -42,3 +42,25 @@ struct OpenFadedAICamera: OpenIntent {
         return .result()
     }
 }
+
+enum FadedAssistantDraftTarget: String, AppEnum {
+    case assistant
+
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "FadedAI-opgave")
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [.assistant: "Ny opgavekladde"]
+}
+
+struct OpenFadedAIAssistantDraft: OpenIntent {
+    static let title: LocalizedStringResource = "Giv FadedAI en opgave"
+    static let openAppWhenRun = true
+    static let destination = "assistant-draft"
+
+    @Parameter(title: "Åbn") var target: FadedAssistantDraftTarget
+
+    init() { target = .assistant }
+
+    @MainActor func perform() async throws -> some IntentResult {
+        UserDefaults.standard.set(Self.destination, forKey: OpenFadedAICamera.shortcutKey)
+        return .result()
+    }
+}

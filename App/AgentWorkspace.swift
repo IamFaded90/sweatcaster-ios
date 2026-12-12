@@ -1,5 +1,97 @@
 import Foundation
 
+/// A replacement belongs to one exact occurrence in one immutable draft.
+struct WorkspaceExcerpt {
+    let source: String
+    let range: Range<String.Index>
+    var text: String { String(source[range]) }
+
+    init?(_ source: String, range: Range<String.Index>) {
+        guard !range.isEmpty, source.indices.contains(range.lowerBound),
+              range.upperBound == source.endIndex || source.indices.contains(range.upperBound),
+              source[range].count <= 2200 else { return nil }
+        self.source = source
+        self.range = range
+    }
+
+    struct Preview {
+        let document: String
+        let changedFigures: Bool
+        let total: String?
+    }
+
+    func preview(_ new: String, in current: String) -> Preview? {
+        guard current.utf8.elementsEqual(source.utf8), !new.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              new.count <= 4400, new != text, current.count - text.count + new.count <= 80_000 else { return nil }
+        let plain = source.replacingCharacters(in: range, with: new)
+        func figures(_ s: String) -> [String] {
+            s.split(whereSeparator: { !$0.isNumber }).map(String.init)
+        }
+        let changed = figures(text) != figures(new)
+        let simple = Preview(document: plain, changedFigures: changed, total: nil)
+        // Only change a second cell for a proven, unambiguous DKK sum in this table.
+        guard changed, let oldPrice = Self.price(text), let newPrice = Self.price(new),
+              !new.contains(where: \.isNewline), !text.contains(where: \.isNewline) else { return simple }
+        let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard let row = lines.firstIndex(where: { $0.startIndex <= range.lowerBound && $0.endIndex >= range.upperBound }),
+              let separator = ["|", "\t", ";"].first(where: { lines[row].contains($0) }) else { return simple }
+        func cells(_ index: Int) -> [Substring] {
+            var cells = lines[index].split(separator: separator, omittingEmptySubsequences: false)
+            if separator == "|" {
+                if cells.first?.isEmpty == true { cells.removeFirst() }
+                if cells.last?.isEmpty == true { cells.removeLast() }
+            }
+            return cells
+        }
+        let selected = cells(row)
+        guard let column = selected.firstIndex(where: {
+            $0.startIndex <= range.lowerBound && $0.endIndex >= range.upperBound
+        }), column > 0 else { return simple }
+        let cell = selected[column]
+        let replaced = String(cell[..<range.lowerBound]) + new + String(cell[range.upperBound...])
+        guard Self.price(String(cell)) == oldPrice, Self.price(replaced) == newPrice else { return simple }
+        var top = row
+        while top > 0 && lines[top - 1].contains(separator) { top -= 1 }
+        var sum = Decimal.zero
+        for index in top..<lines.count {
+            let parts = cells(index)
+            guard parts.count == selected.count else { return simple }
+            let key = String(parts[0]).trimmingCharacters(in: .whitespaces).lowercased()
+            let raw = String(parts[column]).trimmingCharacters(in: .whitespaces)
+            if index < row, index == top, ["dkk", "pris", "pris (dkk)", "beløb", "beløb (dkk)"].contains(raw.lowercased()) { continue }
+            if index < row, raw.allSatisfy({ "-:".contains($0) }), raw.contains("---") { continue }
+            guard let amount = Self.price(raw) else { return simple }
+            if ["i alt", "total", "sum"].contains(key) {
+                guard index > row, amount == sum, lines[top...index].contains(where: {
+                    $0.localizedCaseInsensitiveContains("dkk") || $0.localizedCaseInsensitiveContains("kr.")
+                }), !lines[top...index].contains(where: { line in
+                    ["eur", "usd", "rabat", "%", "fradrag", "€", "$"].contains(where: { line.localizedCaseInsensitiveContains($0) })
+                }) else { return simple }
+                let formatted = NSDecimalNumber(decimal: sum - oldPrice + newPrice).stringValue.replacingOccurrences(of: ".", with: ",") + " DKK"
+                let updated = String(source[..<range.lowerBound]) + new + String(source[range.upperBound..<parts[column].startIndex])
+                let document = updated + " " + formatted + " " + String(source[parts[column].endIndex...])
+                guard document.count <= 80_000 else { return simple }
+                return Preview(document: document, changedFigures: true, total: raw + " → " + formatted)
+            }
+            sum += amount
+        }
+        return simple
+    }
+
+    private static func price(_ value: String) -> Decimal? {
+        let amount = value.trimmingCharacters(in: .whitespaces).lowercased()
+        guard amount.range(of: #"^[0-9]{1,10}(,[0-9]{1,2})?(?:\s*(?:dkk|kr\.?))?$"#, options: .regularExpression) != nil else { return nil }
+        return Decimal(string: String(amount.prefix(while: { $0.isNumber || $0 == "," })).replacingOccurrences(of: ",", with: "."), locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    static func decodeSuggestion(_ raw: String) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String:String],
+              json.count == 1, let value = json["text"], value.count <= 4400,
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return value
+    }
+}
+
 /// One atomic journal per agent. User text never becomes a filesystem path.
 struct AgentWorkspace {
     struct File: Codable, Identifiable, Equatable {
@@ -9,6 +101,8 @@ struct AgentWorkspace {
         var updated: Date
         var previous: [String] = []
         var parentID: UUID? = nil
+        var canvasTask: UUID? = nil
+        var canvasRevision: Int? = nil
         var deadlines: [Deadline]? = nil
     }
     enum Kind: String, Codable, CaseIterable { case document, research, computer, shortcut, localCode, browser }
@@ -134,9 +228,70 @@ struct AgentWorkspace {
         return file
     }
 
-    func revise(_ id: UUID, text: String) throws {
+    /// One editable local copy per answer version. The approved output stays immutable.
+    func canvasFile(task: UUID, revision: Int) throws -> File? {
+        try load().files.first { $0.canvasTask == task && $0.canvasRevision == revision }
+    }
+
+    func saveCanvas(task: UUID, revision: Int, expected: File?, name: String, text: String) throws -> File {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title.count <= 160, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              text.count <= 80_000, revision >= 0 else { throw Failure.invalid }
+        let updated = try edit { snapshot in
+            let index = snapshot.files.firstIndex { $0.canvasTask == task && $0.canvasRevision == revision }
+            if let index {
+                guard snapshot.files[index] == expected else { throw CanvasConflict.changed }
+                var existing = snapshot.files[index]
+                if existing.text != text {
+                    existing.previous = Array((existing.previous + [existing.text]).suffix(3))
+                    existing.text = text
+                    existing.deadlines = nil
+                }
+                if existing != snapshot.files[index] || title != existing.name {
+                    existing.updated = .now
+                    existing.name = title
+                    snapshot.files[index] = existing
+                }
+            } else {
+                guard expected == nil else { throw CanvasConflict.changed }
+                var file = File(id: UUID(), name: title, text: text, updated: .now)
+                file.canvasTask = task
+                file.canvasRevision = revision
+                snapshot.files.append(file)
+            }
+        }
+        guard let saved = updated.files.first(where: { $0.canvasTask == task && $0.canvasRevision == revision }),
+              try canvasFile(task: task, revision: revision) == saved else { throw Failure.invalid }
+        return saved
+    }
+
+    enum CanvasConflict: LocalizedError {
+        case changed, busy
+        var errorDescription: String? {
+            switch self {
+            case .changed: return "Filen er ændret eller slettet. Kopiér evt. din tekst, og genindlæs før du fortsætter."
+            case .busy: return "En opgave bruger stadig filen. Afslut opgaven først."
+            }
+        }
+    }
+
+    func removeWorkspaceFile(_ expected: File) throws {
+        try edit { snapshot in
+            guard let index = snapshot.files.firstIndex(where: { $0.id == expected.id }),
+                  snapshot.files[index] == expected else { throw CanvasConflict.changed }
+            guard !snapshot.jobs.contains(where: {
+                [.running, .checking, .queued, .waitingForPC].contains($0.state) &&
+                    ($0.inputFileID == expected.id || $0.secondFileID == expected.id || $0.fileID == expected.id ||
+                     $0.localFiles?.contains(where: { $0.id == expected.id }) == true)
+            }) else { throw CanvasConflict.busy }
+            snapshot.files.remove(at: index)
+        }
+    }
+
+    func revise(_ id: UUID, text: String, expected: File? = nil) throws {
         try edit { snapshot in
             guard let i = snapshot.files.firstIndex(where: { $0.id == id }) else { throw Failure.missing }
+            if let expected, snapshot.files[i] != expected { throw CanvasConflict.changed }
             guard snapshot.files[i].text != text else { return }
             snapshot.files[i].previous = Array((snapshot.files[i].previous + [snapshot.files[i].text]).suffix(3))
             snapshot.files[i].text = text

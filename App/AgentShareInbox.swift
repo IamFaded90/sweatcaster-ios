@@ -12,6 +12,52 @@ struct AgentShareAttachment {
     }
 }
 
+/// A shortcut hands over text for review; a send still uses the normal agent chat control.
+@MainActor enum AssistantDraftEntry {
+    static let requestKey = "fadedai.assistant-task-draft.request"
+    private static let root = URL.applicationSupportDirectory.appending(path: "FadedAI", directoryHint: .isDirectory)
+    private static let file = root.appending(path: "assistant-task-draft.json")
+    private static let store = LocalFileStore(root: root, maximumBytes: 16_384)
+
+    struct Draft: Codable, Identifiable {
+        let id: UUID
+        var text: String
+    }
+
+    static func bounded(_ text: String) -> String {
+        String(text.replacingOccurrences(of: "\0", with: "").prefix(1_200))
+    }
+
+    static var recipient: VillageBot { VillageBot(id: ChatView.mainPreferenceOwnerID, name: "FadedAI") }
+
+    static func request(_ text: String = "") throws {
+        let draft = Draft(id: UUID(), text: bounded(text))
+        try store.write(draft, to: file)
+        UserDefaults.standard.set(draft.id.uuidString, forKey: requestKey)
+    }
+
+    static func pending(_ requestID: String) -> Draft? {
+        guard let id = UUID(uuidString: requestID), let draft = try? store.read(Draft.self, from: file), draft.id == id else { return nil }
+        return draft
+    }
+
+    static func save(_ text: String, for id: UUID) throws {
+        guard var draft = pending(id.uuidString) else { return }
+        let value = bounded(text)
+        guard value != draft.text else { return }
+        draft.text = value
+        try store.write(draft, to: file)
+    }
+
+    static func close(_ id: UUID) throws {
+        guard pending(id.uuidString) != nil else { return }
+        try store.delete(file)
+        if UserDefaults.standard.string(forKey: requestKey) == id.uuidString {
+            UserDefaults.standard.removeObject(forKey: requestKey)
+        }
+    }
+}
+
 enum AgentSharedCalendar {
     static func matches(_ prompt: String) -> Bool {
         let text = AgentChatIntent.normalize(prompt)
@@ -68,21 +114,63 @@ extension View {
 }
 
 @MainActor private struct AgentSharePresentation: ViewModifier {
+    private enum Presentation: Identifiable {
+        case shared(SharedAssistantInput)
+        case draft(AssistantDraftEntry.Draft)
+
+        var id: UUID {
+            switch self {
+            case .shared(let item): item.id
+            case .draft(let draft): draft.id
+            }
+        }
+    }
+
     let api: LiveAPI?
     let enabled: Bool
     @Environment(\.scenePhase) private var phase
+    @AppStorage(AssistantDraftEntry.requestKey) private var requestID = ""
     @State private var offered = Set<UUID>()
-    @State private var item: SharedAssistantInput?
+    @State private var presentation: Presentation?
+    @State private var openDraftID: UUID?
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: phase == .active && enabled, initial: true) { _, available in
-                guard available, item == nil, let pending = try? SharedAssistantInput.pending(),
-                      let next = pending.first(where: { !offered.contains($0.id) }) else { return }
-                offered.insert(next.id)
-                item = next
+            .onChange(of: phase == .active && enabled, initial: true) { offerNext() }
+            .onChange(of: requestID) { offerNext() }
+            .sheet(item: $presentation, onDismiss: closePresentation) { presented in
+                switch presented {
+                case .shared(let item): AgentShareReview(item: item, api: api)
+                case .draft(let draft):
+                    AgentPhoneChat(bot: AssistantDraftEntry.recipient, startsOnPhone: true, draftPreview: .init(text: draft.text) { value in
+                        do { try AssistantDraftEntry.save(value, for: draft.id) }
+                        catch { AppDiagnostics.record(error) }
+                    })
+                }
             }
-            .sheet(item: $item) { AgentShareReview(item: $0, api: api) }
+    }
+
+    private func offerNext() {
+        guard phase == .active, enabled, presentation == nil else { return }
+        if let draft = AssistantDraftEntry.pending(requestID), !offered.contains(draft.id) {
+            openDraftID = draft.id
+            offered.insert(draft.id)
+            presentation = .draft(draft)
+        } else if let pending = try? SharedAssistantInput.pending(),
+                  let next = pending.first(where: { !offered.contains($0.id) }) {
+            offered.insert(next.id)
+            presentation = .shared(next)
+        }
+    }
+
+    private func closePresentation() {
+        if let id = openDraftID {
+            openDraftID = nil
+            do { try AssistantDraftEntry.close(id) }
+            catch { AppDiagnostics.record(error) }
+        }
+        // An explicitly requested shortcut may have arrived while the review was open.
+        if AssistantDraftEntry.pending(requestID) != nil { offerNext() }
     }
 }
 
@@ -112,7 +200,9 @@ extension View {
     private struct Chat: Identifiable {
         let id = UUID()
         let bot: VillageBot
-        let document: AgentDocument
+        let document: AgentDocument?
+        let photo: Data?
+        let instruction: String
     }
 
     let item: SharedAssistantInput
@@ -127,6 +217,8 @@ extension View {
     @State private var form: Data?
     @State private var showingForm = false
     @State private var showingCapture = false
+    @State private var instruction = ""
+    @State private var recipientID = ChatView.mainPreferenceOwnerID
 
     var body: some View {
         NavigationStack {
@@ -136,7 +228,7 @@ extension View {
                     if let prepared {
                         if let address = prepared.url {
                             Link(address.host ?? "Åbn linket", destination: address)
-                            if api != nil || AgentInternetTools.phoneAvailable, webDocument == nil {
+                            if AgentInternetTools.phoneWebAvailable, webDocument == nil {
                                 Button("Hent tekst fra siden", systemImage: "doc.text.magnifyingglass") { Task { await readLink(address) } }
                                     .disabled(readingLink)
                             }
@@ -148,15 +240,32 @@ extension View {
                     } else if notice == nil { ProgressView("Gør indholdet klar…") }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                 }
-                if let document = chatDocument {
+                if chatDocument != nil || prepared?.kind == .image {
+                    Section("Spørg om det delte indhold") {
+                        Picker("Assistent", selection: $recipientID) {
+                            ForEach(recipients) { bot in Text(bot.name).tag(bot.id) }
+                        }
+                        TextField("Hvad skal assistenten gøre?", text: $instruction, axis: .vertical)
+                            .lineLimit(2...5)
+                            .onChange(of: instruction) { instruction = AssistantDraftEntry.bounded(instruction) }
+                        Button("Åbn kladde på iPhone", systemImage: "bubble.left.and.bubble.right") {
+                            guard let recipient = recipients.first(where: { $0.id == recipientID }) else {
+                                notice = "Vælg en tilgængelig assistent."
+                                return
+                            }
+                            do {
+                                let photo = item.kind == .image ? try item.photoCopy() : nil
+                                chat = Chat(bot: recipient, document: photo == nil ? chatDocument : nil,
+                                            photo: photo, instruction: instruction)
+                            } catch { notice = "Det delte foto kunne ikke åbnes." }
+                        }
+                        Text("Du gennemgår beskeden i chatten og vælger selv, hvornår den sendes.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if chatDocument != nil {
                     Section {
                         Button("Fang noter og opfølgning", systemImage: "square.and.pencil") { showingCapture = true }
-                        Button("Spørg assistenten", systemImage: "bubble.left.and.bubble.right") {
-                            let bots = ((try? MigratedAppData.shared.loadBots().get()) ?? []).filter { $0.id != VillageBot.lumiID }
-                            if let bot = bots.first(where: { $0.name.caseInsensitiveCompare("Adam") == .orderedSame }) ?? bots.first {
-                                chat = Chat(bot: bot, document: document)
-                            } else { notice = "Opret en agent i Landsbyen, så kan du bruge det delte indhold." }
-                        }
                     }
                 }
                 if item.kind == .pdf {
@@ -173,7 +282,11 @@ extension View {
             .task { await prepare() }
             .sheet(item: $chat, onDismiss: { if used { dismiss() } }) { destination in
                 AgentPhoneChat(bot: destination.bot, api: api, startsOnPhone: true,
-                               sharedAttachment: .init(document: destination.document, onUse: { remove(dismissAfter: false) }))
+                               sharedAttachment: destination.document.map { document in
+                                   .init(document: document, onUse: { remove(dismissAfter: false) })
+                               }, sharedPhoto: destination.photo.map { data in
+                                   .init(data: data, onUse: { remove(dismissAfter: false) })
+                               }, draftPreview: .init(text: destination.instruction) { instruction = $0 })
             }
             .sheet(isPresented: $showingForm, onDismiss: { form = nil }) {
                 if let form { AssistantPDFForm(initial: form, title: item.title) }
@@ -187,6 +300,11 @@ extension View {
             }
         }
         .privacySensitive()
+    }
+
+    private var recipients: [VillageBot] {
+        let bots = (try? MigratedAppData.shared.loadBots().get()) ?? []
+        return [AssistantDraftEntry.recipient] + bots.filter { $0.id != VillageBot.lumiID && $0.id != ChatView.mainPreferenceOwnerID }
     }
 
     private var chatDocument: AgentDocument? {
@@ -212,7 +330,7 @@ extension View {
         readingLink = true
         defer { readingLink = false }
         do {
-            let result = try await AgentInternetTools.research(query: url.absoluteString, api: api)
+            let result = try await AgentInternetTools.research(query: url.absoluteString, api: nil)
             try Task.checkCancellation()
             guard !result.context.isEmpty, result.sources.contains(where: { $0.readPage && $0.url == url }) else {
                 notice = "FadedAI fandt ingen læsbar tekst på siden. Del gerne den markerede tekst fra Safari."

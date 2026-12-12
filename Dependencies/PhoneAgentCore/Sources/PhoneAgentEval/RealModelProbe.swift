@@ -140,7 +140,12 @@ import Darwin
         for correction in [fixture.correction].compactMap({ $0 }) + (fixture.furtherCorrections ?? []) {
             guard result.state == .completed || result.state == .needsHelp else { break }
             let current = try store.load(task.id, owner: owner)
-            let decision = try AgentContinuation.decision(await model(AgentContinuation.prompt(task:current,message:correction),AgentContinuation.rules))
+            let decision: AgentContinuation.Decision
+            if let exact = AgentContinuation.explicitCostUpdate(correction, previous: current, hasSharedMaterial: false) {
+                decision = exact
+            } else {
+                decision = try AgentContinuation.decision(await model(AgentContinuation.prompt(task:current,message:correction),AgentContinuation.rules))
+            }
             relation = decision.relation.rawValue
             if decision.relation == .revise {
                 // Reopen the real GRDB file and change the same task, as an app reopen would.

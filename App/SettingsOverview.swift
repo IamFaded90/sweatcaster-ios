@@ -89,26 +89,7 @@ struct SettingsOverview<Destination: View>: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(palette.secondary).accessibilityHidden(true)
-            TextField("Søg i indstillinger", text: $query,
-                      prompt: Text("Søg i indstillinger").foregroundStyle(palette.secondary))
-                .textFieldStyle(.plain).foregroundStyle(palette.text)
-                .focused($searchFocused).submitLabel(.search)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .onSubmit { searchFocused = false }
-                .accessibilityLabel("Søg i indstillinger")
-            if !query.isEmpty {
-                Button("Ryd søgning", systemImage: "xmark.circle.fill", action: clearSearch)
-                    .labelStyle(.iconOnly).buttonStyle(.plain)
-                    .foregroundStyle(palette.secondary)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-        }
-        .padding(.leading, 16).padding(.trailing, query.isEmpty ? 16 : 4)
-        .frame(minHeight: 54)
-        .fadedGlassSurface(radius: FadedRadius.card, border: searchFocused ? palette.cyan : palette.border)
+        FadedSearchField(title: "Søg i indstillinger", query: $query, focus: $searchFocused, clear: clearSearch)
     }
 
     private func phoneShortcuts(_ shortcuts: [PhoneShortcut], showTitle: Bool) -> some View {
@@ -122,23 +103,7 @@ struct SettingsOverview<Destination: View>: View {
                             searchFocused = false
                             presentedShortcut = shortcut
                         } label: {
-                            HStack(spacing: FadedSpacing.m) {
-                                Image(systemName: shortcut.icon)
-                                    .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
-                                    .frame(width: 32, height: 32)
-                                    .background(palette.raised, in: .rect(cornerRadius: 10))
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(shortcutTitle(shortcut)).font(FadedTypography.action).foregroundStyle(palette.text)
-                                    Text(shortcut.detail).font(.footnote).foregroundStyle(palette.secondary)
-                                }
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.secondary).accessibilityHidden(true)
-                            }
-                            .frame(minHeight: 44)
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
+                            FadedNavigationRow(title: shortcutTitle(shortcut), detail: shortcut.detail, icon: shortcut.icon)
                         }
                         .buttonStyle(.plain)
                     }

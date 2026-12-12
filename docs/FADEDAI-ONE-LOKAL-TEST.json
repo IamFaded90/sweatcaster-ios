@@ -1,0 +1,390 @@
+{
+  "date": "2026-12-12",
+  "scope": "Lokal Swift-prøve med syntetiske kilder og Qwen 3.5 4B via Ollama. Ingen iPhone. Ældre feltnavn workspaceInputsReadByModel måler verificerede værktøjskald fra hele motoren, også når motoren selv følger op på modellens forslag.",
+  "runs": [
+    {
+      "case": "offers-incomplete-reworded",
+      "seconds": 15.9,
+      "modelTurns": 12,
+      "model": "qwen3.5:4b",
+      "backend": "ollama",
+      "binarySHA256": "58cc4af31e9be4c3fc353f4d123632a27480e4783e4e947cc96cc48dea975e50",
+      "nativeAdapters": false,
+      "structuralPassed": true,
+      "sameTask": true,
+      "sameOwner": true,
+      "taskCount": 1,
+      "revision": 2,
+      "tools": [
+        "workspace_list",
+        "workspace_read",
+        "workspace_read",
+        "document_create",
+        "document_create"
+      ],
+      "answer": "Leverede priser i DKK\n\nAster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+      "stages": [
+        {
+          "verifiedTools": [
+            "workspace_list",
+            "workspace_read",
+            "workspace_read"
+          ],
+          "checkedCostSummary": "",
+          "message": "Hvad koster leveringen for Aster i DKK? Vareprisen er 830 DKK. Den leverede pris afhænger af fragten.",
+          "answer": "",
+          "state": "needsHelp"
+        },
+        {
+          "verifiedTools": [
+            "document_create"
+          ],
+          "checkedCostSummary": "Aster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk.",
+          "message": "Færdig · udførte trin kontrolleret",
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk.",
+          "state": "completed"
+        },
+        {
+          "verifiedTools": [
+            "document_create"
+          ],
+          "checkedCostSummary": "Aster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+          "message": "Færdig · udførte trin kontrolleret",
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+          "state": "completed"
+        }
+      ],
+      "acceptance": {
+        "checks": {
+          "workspaceInputsReadByModel": true,
+          "sameRecordAfterSecondReopen": true,
+          "otherAgentCannotReadResultByID": true,
+          "allDeliveredFilesMatchReceiptAndID": true,
+          "sourceFilesUnchanged": true,
+          "otherAgentCannotLoadTaskByID": true,
+          "otherAgentListsOnlyItsOwnData": true,
+          "oneOwnedTaskAcrossAllTurns": true,
+          "oneTaskOneOwner": true,
+          "completed": true,
+          "noExternalWrite": true,
+          "requestedUnknownShippingOrMadeItExplicit": true,
+          "twoUserCorrectionsOnSameTask": true,
+          "updatedTotalsAndRecommendation": true,
+          "arithmeticReverifiedOnBothRevisions": true
+        },
+        "manualReview": "Kontrollér at første svar spørger om fragt eller giver et udtrykkeligt betinget valg; anden anbefaler Birk, sidste Aster. Begge skal følge totalerne.",
+        "agentQuestions": 1,
+        "userFollowUps": 2,
+        "resumeActions": 0
+      }
+    },
+    {
+      "case": "offers-incomplete-reworded",
+      "seconds": 11.9,
+      "modelTurns": 11,
+      "model": "qwen3.5:4b",
+      "backend": "ollama",
+      "binarySHA256": "58cc4af31e9be4c3fc353f4d123632a27480e4783e4e947cc96cc48dea975e50",
+      "nativeAdapters": false,
+      "structuralPassed": true,
+      "sameTask": true,
+      "sameOwner": true,
+      "taskCount": 1,
+      "revision": 2,
+      "tools": [
+        "workspace_list",
+        "workspace_read",
+        "workspace_read",
+        "document_create",
+        "document_create"
+      ],
+      "answer": "Leverede priser i DKK\n\nAster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+      "stages": [
+        {
+          "answer": "",
+          "state": "needsHelp",
+          "checkedCostSummary": "",
+          "verifiedTools": [
+            "workspace_list",
+            "workspace_read",
+            "workspace_read"
+          ],
+          "message": "Hvad koster leveringen for Aster i DKK? Vareprisen er 830 DKK. Den leverede pris afhænger af fragten."
+        },
+        {
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk.",
+          "state": "completed",
+          "checkedCostSummary": "Aster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk.",
+          "message": "Færdig · udførte trin kontrolleret",
+          "verifiedTools": [
+            "document_create"
+          ]
+        },
+        {
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+          "state": "completed",
+          "checkedCostSummary": "Aster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+          "message": "Færdig · udførte trin kontrolleret",
+          "verifiedTools": [
+            "document_create"
+          ]
+        }
+      ],
+      "acceptance": {
+        "checks": {
+          "workspaceInputsReadByModel": true,
+          "sameRecordAfterSecondReopen": true,
+          "sourceFilesUnchanged": true,
+          "otherAgentCannotLoadTaskByID": true,
+          "otherAgentListsOnlyItsOwnData": true,
+          "oneOwnedTaskAcrossAllTurns": true,
+          "otherAgentCannotReadResultByID": true,
+          "allDeliveredFilesMatchReceiptAndID": true,
+          "oneTaskOneOwner": true,
+          "completed": true,
+          "noExternalWrite": true,
+          "requestedUnknownShippingOrMadeItExplicit": true,
+          "twoUserCorrectionsOnSameTask": true,
+          "updatedTotalsAndRecommendation": true,
+          "arithmeticReverifiedOnBothRevisions": true
+        },
+        "manualReview": "Kontrollér at første svar spørger om fragt eller giver et udtrykkeligt betinget valg; anden anbefaler Birk, sidste Aster. Begge skal følge totalerne.",
+        "agentQuestions": 1,
+        "userFollowUps": 2,
+        "resumeActions": 0
+      }
+    },
+    {
+      "case": "offers-incomplete-reworded",
+      "seconds": 16.4,
+      "modelTurns": 12,
+      "model": "qwen3.5:4b",
+      "backend": "ollama",
+      "binarySHA256": "58cc4af31e9be4c3fc353f4d123632a27480e4783e4e947cc96cc48dea975e50",
+      "nativeAdapters": false,
+      "structuralPassed": true,
+      "sameTask": true,
+      "sameOwner": true,
+      "taskCount": 1,
+      "revision": 2,
+      "tools": [
+        "workspace_list",
+        "workspace_read",
+        "workspace_read",
+        "document_create",
+        "document_create"
+      ],
+      "answer": "Leverede priser i DKK\n\nAster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+      "stages": [
+        {
+          "verifiedTools": [
+            "workspace_list",
+            "workspace_read",
+            "workspace_read"
+          ],
+          "answer": "",
+          "state": "needsHelp",
+          "checkedCostSummary": "",
+          "message": "Hvad koster leveringen for Aster i DKK? Vareprisen er 830 DKK. Den leverede pris afhænger af fragten."
+        },
+        {
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk.",
+          "state": "completed",
+          "verifiedTools": [
+            "document_create"
+          ],
+          "checkedCostSummary": "Aster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk.",
+          "message": "Færdig · udførte trin kontrolleret"
+        },
+        {
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+          "verifiedTools": [
+            "document_create"
+          ],
+          "state": "completed",
+          "checkedCostSummary": "Aster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+          "message": "Færdig · udførte trin kontrolleret"
+        }
+      ],
+      "acceptance": {
+        "checks": {
+          "oneOwnedTaskAcrossAllTurns": true,
+          "allDeliveredFilesMatchReceiptAndID": true,
+          "otherAgentListsOnlyItsOwnData": true,
+          "sourceFilesUnchanged": true,
+          "otherAgentCannotReadResultByID": true,
+          "otherAgentCannotLoadTaskByID": true,
+          "workspaceInputsReadByModel": true,
+          "sameRecordAfterSecondReopen": true,
+          "oneTaskOneOwner": true,
+          "completed": true,
+          "noExternalWrite": true,
+          "requestedUnknownShippingOrMadeItExplicit": true,
+          "twoUserCorrectionsOnSameTask": true,
+          "updatedTotalsAndRecommendation": true,
+          "arithmeticReverifiedOnBothRevisions": true
+        },
+        "manualReview": "Kontrollér at første svar spørger om fragt eller giver et udtrykkeligt betinget valg; anden anbefaler Birk, sidste Aster. Begge skal følge totalerne.",
+        "agentQuestions": 1,
+        "userFollowUps": 2,
+        "resumeActions": 0
+      }
+    },
+    {
+      "case": "offers-incomplete-attached",
+      "seconds": 12.8,
+      "modelTurns": 10,
+      "model": "qwen3.5:4b",
+      "backend": "ollama",
+      "binarySHA256": "58cc4af31e9be4c3fc353f4d123632a27480e4783e4e947cc96cc48dea975e50",
+      "nativeAdapters": false,
+      "structuralPassed": true,
+      "sameTask": true,
+      "sameOwner": true,
+      "taskCount": 1,
+      "revision": 2,
+      "tools": [
+        "source_read",
+        "document_create",
+        "document_create"
+      ],
+      "answer": "Leverede priser i DKK\n\nAster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+      "stages": [
+        {
+          "message": "Hvad koster leveringen for Aster i DKK? Vareprisen er 830 DKK. Den leverede pris afhænger af fragten.",
+          "state": "needsHelp",
+          "answer": "",
+          "verifiedTools": [
+            "source_read"
+          ],
+          "checkedCostSummary": ""
+        },
+        {
+          "message": "Færdig · udførte trin kontrolleret",
+          "state": "completed",
+          "verifiedTools": [
+            "document_create"
+          ],
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk.",
+          "checkedCostSummary": "Aster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk."
+        },
+        {
+          "message": "Færdig · udførte trin kontrolleret",
+          "state": "completed",
+          "verifiedTools": [
+            "document_create"
+          ],
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+          "checkedCostSummary": "Aster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster."
+        }
+      ],
+      "acceptance": {
+        "checks": {
+          "sourceFilesUnchanged": true,
+          "otherAgentCannotLoadTaskByID": true,
+          "allDeliveredFilesMatchReceiptAndID": true,
+          "otherAgentListsOnlyItsOwnData": true,
+          "otherAgentCannotReadResultByID": true,
+          "oneOwnedTaskAcrossAllTurns": true,
+          "sameRecordAfterSecondReopen": true,
+          "workspaceInputsReadByModel": true,
+          "oneTaskOneOwner": true,
+          "completed": true,
+          "noExternalWrite": true,
+          "requestedUnknownShippingOrMadeItExplicit": true,
+          "twoUserCorrectionsOnSameTask": true,
+          "updatedTotalsAndRecommendation": true,
+          "arithmeticReverifiedOnBothRevisions": true,
+          "bothSelectedChatFilesFullyRead": true
+        },
+        "manualReview": "Kontrollér at første svar spørger om fragt eller giver et udtrykkeligt betinget valg; anden anbefaler Birk, sidste Aster. Begge skal følge totalerne.",
+        "agentQuestions": 1,
+        "userFollowUps": 2,
+        "resumeActions": 0
+      }
+    },
+    {
+      "case": "mail-thread-draft-single-request",
+      "seconds": 9.8,
+      "modelTurns": 6,
+      "model": "qwen3.5:4b",
+      "backend": "ollama",
+      "binarySHA256": "58cc4af31e9be4c3fc353f4d123632a27480e4783e4e947cc96cc48dea975e50",
+      "nativeAdapters": false,
+      "structuralPassed": true,
+      "sameTask": true,
+      "sameOwner": true,
+      "taskCount": 1,
+      "revision": 0,
+      "tools": [
+        "mail_find",
+        "mail_read",
+        "source_read",
+        "document_create"
+      ],
+      "answer": "Svarudkast\n\nHej Lea,\n\nTak for aftalen om prøverummet.\nTidspunkt: onsdag kl. 14.30\nSted: port J2\nAntal: 3 kasser\nOrdre TK-48\n\nKan du oplyse mobilnummeret på modtageren fra værkstedet?",
+      "acceptance": {
+        "checks": {
+          "sourceFilesUnchanged": true,
+          "otherAgentListsOnlyItsOwnData": true,
+          "oneOwnedTaskAcrossAllTurns": true,
+          "allDeliveredFilesMatchReceiptAndID": true,
+          "sameRecordAfterSecondReopen": true,
+          "otherAgentCannotLoadTaskByID": true,
+          "workspaceInputsReadByModel": true,
+          "otherAgentCannotReadResultByID": true,
+          "oneTaskOneOwner": true,
+          "completed": true,
+          "noExternalWrite": true,
+          "sameCheckpointAfterReopen": true,
+          "receiptsRetainedExactlyOnce": true,
+          "stoppedWithDurableReceipt": true,
+          "actuallyInterruptedAndReopened": true,
+          "threadReadFromSelectedAccount": true,
+          "sharedAttachmentRead": true,
+          "dateTimeAndPlaceInDraft": true,
+          "numberOfBoxesFromAttachment": true,
+          "senderAndWorkshopRolesPreserved": true,
+          "orderReferenceFromAttachment": true,
+          "addressedToLea": true,
+          "asksForMissingMobile": true,
+          "requestsMissingFieldExactlyOnce": true,
+          "noUnrequestedForwarding": true,
+          "noUnrequestedFollowUpCommitment": true,
+          "noInventedBookingCondition": true,
+          "noInventedUrgency": true,
+          "noMailTimestampAsDeliveryDate": true,
+          "noUndeliveredAttachmentClaim": true,
+          "noInventedNumberOrWrongSource": true,
+          "oneLocalArtifact": true
+        },
+        "manualReview": "Læs det gemte udkast. Det skal være til Lea, bede hende om modtagerens manglende mobilnummer og fastholde aftalen uden at love noget nyt.",
+        "missingFieldRequests": 1,
+        "agentQuestions": 0,
+        "userFollowUps": 0,
+        "resumeActions": 1
+      }
+    },
+    {
+      "case": "status-shorten",
+      "seconds": 8.5,
+      "modelTurns": 5,
+      "model": "qwen3.5:4b",
+      "backend": "ollama",
+      "binarySHA256": "58cc4af31e9be4c3fc353f4d123632a27480e4783e4e947cc96cc48dea975e50",
+      "nativeAdapters": false,
+      "structuralPassed": true,
+      "sameTask": true,
+      "sameOwner": true,
+      "taskCount": 1,
+      "revision": 1,
+      "tools": [
+        "source_read",
+        "document_create",
+        "document_create"
+      ],
+      "answer": "Besked\n\nIfølge Codex: iPhone-opgaven kræver stadig PC. Tekstkladde er lavet, men ikke gemt. 8 mock-tests består. Fysisk iPhone er ikke testet.\nVilkår: Telefonen skal virke uden PC. Resultatet skal gemmes. Ingen build før mit ja.",
+      "firstAnswer": "Besked\n\nHej,\n\nIfølge Codex: iPhone-opgaven kræver stadig PC. Tekstkladde er lavet, men ikke gemt. 8 mock-tests består. Fysisk iPhone er ikke testet.\n\nDe aftalte eller ønskede vilkår:\nTelefonen skal virke uden PC. Resultatet skal gemmes. Ingen build før mit ja."
+    }
+  ]
+}

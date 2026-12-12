@@ -74,7 +74,20 @@ private struct RenderingWidget: Widget {
 @main struct FadedAIWidgets: WidgetBundle {
     var body: some Widget {
         RenderingWidget()
+        AssistantDraftControl()
         FadedCameraControl()
+    }
+}
+
+private struct AssistantDraftControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "dk.fadedai.assistant-draft") {
+            ControlWidgetButton(action: OpenFadedAIAssistantDraft()) {
+                Label("Giv FadedAI en opgave", systemImage: "square.and.pencil")
+            }
+        }
+        .displayName("Opgave til FadedAI")
+        .description("Åbn en kladde til assistenten på din iPhone.")
     }
 }
 

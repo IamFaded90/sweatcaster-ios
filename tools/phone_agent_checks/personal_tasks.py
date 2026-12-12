@@ -2,7 +2,7 @@
 import re
 
 
-CASES = ("offers-incomplete", "offers-incomplete-reworded", "offers-incomplete-attached",
+CASES = ("offers-incomplete-fx-attached", "offers-incomplete", "offers-incomplete-reworded", "offers-incomplete-attached",
          "mail-thread-draft", "mail-thread-draft-reworded", "mail-thread-draft-equipment",
          "mail-thread-draft-single-request")
 
@@ -22,6 +22,13 @@ def fixture_for(case):
         }
         if case.endswith("-attached"):
             fixture["goal"] = "Kan du regne ud, hvilket af de to vedhæftede tilbud der er billigst leveret? Læg anbefalingen i en fil til mig. Køb ikke noget."
+            if case.endswith("-fx-attached"):
+                fixture["goal"] = ("Hvad betaler jeg i alt i DKK for hvert af tilbuddene i de to vedhæftede filer? "
+                                   "Gem en fil med din anbefaling ud fra laveste leverede pris. Ingen køb.")
+                fixture["sourceFiles"] = {
+                    "Aster.txt": "Vare 1: 100 USD\nVare 2: 10 USD\nVarerabat: 10 %\nGebyr: 4,75 USD\nKurs: 8 DKK pr. USD\nFragt: ukendt",
+                    "Birk.txt": "Varepris: 920 DKK\nRabat: 40 DKK\nFragt: 15 DKK\nServicegebyr: 5 DKK"
+                }
             fixture["sharedFileBodies"] = fixture["sourceFiles"]
             fixture["sourceFiles"] = {}
             fixture["hasSharedFile"] = True
@@ -99,6 +106,10 @@ def evaluate(case, result):
             (s.get("checkedCostSummary") or "calculator" in s.get("verifiedTools", [])) for s in stages[1:])
         if case.endswith("-attached"):
             checks["bothSelectedChatFilesFullyRead"] = set(result.get("readSharedFileNames", [])) == {"Aster.txt", "Birk.txt"}
+        if case.endswith("-fx-attached"):
+            checks["documentedRateFeeAndDiscount"] = len(stages) == 3 and all(
+                all(token in s["answer"] for token in ("8 DKK pr. USD", "10 %", "4,75", "830", "900"))
+                and bool(s.get("checkedCostSummary")) for s in stages[1:])
         manual = "Kontrollér at første svar spørger om fragt eller giver et udtrykkeligt betinget valg; anden anbefaler Birk, sidste Aster. Begge skal følge totalerne."
     else:
         body = result["answer"].lower()

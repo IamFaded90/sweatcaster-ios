@@ -106,6 +106,27 @@ import SwiftUI
     }
 }
 
+@MainActor struct PhoneWebSearchSettings: View {
+    @AppStorage(AgentInternetTools.webProviderKey) private var provider = AgentInternetTools.WebProvider.exa
+
+    var body: some View {
+        FadedCard(accent: FadedBrand.pc) {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Offentlig websøgning", systemImage: "magnifyingglass").font(.headline)
+                Picker("Søg fra iPhone med", selection: $provider) {
+                    ForEach(AgentInternetTools.WebProvider.allCases, id: \.self) { service in
+                        Text(service.title).tag(service)
+                    }
+                }
+                FadedDetailText("Exa søger på nettet og læser offentlige links over Wi-Fi eller mobildata. Det kræver ingen konto eller API-nøgle og har en gratis brugsgrænse.")
+                if provider == .composio {
+                    FadedDetailText("Tavily bruger din Composio-forbindelse og kan bruge saldo, hvis du har tilladt det.")
+                }
+            }
+        }
+    }
+}
+
 @MainActor struct AgentPhoneConnections: View {
     let api: LiveAPI?
     @Environment(\.dismiss) private var dismiss
@@ -116,6 +137,7 @@ import SwiftUI
                 VStack(alignment: .leading, spacing: 16) {
                     Text("PC slukket? Telefonen kan stadig være på nettet.").font(.title2.bold())
                     FadedDetailText("Brug samme chat med Wi-Fi eller mobildata. Hentede modeller og telefonens værktøjer kan bruges helt offline.")
+                    PhoneWebSearchSettings()
                     ComposioCloudSetup(api: api)
                     FadedDetailText("PC-programmer, PC-filer og de store PC-modeller kræver stadig en tændt computer. De flytter ikke automatisk over på telefonen.")
                 }.padding(FadedSpacing.edge)

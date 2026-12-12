@@ -27,12 +27,15 @@ import UniformTypeIdentifiers
     @State private var importing = false
     @State private var working = false
     @State private var notice: String?
+    @State private var lookupNotice: String?
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
     @State private var repositories: [GGUFHub.Repository] = []
-    @State private var files: [GGUFHub.File] = []
+    @State private var detail: GGUFHub.Detail?
     @State private var downloadChoice: GGUFHub.File?
     @State private var deletionChoice: GGUFPhoneModel?
     @State private var keyDraft = ""
+    @State private var keySaved = false
     @State private var showKey = false
     @State private var lookingUp = false
 
@@ -109,28 +112,42 @@ import UniformTypeIdentifiers
         }
     }
 
+    private enum CenterAnchor: Hashable { case search }
+
     private var browser: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: FadedSpacing.action) {
-                libraryHeader
-                if downloads.pending != nil {
-                    FadedCard(accent: palette.cyan) { GGUFTransferStatus() }
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: FadedSpacing.action) {
+                    libraryHeader
+                    if downloads.pending != nil {
+                        FadedCard(accent: palette.cyan) { GGUFTransferStatus() }
+                    }
+                    if otherTransferActive {
+                        FadedDetailText("En anden modelhentning er i gang. Du kan fortsat vælge en model, der er hentet.")
+                    }
+                    searchSection.id(CenterAnchor.search)
+                    if let detail {
+                        FadedCard { modelDetail(detail) }.id(detail.repository.id)
+                    }
+                    catalogResults
+                    installedSection
+                    if let notice { FadedDetailText(notice).accessibilityAddTraits(.updatesFrequently) }
                 }
-                if otherTransferActive {
-                    FadedDetailText("En anden modelhentning er i gang. Du kan fortsat vælge en model, der er hentet.")
-                }
-                installedSection
-                searchSection
-                if let notice { FadedDetailText(notice).accessibilityAddTraits(.updatesFrequently) }
+                .padding(FadedSpacing.edge)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
             }
-            .padding(FadedSpacing.edge)
-            .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity)
+            .onChange(of: detail?.repository.id) { _, opened in
+                if let opened { reader.scrollTo(opened, anchor: .top) }
+            }
+            .onChange(of: lookupNotice) { _, message in
+                if message != nil { reader.scrollTo(CenterAnchor.search, anchor: .top) }
+            }
         }
         .background { FadedBackground() }
         .foregroundStyle(palette.text)
         .tint(palette.isDark ? palette.cyan : palette.text)
-        .navigationTitle("Ekstra iPhone-modeller")
+        .navigationTitle("Hugging Face-modelcenter")
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
             if case .success(let urls) = result, let first = urls.first { importFile(first) }
@@ -138,19 +155,21 @@ import UniformTypeIdentifiers
         .confirmationDialog("Hent model?", isPresented: Binding(
             get: { downloadChoice != nil }, set: { if !$0 { downloadChoice = nil } }
         ), presenting: downloadChoice) { file in
-            Button("Hent modellen") { startTransfer(file) }.disabled(!canStartTransfer)
+            Button("Hent modellen") { startTransfer(file) }
+                .disabled(!canStartTransfer || !PhoneModels.hasDownloadSpace(bytes: file.requiredStorage))
         } message: { file in
-            Text("\(file.name) fylder \(ModelDiskStorage.gigabytes(file.bytes)).")
+            Text("\(file.name) fylder \(ModelDiskStorage.gigabytes(file.bytes)). Beregnet RAM-behov ved start: ca. \(ModelDiskStorage.gigabytes(Int64(PhoneMemoryBudget.ggufRequiredMiB(bytes: file.bytes)) * 1_048_576)).")
         }
+        .onAppear { keySaved = GGUFHubKey.load() != nil }
         .sheet(isPresented: $showKey, onDismiss: { keyDraft = "" }) { keySheet }
     }
 
     private var libraryHeader: some View {
         FadedCard(accent: palette.cyan) {
             VStack(alignment: .leading, spacing: 7) {
-                Label("Modelbibliotek", systemImage: "square.stack.3d.up").font(.title2.bold())
+                Label("Find en model til iPhone", systemImage: "square.stack.3d.up").font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
-                Text("Hent fra Hugging Face, eller importér en GGUF-fil. Se RAM og lagerplads, inden du vælger model.")
+                Text("Søg hos Hugging Face, åbn et modelkort fra et link eller importér en GGUF-fil. Hentede modeller kan bruges uden PC.")
                     .font(.subheadline).foregroundStyle(palette.secondary)
             }
         }
@@ -204,6 +223,9 @@ import UniformTypeIdentifiers
                     else { FadedBadge("Klar ved denne måling", tone: .success) }
                 }
             }
+            if let entry = PhoneModels.catalog.first(where: { $0.selectionID == model.id }) {
+                Text(entry.bestFor).font(.subheadline)
+            }
             FadedDetailText("\(ModelDiskStorage.gigabytes(model.bytes)) lager · ca. \(ModelDiskStorage.gigabytes(estimated)) RAM")
             if !isSelected || onSelection != nil {
                 FadedSecondaryButton(onSelection == nil ? "Sæt som standard" : "Brug her", icon: "checkmark") {
@@ -217,13 +239,15 @@ import UniformTypeIdentifiers
     private var searchSection: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 10) {
-                FadedSectionLabel("Hent fra Hugging Face")
+                FadedSectionLabel("Søg i Hugging Face")
                 if typeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 6) { searchField; searchButton }
                 } else {
                     HStack(spacing: 8) { searchField; searchButton }
                 }
-                FadedSecondaryButton("Find Qwen3 1.7B", icon: "arrow.down.circle") { showFiles("Qwen/Qwen3-1.7B-GGUF") }
+                FadedSecondaryButton("Senest opdaterede tekstmodeller", icon: "clock") { searchRecent() }
+                    .disabled(lookingUp)
+                FadedSecondaryButton("Se Qwen3 1.7B", icon: "cpu") { openModelCard("Qwen/Qwen3-1.7B-GGUF") }
                     .disabled(lookingUp)
                 if OfflineAgentModels.installedChat == nil {
                     FadedSecondaryButton("Qwen3 4B · samtale · 2,5 GB", icon: "arrow.down.circle") { downloadChoice = OfflineAgentModels.chat }
@@ -243,34 +267,41 @@ import UniformTypeIdentifiers
                     Button("Hugging Face-adgang", systemImage: "key") { showKey = true }
                         .frame(minHeight: 44)
                 }.font(.subheadline)
-                if lookingUp { ProgressView("Henter modelliste…") }
-                ForEach(repositories) { repo in
-                    Button(repo.id, systemImage: "folder") { showFiles(repo.id) }
-                        .frame(minHeight: 44, alignment: .leading)
-                        .disabled(lookingUp)
-                }
+                if lookingUp { ProgressView("Henter modelinfo…") }
+                if let lookupNotice { FadedDetailText(lookupNotice).accessibilityAddTraits(.updatesFrequently) }
                 if downloads.pending == nil, let message = downloads.notice { FadedDetailText(message) }
-                ForEach(files) { file in
-                    Button {
-                        downloadChoice = file
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label(file.name, systemImage: "arrow.down.circle")
-                            FadedDetailText(ModelDiskStorage.gigabytes(file.bytes))
-                        }
-                        .frame(minHeight: 44, alignment: .leading)
-                    }
-                    .disabled(!canStartTransfer)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
+    @ViewBuilder private var catalogResults: some View {
+        let remaining = repositories.filter { $0.id != detail?.repository.id }
+        if !remaining.isEmpty {
+            FadedCard {
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    ForEach(remaining) { repo in
+                        Button { openModelCard(repo.id) } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(repo.id, systemImage: "cpu")
+                                FadedDetailText(repo.purpose)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(lookingUp)
+                    }
+                }
+            }
+        }
+    }
+
     private var searchField: some View {
-        TextField("Søg efter en model", text: $query)
+        TextField("Søg eller indsæt et modelkortlink", text: $query)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
             .submitLabel(.search).onSubmit(search)
+            .focused($searchFocused)
             .padding(.horizontal, 12).frame(minHeight: 44)
             .background(palette.raised.opacity(0.7), in: .rect(cornerRadius: 12))
     }
@@ -281,6 +312,86 @@ import UniformTypeIdentifiers
             .disabled(lookingUp || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
+    private func modelDetail(_ detail: GGUFHub.Detail) -> some View {
+        let repository = detail.repository
+        return VStack(alignment: .leading, spacing: FadedSpacing.s) {
+            Text(repository.id).font(.headline).textSelection(.enabled).accessibilityAddTraits(.isHeader)
+            LabeledContent("Angivet formål", value: repository.purpose)
+            if let license = repository.license {
+                LabeledContent("Licens", value: license)
+            }
+            if let modifiedOn = repository.modifiedOn {
+                LabeledContent("Opdateret hos Hugging Face", value: modifiedOn.formatted(date: .abbreviated, time: .omitted))
+            }
+            if let source = repository.cardURL {
+                Link("Åbn udgiverens modelkort", destination: source)
+                    .frame(minHeight: 44, alignment: .leading)
+            }
+            if repository.requiresAccess {
+                FadedBadge("Kræver adgang hos Hugging Face", tone: .info)
+                if !keySaved {
+                    Button("Tilføj en læsenøgle", systemImage: "key") { showKey = true }.frame(minHeight: 44)
+                }
+            }
+            if detail.files.isEmpty {
+                FadedDetailText(repository.canTryTextGGUF
+                                ? "Der er ingen komplette GGUF-filer med størrelse og kontrolsum, som FadedAI kan hente."
+                                : "Den lokale tekstmotor understøtter ikke denne modeltype.")
+            } else {
+                if repository.offersTextOnly {
+                    FadedDetailText("Tekstvægtene kan prøves i chat. Billedanalyse med disse filer er ikke understøttet.")
+                }
+                TimelineView(.periodic(from: .now, by: 4)) { _ in
+                    let available = LocalCompute.headroom
+                    let physical = ProcessInfo.processInfo.physicalMemory
+                    let volume = try? URL.documentsDirectory.resourceValues(forKeys: [
+                        .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey
+                    ])
+                    let free = volume?.volumeAvailableCapacityForImportantUsage ?? volume?.volumeAvailableCapacity.map { Int64($0) }
+                    VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                        if available > 0 {
+                            FadedDetailText("RAM til appen lige nu: \(ModelDiskStorage.gigabytes(Int64(available))).")
+                        }
+                        if let free {
+                            FadedDetailText("Ledig lagerplads for appen: \(ModelDiskStorage.gigabytes(max(0, free))).")
+                        } else {
+                            FadedDetailText("Ledig lagerplads kunne ikke måles.")
+                        }
+                        ForEach(detail.files) { file in
+                            fileChoice(file, ramAvailable: available, ramPhysical: physical, storageAvailable: free)
+                        }
+                    }
+                }
+            }
+        }
+        .font(.subheadline)
+    }
+
+    private func fileChoice(_ file: GGUFHub.File, ramAvailable: UInt64, ramPhysical: UInt64,
+                            storageAvailable: Int64?) -> some View {
+        let memory = PhoneMemoryBudget.ggufRequiredMiB(bytes: file.bytes) * 1_048_576
+        let fit = PhoneMemoryBudget.assess(required: memory, physical: ramPhysical, available: ramAvailable)
+        let hasSpace = (storageAvailable ?? 0) >= file.requiredStorage
+        let installed = file.catalogFolder.map { folder in models.contains(where: { $0.uuid == folder }) } ?? false
+        let selectable = canStartTransfer && hasSpace && !installed
+        return VStack(alignment: .leading, spacing: FadedSpacing.xs) {
+            Text(file.name).fontWeight(.semibold)
+            FadedDetailText("\(ModelDiskStorage.gigabytes(file.bytes)) at hente · ca. \(ModelDiskStorage.gigabytes(Int64(memory))) RAM")
+            FadedDetailText(fit.explanation)
+            if storageAvailable != nil, !hasSpace { FadedBadge("For lidt lagerplads", tone: .warning) }
+            if installed {
+                FadedBadge("På din iPhone", tone: .success)
+            } else {
+                FadedSecondaryButton("Hent denne fil", icon: "arrow.down.circle") { downloadChoice = file }
+                    .disabled(!selectable)
+                    .accessibilityLabel("Hent \(file.name)")
+            }
+        }
+        .padding(FadedSpacing.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.raised.opacity(0.55), in: .rect(cornerRadius: FadedRadius.medium))
+    }
+
     private var keySheet: some View {
         NavigationStack {
             Form {
@@ -288,11 +399,23 @@ import UniformTypeIdentifiers
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Link("Opret eller find en læsenøgle", destination: URL(string: "https://huggingface.co/settings/tokens")!)
                 Button("Gem nøglen") {
-                    do { try GGUFHubKey.save(keyDraft); showKey = false }
-                    catch { notice = "Nøglen kunne ikke gemmes. Brug en Hugging Face-nøgle, der begynder med hf_."; showKey = false }
+                    do {
+                        try GGUFHubKey.save(keyDraft)
+                        keySaved = true
+                        showKey = false
+                    } catch {
+                        notice = "Nøglen kunne ikke gemmes. Brug en Hugging Face-nøgle, der begynder med hf_."
+                        showKey = false
+                    }
                 }
                 .disabled(keyDraft.isEmpty)
-                Button("Fjern nøglen", role: .destructive) { GGUFHubKey.remove(); showKey = false }
+                if keySaved {
+                    Button("Fjern nøglen", role: .destructive) {
+                        GGUFHubKey.remove()
+                        keySaved = false
+                        showKey = false
+                    }
+                }
             }
             .navigationTitle("Hugging Face-adgang")
             .navigationBarTitleDisplayMode(.inline)
@@ -308,32 +431,48 @@ import UniformTypeIdentifiers
     }
 
     private func search() {
-        let value = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !lookingUp, !value.isEmpty else { return }
-        lookingUp = true
-        notice = nil
-        files = []
-        repositories = []
-        Task {
-            defer { lookingUp = false }
-            do {
-                repositories = try await GGUFHub.search(value)
-                if repositories.isEmpty { notice = "Ingen modeller matchede søgningen." }
-            } catch { notice = (error as? GGUFHub.Failure)?.message ?? GGUFHub.Failure.request.message }
+        if value.contains("/") {
+            repositories = []
+            openModelCard(value)
+        } else {
+            searchCatalog(String(value.prefix(120)))
         }
     }
 
-    private func showFiles(_ repository: String) {
+    private func searchRecent() {
+        searchCatalog("", recent: true)
+    }
+
+    private func searchCatalog(_ query: String, recent: Bool = false) {
         guard !lookingUp else { return }
         lookingUp = true
-        files = []
-        notice = nil
+        lookupNotice = nil
+        detail = nil
+        repositories = []
+        searchFocused = false
         Task {
             defer { lookingUp = false }
             do {
-                files = try await GGUFHub.files(in: repository)
-                if files.isEmpty { notice = "Modellen har ingen GGUF-filer, som kan hentes enkeltvis." }
-            } catch { notice = (error as? GGUFHub.Failure)?.message ?? GGUFHub.Failure.request.message }
+                repositories = try await GGUFHub.search(query, recent: recent)
+                if repositories.isEmpty { lookupNotice = "Ingen modeller matchede søgningen." }
+            } catch { lookupNotice = (error as? GGUFHub.Failure)?.message ?? GGUFHub.Failure.request.message }
+        }
+    }
+
+    private func openModelCard(_ input: String) {
+        guard !lookingUp else { return }
+        lookingUp = true
+        detail = nil
+        lookupNotice = nil
+        searchFocused = false
+        Task {
+            defer { lookingUp = false }
+            do {
+                let repository = try GGUFHub.modelCardRepository(input)
+                detail = try await GGUFHub.model(in: repository)
+            } catch { lookupNotice = (error as? GGUFHub.Failure)?.message ?? GGUFHub.Failure.request.message }
         }
     }
 

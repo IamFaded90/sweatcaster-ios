@@ -1,5 +1,9 @@
 # FadedAI Landsbyen · Del B · Livsdesign v1
 
+[Seneste ændringer og prøve af samspillet mellem Landsby, chat og AI-computer](FADEDAI-ONE-LOKAL.md).
+
+Se [landsbybogen, gaver, livsfaser og den aktuelle testliste](LANDSBY-OG-ARBEJDSMETODER.md) for den lokale udvidelse fra 12. december 2026.
+
 Til Cursor. Fase 1 låser bottilstanden, rækkefølgen for valg af aktivitet, reglerne for behov, eventkataloget og accepttestene nedenfor. [JSON-skemaet](UNIVERSIM-LIFE-SCHEMA.json) beskriver bottilstand og eventforekomster. Skærmkomposition, animation og grafikkens placering er Del A. Fase 2 er forslag.
 
 ## 1. Oplevelsen

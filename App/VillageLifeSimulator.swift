@@ -11,6 +11,84 @@ final class VillageLifeSimulator: ObservableObject {
     @Published private(set) var banner: String?
     @Published private(set) var paused = false
     @Published var filmMode = true
+    @Published private(set) var chronicle = VillageChronicle()
+    private var birthDates: [UUID: Date] = [:]
+    private var reconciledDay: Date?
+
+    func useChronicle(_ saved: VillageChronicle, births: [UUID: Date], at now: Date = .now) {
+        guard !isDemoClock else { return }
+        chronicle = saved
+        birthDates = births
+        updateAges(now)
+    }
+
+    private func updateAges(_ now: Date) {
+        chronicle.reconcile(bots.map(\.id), births: birthDates, now: now, demo: isDemoClock, calendar: calendar)
+        reconciledDay = now
+    }
+
+    @discardableResult
+    func grant(_ gift: VillageChronicle.Gift, to id: String, at now: Date = .now) -> Bool {
+        guard !paused, let i = bots.firstIndex(where: { $0.id == id }),
+              isDemoClock == (UUID(uuidString: id) == nil) else { return false }
+        var person = bots[i]
+        guard chronicle.bless(gift, bot: &person, now: now) else { return false }
+        bots[i] = person
+        lastDecision = .distantPast
+        return true
+    }
+
+    enum CommunityAction { case invite, choose(VillageChronicle.Proposal?) }
+
+    @discardableResult
+    func community(_ action: CommunityAction, at place: VillageZoneID, now: Date = .now) -> Bool {
+        guard !paused, !bots.isEmpty,
+              bots.allSatisfy({ isDemoClock == (UUID(uuidString: $0.id) == nil) }) else { return false }
+        let changed: Bool
+        switch action {
+        case .invite: changed = chronicle.invite(to: place, now: now)
+        case .choose(let proposal): changed = chronicle.approve(proposal, at: place, now: now)
+        }
+        if changed { lastDecision = .distantPast }
+        return changed
+    }
+
+    /// Keep a cancelled invitation out of the saved book. It was never a meeting.
+    private var interruptedVisits: [String: String] = [:]
+    private func postponed(_ bot: VillageLifeBot) -> VillageLifeBot? {
+        guard let id = interruptedVisits[bot.id] ?? chronicle.companion(bot, among: bots) else { return nil }
+        return bots.first {
+            $0.id == id && ($0.pcJobRunning || $0.phoneTaskState == AgentRecord.State.running.rawValue)
+        }
+    }
+    func planDescription(for bot: VillageLifeBot) -> String {
+        if bot.phoneTaskState == AgentRecord.State.running.rawValue { return "Arbejder på en rigtig opgave." }
+        if bot.pcJobRunning { return "Arbejder på PC’en." }
+        if bot.activity == .sleep { return "Sover i sovekrogen." }
+        if let partner = bots.first(where: { $0.id == bot.cafePartnerID }) {
+            let name = VillageChronicle.name(partner, among: bots)
+            return bot.activity == .talk ? "Taler med \(name) på caféen." : "Har aftalt at møde \(name) på caféen."
+        }
+        let wait = postponed(bot).map { " Mens \(VillageChronicle.name($0, among: bots)) arbejder, må cafébesøget vente." } ?? ""
+        if let target = bot.destinationZoneID {
+            var reason = ""
+            if chronicle.gatheringActive(target) { reason = " Gaven er stadig åben." }
+            else if let custom = chronicle.invitation(at: target) { reason = " Her venter " + custom.title + "." }
+            else if wait.isEmpty && chronicle.residents[bot.id]?.favorite == target { reason = " Det er et yndlingssted." }
+            return "På vej til \(target.title)." + reason + wait
+        }
+        if bot.localPractice { return "Øver sig i \(bot.zoneID.title)." + wait }
+        if bot.activity == .rest { return "Holder pause i \(bot.zoneID.title)." + wait }
+        if let mentor = chronicle.companion(bot, among: bots), let friend = bots.first(where: { $0.id == mentor }),
+           chronicle.residents[bot.id]?.stage == .young, chronicle.residents[friend.id]?.canTeach == true {
+            return "Vil lære af \(VillageChronicle.name(friend, among: bots))." + wait
+        }
+        if let person = chronicle.residents[bot.id] {
+            let place = (person.activeGift ?? person.wish(bot.needs)).place(for: bot)
+            return "Har lyst til et besøg i \(place.title)." + wait
+        }
+        return bot.poseLabel
+    }
 
     private(set) var isDemoClock: Bool
 
@@ -73,6 +151,10 @@ final class VillageLifeSimulator: ObservableObject {
         }
         self.pausedAt = nil
         paused = false
+        if !isDemoClock {
+            virtualClock = now
+            updateAges(now)
+        }
         lastTickAt = now
         if banner == VillageCopy.paused { banner = nil }
     }
@@ -126,6 +208,7 @@ final class VillageLifeSimulator: ObservableObject {
             self.virtualClock = now
         }
         bots = Self.seedAdamEva(now: now)
+        if isDemoClock { updateAges(now) }
     }
 
     static func seedAdamEva(now: Date = .now) -> [VillageLifeBot] {
@@ -156,7 +239,10 @@ final class VillageLifeSimulator: ObservableObject {
         virtualClock = calendar.date(from: date) ?? now
         isDemoClock = true; lastTickAt = now
         observedNeeds = [:]; observedChats = []
-        bots = Self.seedAdamEva()
+        bots = Self.seedAdamEva(now: now)
+        chronicle = VillageChronicle()
+        birthDates = [:]; bestFriends = [:]
+        updateAges(now)
         lastDecision = .distantPast
         activeEvents = []
         banner = nil
@@ -165,6 +251,7 @@ final class VillageLifeSimulator: ObservableObject {
         cafeEndsAt = [:]
         cafePairCooldowns = [:]
         cafeReservations = [:]
+        interruptedVisits = [:]
         restEndsAt = [:]
         practiceEndsAt = [:]
         speechClearAt = [:]
@@ -192,6 +279,7 @@ final class VillageLifeSimulator: ObservableObject {
             next[i].phoneTaskLabel = task.map { ($0.cloudProvider.map { "Cloud · " + $0 } ?? "iPhone") + " · " + $0.message }
             if task?.state == .running {
                 interruptLocalSessions(botIndex: i, bots: &next)
+                cancelWalk(&next[i])
                 next[i].activity = .work; next[i].pose = .work
             } else if wasWorking { next[i].activity = .idle; next[i].pose = .idle }
         }
@@ -219,11 +307,23 @@ final class VillageLifeSimulator: ObservableObject {
                 )
                 bot.displayName = name
                 bot.archetype = role
-                bot.spriteID = sprite
+                bot.spriteID = profile.villageFigure
                 bot.customSprite = nil
                 next.append(bot)
             }
-            if next != bots { bots = next }
+            if next != bots {
+                let ids = Set(next.map(\.id))
+                for i in next.indices {
+                    if let partner = next[i].cafePartnerID, !ids.contains(partner) {
+                        next[i].cafePartnerID = nil; cafeEndsAt[next[i].id] = nil
+                        if next[i].activity == .talk { next[i].activity = .idle; next[i].pose = .idle }
+                    }
+                }
+                interruptedVisits = interruptedVisits.filter { ids.contains($0.key) && ids.contains($0.value) }
+                cafeReservations = cafeReservations.filter { ids.isSuperset(of: $0.key) }
+                cafePairCooldowns = cafePairCooldowns.filter { ids.isSuperset(of: $0.key) }
+                bots = next
+            }
             bestFriends = profiles.reduce(into: [:]) { result, profile in
                 result[profile.id.uuidString] = profile.bestFriendID?.uuidString
             }
@@ -310,7 +410,15 @@ final class VillageLifeSimulator: ObservableObject {
     func setDemoClock(_ enabled: Bool, at now: Date = .now) {
         guard isDemoClock != enabled else { return }
         isDemoClock = enabled
-        if !enabled { virtualClock = now }
+        if !enabled {
+            virtualClock = now
+            // Do not carry virtual timers, captions, or rewards into the saved world.
+            chronicle = VillageChronicle()
+            activeEvents = []; banner = nil; reconciledDay = nil
+            cafePairCooldowns = [:]; cafeReservations = [:]; cafeEndsAt = [:]
+            practiceEndsAt = [:]; restEndsAt = [:]; walkStartedAt = [:]; speechClearAt = [:]
+            lastDecision = .distantPast; lastTickAt = now
+        }
     }
 
     func setPCOffline(_ offline: Bool) {
@@ -350,7 +458,6 @@ final class VillageLifeSimulator: ObservableObject {
     func updateRoundSix(states: [UUID: BotSimulationState], activeJobs: [UUID: BotComputerJob.State],
                         chatting: Set<UUID>, reduceMotion: Bool) {
         guard !paused else { return }
-        let now = stampNow()
         var next = bots
         for i in next.indices {
             guard let id = UUID(uuidString: next[i].id) else { continue }
@@ -620,6 +727,7 @@ final class VillageLifeSimulator: ObservableObject {
         let id = bots[idx].id
         if let partnerID = bots[idx].cafePartnerID,
            let j = bots.firstIndex(where: { $0.id == partnerID }) {
+            interruptedVisits[partnerID] = id
             cafeReservations[Set([id, partnerID])] = nil
             bots[j].cafePartnerID = nil
             cafeEndsAt[bots[j].id] = nil
@@ -652,17 +760,26 @@ final class VillageLifeSimulator: ObservableObject {
         lastTickAt = now
         let activeDt = min(2.5, max(minGap * 0.9, dt))
 
-        advanceClock(activeDelta: activeDt)
+        advanceClock(activeDelta: activeDt, now: now)
+        let ageBefore = Int(chronicle.elapsed / 15)
+        chronicle.advance(activeDt, now: now)
+        if reconciledDay.map({ !calendar.isDate($0, inSameDayAs: now) }) ?? true
+            || (isDemoClock && ageBefore != Int(chronicle.elapsed / 15)) {
+            updateAges(now)
+        }
         let clockHour = hour ?? calendar.component(.hour, from: virtualClock)
 
         // Offline ↔ online transitions are applied by AgentHub onChange / applyHubAgents,
         // not from a captured flag inside the long-running tick task.
 
-        driftNeeds(activeDt: activeDt, clockHour: clockHour)
+        driftNeeds(activeDt: activeDt, clockHour: clockHour, now: now)
         advanceWalks(now: now, reduceMotion: reduceMotion, clockHour: clockHour)
         advanceCafe(now: now)
         advanceRest(now: now)
         advancePractice(now: now)
+        if !chronicle.progress.isEmpty {
+            if chronicle.needsCouncil { chronicle.council(bots.map(\.id), now: now) }
+        }
         expireSpeech(now: now)
         pruneEvents(now: now)
         maybeDayNightHints(now: now)
@@ -679,18 +796,18 @@ final class VillageLifeSimulator: ObservableObject {
         }
     }
 
-    private func advanceClock(activeDelta: TimeInterval) {
+    private func advanceClock(activeDelta: TimeInterval, now: Date) {
         if isDemoClock {
             // 1 active second = 2 virtual minutes
             virtualClock = virtualClock.addingTimeInterval(activeDelta * 120)
         } else {
-            virtualClock = virtualClock.addingTimeInterval(activeDelta)
+            virtualClock = now
         }
     }
 
     // MARK: - Needs (Del B rates)
 
-    private func driftNeeds(activeDt: TimeInterval, clockHour: Int) {
+    private func driftNeeds(activeDt: TimeInterval, clockHour: Int, now: Date) {
         let virtualHours = isDemoClock ? (activeDt * 120) / 3600.0 : activeDt / 3600.0
         let baseEnergy = energyRate(hour: clockHour)
 
@@ -718,7 +835,7 @@ final class VillageLifeSimulator: ObservableObject {
             bots[i].needs.clamp()
 
             if bots[i].needs.energy < 0.30, bots[i].speechHint == nil {
-                say(&bots[i], "needs_break", now: .now)
+                say(&bots[i], "needs_break", now: now)
             }
         }
     }
@@ -758,7 +875,7 @@ final class VillageLifeSimulator: ObservableObject {
     private func decide(index i: Int, now: Date, clockHour: Int, reduceMotion: Bool) {
         if bots[i].phoneTaskState == AgentRecord.State.running.rawValue { return }
         if bots[i].destinationZoneID != nil { return }
-        if bots[i].activity == .talk { return }
+        if bots[i].activity == .talk || bots[i].cafePartnerID != nil { return }
         if restEndsAt[bots[i].id] != nil { return }
         if practiceEndsAt[bots[i].id] != nil { return }
 
@@ -789,7 +906,10 @@ final class VillageLifeSimulator: ObservableObject {
         }
         if bot.needs.energy <= 0.22 { return .sleep }
         if night && bot.needs.energy < 0.80 { return .sleep }
-        if night { return bot.zoneID }
+        if night {
+            // Rested residents can still walk home without pretending to be tired.
+            return chronicle.residents[bot.id] != nil && !bot.pcJobQueued ? .sleep : bot.zoneID
+        }
 
         // 5. Soft rest
         if bot.needs.energy <= 0.36 || (isPauseWindow(clockHour) && bot.needs.energy < 0.65) {
@@ -797,8 +917,15 @@ final class VillageLifeSimulator: ObservableObject {
             return bot.needs.social < 0.5 ? .cafe : .sleep
         }
 
+        // If a task interrupted a mutual visit, free the other resident for a break.
+        if !bot.pcJobQueued, interruptedVisits[bot.id] != nil, postponed(bot) != nil,
+           now >= bot.restBonusReadyAt, bot.zoneID != .sleep { return .sleep }
+
         // 6. Cafe social
         if bot.needs.social <= 0.40 {
+            // A resident can visit the café alone but shouldn't wait forever if
+            // the others are busy. An actual meeting still needs two free bots.
+            if bot.zoneID == .cafe, let destination = chronicle.outing(bot, others: others, hour: clockHour) { return destination }
             return .cafe
         }
         if others.contains(where: {
@@ -811,6 +938,8 @@ final class VillageLifeSimulator: ObservableObject {
         if bot.pcJobQueued {
             return bot.zoneID == bot.archetype.workZone ? bot.zoneID : bot.archetype.workZone
         }
+
+        if let outing = chronicle.outing(bot, others: others, hour: clockHour) { return outing }
 
         // 8. Practice / work window
         if isWorkWindow(clockHour) || bot.needs.fulfillment <= 0.50 {
@@ -853,10 +982,13 @@ final class VillageLifeSimulator: ObservableObject {
             } else if target == .cafe && bots[i].cafePartnerID != nil {
                 bots[i].activity = .idle
                 bots[i].pose = .idle
+            } else if target == .sleep, chronicle.gatheringActive(.sleep) || chronicle.invitation(at: .sleep) != nil,
+                      now >= bots[i].restBonusReadyAt {
+                startRest(index: i, now: now)
             } else if (bots[i].needs.energy <= 0.36 || (isPauseWindow(clockHour) && bots[i].needs.energy < 0.65)),
                       target == .cafe || target == .sleep {
                 startRest(index: i, now: now)
-            } else if (isWorkWindow(clockHour) || bots[i].needs.fulfillment <= 0.50),
+            } else if (!sleepWindow && chronicle.residents[bots[i].id] != nil || isWorkWindow(clockHour) || bots[i].needs.fulfillment <= 0.50),
                       (target == .research || target == .video),
                       now >= bots[i].practiceBonusReadyAt {
                 startPractice(index: i, now: now)
@@ -874,9 +1006,9 @@ final class VillageLifeSimulator: ObservableObject {
                 || socialCrisis
         else { return }
 
-        let softRestToSleep = target == .sleep
-            && bots[i].needs.energy > 0.22
-            && !isSleepWindow(clockHour)
+        let softRestToSleep = target == .sleep && (isSleepWindow(clockHour)
+            ? bots[i].needs.energy >= 0.80 : bots[i].needs.energy > 0.22)
+        chronicle.departed(bots[i].id)
         bots[i].walkIntentRest = softRestToSleep
         beginWalk(&bots[i], to: target, now: now, reduceMotion: reduceMotion)
     }
@@ -985,27 +1117,36 @@ final class VillageLifeSimulator: ObservableObject {
         guard !isSleepWindow(clockHour) else { return }
         let eligible = bots.indices.filter { i in
             let bot = bots[i]
-            return bot.needs.energy > 0.36 && bot.needs.social <= 0.60 && !bot.pcJobRunning && bot.phoneTaskState != AgentRecord.State.running.rawValue
+            return bot.needs.energy > 0.36 && (bot.needs.social <= 0.60 || chronicle.wantsCompany(bot) || chronicle.feastActive)
+                && !bot.pcJobRunning && !bot.pcJobQueued && !bot.localPractice && bot.phoneTaskState != AgentRecord.State.running.rawValue
                 && bot.activity != .sleep && bot.activity != .talk && bot.activity != .rest
                 && bot.cafePartnerID == nil && bot.destinationZoneID == nil
-                && now >= bot.cafeCooldownUntil && (bot.zoneID == .cafe || canLeave(bot, now: now))
+                && now >= bot.cafeCooldownUntil
+                && (chronicle.feastActive || bot.zoneID == .cafe || canLeave(bot, now: now))
                 && (!isPauseWindow(clockHour) || bot.needs.energy >= 0.65)
         }.sorted { bots[$0].id < bots[$1].id }
-        for a in eligible where bots[a].cafePartnerID == nil && bots[a].needs.social <= 0.40 {
+        for a in eligible where bots[a].cafePartnerID == nil
+            && (bots[a].needs.social <= 0.40 || chronicle.wantsCompany(bots[a])) {
             let partners = eligible.filter { i in
                 guard i != a, bots[i].cafePartnerID == nil else { return false }
                 let pair = Set([bots[a].id, bots[i].id])
-                return now >= (cafePairCooldowns[pair] ?? .distantPast)
+                return now >= (cafePairCooldowns[pair] ?? .distantPast) ||
+                    (chronicle.feastActive && now >= bots[a].cafeCooldownUntil && now >= bots[i].cafeCooldownUntil)
             }
-            guard let b = partners.first(where: { bots[$0].id == bestFriends[bots[a].id] }) ?? partners.first else {
+            let preferred = bestFriends[bots[a].id] ?? interruptedVisits[bots[a].id]
+                ?? chronicle.companion(bots[a], among: bots)
+            guard let b = partners.first(where: { bots[$0].id == preferred }) ?? partners.first else {
                 continue
             }
             let aID = bots[a].id
             let bID = bots[b].id
+            interruptedVisits[aID] = nil
+            interruptedVisits[bID] = nil
             cafeReservations[Set([aID, bID])] = now.addingTimeInterval(12)
             bots[a].cafePartnerID = bID
             bots[b].cafePartnerID = aID
             for i in [a, b] {
+                chronicle.departed(bots[i].id)
                 practiceEndsAt[bots[i].id] = nil
                 if bots[i].zoneID != .cafe { beginWalk(&bots[i], to: .cafe, now: now, reduceMotion: reduceMotion) }
             }
@@ -1084,12 +1225,26 @@ final class VillageLifeSimulator: ObservableObject {
             }
         }
 
+        // Only a completed, mutual conversation earns a shared memory. Count it once,
+        // before clearing either end, independent of display order or duplicate names.
+        for bot in bots where bot.activity == .talk {
+            guard let partner = bot.cafePartnerID, bot.id < partner,
+                  let a = cafeEndsAt[bot.id], let b = cafeEndsAt[partner], now >= max(a, b),
+                  bots.contains(where: { $0.id == partner && $0.cafePartnerID == bot.id && $0.activity == .talk })
+            else { continue }
+            chronicle.met(bot.id, partner, now: now)
+        }
         for i in bots.indices where bots[i].activity == .talk {
             guard let end = cafeEndsAt[bots[i].id], now >= end else { continue }
             if let partner = bots[i].cafePartnerID {
                 cafePairCooldowns[Set([bots[i].id, partner])] = now.addingTimeInterval(120)
             }
-            bots[i].needs.social = min(1, bots[i].needs.social + 0.03)
+            let friend = bots[i].cafePartnerID
+            let grown = chronicle.residents[bots[i].id]?.stage == .adult &&
+                chronicle.bonds.contains { $0.other(bots[i].id) == friend && $0.times >= 2 }
+            let company = (grown ? 0.04 : 0.03) + (chronicle.complete(.cafe) ? 0.02 : 0.0)
+            applyVisitBenefits(index: i, at: .cafe)
+            bots[i].needs.social = min(1, bots[i].needs.social + company)
             bots[i].needs.clamp()
             bots[i].activity = .idle
             bots[i].pose = .idle
@@ -1099,6 +1254,18 @@ final class VillageLifeSimulator: ObservableObject {
             cafeEndsAt[bots[i].id] = nil
             if let carry = bots[i].carrying, carry.labelKey == "demo_file" {
                 bots[i].carrying = nil
+            }
+        }
+    }
+
+    // Only completed sessions redeem a reward, never arrivals or interruptions.
+    private func applyVisitBenefits(index i: Int, at place: VillageZoneID) {
+        if chronicle.improvements(place).contains(.community) { bots[i].needs.social += 0.04 }
+        if chronicle.gatheringActive(place), chronicle.gathering?.helped.contains(bots[i].id) == true {
+            switch place {
+            case .cafe: bots[i].needs.social += 0.05
+            case .sleep: bots[i].needs.energy += 0.05
+            case .research, .video: bots[i].needs.fulfillment += 0.05
             }
         }
     }
@@ -1121,7 +1288,11 @@ final class VillageLifeSimulator: ObservableObject {
     private func advanceRest(now: Date) {
         for i in bots.indices {
             guard let end = restEndsAt[bots[i].id], now >= end else { continue }
-            bots[i].needs.energy = min(1, bots[i].needs.energy + 0.08)
+            if bots[i].zoneID == .sleep {
+                chronicle.finished(bots[i].id, at: .sleep, now: now)
+                applyVisitBenefits(index: i, at: .sleep)
+            }
+            bots[i].needs.energy = min(1, bots[i].needs.energy + (chronicle.complete(.sleep) ? 0.12 : 0.08))
             bots[i].needs.clamp()
             bots[i].restBonusReadyAt = now.addingTimeInterval(120)
             bots[i].activity = .idle
@@ -1151,7 +1322,10 @@ final class VillageLifeSimulator: ObservableObject {
     private func advancePractice(now: Date) {
         for i in bots.indices {
             guard let end = practiceEndsAt[bots[i].id], now >= end else { continue }
-            bots[i].needs.fulfillment = min(1, bots[i].needs.fulfillment + 0.04)
+            let place = bots[i].zoneID
+            chronicle.finished(bots[i].id, at: place, now: now)
+            applyVisitBenefits(index: i, at: place)
+            bots[i].needs.fulfillment = min(1, bots[i].needs.fulfillment + (chronicle.complete(place) ? 0.07 : 0.04))
             bots[i].needs.clamp()
             bots[i].practiceBonusReadyAt = now.addingTimeInterval(120)
             bots[i].localPractice = false

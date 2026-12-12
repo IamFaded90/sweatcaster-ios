@@ -54,14 +54,19 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
     }
 
     func ageLabel(for id: UUID, now: Date = .now) -> String {
-        guard let birth = births[id] else { return "Voksen · landsbyens første" }
-        let days = max(0, Calendar.current.dateComponents([.day], from: birth, to: now).day ?? 0)
-        return "\(days < 7 ? "Ung" : "Voksen") · \(days) dage"
+        guard let birth = births[id] else {
+            if self === VillageHistory.shared, let founder = SimulationEngine.shared.chronicle.residents[id.uuidString] {
+                return founder.age
+            }
+            return "Voksen · landsbyens første"
+        }
+        let days = VillageChronicle.Stage.days(from: birth, to: now, calendar: .current)
+        return "\(VillageChronicle.Stage(days: days).rawValue) · \(days) " + (days == 1 ? "dag" : "dage")
     }
 
     func isYoung(_ id: UUID, now: Date = .now) -> Bool {
         guard let birth = births[id] else { return false }
-        return now.timeIntervalSince(birth) < 7 * 86_400
+        return VillageChronicle.Stage.days(from: birth, to: now, calendar: .current) < 7
     }
 
     private func persist() {

@@ -1,5 +1,19 @@
 import Foundation
 
+/// A faster rendered track contains more original audio per playback second.
+/// Project both versions through the original excerpt, not wall-clock time.
+enum MusicMixTimeline {
+    static func offset(current: Double, previousStart: Double, previousRate: Double,
+                       excerptDuration: Double, nextRate: Double) -> Double {
+        guard current.isFinite, previousStart.isFinite, previousStart >= 0,
+              previousRate.isFinite, previousRate > 0, nextRate.isFinite, nextRate > 0,
+              excerptDuration.isFinite, excerptDuration > 0 else { return 0 }
+        let renderedPosition = max(0, current - previousStart) * previousRate / nextRate
+        let result = min(renderedPosition, max(0, excerptDuration / nextRate - 0.05))
+        return result.isFinite ? result : 0
+    }
+}
+
 enum MusicPlaybackCompletion {
     /// Only a stopped media clock at its real end is a fallback completion.
     /// A pause, buffering, seek, live stream or an estimated catalogue duration isn't one.

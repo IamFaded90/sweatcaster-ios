@@ -1096,6 +1096,45 @@ extension ContractTests {
         XCTAssertEqual(try reopened.entries(for: home).first?.state, .completed)
     }
 
+    @MainActor func testTaskHandoffStaysWithOneTaskRevisionAndOriginalPC() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "queue.json")
+        let outbox = PCChatOutbox(file: file)
+        let task = UUID(), owner = UUID(), other = UUID()
+        let origin = PCChatOutbox.TaskOrigin(taskID: task, owner: owner, revision: 1)
+        let home = "192.168.1.42", target = "paired-fixture"
+        let text = "Sammenlign kun det valgte uddrag."
+        let entry = try outbox.enqueueHandoff(origin, address: home, targetID: target, text: text)
+        XCTAssertTrue(try outbox.entries(for: home).isEmpty)
+        XCTAssertEqual(outbox.pendingCount(for: home, targetID: target), 1)
+        XCTAssertTrue(try outbox.handoffs(taskID: task, owner: other).isEmpty)
+        XCTAssertThrowsError(try outbox.enqueueHandoff(origin, address: "100.64.1.42", targetID: "another-pairing", text: text))
+        XCTAssertNil(try outbox.claim(entry.id, for: home, targetID: "another-pairing"))
+        let attempt = try XCTUnwrap(outbox.claim(entry.id, for: home, targetID: target))
+        XCTAssertEqual(try attempt.request().message, text)
+        XCTAssertEqual(try attempt.request().session_id, entry.sessionID.uuidString)
+        XCTAssertNil(try attempt.request().image)
+        XCTAssertFalse(try outbox.retry(entry.id, for: home, targetID: target))
+        try outbox.complete(entry.id, for: home, targetID: target, reply: "Kontrolleret på PC")
+        let reopened = PCChatOutbox(file: file)
+        XCTAssertEqual(try reopened.handoffs(taskID: task, owner: owner).first?.reply, "Kontrolleret på PC")
+        try reopened.remove([entry.id], for: home)
+        XCTAssertEqual(try reopened.handoffs(taskID: task, owner: owner).count, 1)
+        try reopened.removeHandoff(entry.id, origin: origin)
+        let removed = try XCTUnwrap(reopened.handoffs(taskID: task, owner: owner).first)
+        XCTAssertEqual(removed.state, .removed)
+        XCTAssertTrue(removed.message.isEmpty)
+        XCTAssertNil(removed.reply)
+        XCTAssertThrowsError(try reopened.enqueueHandoff(origin, address: home, targetID: target, text: text))
+        let next = PCChatOutbox.TaskOrigin(taskID: task, owner: owner, revision: 2)
+        let waiting = try reopened.enqueueHandoff(next, address: home, targetID: target, text: text)
+        try reopened.removeHandoff(waiting.id, origin: next)
+        XCTAssertNil(try reopened.claim(waiting.id, for: home, targetID: target))
+        try reopened.removeHandoffs(taskID: task, owner: owner)
+        XCTAssertTrue(try reopened.handoffs(taskID: task, owner: owner).isEmpty)
+    }
+
     @MainActor func testPCChatOutboxOnlyTreatsNetworkFailureAsOffline() {
         XCTAssertTrue(PCChatOutbox.confirmedOffline(.offline))
         XCTAssertTrue(PCChatOutbox.confirmedOffline(.transport(URLError.timedOut.rawValue)))

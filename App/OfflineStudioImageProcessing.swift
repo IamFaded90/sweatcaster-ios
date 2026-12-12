@@ -278,7 +278,8 @@ extension OfflineStudio {
         let sessionID = temporaryImagesID
         let folder = request.isPrivate ? privateImageFolder : historyFolder
         if request.isPrivate {
-            guard request.route != .automatic, isCurrentPrivateSession(sessionID) else { throw CancellationError() }
+            guard request.route == .phone || request.route == .pc,
+                  isCurrentPrivateSession(sessionID) else { throw CancellationError() }
         }
         let pcAllowed = request.supportsPC && !privateSession && api != nil
         let canFallBack = request.route == .automatic && request.allowPCFallback && pcAllowed
@@ -293,7 +294,20 @@ extension OfflineStudio {
             let source: String
             let metadata: StudioImageDetails
             let pcProgress = request.count > 1 ? "Forslag \(index + 1) af \(request.count) · " : ""
-            if request.isPrivate && request.route == .pc {
+            if request.route == .nvidia {
+                guard !request.isPrivate, request.count == 1, request.sourceImage == nil,
+                      request.secondReference == nil, request.referenceMask == nil else { throw APIError.input }
+                imagePhase = .creating; imageActualRoute = "NVIDIA"
+                status = "NVIDIA laver dit billede…"
+                let jpeg = try await NvidiaCloud.generateImage(prompt: request.prompt)
+                guard let image = UIImage(data: jpeg), let png = image.pngData() else {
+                    throw ComposioCloudError.unavailable("NVIDIAs billede kunne ikke åbnes.")
+                }
+                try Task.checkCancellation()
+                try LocalFileStore.writeBytes(png, to: destination, within: folder)
+                metadata = StudioImageDetails(prompt: request.prompt, model: NvidiaCloud.imageModel)
+                source = "NVIDIA"
+            } else if request.isPrivate && request.route == .pc {
                 imagePhase = .creating; imageActualRoute = "PC"
                 status = pcProgress + "\(request.pcModel.title) laver billede på PC’en…"
                 metadata = try await renderPrivateStudioImageOnPC(request, seed: seed, sessionID: sessionID, destination: destination)

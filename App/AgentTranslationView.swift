@@ -6,29 +6,47 @@ import CoreMLLLM
 @MainActor struct AgentTranslationView: View {
     let original: String
     let suggestedModel: String
+    let allowsCloud: Bool
+    @ObservedObject private var nvidia = NvidiaCloudAccount.shared
+    @State private var rivaLanguage = "en"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var model = ""
     @State private var session: AgentTranslationSession
     @State private var showModels = false
 
-    init(original: String, suggestedModel: String) {
+    init(original: String, suggestedModel: String, allowsCloud: Bool) {
         self.original = original
         self.suggestedModel = suggestedModel
+        self.allowsCloud = allowsCloud
         _session = State(initialValue: AgentTranslationSession(original: original))
     }
 
     private var models: [PhoneModels.TextOption] { PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) } }
+
+    private var canUseRiva: Bool { allowsCloud && nvidia.enabled }
+    private var usesRiva: Bool { model == NvidiaCloud.translationModel }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: FadedSpacing.m) {
                     DisclosureGroup("Original") { Text(verbatim: original).textSelection(.enabled).padding(.vertical, 8) }
-                    if models.isEmpty { FadedDetailText("Hent en telefonmodel for at oversætte offline.") }
-                    Picker("Model på iPhone", selection: $model) {
+                    if models.isEmpty && !canUseRiva { FadedDetailText("Hent en telefonmodel for at oversætte offline.") }
+                    Picker("Oversættelsesmodel", selection: $model) {
+                        if model.isEmpty { Text("Vælg model").tag("") }
                         ForEach(models) { Text($0.name).tag($0.id) }
-                    }.disabled(session.isRunning || models.isEmpty)
+                        if canUseRiva { Text(NvidiaCloud.translationTitle + " · Cloud").tag(NvidiaCloud.translationModel) }
+                    }.disabled(session.isRunning || (models.isEmpty && !canUseRiva))
+                    if usesRiva {
+                        FadedDetailText(NvidiaCloud.translationDetail)
+                        Picker("Sprog i originalen", selection: $rivaLanguage) {
+                            Text("Engelsk").tag("en")
+                            Text("Tysk").tag("de")
+                            Text("Svensk").tag("sv")
+                            Text("Norsk").tag("no")
+                        }.disabled(session.isRunning)
+                    }
                     if model == GGUFPhoneModel.miniCPMID {
                         FadedDetailText("Til dansk oversættelse anbefaler vi Gemma 4 E2B. Du kan stadig bruge MiniCPM5 til chat.")
                     }
@@ -38,7 +56,7 @@ import CoreMLLLM
                     }
                     if session.isRunning {
                         ProgressView(value: Double(session.completed), total: Double(session.count)) {
-                            Text("Oversætter del \(session.completed + 1) af \(session.count) på iPhone…")
+                            Text("Oversætter del \(session.completed + 1) af \(session.count) · " + (usesRiva ? "NVIDIA" : "iPhone"))
                         }
                         Button("Stop", systemImage: "stop.circle") { session.stop() }.frame(minHeight: 44)
                     } else {
@@ -60,7 +78,9 @@ import CoreMLLLM
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
             .task { if model.isEmpty { chooseInitialModel() } }
             .sheet(isPresented: $showModels, onDismiss: chooseInitialModel) { PhoneModelsView() }
-            .onChange(of: model) { session.select(model) }
+            .onChange(of: model) { session.select(translationChoice) }
+            .onChange(of: rivaLanguage) { if usesRiva { session.select(translationChoice) } }
+            .onChange(of: canUseRiva) { if !canUseRiva && usesRiva { session.stop(); chooseInitialModel() } }
             .onChange(of: phase) { if phase != .active { session.stop() } }
             .onDisappear { session.stop() }
         }
@@ -71,7 +91,21 @@ import CoreMLLLM
             mini: GGUFPhoneModel.miniCPMID, gemma: ModelDownloader.ModelInfo.gemma4e2b.id)
     }
 
+    private var translationChoice: String {
+        usesRiva ? model + ":" + rivaLanguage : model
+    }
+
     private func translate() {
+        if usesRiva {
+            guard canUseRiva else { return }
+            let language = rivaLanguage
+            session.start(model: translationChoice) { source, update in
+                let translated = try await NvidiaCloud.translateToDanish(source, from: language)
+                try Task.checkCancellation()
+                update(translated)
+            }
+            return
+        }
         let choice = model
         guard models.contains(where: { $0.id == choice }) else { return }
         session.start(model: choice) { source, update in

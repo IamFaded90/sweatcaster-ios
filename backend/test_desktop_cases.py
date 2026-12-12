@@ -147,3 +147,39 @@ def test_phone_api_authorizes_and_rechecks_sharing(tmp_path):
     assert saved.json()["entries"][0]["device"] == "iPhone"
     store.settings(key, share=False)
     assert client.put(path + "/" + key + "/notes", json=body, headers=auth).status_code == 404
+
+
+def test_followup_only_new_priced_offers_are_compared(tmp_path):
+    from sweatcaster.desktop_followups import FollowUps
+    mail = {}
+
+    class Backend:
+        output = tmp_path
+
+        def request(self, path, **kw):
+            assert "method" not in kw
+            if "/messages?" in path:
+                return {"messages": [{"id": key} for key in mail]}
+            key = path.rsplit("/", 1)[-1]
+            return {"messageID": key, "text": mail[key]}
+
+    cases = DesktopCases(tmp_path, None, Backend())
+    key = cases.store.create("Testtilbud")["id"]
+    cases.store.settings(key, criteria=["Levering"])
+    compared = []
+    cases.compare = lambda owner: compared.append(owner)
+    clock = [1000]
+    follow = FollowUps(tmp_path, cases, clock=lambda: clock[0])
+    follow.action({"action":"create", "query":"from:example@example.org", "caseId":key})
+    follow.tick()
+    mail.update(reply="Tak!\n> Tilbud på 1.240 kr.", invoice="Faktura til tilbud 560 kr.",
+                other="Vores fragt koster 50 kr.", old="Tak!\nFra: Privat\nTilbud til 400 kr.")
+    clock[0] += 301
+    follow.tick()
+    assert not compared and [s["role"] for s in cases.get(key)["sources"]] == ["source"] * 4
+    mail.update(new="Her er vores tilbud. I alt 2700 kr.")
+    for _ in range(2):
+        clock[0] += 301
+        follow.tick()
+    assert compared == [key]
+    assert sorted(s["role"] for s in cases.get(key)["sources"]) == ["offer"] + ["source"] * 4

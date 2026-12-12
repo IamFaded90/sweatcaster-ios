@@ -127,7 +127,7 @@ struct LocalImageAnalysisView: View {
                 FadedSectionHeader("Spørg om billedet")
                 if phoneModel != nil || pcModel != nil {
                     TextField("Spørgsmål til billedet (valgfrit)", text: $prompt, axis: .vertical)
-                        .textFieldStyle(.roundedBorder).lineLimit(1...3).frame(minHeight: 44)
+                        .textFieldStyle(.fadedTask).lineLimit(1...3)
                         .disabled(analysis != nil)
                     if promptTooLong { FadedDetailText("Skriv højst 2.000 tegn.") }
                 }

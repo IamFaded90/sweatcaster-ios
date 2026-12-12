@@ -36,7 +36,7 @@ import UIKit
         submit()
     }
 
-    private static var isSuspended: Bool { UserDefaults.standard.bool(forKey: suspendedKey) }
+    static var isSuspended: Bool { UserDefaults.standard.bool(forKey: suspendedKey) }
 
     private static func submit() {
         guard registered, !isSuspended else { return }

@@ -19,10 +19,15 @@ struct ArcadeView: View {
     @State private var loadingLibrary = true
     @State private var missingGame: ArcadeGame?
     @State private var deletingGame: ArcadeGame?
+    @State private var savedPosition: (gameID: UUID, info: ArcadeStorage.SaveInfo)?
 
     private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var currentGame: ArcadeGame? {
-        library.games.filter { $0.lastPlayed != nil }.max { ($0.lastPlayed ?? $0.imported) < ($1.lastPlayed ?? $1.imported) }
+        ArcadeGame.mostRecentlyPlayed(in: library.games, console: selectedConsole, favoritesOnly: favoritesOnly)
+    }
+    private var resumeInfo: ArcadeStorage.SaveInfo? {
+        guard let savedPosition, currentGame?.id == savedPosition.gameID else { return nil }
+        return savedPosition.info
     }
 
     private var visibleGames: [ArcadeGame] {
@@ -46,7 +51,7 @@ struct ArcadeView: View {
             }
             .refreshable { await refreshLibrary() }
             .scrollDismissesKeyboard(.interactively)
-            .background { FadedBackground() }.foregroundStyle(palette.text)
+            .background { FadedBackground(variant: .arcade) }.foregroundStyle(palette.text)
             .navigationTitle("Arkade").navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true).toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
@@ -55,6 +60,14 @@ struct ArcadeView: View {
             }
         }
         .task { await refreshLibrary() }
+        .task(id: playing == nil ? currentGame?.id : nil) {
+            savedPosition = nil
+            guard playing == nil, let game = currentGame,
+                  let saves = try? await ArcadeStorage.shared.saves(game.id),
+                  let resume = saves.first(where: { $0.slot == .resume }),
+                  !Task.isCancelled, playing == nil, currentGame?.id == game.id else { return }
+            savedPosition = (game.id, resume)
+        }
         .onChange(of: library.lastImportedID) { _, id in
             // Reveal successful imports from either source without changing
             // the selected console on refresh, cancellation or deletion.
@@ -108,8 +121,17 @@ struct ArcadeView: View {
                     heroTitle
                 }
                 if let currentGame {
-                    FadedPrimaryButton("Spil igen", icon: "play.fill") { play(currentGame) }
-                        .accessibilityLabel("Spil \(currentGame.title) igen")
+                    HStack(spacing: 8) {
+                        FadedPrimaryButton(resumeInfo == nil ? "Spil igen" : "Fortsæt spil", icon: "play.fill") {
+                            play(currentGame)
+                        }
+                        .accessibilityLabel(resumeInfo == nil ? "Spil \(currentGame.title) igen" : "Fortsæt \(currentGame.title)")
+                        Button("Omslag og gemte positioner", systemImage: "slider.horizontal.3") {
+                            details = currentGame
+                        }
+                        .labelStyle(.iconOnly).frame(width: 48, height: 48)
+                        .fadedGlassSurface(radius: 16)
+                    }
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { importActions }
@@ -125,10 +147,14 @@ struct ArcadeView: View {
             if currentGame != nil {
                 Text("Sidst spillet").font(.subheadline.weight(.semibold)).foregroundStyle(palette.secondary)
             }
-            Text(currentGame?.title ?? "Spil uden net")
+            Text(currentGame?.title ?? selectedConsole?.title ?? "Spil uden net")
                 .font(FadedTypography.title).accessibilityAddTraits(.isHeader)
             if let currentGame {
                 Text(currentGame.console.title).font(.subheadline).foregroundStyle(palette.secondary)
+                if let resumeInfo {
+                    Label("Gemt " + resumeInfo.date.formatted(date: .abbreviated, time: .shortened), systemImage: "clock")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                }
             } else {
                 Text("Find dine spil, eller importér en spilfil fra Filer.")
                     .font(.subheadline).foregroundStyle(palette.secondary)
@@ -139,7 +165,14 @@ struct ArcadeView: View {
     private var heroIcon: some View {
         Group {
             if let currentGame {
-                ArcadeConsoleArt(console: currentGame.console).frame(width: 62, height: 50)
+                if let bytes = resumeInfo?.image, let image = UIImage(data: bytes) {
+                    Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+                        .frame(width: 72, height: 72).clipShape(RoundedRectangle(cornerRadius: 12))
+                } else {
+                    ArcadeCover(game: currentGame).id(currentGame.id).frame(width: 62, height: 56)
+                }
+            } else if let selectedConsole {
+                ArcadeConsoleArt(console: selectedConsole).frame(width: 62, height: 50)
             } else {
                 Image(systemName: "gamecontroller.fill").font(.system(size: 36, weight: .medium))
                     .foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
@@ -498,7 +531,7 @@ private struct ArcadeCover: View {
                 ArcadeConsoleArt(console: game.console)
             }
         }
-        .task(id: game.coverFileName) {
+        .task(id: game.id.uuidString + (game.coverFileName ?? "")) {
             bytes = nil
             let data = try? await ArcadeStorage.shared.cover(game)
             guard !Task.isCancelled else { return }

@@ -462,7 +462,7 @@ private struct TeamWorkflowTurn: Identifiable {
                 FadedPrimaryButton("Stop", icon: "stop.fill") { work.cancel() }
             } else {
                 TextField(mode == .skill ? "Hvad skal arbejdsgangen bruges til?" : "Hvad skal holdet hjælpe med?", text: $draft, axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(1...4).frame(minHeight: 44)
+                    .textFieldStyle(.fadedTask).lineLimit(1...4)
                     .focused($composerFocused)
                 if goal.unicodeScalars.count > 2_000 {
                     Text("Brug højst 2.000 tegn.").font(.footnote).foregroundStyle(palette.secondary)

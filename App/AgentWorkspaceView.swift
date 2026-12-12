@@ -30,6 +30,7 @@ import UniformTypeIdentifiers
     @State private var recipe: AgentWorkspace.Recipe?
     @State private var importing = false
     @State private var documentImport: Task<Void, Never>?
+    @State private var removingFile: AgentWorkspace.File?
     @State private var shortcutName = ""
     @State private var shortcutPurpose = ""
     @State private var shortcutInput = ""
@@ -53,6 +54,9 @@ import UniformTypeIdentifiers
         NavigationStack {
             presentedWorkspace
                 .task { prepareInitialRequest() }
+                .confirmationDialog("Slet filen og dens tidligere versioner fra denne AI? Originaler, opgaver og andre kopier bevares.", isPresented: Binding(get: { removingFile != nil }, set: { if !$0 { removingFile = nil } }), titleVisibility: .visible, presenting: removingFile) { file in
+                    Button("Slet " + file.name, role: .destructive) { deleteFile(file) }
+                }
                 .task(id: phase) { if phase == .active { await runner.poll(bot: bot, api: api, model: selectedModel) } }
                 .onReceive(NotificationCenter.default.publisher(for: AgentShortcutBridge.changed)) { _ in runner.refresh() }
                 .onReceive(NotificationCenter.default.publisher(for: AgentWorkspaceRunner.changed)) { event in
@@ -356,8 +360,10 @@ import UniformTypeIdentifiers
                         }
                     }
                 }.buttonStyle(.plain)
-                    .contextMenu { Button("Slet fil", role: .destructive) { deleteFile(file.id) } }
-                    .accessibilityAction(named: Text("Slet fil")) { deleteFile(file.id) }
+                    .contextMenu { Button("Slet fil", role: .destructive) { removingFile = file } }
+                    .accessibilityAction(named: Text("Slet fil")) { removingFile = file }
+                Button("Slet " + file.name, systemImage: "trash", role: .destructive) { removingFile = file }
+                    .font(.footnote).lineLimit(1).frame(minHeight: 44)
             }
         }
     }
@@ -402,8 +408,10 @@ import UniformTypeIdentifiers
         if selectedModel.isEmpty { selectedModel = PhoneModels.readyTextModel(for: bot.id) }
     }
 
-    private func deleteFile(_ id: UUID) {
-        runner.change { try runner.storage.edit { $0.files.removeAll { $0.id == id } } }
+    private func deleteFile(_ file: AgentWorkspace.File) {
+        let id = file.id
+        runner.change { try runner.storage.removeWorkspaceFile(file) }
+        guard !runner.snapshot.files.contains(where: { $0.id == id }) else { return }
         if inputFileID == id { inputFileID = nil }
         if secondFileID == id { secondFileID = nil }
     }
@@ -597,6 +605,7 @@ import UniformTypeIdentifiers
     var use: ((AgentWorkspace.File) -> Void)? = nil
     @State private var text = ""
     @State private var previous: String?
+    @State private var openedFile: AgentWorkspace.File?
     @State private var notice: String?
     var body: some View {
         ScrollView {
@@ -615,12 +624,16 @@ import UniformTypeIdentifiers
         }
         .background { FadedBackground() }
         .navigationTitle(file.name)
-        .onAppear { text = file.text; previous = file.previous.last }
+        .onAppear {
+            if openedFile == nil { openedFile = file; text = file.text; previous = file.previous.last }
+        }
     }
     @discardableResult private func save() -> AgentWorkspace.File? {
         do {
-            try storage.revise(file.id, text: text)
+            try storage.revise(file.id, text: text, expected: openedFile ?? file)
             let saved = try storage.load().files.first { $0.id == file.id }
+            openedFile = saved
+            NotificationCenter.default.post(name: AgentWorkspaceRunner.changed, object: storage.botID)
             previous = saved?.previous.last
             notice = "Gemt på iPhone."
             return saved

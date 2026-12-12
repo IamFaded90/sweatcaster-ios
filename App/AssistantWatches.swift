@@ -124,7 +124,7 @@ import PhoneAgentCore
                     }
                     if let index = saved.watches.firstIndex(where: { $0.id == watch.id }) { saved.watches[index].nextCheck = .now.addingTimeInterval(watch.kind == .song ? 60 : 900) }
                 } else if watch.kind == .website {
-                    guard AgentInternetTools.phoneAvailable else { throw AssistantJobError.message("Forbind Composio på iPhone for at læse siden uden PC.") }
+                    guard AgentInternetTools.phoneWebAvailable else { throw AssistantJobError.message("Vælg en søgetjeneste under Internet uden PC for at læse siden.") }
                     let result = try await AgentInternetTools.research(query: watch.target, api: nil)
                     try Task.checkCancellation()
                     guard result.sources.contains(where: { $0.readPage }), !result.context.isEmpty else { throw AssistantJobError.message("Siden kunne ikke læses; tidligere måling er bevaret.") }

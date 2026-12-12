@@ -3,6 +3,17 @@ import XCTest
 @testable import CastBrowserFeature
 
 final class FilmSiteSearchTests: XCTestCase {
+    func testHomeAndPlayerUseOnlyRemainingValidBookmarks() {
+        let valid = "https://example.com/film"
+        let other = "https://www.cinejoy.pk/"
+        let unsafe = "https://private:password@example.com"
+        XCTAssertEqual(FilmSiteSearch.preferredSite(in: [unsafe, valid, other], saved: valid), valid)
+        XCTAssertEqual(FilmSiteSearch.preferredSite(in: [unsafe, valid, other], saved: unsafe), other)
+        XCTAssertEqual(FilmSiteSearch.preferredSite(in: [unsafe, valid], saved: other), valid)
+        XCTAssertNil(FilmSiteSearch.preferredSite(in: [unsafe, "file:///a"], saved: valid))
+        XCTAssertNil(FilmSiteSearch.preferredSite(in: [], saved: other))
+    }
+
     func testCinejoyUsesOneEncodedPathSegment() throws {
         let site = try XCTUnwrap(URL(string: "https://cinejoy.pk/movie/old?track=1#player"))
         let result = try XCTUnwrap(FilmSiteSearch.directURL("  Amélie / ? # &  ", on: site))

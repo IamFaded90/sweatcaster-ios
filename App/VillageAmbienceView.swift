@@ -186,22 +186,28 @@ struct VillageAmbienceButton: View {
 
 struct VillageAmbienceLifecycle: ViewModifier {
     let scene: String
+    var enabled = true
     @ObservedObject private var hub = VillageAmbienceHub.shared
     @Environment(\.scenePhase) private var phase
     @State private var lease = UUID()
     private var owner: String { scene + "--" + lease.uuidString }
     func body(content: Content) -> some View {
         let settings = hub.records[scene]?.current
-        content.task(id: settings) {
+        content.task(id: PlaybackKey(enabled: enabled, settings: settings)) {
+            guard enabled else { VillageAmbienceAudio.shared.unregister(owner); return }
             guard let settings else { hub.load(scene); return }
             VillageAmbienceAudio.shared.register(owner)
             await start(settings)
         }
             .onChange(of: phase) { _, value in
                 if value != .active { VillageAmbienceAudio.shared.stop(scene: owner) }
-                else if let settings { Task { await start(settings) } }
+                else if enabled, let settings { Task { await start(settings) } }
             }
             .onDisappear { VillageAmbienceAudio.shared.unregister(owner) }
+    }
+    private struct PlaybackKey: Equatable {
+        let enabled: Bool
+        let settings: VillageAmbience.Settings?
     }
     private func start(_ settings: VillageAmbience.Settings) async {
         guard phase == .active, !Task.isCancelled else { return }

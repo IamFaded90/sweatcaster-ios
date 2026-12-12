@@ -33,6 +33,8 @@ SWIFT
 cp "$root/App/PhoneAgentMCP.swift" "$root/tools/phone_agent_checks/MCPTests.swift" "$dir/Tests/MCPTransportChecks/"
 cp "$root/App/AssistantWatch.swift" "$root/tools/phone_agent_checks/ParcelTests.swift" "$dir/Tests/MCPTransportChecks/"
 cp "$root/tools/phone_agent_checks/TaskCombinationTests.swift" "$dir/Tests/MCPTransportChecks/"
+cp "$root/App/AgentSkillLibrary.swift" "$root/Tests/AgentSkillLibraryTests.swift" "$dir/Tests/MCPTransportChecks/"
+cp "$root/App/AssistantPages.swift" "$root/App/AssistantPageTools.swift" "$root/Tests/AssistantPagesTests.swift" "$dir/Tests/MCPTransportChecks/"
 cp "$root/App/AgentPersonalPreferences.swift" "$root/App/AssistantPreferenceSemantics.swift" "$root/App/AgentReplyQuality.swift" "$dir/Tests/MCPTransportChecks/"
 cp "$root/App/PhoneAgentMCP.swift" "$dir/Sources/PhoneAgentEval/"
 cp "$root/tools/phone_agent_checks/ProbeWorkspace.swift" "$dir/Sources/PhoneAgentEval/"

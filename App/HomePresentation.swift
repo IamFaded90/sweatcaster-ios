@@ -133,6 +133,11 @@ extension Home {
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSettings, onDismiss: openSettingsFollowup) { settingsSheet }
+        .sheet(isPresented: $showPages) {
+            AssistantPagesView(owner: ChatView.mainPreferenceOwnerID) { id in
+                try await AssistantPageUpdates.refresh(id: id, owner: ChatView.mainPreferenceOwnerID)
+            }
+        }
         .sheet(isPresented: $showPCStatus) {
             NavigationStack {
                 PCStatusView(api: model.isDemo ? nil : model.api as? LiveAPI,

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PhoneAgentCore
 
 extension Home {
     @ViewBuilder var tabBackground: some View {
@@ -7,7 +8,12 @@ extension Home {
         case .music: MusicBackdrop()
         case .entertainment: EntertainmentBackdrop()
         case .privateChat: FadedBackground(variant: .privateChat)
-        case .tasks, .village: FadedBackground(variant: .village)
+        case .tasks: FadedBackground(variant: .agents)
+        case .village: FadedBackground(variant: .village)
+        case .notes: FadedBackground(variant: .conversation)
+        case .gallery: FadedBackground(variant: .studio)
+        case .arcade: FadedBackground(variant: .arcade)
+        case .clips: FadedBackground(variant: .clips)
         case .library: FadedBackground(variant: .terminal)
         default: FadedBackground()
         }
@@ -23,7 +29,15 @@ extension Home {
 
     var spacesBar: some View {
         VStack(spacing: 6) {
-            if !privateStudioPresented { SongActivityLink(api: studioAPI) }
+            if !privateStudioPresented {
+                HStack(spacing: 6) {
+                    SongActivityLink(api: studioAPI)
+                    // Chat and the agent/village views have their own task controls.
+                    if !model.isDemo && space != .notes && space != .tasks && space != .village {
+                        FadedWorkDockEntry()
+                    }
+                }
+            }
             if space != .music && !privateStudioPresented { MusicMiniPlayer { selectSpace(.music) } }
             tabButtons
         }
@@ -56,7 +70,8 @@ extension Home {
         let shortcuts = [
             FadedWheelItem(id: "images", title: "Billeder", icon: "photo.stack"),
             FadedWheelItem(id: "phone-ai", title: "iPhone AI", icon: "iphone"),
-            FadedWheelItem(id: "attention", title: "Afventer dig", icon: "tray.full")
+            FadedWheelItem(id: "attention", title: "Afventer dig", icon: "tray.full"),
+            FadedWheelItem(id: "pages", title: "Pages", icon: "rectangle.3.group")
         ]
         return FadedNavigationWheel(items: fixed + shortcuts + personalTabs + modules + [.init(id: "more", title: "Mere", icon: "ellipsis", canPin: false)],
                                     selectedID: dockSelection,
@@ -67,6 +82,7 @@ extension Home {
             else if id == "images" { openStudio(.images) }
             else if id == "phone-ai" { showPhoneModels = true }
             else if id == "attention" { showAttentionQueue = true }
+            else if id == "pages" { showPages = true }
             else if let destination = Space(rawValue: id) { selectTab(destination) }
             else { selectDynamicTab(id) }
         }
@@ -77,6 +93,7 @@ extension Home {
         if showOfflineStudio { return "images" }
         if showPhoneModels { return "phone-ai" }
         if showAttentionQueue { return "attention" }
+        if showPages { return "pages" }
         return selectedCodeBotWheelID ?? selectedModuleTab ?? space.rawValue
     }
 
@@ -99,6 +116,7 @@ extension Home {
         case .privateStudio: openStudio(.chat)
         case .notes: showNotes = true
         case .projects: showProjects = true
+        case .pages: showPages = true
         case .backup: showBackupFromMore = true
         case .savedVideos: reloadSavedVideos(); showSavedVideos = true
         case .team: openTeam()
@@ -145,6 +163,128 @@ extension Home {
         case .entertainment: "play.tv"
         case .arcade: "gamecontroller.fill"
         case .clips: "timeline.selection"
+        }
+    }
+}
+
+/// A read-only view of the same journal as chat. A queued job is never
+/// described as running, and the dock never renders a name or a prompt.
+@MainActor private struct FadedWorkDockEntry: View {
+    @ObservedObject private var agent = PhoneAgentCoordinator.shared
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.scenePhase) private var phase
+    @State private var showing = false
+
+    static func current(_ task: AgentRecord) -> Bool {
+        task.owner != VillageBot.lumiID &&
+            (task.state == .running || task.state == .queued || task.state == .awaitingApproval)
+    }
+
+    var body: some View {
+        ZStack {
+            if phase == .active, verticalSize != .compact {
+                let tasks = agent.records.filter { Self.current($0) }
+                if !tasks.isEmpty {
+                    let waiting = tasks.filter { $0.state == .awaitingApproval }.count
+                    let queued = tasks.filter { $0.state == .queued }.count
+                    let running = tasks.count - waiting - queued
+                    let summary = [waiting > 0 ? "\(waiting) afventer dig" : nil,
+                                   running > 0 ? "\(running) i gang" : nil,
+                                   queued > 0 ? "\(queued) i kø" : nil]
+                        .compactMap { $0 }.joined(separator: " · ")
+                    Button { showing = true } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: waiting > 0 ? "hand.raised.fill" : "list.bullet.rectangle")
+                            ViewThatFits(in: .horizontal) {
+                                Text(summary).fixedSize()
+                                Text("\(tasks.count)").monospacedDigit()
+                            }
+                            Image(systemName: "chevron.up").font(.caption2.weight(.bold))
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12).frame(minHeight: 44)
+                        .fadedGlassSurface(radius: 16)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Åbn opgaver. " + summary)
+                }
+            }
+        }
+        // Keep the destination mounted when a task finishes or the user stops it.
+        .sheet(isPresented: $showing) { FadedWorkDockSheet() }
+    }
+}
+
+@MainActor private struct FadedWorkDockSheet: View {
+    private struct Target: Hashable {
+        let id: UUID
+        let owner: UUID
+    }
+    @ObservedObject private var agent = PhoneAgentCoordinator.shared
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dismiss) private var dismiss
+
+    private var owners: [UUID: String] {
+        let bots = VillageBot.list(from: MigratedAppData.shared.villageBots)
+        var names = [ChatView.mainPreferenceOwnerID: "FadedAI"]
+        for bot in bots where bot.id != VillageBot.lumiID && names[bot.id] == nil {
+            names[bot.id] = bot.name
+        }
+        return names
+    }
+
+    var body: some View {
+        let tasks = AgentWorkProjection.ordered(agent.records.filter { FadedWorkDockEntry.current($0) })
+        let names = owners
+        return NavigationStack {
+            List {
+                if tasks.isEmpty {
+                    Text("Der er ingen aktive opgaver lige nu. Du kan finde resultatet i samtalen.")
+                }
+                ForEach(tasks) { task in
+                    if let name = names[task.owner] {
+                        NavigationLink(value: Target(id: task.id, owner: task.owner)) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                let badge = names.values.filter { $0 == name }.count > 1
+                                    ? name + " · " + String(task.owner.uuidString.prefix(6)) : name
+                                Text(badge + " · " + (task.cloudProvider.map { "Cloud · " + $0 } ?? "iPhone"))
+                                    .font(.subheadline.weight(.semibold))
+                                Text(verbatim: task.goal).lineLimit(2)
+                                Text(status(task) + " · " + task.updated.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: 44, alignment: .leading)
+                        }
+                    } else {
+                        Label("Profilen til denne opgave er ikke tilgængelig.", systemImage: "lock")
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden).background { FadedBackground() }
+            .navigationTitle("Aktive opgaver").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+            .navigationDestination(for: Target.self) { target in
+                if names[target.owner] != nil {
+                    PhoneAgentTaskDetail(id: target.id, owner: target.owner)
+                } else {
+                    Label("Profilen er ikke tilgængelig.", systemImage: "lock")
+                }
+            }
+        }
+        .privacySensitive()
+        .opacity(phase == .active ? 1 : 0)
+        .accessibilityHidden(phase != .active)
+        .allowsHitTesting(phase == .active)
+    }
+
+    private func status(_ task: AgentRecord) -> String {
+        switch task.state {
+        case .awaitingApproval: "Afventer din godkendelse"
+        case .queued: "I kø"
+        case .running: "Arbejder"
+        case .paused: "På pause"
+        case .completed: "Færdig"
+        case .needsHelp: "Mangler oplysninger"
         }
     }
 }
@@ -231,7 +371,7 @@ private struct FadedTabOverflowNavigation: UIViewControllerRepresentable {
 
 enum FadedMoreDestination {
     case chat, code, entertainment, village, codeAddOns
-    case holdchat, activity
+    case holdchat, activity, pages
     case imageBrief(String)
     case video, images, privateStudio, notes, projects, backup, savedVideos, team, models, settings, connections, pcStatus, search
     case module(String)
@@ -255,6 +395,8 @@ private struct FadedMoreScreen: View {
     @State private var exportingProjects = false
     @State private var shortcutError: String?
     @State private var copiedOverview = false
+    @AppStorage("fadedai.more.compactRows") private var compactRows = true
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dismiss) private var dismiss
     @Environment(\.fadedPalette) private var palette
 
@@ -270,15 +412,16 @@ private struct FadedMoreScreen: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                Section {
+                    row("Søg i FadedAI", "Find et område, en funktion eller dit indhold", "magnifyingglass", .search)
+                }
                 Section("Overblik og kontrol") {
                     row("Indstillinger", "Tilpas ro, tekst og detaljer", "slider.horizontal.3", .settings)
                     row("Forbindelser", "Se dine kilder og forbindelser", "link", .connections)
                     row("PC-status", "Tjek den tilsluttede PC", "stethoscope", .pcStatus)
                     row("Aktivitet", "Se seneste jobs, status og udbakke", "bell", .activity)
+                    row("Pages", "Åbn Mine bilfund og dine dashboards", "rectangle.3.group", .pages)
                     link("Sikkerhedscentral", "Data, forbindelser og godkendelser", "shield", .safety)
-                }
-                Section("Hjælp") {
-                    link("Hvad kan jeg?", "Find din egen vej ind", "questionmark.circle", .help)
                 }
                 Section("Skab og saml") {
                     row("Holdchat", "Flere perspektiver i én samtale", "bubble.left.and.bubble.right", .holdchat)
@@ -304,12 +447,11 @@ private struct FadedMoreScreen: View {
                         rowLabel("Kopiér overblik", "Kopiér antal lokale projekter og bots", "doc.on.clipboard")
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(lookPreset?.cardColor(in: palette) ?? palette.card)
+                    .listRowBackground(rowFill)
                     if copiedOverview {
                         FadedDetailText("Overblik kopieret.")
                             .accessibilityAddTraits(.updatesFrequently)
                     }
-                    row("Søg med det samme", "Find et område eller en funktion", "magnifyingglass", .search)
                 }
                 Section("Udvidelser") {
                     row("Code Bot", "Åbn dit kodeværksted", "chevron.left.forwardslash.chevron.right", .code)
@@ -319,8 +461,9 @@ private struct FadedMoreScreen: View {
                     }
                 }
                 Section("Opdag mere") {
-                    link("Funktionsatlas", "Krav og idéer fra v0-projektet", "map", .atlas)
-                    link("50 + 50 + 50", "Genveje, værktøjer og visuelle valg", "square.grid.2x2", .powerHub)
+                    link("Hvad kan jeg?", "Få hjælp til at bruge FadedAI", "questionmark.circle", .help)
+                    link("Funktionsatlas", "Se funktioner og idéer undervejs", "map", .atlas)
+                    link("Værktøjskasse", "50 + 50 + 50 · Genveje, værktøjer og visuelle valg", "square.grid.2x2", .powerHub)
                 }
                 Section {
                     VStack(spacing: FadedSpacing.s) {
@@ -359,7 +502,13 @@ private struct FadedMoreScreen: View {
                     FadedSafetyOverview(openMemory: { path.append(Page.memory) }, open: open)
                 }
             }
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(compactRows ? "Vis detaljer" : "Kort liste") { compactRows.toggle() }
+                        .accessibilityValue(compactRows ? "Kort liste" : "Viser beskrivelser")
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } }
+            }
         }
         .fileExporter(isPresented: $exportingProjects, document: projectExport,
                       contentType: FadedProjectExport.format, defaultFilename: "FadedAI-projekter") { result in
@@ -435,42 +584,30 @@ private struct FadedMoreScreen: View {
         }
     }
 
+    private var rowFill: Color {
+        contrast == .increased ? palette.card : (lookPreset?.cardColor(in: palette) ?? palette.card)
+    }
+
     private func row(_ title: String, _ detail: String, _ icon: String, _ destination: FadedMoreDestination) -> some View {
         Button { open(destination) } label: { rowLabel(title, detail, icon) }
             .buttonStyle(.plain)
-            .listRowBackground(lookPreset?.cardColor(in: palette) ?? palette.card)
+            .listRowBackground(rowFill)
     }
 
     private func link(_ title: String, _ detail: String, _ icon: String, _ page: Page) -> some View {
         NavigationLink(value: page) { rowLabel(title, detail, icon, showsChevron: false) }
-            .listRowBackground(lookPreset?.cardColor(in: palette) ?? palette.card)
+            .listRowBackground(rowFill)
     }
 
     private func rowLabel(_ title: String, _ detail: String, _ icon: String, showsChevron: Bool = true) -> some View {
-        HStack(spacing: FadedSpacing.m) {
-                Image(systemName: icon)
-                    .foregroundStyle(palette.cyan)
-                    .frame(width: 32, height: 32)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: FadedSpacing.xs) {
-                    Text(title).font(.headline).foregroundStyle(palette.text)
-                    Text(detail).font(.caption).foregroundStyle(palette.secondary)
-                }
-                Spacer()
-                if showsChevron {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.secondary)
-                        .accessibilityHidden(true)
-                }
-        }
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
+        FadedNavigationRow(title: title, detail: compactRows ? "" : detail, icon: icon, showsChevron: showsChevron)
+            .accessibilityHint(compactRows ? detail : "")
     }
 }
 
 private struct FadedMemoryOverview: View {
     let bots: [VillageBot]
+    @Environment(\.fadedPalette) private var palette
 
     var body: some View {
         List {
@@ -481,10 +618,10 @@ private struct FadedMemoryOverview: View {
                 }
                 ForEach(bots) { bot in
                     NavigationLink(value: bot.id) {
-                        Label(bot.name, systemImage: "brain.head.profile")
+                        Label(bot.name, systemImage: "brain.head.profile").frame(minHeight: 44)
                     }
                 }
-            }
+            }.listRowBackground(palette.card)
         }
         .scrollContentBackground(.hidden)
         .background(FadedBackground())
@@ -494,6 +631,7 @@ private struct FadedMemoryOverview: View {
 }
 
 private struct FadedSafetyOverview: View {
+    @Environment(\.fadedPalette) private var palette
     let openMemory: () -> Void
     let open: (FadedMoreDestination) -> Void
 
@@ -504,12 +642,12 @@ private struct FadedSafetyOverview: View {
                 FadedDetailText("Privat Studio har sin egen session på telefonen.")
                 Button("Hukommelse", systemImage: "brain.head.profile", action: openMemory)
                 Button("Åbn Privat Studio", systemImage: "lock.shield") { open(.privateStudio) }
-            }
+            }.listRowBackground(palette.card)
             Section("Administrér") {
                 Button("Forbindelser", systemImage: "link") { open(.connections) }
                 Button("Sikkerhedskopi og gendannelse", systemImage: "externaldrive") { open(.backup) }
                 Button("Indstillinger", systemImage: "gearshape") { open(.settings) }
-            }
+            }.listRowBackground(palette.card)
         }
         .scrollContentBackground(.hidden)
         .background(FadedBackground())
@@ -518,15 +656,16 @@ private struct FadedSafetyOverview: View {
 }
 
 struct V0HelpView: View {
+    @Environment(\.fadedPalette) private var palette
     private enum Page: Hashable { case atlas }
 
     private let topics = [
         ("Hvad virker i FadedAI?", "Du kan chatte, arbejde med projekter og bruge dine lokale modeller. PC-funktioner åbnes via QR-login."),
         ("Hvor gemmes mine kladder?", "Projekter gemmes lokalt på din iPhone. Åbn et projekt fra Mere for at redigere det, eller hold fingeren på det for at dele det som tekst."),
-        ("Hvordan bruger jeg Code Bot?", "Forbind PC’en, og åbn Code Bot. Gennemgå kodeforslaget, før du godkender ændringer."),
+        ("Hvordan bruger jeg Code Bot?", "Vælg Byg en fane for at afprøve en miniapp på iPhone. Ved ændringer kan du sammenligne med den gemte version. Til filer på PC’en skal du forbinde den først."),
         ("Hvordan installerer jeg på iPhone?", "Installer FadedAI fra den IPA, du bruger til at teste. Åbn QR-login på forsiden for at parre med PC’en."),
         ("Kan jeg bruge iOS Genveje?", "Find FadedAI i appen Genveje for blandt andet at åbne chat, video og billeder."),
-        ("Hvor er overleveringen?", "Funktionsatlas viser idéer og krav fra det købte UI. Det viser også, hvilke dele der stadig afventer tilslutning.")
+        ("Hvad viser Funktionsatlas?", "Her kan du se idéer og hvilke funktioner der stadig mangler at blive tilsluttet.")
     ]
 
     var body: some View {
@@ -544,6 +683,7 @@ struct V0HelpView: View {
             } header: {
                 Text("En hjælpende hånd")
             }
+            .listRowBackground(palette.card)
         }
         .scrollContentBackground(.hidden)
         .background(FadedBackground())

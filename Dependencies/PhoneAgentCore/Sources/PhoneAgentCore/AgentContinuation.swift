@@ -6,13 +6,13 @@ public enum AgentContinuation {
     /// Only standalone greetings without newly shared material skip task classification.
     public static func isIndependentGreeting(_ message: String, hasSharedMaterial: Bool) -> Bool {
         guard !hasSharedMaterial, message.utf8.count <= 120 else { return false }
-        let edges = CharacterSet(charactersIn: "!?.,").union(.whitespacesAndNewlines)
-        let normalized = message.lowercased().trimmingCharacters(in: edges)
-            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let normalized = message.lowercased()
+            .split { $0.isWhitespace || "!?.,👋".contains($0) }.joined(separator: " ")
         switch normalized {
         case "hej", "hejsa", "hej med dig", "godmorgen", "god morgen", "goddag", "god aften",
-             "godmorgen! hvordan går det", "hej! hvordan går det", "hej, hvordan går det",
-             "hi", "hello", "hey", "good morning", "good evening":
+             "godmorgen hvordan går det", "hej hvordan går det", "hvordan går det",
+             "tak", "mange tak", "tak for hjælpen",
+             "hi", "hello", "hey", "good morning", "good evening", "thanks", "thank you":
             return true
         default:
             return false
@@ -51,6 +51,13 @@ public enum AgentContinuation {
         default:
             return nil
         }
+    }
+
+    /// A verified missing field is stronger evidence than a model's guess
+    /// about conversational intent. No permission is granted by this decision.
+    public static func explicitCostUpdate(_ message: String, previous: AgentRecord, hasSharedMaterial: Bool) -> Decision? {
+        guard !hasSharedMaterial, AgentCostEvidence.answersDelivery(message, task: previous) else { return nil }
+        return Decision(relation: .revise, edit: nil)
     }
 
     public static let rules = """
@@ -105,13 +112,14 @@ public enum AgentContinuation {
         task.editKind = task.previousAnswer == nil ? nil : (AgentRevisionEdit.Kind.inferred(from: text) ?? edit)
         // A new input to a prior calculation can change the evidence behind the
         // conclusion. A text editor cannot verify that by replacing a number.
-        if task.editKind == .change, needsNewCalculation(original, correction: text) || original.receipts.contains(where: { $0.tool == "card_sales" && $0.verified }) {
+        if needsNewCalculation(original, correction: text) ||
+            (task.editKind == .change && original.receipts.contains(where: { $0.tool == "card_sales" && $0.verified })) {
             task.editKind = nil
         }
         if task.editKind != nil, task.deliveredDocumentID != nil, !AgentIntent.forbidsSavedArtifact(in: task) {
             task.requiresArtifact = true
         }
-        task.answer = ""; task.pending = nil; task.approved = nil
+        task.answer = ""; task.pending = nil; task.approved = nil; task.remainingWorkspaceFiles = nil
         task.remainingCardRequirement = nil
         task.deferredCardReport = nil
         task.state = .paused; task.updated = Date(); task.message = "Rettelsen er gemt i samme opgave"
@@ -120,8 +128,12 @@ public enum AgentContinuation {
     }
 
     private static func needsNewCalculation(_ task: AgentRecord, correction: String) -> Bool {
-        guard task.receipts.contains(where: { $0.verified && $0.tool == "calculator" }),
-              correction.rangeOfCharacter(from: .decimalDigits) != nil else { return false }
+        // A verified, file-backed comparison already calculated its own totals.
+        // Re-evaluate the evidence even if the model never used a calculator or
+        // misclassified the change as a request to shorten the answer.
+        guard correction.rangeOfCharacter(from: .decimalDigits) != nil,
+              task.receipts.contains(where: { $0.verified && $0.tool == "calculator" && !task.deletedResults.contains($0.id) })
+                || AgentCostEvidence.comparison(in: task) != nil else { return false }
         let derived = #"(?i)\b(?:beregn\w*|genberegn\w*|regn\w*|recalculat\w*|recompute\w*|anbefaling\w*|konklusion\w*|total\w*|samlet|recommendation\w*|conclusion\w*)\b"#
         if correction.range(of: derived, options: .regularExpression) != nil { return true }
         // A corrected price component invalidates a calculated recommendation

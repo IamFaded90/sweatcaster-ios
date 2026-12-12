@@ -37,6 +37,9 @@ import SwiftUI
     @StateObject private var life = VillageLifeSimulator()
     @ObservedObject private var phoneAgent = PhoneAgentCoordinator.shared
     @State private var demoVillage = false
+    @State private var creatorVisit: VillageCreatorVisit?
+    @State private var requestedVillageRoom: VillageZoneID?
+    @State private var villageRosterReady = false
     @State private var inspectedLifeBot: VillageLifeBot?
     @State private var showBuilder = false
     @State var offline = false
@@ -84,10 +87,12 @@ import SwiftUI
             !showBuilder && details == nil && !achievements && inspectedLifeBot == nil
     }
 
+    private var showingVillageDemo: Bool { villageOnly && demoVillage }
+
     private var botActivityRequest: BotActivityRequest {
-        let visible = villageVisible && computerBot == nil && localBot == nil && villageChatBot == nil &&
+        let visible = !showingVillageDemo && villageVisible && computerBot == nil && localBot == nil && villageChatBot == nil &&
             !showBuilder && details == nil && !achievements && inspectedLifeBot == nil
-        return BotActivityRequest(targetID: api?.queueTargetID, ids: localVillageBots.prefix(10).map(\.id),
+        return BotActivityRequest(targetID: api?.queueTargetID, ids: showingVillageDemo ? [] : localVillageBots.prefix(10).map(\.id),
                                   visible: visible, attempt: attempt)
     }
 
@@ -112,10 +117,10 @@ import SwiftUI
             .onDisappear { visibleVillageSurfaces.remove("map") }
             .toolbarBackground(.hidden, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(isPresented: $showOffice) { office }
-            .navigationDestination(isPresented: $showCemetery) { VillageCemeteryView() }
+            .navigationDestination(isPresented: $showOffice) { if !showingVillageDemo { office } }
+            .navigationDestination(isPresented: $showCemetery) { if !showingVillageDemo { VillageCemeteryView() } }
             .navigationDestination(isPresented: $showTasks) {
-                VillageTaskDeskView(bots: localVillageBots, onOpenComputer: openBotComputer)
+                if !showingVillageDemo { VillageTaskDeskView(bots: localVillageBots, onOpenComputer: openBotComputer) }
             }
             .navigationDestination(isPresented: $showVillageSettings) {
                 VillageSettingsView(lightMode: $villageLightMode,
@@ -132,6 +137,13 @@ import SwiftUI
             .sheet(item: $localBot, content: botProfile)
             .sheet(item: $computerBot, content: botComputer)
             .sheet(item: $inspectedLifeBot, content: lifeBotInspector)
+            .sheet(item: $creatorVisit, onDismiss: openRequestedVillageRoom) { visit in
+                VillageCreatorView(life: life, focus: visit.residentID,
+                                   onGive: giveVillageGift, onReset: resetVillageChronicle,
+                                   onCommunity: changeCommunity, onOpenPlace: requestVillageRoom)
+                    .onAppear { visibleVillageSurfaces.insert("creator") }
+                    .onDisappear { visibleVillageSurfaces.remove("creator") }
+            }
             .sheet(item: $villageChatBot) { bot in
                 if bot.id == VillageBot.lumiID { LumiStudio(api: api) }
                 else { AgentPhoneChat(bot: bot, api: api) }
@@ -148,10 +160,12 @@ import SwiftUI
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        EverydayToolsView(api: api, showAppleApps: true)
-                    } label: {
-                        Label("Hverdagsværktøjer", systemImage: "wrench.and.screwdriver")
+                    if !showingVillageDemo {
+                        NavigationLink {
+                            EverydayToolsView(api: api, showAppleApps: true)
+                        } label: {
+                            Label("Hverdagsværktøjer", systemImage: "wrench.and.screwdriver")
+                        }
                     }
                 }
             }
@@ -162,7 +176,8 @@ import SwiftUI
                 if hasCurrentRemote { achievementPage }
             }
         }
-        .task(id: "\(attempt):\(isVisible):\(hubPhase == .active):\(api?.queueTargetID ?? "offline")") {
+        .task(id: "\(attempt):\(isVisible):\(hubPhase == .active):\(showingVillageDemo):\(api?.queueTargetID ?? "offline")") {
+            guard !showingVillageDemo else { return }
             resetRemoteIfNeeded()
             if isVisible && hubPhase == .active { await followHub() }
         }
@@ -175,13 +190,16 @@ import SwiftUI
                                         chatting: simulation.chattingBots, reduceMotion: reduceMotion || calmMotion)
                 }
                 life.tick(reduceMotion: reduceMotion || calmMotion)
-                if !demoVillage { life.applyPhoneTasks(phoneAgent.records); simulation.captureSceneNeeds(life.bots) }
+                if !demoVillage {
+                    life.applyPhoneTasks(phoneAgent.records)
+                    if villageRosterReady { simulation.captureSceneNeeds(life.bots, chronicle: life.chronicle) }
+                }
                 do { try await Task.sleep(for: .seconds(1)) }
                 catch { return }
             }
         }
         .onChange(of: localBotsData, initial: true) { _, _ in
-            if !demoVillage { life.mergeLocalProfiles(localVillageBots, keepDemoFounders: false) }
+            if !demoVillage { loadSavedLife() }
         }
         .onChange(of: api?.queueTargetID, initial: true) { _, target in
             life.setDemoClock(demoVillage)
@@ -191,17 +209,29 @@ import SwiftUI
             simulation.setVillageVisible(visible && !demoVillage)
         }
         .onChange(of: demoVillage) { _, demo in
-            if demo { life.resetDemo() } else { life.mergeLocalProfiles(localVillageBots, keepDemoFounders: false) }
-            life.setDemoClock(demo); simulation.setVillageVisible(lifeVisible && !demo)
+            requestedVillageRoom = nil
+            creatorVisit = nil
+            if demo {
+                life.resetDemo()
+                life.setPaused(false)
+            } else {
+                loadSavedLife()
+                life.setPaused(villagePause)
+            }
+            simulation.setVillageVisible(lifeVisible && !demo)
         }
         .onChange(of: phoneAgent.records) { _, records in if !demoVillage { life.applyPhoneTasks(records) } }
-        .onChange(of: villageOnly) { _, _ in
+        .onChange(of: villageOnly) { _, inVillage in
+            if !inVillage { demoVillage = false }
             // Both dock entries share this stack. Leaving a village room
             // must reveal the agent list, not leave the room over that tab.
             showOffice = false; showCemetery = false; showTasks = false
-            showVillageSettings = false; showBuilding = false
+            requestedVillageRoom = nil
+            showVillageSettings = false; showBuilding = false; creatorVisit = nil
         }
-        .onChange(of: villagePause, initial: true) { _, paused in life.setPaused(paused) }
+        .onChange(of: villagePause, initial: true) { _, paused in
+            if !demoVillage { life.setPaused(paused) }
+        }
         .onDisappear {
             visibleVillageSurfaces.removeAll()
             life.setActive(false); simulation.setVillageVisible(false)
@@ -323,15 +353,16 @@ import SwiftUI
     private var hubContent: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.action) {
             Picker("Landsby", selection: $demoVillage) { Text("Min landsby").tag(false); Text("Demo · simuleret").tag(true) }.pickerStyle(.segmented)
-            if let botStatusNotice { Text(botStatusNotice).font(.subheadline).foregroundStyle(palette.secondary) }
+            if !demoVillage, let botStatusNotice { Text(botStatusNotice).font(.subheadline).foregroundStyle(palette.secondary) }
             VStack(spacing: 8) {
                 villageMap
+                VillageCreatorBar(life: life) { creatorVisit = VillageCreatorVisit(residentID: nil) }
                 VillageZoomSlider(zoom: $villageZoom)
                     .padding(.horizontal, 12)
                     .fadedGlassSurface()
             }
             if !demoVillage { VillagePhoneWorkPanel(bots: localVillageBots, api: api) }
-            if !cinematic {
+            if !cinematic && !demoVillage {
                 if !showOffice && ExperimentalVillageGate.available && experimentalVillageEnabled {
                     ExperimentalVillageView(bots: localVillageBots, api: api, work: experimentalWork, paused: villagePause,
                                             isVisible: villageVisible, openProfile: { localBot = $0 },
@@ -348,27 +379,92 @@ import SwiftUI
         .padding(FadedSpacing.edge).frame(maxWidth: 640).frame(maxWidth: .infinity)
     }
 
+    private func loadSavedLife() {
+        life.setDemoClock(false)
+        guard let roster = try? VillageBot.listRecovering(from: localBotsData) else {
+            villageRosterReady = false
+            life.mergeLocalProfiles([], keepDemoFounders: false)
+            return
+        }
+        villageRosterReady = true
+        life.mergeLocalProfiles(roster, keepDemoFounders: false)
+        life.useChronicle(simulation.chronicle, births: VillageHistory.shared.births)
+        life.applyPhoneTasks(phoneAgent.records)
+    }
+
+    private func giveVillageGift(_ gift: VillageChronicle.Gift, _ id: String) -> Bool {
+        guard lifeVisible, demoVillage == life.isDemoClock, demoVillage || !villagePause else { return false }
+        if !demoVillage {
+            guard villageRosterReady, localVillageBots.contains(where: { $0.id.uuidString == id }) else { return false }
+            life.updateRoundSix(states: simulation.states, activeJobs: simulation.activeJobs,
+                                chatting: simulation.chattingBots, reduceMotion: reduceMotion || calmMotion)
+        }
+        guard life.grant(gift, to: id) else { return false }
+        if !demoVillage { simulation.captureSceneNeeds(life.bots, chronicle: life.chronicle, immediately: true) }
+        return true
+    }
+
+    private func changeCommunity(_ action: VillageLifeSimulator.CommunityAction, _ place: VillageZoneID) -> Bool {
+        guard lifeVisible, demoVillage == life.isDemoClock, demoVillage || (!villagePause && villageRosterReady) else { return false }
+        if !demoVillage {
+            life.updateRoundSix(states: simulation.states, activeJobs: simulation.activeJobs,
+                                chatting: simulation.chattingBots, reduceMotion: reduceMotion || calmMotion)
+        }
+        guard life.community(action, at: place) else { return false }
+        if !demoVillage { simulation.captureSceneNeeds(life.bots, chronicle: life.chronicle, immediately: true) }
+        return true
+    }
+
+    private func requestVillageRoom(_ place: VillageZoneID) {
+        requestedVillageRoom = place
+        creatorVisit = nil
+    }
+
+    private func openRequestedVillageRoom() {
+        defer { requestedVillageRoom = nil }
+        guard let requestedVillageRoom, demoVillage == life.isDemoClock else { return }
+        selectedBuilding = requestedVillageRoom
+        showBuilding = true
+    }
+
+    private func resetVillageChronicle() {
+        if demoVillage { life.resetDemo() }
+        else {
+            simulation.resetChronicle()
+            life.useChronicle(simulation.chronicle, births: VillageHistory.shared.births)
+        }
+    }
+
     private var villageMap: some View {
         let hour = Calendar.current.component(.hour, from: life.virtualClock)
         let night = villageLightMode == "night" || (villageLightMode == "auto" && (hour < 7 || hour >= 22))
         return VillageMapView(zoom: $villageZoom, bots: life.bots, night: night,
                               cinematic: cinematic, reduceMotion: reduceMotion || calmMotion,
-                              offline: api == nil || offline, banner: life.banner, paused: life.paused,
+                              offline: !demoVillage && (api == nil || offline), banner: life.banner, paused: life.paused,
                               onSelect: openLifeProfile,
                               onSelectBuilding: { zone in
                                   selectedBuilding = zone
                                   showBuilding = true
                               },
-                              onSelectCemetery: { showCemetery = true },
-                              onSelectCreator: { showOffice = true })
+                              onSelectCemetery: { if !demoVillage { showCemetery = true } },
+                              onSelectCreator: {
+                                  if demoVillage { creatorVisit = VillageCreatorVisit(residentID: nil) }
+                                  else { showOffice = true }
+                              },
+                              demo: demoVillage, chronicle: life.chronicle,
+                              onBless: { creatorVisit = VillageCreatorVisit(residentID: $0) })
             .overlay(alignment: .topTrailing) {
                 HStack(spacing: 8) {
-                    mapControl("Kontor", icon: "desktopcomputer") { showOffice = true }
-                    mapControl("Kirkegård", icon: "leaf") { showCemetery = true }
-                    mapControl("Opgaver", icon: "tray.full") { showTasks = true }
-                    mapControl("Indstillinger", icon: "slider.horizontal.3") { showVillageSettings = true }
-                    mapControl(cinematic ? "Vis menu" : "Filmtilstand", icon: cinematic ? "eye" : "video") {
-                        cinematic.toggle()
+                    if demoVillage {
+                        mapControl("Skaberens gaver", icon: "gift.fill") { creatorVisit = VillageCreatorVisit(residentID: nil) }
+                    } else {
+                        mapControl("Kontor", icon: "desktopcomputer") { showOffice = true }
+                        mapControl("Kirkegård", icon: "leaf") { showCemetery = true }
+                        mapControl("Opgaver", icon: "tray.full") { showTasks = true }
+                        mapControl("Indstillinger", icon: "slider.horizontal.3") { showVillageSettings = true }
+                        mapControl(cinematic ? "Vis menu" : "Filmtilstand", icon: cinematic ? "eye" : "video") {
+                            cinematic.toggle()
+                        }
                     }
                 }
                 .padding(8)
@@ -527,6 +623,7 @@ import SwiftUI
     }
 
     private func followBotActivity(_ request: BotActivityRequest) async {
+        guard !showingVillageDemo else { return }
         if observedBotTarget != request.targetID {
             observedBotTarget = request.targetID
             simulation.clearActiveJobs()

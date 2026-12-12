@@ -15,6 +15,8 @@ let package = Package(name: "IntegrationChecks", targets: [
 SWIFT
 cp /src/App/AssistantWorkingContext.swift Sources/SweatCaster/
 cp /src/App/AssistantToolCatalog.swift /src/App/AssistantToolLoop.swift Sources/SweatCaster/
+printf 'import Foundation\n' > Sources/SweatCaster/PublicLookupEvidence.swift
+sed -n '/^public enum PublicLookupEvidence/,/^public enum AgentIntent/ p' /src/Dependencies/PhoneAgentCore/Sources/PhoneAgentCore/AgentIntent.swift | sed '$d' >> Sources/SweatCaster/PublicLookupEvidence.swift
 cp /src/App/AssistantSpecialistHandoff.swift Sources/SweatCaster/
 cp /src/App/AssistantPreferenceSemantics.swift /src/App/AgentPersonalPreferences.swift /src/App/AgentReplyQuality.swift Sources/SweatCaster/
 cp /src/App/AssistantRevisionIntent.swift /src/App/AgentWorkspace.swift /src/App/AgentWorkReview.swift Sources/SweatCaster/

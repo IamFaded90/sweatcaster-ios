@@ -99,6 +99,15 @@ struct ArcadeGame: Codable, Identifiable, Equatable, Sendable {
             || (system != .gameBoy && system.title.localizedStandardContains(search))
     }
 
+    static func mostRecentlyPlayed(in games: [Self], console: ArcadeConsole?, favoritesOnly: Bool) -> Self? {
+        games.lazy.filter {
+            $0.lastPlayed != nil && $0.matches(console: console, search: "", favoritesOnly: favoritesOnly)
+        }.max { left, right in
+            let a = left.lastPlayed ?? .distantPast, b = right.lastPlayed ?? .distantPast
+            return a == b ? left.id.uuidString < right.id.uuidString : a < b
+        }
+    }
+
     var hasSafeFileName: Bool {
         ArcadeFilePolicy.isLeaf(fileName) && system.extensions.contains(URL(fileURLWithPath: fileName).pathExtension.lowercased())
     }

@@ -26,6 +26,7 @@ struct OfflineStudio: View {
     @State var useAgentImageStyle = true
     @State var studioPage: Page
     @State var imagePrompt: String
+    @ObservedObject var studioNvidiaAccount = NvidiaCloudAccount.shared
     @State var studioImageRoute: StudioImageRoute
     @State var pendingBotID: UUID?
     @FocusState var imagePromptFocused: Bool

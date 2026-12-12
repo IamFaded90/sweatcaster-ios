@@ -41,10 +41,7 @@ import WebKit
 
     private var site: URL? {
         let stored = UserDefaults.standard.string(forKey: "castbrowser.filmSearchSite") ?? ""
-        let preferred = availableSites.first { $0.url == stored }
-            ?? availableSites.first { URL(string: $0.url).flatMap(FilmSiteSearch.host) == "cinejoy.pk" }
-            ?? availableSites.first
-        return preferred.flatMap { URL(string: $0.url) }
+        return FilmSiteSearch.preferredSite(in: availableSites.map(\.url), saved: stored).flatMap { URL(string: $0) }
     }
 
     func begin(_ value: FilmPlaybackRequest) {

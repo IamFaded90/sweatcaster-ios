@@ -91,7 +91,7 @@ struct TeamRoster: View {
             else { pagePicker.pickerStyle(.segmented) }
             if page == .roster {
                 TextField("Søg navn eller speciale", text: $query)
-                    .textFieldStyle(.roundedBorder).frame(minHeight: 44).accessibilityLabel("Søg i Holdet")
+                    .textFieldStyle(.fadedTask).accessibilityLabel("Søg i Holdet")
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: FadedSpacing.section) {

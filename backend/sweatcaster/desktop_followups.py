@@ -109,27 +109,33 @@ class FollowUps:
         result = self.cases.action({"action": "mailSearch", "caseId": case, "query": row["query"]})
         ids = list(dict.fromkeys(r["id"] for r in result.get("messages", []) if isinstance(r, dict) and isinstance(r.get("id"), str)))
         seen = json.loads(row["seen"])
-        added = 0
+        added = offers = 0
         if not row["baseline"]:
             seen = ids[:2000]
-            detail = "Udgangspunkt gemt. Nye mails i denne søgning bliver lagt i sagen og sammenholdt med dine krav."
+            detail = "Udgangspunkt gemt. Nye mails gemmes som bilag. Kun genkendte tilbud med pris sammenholdes med dine krav."
         else:
             for mid in reversed([mid for mid in ids if mid not in seen][:8]):
                 if self.closed.is_set() or not self._enabled(key):
                     return
-                self.cases.action({"action": "attachMail", "caseId": case, "messageID": mid, "role": "offer"})
-                case_data = self.cases.get(case)
-                if case_data.get("criteria"):
-                    self.cases.compare(case)
-                note = ("Der er kommet en ny mail i din opfølgning. Den er gemt som bilag i sagen. "
-                        + ("Se sammenligningen med dine krav og de konkrete tekststeder." if case_data.get("criteria") else "Tilføj krav i sagen for at få en sammenligning."))
+                saved = self.cases.action({"action": "attachMail", "caseId": case, "messageID": mid, "role": "auto"})
+                note = "En ny mail er gemt som bilag. Jeg kunne ikke sikkert genkende et nyt tilbud med pris."
+                if saved.get("attachedRole") == "offer":
+                    offers += 1
+                    if saved.get("criteria"):
+                        self.cases.compare(case)
+                        note = "Muligt tilbud med pris. Se sammenligningen med dine krav og tjek originalen."
+                    else:
+                        note = "Muligt tilbud med pris. Tilføj krav i sagen for at få en sammenligning."
                 self.cases.store.note(case, "note", note, uuid5(NAMESPACE_URL, "faded-followup:" + key + ":" + mid).hex)
                 seen.append(mid)
                 # Save each processed mail before looking at the next. Retry is idempotent after a crash.
                 with self.db() as db:
                     db.execute("UPDATE watches SET seen=? WHERE id=?", (json.dumps(seen[-2000:]), key))
                 added += 1
-            detail = f"{added} nye svar er lagt i sagen." if added else "Kontrolleret. Ingen nye svar i den valgte søgning."
+            detail = "Kontrolleret. Ingen nye svar i den valgte søgning."
+            if added:
+                detail = (f"{added} nye svar" if added > 1 else "1 nyt svar") + " i sagen."
+                detail += f" Mulige tilbud med pris · {offers}. Øvrige bilag · {added - offers}."
         with self.db() as db:
             db.execute("UPDATE watches SET seen=?,baseline=1,checked=?,next=?,failures=0,detail=? WHERE id=? AND enabled=1",
                        (json.dumps(seen[-2000:]), self.clock(), self.clock() + 300, detail, key))

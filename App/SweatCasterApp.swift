@@ -6,8 +6,15 @@ import SwiftUI
 struct OpenSweatCasterChat: AppIntent {
     static let title: LocalizedStringResource = "Åbn FadedAI-chat"
     static let openAppWhenRun = true
+
+    @Parameter(title: "Opgave til kladden") var instruction: String?
+
     @MainActor func perform() async throws -> some IntentResult {
-        UserDefaults.standard.set("chat", forKey: AppStorageKeys.spacesShortcut)
+        if let instruction, !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try AssistantDraftEntry.request(instruction)
+        } else {
+            UserDefaults.standard.set("chat", forKey: AppStorageKeys.spacesShortcut)
+        }
         return .result()
     }
 }

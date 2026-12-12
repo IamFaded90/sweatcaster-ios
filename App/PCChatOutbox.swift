@@ -1,14 +1,20 @@
 import Foundation
 
 @MainActor struct PCChatOutbox {
-    struct Entry: Codable, Identifiable, Equatable {
-        enum State: String, Codable { case waiting, attempted, review, completed }
+    struct TaskOrigin: Codable, Equatable, Sendable {
+        let taskID: UUID
+        let owner: UUID
+        let revision: Int
+    }
+
+    struct Entry: Codable, Identifiable, Equatable, Sendable {
+        enum State: String, Codable, Sendable { case waiting, attempted, review, completed, blocked, removed }
 
         let id: UUID
         let address: String
         let targetID: String?
-        let prompt: String
-        let message: String
+        fileprivate(set) var prompt: String
+        fileprivate(set) var message: String
         let sessionID: UUID
         let modelID: String?
         let createdAt: Date
@@ -17,6 +23,7 @@ import Foundation
         fileprivate(set) var replyModelID: String?
         fileprivate(set) var attempts: Int?
         fileprivate(set) var retryRequestID: UUID?
+        var taskOrigin: TaskOrigin? = nil
 
         var needsReview: Bool { state == .attempted || state == .review }
 
@@ -25,7 +32,7 @@ import Foundation
         }
     }
 
-    enum Failure: Error { case invalidTarget, full, invalidStorage }
+    enum Failure: Error { case invalidTarget, full, invalidStorage, invalidTask, alreadyHandedOff }
 
     static let didChange = Notification.Name("FadedAI.pcChatOutboxDidChange")
     private static let maximumBytes = 3_000_000
@@ -48,11 +55,22 @@ import Foundation
     }
 
     func entries(for address: String) throws -> [Entry] {
-        try read().filter { $0.address == address }
+        try read().filter { $0.address == address && $0.taskOrigin == nil }
+    }
+
+    func handoffs(taskID: UUID, owner: UUID) throws -> [Entry] {
+        try read().filter { $0.taskOrigin?.taskID == taskID && $0.taskOrigin?.owner == owner }
+    }
+
+    static func pairedPC() -> LiveAPI? {
+        guard !PCChatBackgroundDelivery.isSuspended,
+              let address = UserDefaults.standard.string(forKey: Pairing.addressKey),
+              let server = try? Server(address), let key = try? Pairing.load(server.address) else { return nil }
+        return try? LiveAPI(server: server, token: key)
     }
 
     func pendingCount(for address: String, targetID: String? = nil) -> Int {
-        (try? entries(for: address).filter { $0.state == .waiting && (targetID == nil || $0.targetID == targetID) }.count) ?? 0
+        (try? read().filter { $0.address == address && $0.state == .waiting && (targetID == nil || $0.targetID == targetID) }.count) ?? 0
     }
 
     func reviewCount(for address: String, targetID: String? = nil) -> Int {
@@ -68,9 +86,22 @@ import Foundation
         guard !targetID.isEmpty, let server = try? Server(address), server.address == address else { throw Failure.invalidTarget }
         let entry = Entry(id: UUID(), address: address, targetID: targetID, prompt: prompt, message: message, sessionID: sessionID,
                           modelID: modelID, createdAt: .now, state: .waiting, reply: nil)
+        return try append(entry)
+    }
+
+    func enqueueHandoff(_ origin: TaskOrigin, address: String, targetID: String, text: String) throws -> Entry {
+        guard origin.owner != VillageBot.lumiID, origin.revision >= 0 else { throw Failure.invalidTask }
+        guard !targetID.isEmpty, let server = try? Server(address), server.address == address else { throw Failure.invalidTarget }
+        let message = try V2ChatRequest(message: text).message
+        return try append(Entry(id: UUID(), address: address, targetID: targetID, prompt: message, message: message,
+                                sessionID: UUID(), modelID: nil, createdAt: .now, state: .waiting, reply: nil, taskOrigin: origin))
+    }
+
+    private func append(_ entry: Entry) throws -> Entry {
         _ = try entry.request()
         var stored = try read()
-        guard stored.count < 32 else { throw Failure.full }
+        if let origin = entry.taskOrigin, stored.contains(where: { $0.taskOrigin == origin }) { throw Failure.alreadyHandedOff }
+        guard stored.filter({ $0.state != .removed }).count < 32 else { throw Failure.full }
         stored.append(entry)
         try write(stored)
         return entry
@@ -91,7 +122,7 @@ import Foundation
     func retry(_ id: UUID, for address: String, targetID: String) throws -> Bool {
         var stored = try read()
         guard !Self.isDelivering(id), let index = stored.firstIndex(where: {
-            $0.id == id && $0.address == address && $0.targetID == targetID && $0.needsReview
+            $0.id == id && $0.address == address && $0.targetID == targetID && $0.taskOrigin == nil && $0.needsReview
         }) else { return false }
         stored[index].state = .waiting
         stored[index].attempts = 0
@@ -101,13 +132,14 @@ import Foundation
     }
 
     private func fail(_ id: UUID, for address: String, targetID: String,
-                      canRetry: Bool, restoreAttempt: Bool) throws {
+                      canRetry: Bool, restoreAttempt: Bool, blocked: Bool) throws {
         var stored = try read()
         guard let index = stored.firstIndex(where: {
             $0.id == id && $0.address == address && $0.targetID == targetID && $0.state == .attempted
         }) else { return }
         if restoreAttempt { stored[index].attempts = max(0, (stored[index].attempts ?? 1) - 1) }
-        stored[index].state = canRetry && (stored[index].attempts ?? 1) < 3 ? .waiting : .review
+        if blocked { stored[index].state = .blocked }
+        else { stored[index].state = canRetry && (stored[index].attempts ?? 1) < 3 ? .waiting : .review }
         try write(stored)
     }
 
@@ -125,7 +157,26 @@ import Foundation
     func remove(_ ids: Set<UUID>, for address: String) throws {
         var stored = try read()
         let previous = stored.count
-        stored.removeAll { $0.address == address && ids.contains($0.id) && !Self.isDelivering($0.id) }
+        stored.removeAll { $0.address == address && $0.taskOrigin == nil && ids.contains($0.id) && !Self.isDelivering($0.id) }
+        if stored.count != previous { try write(stored) }
+    }
+
+    func removeHandoff(_ id: UUID, origin: TaskOrigin) throws {
+        var stored = try read()
+        guard !Self.isDelivering(id), let index = stored.firstIndex(where: { $0.id == id && $0.taskOrigin == origin }) else { return }
+        // Keep the approval marker to stop a second send, even after the visible result is removed.
+        stored[index].state = .removed
+        stored[index].prompt = ""
+        stored[index].message = ""
+        stored[index].reply = nil
+        stored[index].replyModelID = nil
+        try write(stored)
+    }
+
+    func removeHandoffs(taskID: UUID, owner: UUID) throws {
+        var stored = try read()
+        let previous = stored.count
+        stored.removeAll { $0.taskOrigin?.taskID == taskID && $0.taskOrigin?.owner == owner && !Self.isDelivering($0.id) }
         if stored.count != previous { try write(stored) }
     }
 
@@ -134,7 +185,7 @@ import Foundation
         guard Self.draining.insert(address).inserted else { return }
         defer { Self.draining.remove(address) }
         do {
-            let waiting = try entries(for: address).filter { $0.state == .waiting && $0.targetID == api.queueTargetID }
+            let waiting = try read().filter { $0.address == address && $0.state == .waiting && $0.targetID == api.queueTargetID }
             guard !waiting.isEmpty else { return }
             // Establish V2 support before consuming an attempt. GET has no job side effects.
             _ = try await api.v2Models()
@@ -159,19 +210,35 @@ import Foundation
         let answer = Answer()
         do {
             try Task.checkCancellation()
-            try await api.v2Chat(request, willPost: { await answer.markPosting() }) { event in
+            try await api.v2Chat(request, willPost: {
+                try await Self.willPost(item, api: api, answer: answer)
+            }) { event in
                 await answer.record(event, modelID: api.reportedReplyModelID(for: event))
             }
             try complete(item.id, for: api.server.address, targetID: api.queueTargetID,
                          reply: api.redactChat(answer.text, complete: true), replyModelID: answer.modelID)
         } catch {
+            let blocked: Bool
+            switch error {
+            case Failure.invalidTask, Failure.invalidTarget: blocked = true
+            default: blocked = false
+            }
             let deferred = !answer.startedPOST && Self.deferredBeforePOST(error)
             let canRetry = !answer.sawEvent && (deferred || Self.failedToConnect(error)
                 || (!answer.startedPOST && Self.confirmedOffline(error as? APIError)))
             try fail(item.id, for: api.server.address, targetID: api.queueTargetID,
-                     canRetry: canRetry, restoreAttempt: deferred)
-            throw error
+                     canRetry: canRetry, restoreAttempt: deferred, blocked: blocked)
+            if !blocked { throw error }
         }
+    }
+
+    private static func willPost(_ item: Entry, api: LiveAPI, answer: Answer) throws {
+        if let origin = item.taskOrigin {
+            guard PhoneAgentCoordinator.shared.canHandOff(origin) else { throw Failure.invalidTask }
+            guard let active = pairedPC(), active.queueTargetID == api.queueTargetID,
+                  item.targetID == active.queueTargetID, item.address == active.server.address else { throw Failure.invalidTarget }
+        }
+        answer.markPosting()
     }
 
     private static func deferredBeforePOST(_ error: Error) -> Bool {
@@ -196,7 +263,8 @@ import Foundation
         let data = try LocalFileStore.readBytes(from: file, maximumBytes: Self.maximumBytes)
         guard !data.isEmpty else { throw Failure.invalidStorage }
         let stored = try JSONDecoder().decode([Entry].self, from: data)
-        guard stored.count <= 32, Set(stored.map(\.id)).count == stored.count else { throw Failure.invalidStorage }
+        guard stored.filter({ $0.state != .removed }).count <= 32,
+              Set(stored.map(\.id)).count == stored.count else { throw Failure.invalidStorage }
         return stored
     }
 

@@ -266,24 +266,10 @@ struct FadedSearchSheet: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary).accessibilityHidden(true)
-            TextField("Søg efter navn eller emne", text: $query)
-                .focused($focused).submitLabel(.search).textFieldStyle(.plain)
-                .accessibilityLabel("Søgefelt")
-                .onSubmit { focused = false }
-                .onChange(of: query) { _, value in
-                    if value.count > FadedSearchIndex.queryLimit { query = FadedSearchIndex.boundedQuery(value) }
-                }
-            if !query.isEmpty {
-                Button(action: clearQuery) {
-                    Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
-                }.buttonStyle(.plain).foregroundStyle(palette.secondary).accessibilityLabel("Ryd søgning")
+        FadedSearchField(title: "Søg efter navn eller emne", query: $query, focus: $focused, clear: clearQuery)
+            .onChange(of: query) { _, value in
+                if value.count > FadedSearchIndex.queryLimit { query = FadedSearchIndex.boundedQuery(value) }
             }
-        }
-        .padding(.leading, 14).padding(.trailing, 6).frame(minHeight: 52)
-        .background(palette.raised, in: .rect(cornerRadius: FadedRadius.small))
-        .overlay { RoundedRectangle(cornerRadius: FadedRadius.small).strokeBorder(palette.border).allowsHitTesting(false) }
     }
 
     private var resultList: some View {

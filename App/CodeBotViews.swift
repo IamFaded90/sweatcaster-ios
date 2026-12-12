@@ -534,10 +534,10 @@ struct CodeWorkspaceView: View {
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 10) {
                     TextField("Relativ filsti", text: $path).textInputAutocapitalization(.never)
-                        .autocorrectionDisabled().textFieldStyle(.roundedBorder).disabled(loading)
+                        .autocorrectionDisabled().textFieldStyle(.fadedTask).disabled(loading)
                     LabeledContent("Startlinje til AI-forslag") {
                         TextField("Startlinje", text: $firstEditLine).keyboardType(.numberPad)
-                            .font(FadedTypography.number).multilineTextAlignment(.trailing).frame(minHeight: 44)
+                            .font(FadedTypography.number).multilineTextAlignment(.trailing).textFieldStyle(.fadedTask)
                             .disabled(loading)
                     }
                     FadedSecondaryButton("Brug filstien til AI-forslag") {
@@ -546,7 +546,7 @@ struct CodeWorkspaceView: View {
                     }
                     .disabled(loading || path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     TextEditor(text: $content).font(FadedTypography.code).frame(minHeight: 180)
-                        .overlay { RoundedRectangle(cornerRadius: FadedRadius.small).strokeBorder(palette.border) }
+                        .scrollContentBackground(.hidden).padding(8).fadedInputSurface()
                         .accessibilityLabel("Nyt filindhold").disabled(loading)
                     FadedSecondaryButton("Forbered manuel ændring") { Task { await prepare() } }
                         .disabled(api == nil || loading || path.isEmpty)

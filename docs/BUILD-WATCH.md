@@ -27,6 +27,10 @@ Example (supply the exact commit and your existing conversation id locally):
 python tools/watch_github_build.py --branch codex/ipa-ui-polish-20261120 --sha $commit --output .build/build-watch/$commit --notify-thread $thread
 ```
 
+When authorization covers just one run, pass `--single-run` to report a failure
+and wait for new approval before any further push or retry. Set `--hours 8` to
+cover long simulator jobs and time in the GitHub queue.
+
 The watcher defaults to builds triggered by a push. For a manually started build,
 add `--event workflow_dispatch` and use the exact branch and commit from that run.
 This only changes which run the watcher reads.

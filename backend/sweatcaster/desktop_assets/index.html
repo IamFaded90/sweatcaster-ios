@@ -26,12 +26,12 @@
   <a class="skip" href="#content">Gå til indhold</a>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand" href="#overview" aria-label="FadedAI – overblik">
+      <a class="brand" href="#overview" aria-label="FadedAI – Hovedkvarter">
         <span class="brand-icon" aria-hidden="true">F<img src="/assets/faded-logo.png" alt=""></span>
         <span><strong>FadedAI</strong><small>Windows</small></span>
       </a>
       <nav class="navigation" aria-label="Hovedmenu">
-        <a href="#overview" data-page="overview" aria-current="page"><span class="icon" aria-hidden="true">⌂</span>Hjem</a>
+        <a href="#overview" data-page="overview" aria-current="page"><span class="icon" aria-hidden="true">⌂</span>Hovedkvarter</a>
         <a href="#repair" data-page="repair"><span class="icon" aria-hidden="true">◉</span>Arian · Din assistent</a>
         <a href="#chat" data-page="chat"><span class="icon" aria-hidden="true">◫</span>Agenter og chat</a>
         <a href="#private" data-page="private"><span class="icon" aria-hidden="true">◇</span>Privat chat</a>
@@ -54,7 +54,7 @@
     </aside>
     <div class="main">
       <header class="topbar">
-        <span>FadedAI <span aria-hidden="true">/</span> <strong id="breadcrumb">Hjem</strong></span>
+        <span>FadedAI <span aria-hidden="true">/</span> <strong id="breadcrumb">Hovedkvarter</strong></span>
         <div class="top-actions">
           <button type="button" class="button secondary call-control" id="call-shortcut" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.6 15.6a15 15 0 0 0 3.8 2.8l1.8-1.8a1.6 1.6 0 0 1 1.7-.4l3.2 1.1a1.3 1.3 0 0 1 .9 1.3V20a1.5 1.5 0 0 1-1.7 1.5A19 19 0 0 1 2.5 4.7 1.5 1.5 0 0 1 4 3h1.4a1.3 1.3 0 0 1 1.3.9l1.1 3.2a1.6 1.6 0 0 1-.4 1.7l-1.8 1.8a15 15 0 0 0 4 5Z"/></svg>
@@ -71,14 +71,17 @@
         <section id="overview-page" aria-labelledby="overview-title">
           <div class="hero arian-hero">
             <div class="hero-content">
-              <p class="eyebrow"><span class="signal" data-tone="sky"></span> Arians arbejdsrum</p>
-              <h1 id="overview-title">Hvad skal vi <span>lave?</span></h1>
-              <p class="hero-copy">Tal med Arian, eller giv hende en fil og fortæl, hvad du vil have ud af den.</p>
+              <p class="eyebrow"><span class="signal" data-tone="sky"></span> Hovedkvarter</p>
+              <h1 id="overview-title">Hvad skal vi <span>løse?</span></h1>
+              <p class="hero-copy">Giv Arian en opgave. Du kan skrive, tale eller dele en fil.</p>
               <div class="button-row">
                 <button class="button primary" id="home-call" type="button" disabled>Ring til Arian</button>
                 <button class="button secondary" id="home-write" type="button">Skriv en opgave</button>
               </div>
             </div>
+            <section id="home-activity" class="home-activity" aria-label="Arians opgaver" aria-busy="true">
+              <p class="muted">Henter dine opgaver…</p>
+            </section>
           </div>
           <div id="home-workspace"></div>
         </section>
@@ -101,9 +104,16 @@
                 <a href="#builds" class="button secondary">GitHub-builds</a>
                 <a href="#repair" class="button secondary">Fiks det</a>
               </div>
+              <button id="review-pc-health" type="button" class="button secondary">Tjek PC’en med Arian</button>
+              <p class="muted">Se målinger og forslag. Intet ændres ved kontrollen.</p>
               <p id="model-overview-updates" class="muted model-overview-updates" hidden><a href="#models" id="model-overview-link"></a></p>
             </section>
           </div>
+          <section id="pc-review" class="surface utility-panel" tabindex="-1" aria-labelledby="pc-review-title" hidden>
+            <div class="split"><h2 id="pc-review-title">Arians kontrol</h2><button id="close-pc-review" type="button" class="button subtle">Luk målingen</button></div>
+            <p id="pc-review-status" class="muted" role="status"></p>
+            <div id="pc-review-content" class="stack"></div>
+          </section>
           <section aria-labelledby="engines-title" class="section">
             <div class="section-heading"><div><h2 id="engines-title">Dine motorer</h2><p class="muted">Se hvad der er klar, og åbn dit studie.</p></div><a class="button subtle" href="#models">Se alle modeller <span aria-hidden="true">›</span></a></div>
             <div id="overview-engines" class="engine-grid"><p class="empty">Henter motorernes status…</p></div>
@@ -118,6 +128,18 @@
           <div class="section-heading page-heading"><h1 id="models-title">Modelcenter</h1><button id="discover" class="button secondary" type="button"><span aria-hidden="true">↻</span> Tjek efter nyere modeller</button></div>
           <section class="surface model-auto" aria-labelledby="model-auto-title">
             <div><h2 id="model-auto-title">Automatisk modelvalg</h2><p>Lad Auto vælge en lokal chatmodel til din opgave. Ved svaret kan du se, hvilken model der blev brugt.</p></div>
+            <div class="auto-preview">
+              <label for="auto-scenario">Hvad ville Auto vælge?</label>
+              <select id="auto-scenario">
+                <option value="chat">Almindelig chat</option>
+                <option value="agent">Arians opgaver</option>
+                <option value="analysis">Analyse og sammenligning</option>
+                <option value="code">Kode</option>
+                <option value="creative">Kreativ tekst</option>
+                <option value="vision">Billedforståelse</option>
+              </select>
+              <div id="auto-detail" role="status" aria-live="polite">Læser lokale modeller…</div>
+            </div>
             <div class="button-row"><a href="#chat" id="models-auto-chat" class="button primary">Chat med Auto</a><button type="button" class="button secondary" id="improve-models">Forbedr modelvalg</button></div>
           </section>
           <details class="model-resources"><summary>Computerens ressourcer</summary><div id="model-hardware" class="surface model-hardware" aria-label="Computerens ressourcer"></div></details>

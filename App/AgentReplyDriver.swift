@@ -1,4 +1,5 @@
 import Foundation
+import PhoneAgentCore
 
 /// An agent turn shares the same request and local-tool policy across the phone session and PC provider.
 @MainActor struct AgentReplyDriver {
@@ -21,14 +22,36 @@ import Foundation
 
     func respond(to prompt: String, original: String, instructions: String, history: [PhoneModels.ChatExchange],
                  previousReplies: [String]? = nil,
-                 usesTools: Bool, showsPartialText: Bool, readCalendar: (@MainActor (Date) -> String)? = nil,
+                 usesTools: Bool, showsPartialText: Bool, conversationOnly: Bool = false,
+                 requiresPublicSource: Bool = false,
+                 readCalendar: (@MainActor (Date) -> String)? = nil,
                  update: @escaping @MainActor (String) -> Void) async throws -> String {
         do {
+            if conversationOnly {
+                guard let answer = try await Self.conversationReply({ retry in
+                    try await request(prompt, instructions: retry ? AgentModelContract.plainConversation + "\n" + instructions : instructions,
+                                      history: retry ? [] : history) { _ in }
+                }) else { throw PhoneModelError.emptyResponse }
+                return answer
+            }
             if case .phone = provider, usesTools, let owner = toolRuntime?.owner, owner != VillageBot.lumiID {
                 onActivity?("FadedAI arbejder på iPhone")
                 return try await PhoneAgentCoordinator.shared.respond(owner: owner, goal: original, prompt: prompt, model: model, history: history, previousTaskID: previousTaskID, registered: onTask)
             }
             if case .computer(let api) = provider, fallbackModel != nil { _ = try await api.health() }
+            if requiresPublicSource {
+                guard usesTools, toolRuntime?.initialTools.contains(.web) == true else {
+                    return "Jeg kan ikke slå det op med den valgte forbindelse lige nu."
+                }
+                let lookupRules = instructions + "\n" + AgentChatIntent.lookupInstruction
+                let proposed = try await Self.publicLookupReply(original: original) { retry in
+                    let rules = retry ? lookupRules + "\nReturnér nu præcis ét web_search-kald, hvis sted og emne er oplyst." : lookupRules
+                    return try await request(prompt, instructions: rules, history: history) { _ in }
+                }
+                guard let proposed else { return "Jeg fik ikke slået de aktuelle oplysninger op. Prøv at angive et mere præcist sted eller emne." }
+                return try await finishTools(first: proposed, prompt: prompt, original: original, instructions: lookupRules,
+                                             history: history, readCalendar: readCalendar, publicReadOnly: true)
+            }
             let answer = try await responseText(to: prompt, instructions: instructions, history: history,
                                                 showsPartialText: showsPartialText, update: update)
             if usesTools, Self.isToolPayload(answer) {
@@ -60,7 +83,9 @@ import Foundation
             let phone = AgentReplyDriver(provider: .phone, model: fallbackModel, toolRuntime: toolRuntime, onActivity: onActivity)
             return try await phone.respond(to: prompt, original: original, instructions: instructions, history: history,
                 previousReplies: previousReplies,
-                usesTools: usesTools, showsPartialText: showsPartialText, readCalendar: readCalendar, update: update)
+                usesTools: usesTools, showsPartialText: showsPartialText, conversationOnly: conversationOnly,
+                requiresPublicSource: requiresPublicSource,
+                readCalendar: readCalendar, update: update)
         }
     }
 
@@ -75,7 +100,8 @@ import Foundation
     }
 
     func finishTools(first: String, prompt: String, original: String, instructions: String,
-                     history: [PhoneModels.ChatExchange], readCalendar: (@MainActor (Date) -> String)? = nil) async throws -> String {
+                     history: [PhoneModels.ChatExchange], readCalendar: (@MainActor (Date) -> String)? = nil,
+                     publicReadOnly: Bool = false) async throws -> String {
         let now = Date.now
         let calendar = Calendar.current
         // The on-device contract can keep the excerpts of all selected sources.
@@ -92,6 +118,7 @@ import Foundation
         }, failureMessage: { error in
             "Værktøjet stoppede: " + AppErrorPresentation(error).title
         }) { request in
+            if publicReadOnly && request.tool != AssistantToolCatalog.ID.web.rawValue { return nil }
             let label: String
             switch request.tool {
             case "calendar": label = "Læser kalenderen"
@@ -101,6 +128,10 @@ import Foundation
             default: label = "Arbejder med et værktøj"
             }
             onActivity?("Trin \(toolNumber) · " + label)
+            if publicReadOnly {
+                let query = PublicLookupEvidence.alignQuery(request.input, to: original)
+                return try await toolRuntime?.execute(.init(tool: request.tool, input: query), publicExtracts: true)
+            }
             if let result = try await toolRuntime?.execute(request) { return result }
             if request.tool == "calendar", let readCalendar {
                 guard let days = Int(request.input), (-365...365).contains(days),
@@ -112,6 +143,7 @@ import Foundation
             return AgentLocalTool.answer(request, now: now, calendar: calendar)
         } followUp: { results, final in
             onActivity?("Skriver svaret ud fra resultatet")
+            if publicReadOnly { return results.joined(separator: "\n\n") }
             let rule = final ? "Afslut nu med almindelig tekst." : "Bed kun om et nyt opslag, hvis du mangler oplysninger."
             let evidence = AssistantToolEvidence.make(results, question: original, maximum: budgetLimit)
             let budget = max(0, budgetLimit - evidence.unicodeScalars.count)
@@ -122,6 +154,30 @@ import Foundation
         }
         guard let receipt = toolRuntime?.verifiedNoteReceipt, !answer.contains(receipt) else { return answer }
         return answer + "\n\n" + receipt
+    }
+
+    static func conversationReply(_ request: (Bool) async throws -> String) async throws -> String? {
+        for retry in [false, true] {
+            try Task.checkCancellation()
+            let reply = try await request(retry)
+            try Task.checkCancellation()
+            if isConversationText(reply) { return reply }
+        }
+        return nil
+    }
+
+    static func publicLookupReply(original: String? = nil, _ request: (Bool) async throws -> String) async throws -> String? {
+        for retry in [false, true] {
+            try Task.checkCancellation()
+            let reply = try await request(retry)
+            try Task.checkCancellation()
+            let candidate = PublicLookupEvidence.trailingSearch(reply) ?? reply
+            if let calls = AgentLocalTool.requests(candidate), calls.count == 1,
+               calls.first?.tool == AssistantToolCatalog.ID.web.rawValue { return candidate }
+        }
+        guard let original, let query = PublicLookupEvidence.currencyQuery(original) else { return nil }
+        let fallback = ["tool": AssistantToolCatalog.ID.web.rawValue, "input": query]
+        return String(decoding: try JSONEncoder().encode(fallback), as: UTF8.self)
     }
 
     static func finishToolRounds(first: String, budget: AssistantToolLoop.Budget = .standard,
@@ -142,9 +198,10 @@ import Foundation
     nonisolated static let formatRepairInstructions = "Dit værktøjskald havde forkert format. Intet blev udført. Besvar beskeden på ny: almindelig tekst til samtale; ellers ét JSON-kald med nøglerne tool og input, uden tekst omkring. Eksempel: {\"tool\":\"web_search\",\"input\":\"søgeord fra brugerens besked\"}. Kun værktøjer fra listen. Ingen opdigtede resultater."
 
     nonisolated static func isConversationText(_ reply: String) -> Bool {
-        !reply.isEmpty && !isToolPayload(reply)
-            && !reply.hasPrefix("Jeg fik ikke gennemført handlingen.")
-            && !reply.hasPrefix("Modellens værktøjskald blev ikke gennemført.")
+        let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && !isToolPayload(trimmed)
+            && !trimmed.hasPrefix("Jeg fik ikke gennemført handlingen.")
+            && !trimmed.hasPrefix("Modellens værktøjskald blev ikke gennemført.")
     }
 
     nonisolated static func isToolPayload(_ reply: String) -> Bool {

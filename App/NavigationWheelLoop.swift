@@ -1,6 +1,38 @@
 /// Repeated positions let the viewport return to an identical middle copy at rest.
 /// The route ID remains unchanged, so scrolling never opens a destination by itself.
 enum NavigationWheelLoop {
+    enum Layout: String, CaseIterable, Identifiable {
+        case original = "Standard"
+        case daily = "Hverdag"
+        case focus = "Fokus"
+        case creative = "Kreativ"
+        case professional = "Arbejde"
+        case gaming = "Gaming"
+        case headquarters = "Hovedkvarter"
+        var id: String { rawValue }
+        var routes: [String] {
+            switch self {
+            case .original: return []
+            case .daily: return ["Brain", "Notes", "Continue", "attention", "Music", "Entertainment"]
+            case .focus: return ["Brain", "Notes", "attention", "Continue"]
+            case .creative: return ["Brain", "images", "Gallery", "GamingClips", "Music", "Library"]
+            case .professional: return ["Brain", "Notes", "Tasks", "pages", "Library", "attention"]
+            case .gaming: return ["Brain", "Arcade", "GamingClips", "Music", "Village"]
+            case .headquarters: return ["Brain", "attention", "Tasks", "Village", "pages", "phone-ai", "Library"]
+            }
+        }
+        func visible(_ ids: [String], pinned: [String], home: String, selected: String, custom: [String]?) -> [String] {
+            let available = Set(ids)
+            var seen = Set<String>()
+            let source = custom ?? (self == .original ? ids : routes + ["more"])
+            var visible = source.filter { available.contains($0) && seen.insert($0).inserted }
+            if available.contains(home), !visible.contains(home) { visible.insert(home, at: 0) }
+            if available.contains(selected), !visible.contains(selected) { visible.append(selected) }
+            let validPins = pinned.filter(available.contains)
+            for pin in validPins where !visible.contains(pin) { visible.append(pin) }
+            return NavigationWheelLoop.order(visible, pinned: validPins, after: home)
+        }
+    }
     struct Position: Hashable, Identifiable, Sendable {
         let cycle: Int
         let itemID: String

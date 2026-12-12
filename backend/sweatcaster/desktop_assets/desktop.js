@@ -51,7 +51,7 @@ const state = {
 };
 
 const pages = {
-  overview: ["Hjem"],
+  overview: ["Hovedkvarter"],
   pc: ["PC-center"],
   voices: ["Stemmer"],
   models: ["Modelcenter"],
@@ -69,6 +69,7 @@ const labels = {
   installed: ["På denne PC", "green"], loaded: ["Indlæst", "green"], complete: ["Færdig", "green"],
   completed: ["Færdig", "green"], done: ["Færdig", "green"], succeeded: ["Færdig", "green"],
   available: ["Kan hentes", "sky"], busy: ["I brug", "sky"], running: ["Arbejder", "sky"], working: ["Arbejder", "sky"],
+  approval: ["Til godkendelse", "yellow"], paused: ["På pause", "idle"], waiting: ["Afventer værktøj", "sky"],
   starting: ["Starter", "sky"], queued: ["I kø", "sky"], downloading: ["Henter", "sky"],
   offline: ["Stoppet", "idle"], stopped: ["Stoppet", "idle"], cancelled: ["Afbrudt", "idle"],
   interrupted: ["Afbrudt", "idle"],
@@ -351,6 +352,37 @@ function selectChatFromCatalog(id) {
 
 const expandedModelGroups = new Set();
 
+function autoHint(preview) {
+  if (state.modelCatalogStale) return "Modelstatus kunne ikke opdateres. Tjek forbindelsen til PC’en.";
+  if (!preview) return "Auto vælger en lokal model til din besked.";
+  if (preview.state === "offline") return "Ollama svarer ikke. Start Ollama og opdatér status.";
+  if (preview.state === "busy") return "En lokal modelopgave er i gang. Vent, til den er færdig.";
+  if (preview.state === "missing") return "Ingen egnet lokal chatmodel. Se modellerne i Modelcenter.";
+  return "Auto vælger efter opgaven. Til almindelig chat foreslås " + preview.choices.chat.title + ".";
+}
+
+function paintAuto() {
+  const panel = $("auto-detail"), scenario = $("auto-scenario").value;
+  const preview = state.catalog?.autoPreview, model = preview?.choices?.[scenario];
+  const signature = JSON.stringify([scenario,preview,state.modelCatalogStale]);
+  if (panel.dataset.stamp === signature) return;
+  panel.dataset.stamp = signature;
+  if (state.modelCatalogStale || !preview || preview.state !== "available") {
+    panel.replaceChildren(elem("p", "", autoHint(preview)));
+    return;
+  }
+  if (!model) {
+    panel.replaceChildren(elem("p", "", "Ingen matchende lokal model i denne kategori."));
+    return;
+  }
+  const record = asArray(state.catalog?.models).find(row => row.id === model.id);
+  panel.replaceChildren(elem("strong", "", model.title), elem("p", "", model.reason),
+    elem("small", "muted", record && modelUse(record) || "Lokalt forslag ud fra modellerne på PC’en."));
+  const detail = model.tested ? "Registrerede resultater for denne version · " + model.passed + " af " + model.tested + " positive."
+    : "Ingen registrerede resultater for denne version endnu.";
+  panel.append(elem("small", "muted", detail + " Forhåndsvisning uden modelkald."));
+}
+
 function paintModels() {
   const catalog = state.catalog;
   if (!catalog) return;
@@ -372,6 +404,11 @@ function paintModels() {
     heading.append(elem("h3", "", model.title || model.id), tag(model.state, catalog.selectedModel === model.id || model.selected ? "Standard" : undefined));
     card.append(heading);
     if (modelUse(model)) card.append(elem("p", "", modelUse(model)));
+    if (isUsableChatModel(model)) {
+      const tasks = {chat:"Chat", agent:"Arian", analysis:"Analyse", code:"Kode", creative:"Kreativ tekst", vision:"Billedforståelse"};
+      const matches = Object.entries(catalog.autoPreview?.choices || {}).filter(([, choice]) => choice.id === model.id);
+      if (matches.length) card.append(elem("small", "model-strength", "Auto · " + matches.map(([key]) => tasks[key]).join(" · ")));
+    }
     const details = elem("details", "model-details");
     details.dataset.key = model.id;
     details.open = openIds.has(model.id);
@@ -467,14 +504,20 @@ async function refreshModels(discover = false) {
     const received = await request(apiRoot + "/models" + (discover ? "?discover=1" : ""));
     if (!discover && state.busy.has("discover")) return;
     const previous = state.catalog;
-    const sameModels = previous && JSON.stringify(received.models) === JSON.stringify(previous.models) && received.selectedModel === previous.selectedModel;
+    const sameModels = previous && JSON.stringify(received.models) === JSON.stringify(previous.models)
+      && JSON.stringify(received.autoPreview) === JSON.stringify(previous.autoPreview) && received.selectedModel === previous.selectedModel;
     state.catalog = received;
+    state.modelCatalogStale = false;
+    paintAuto();
     paintHardware($("model-hardware"), received.hardware || state.status?.hardware);
     if (discover || received.discovery?.detail || !previous?.discovery?.detail) paintDiscovery(received.discovery);
     if (!sameModels) paintModels();
     paintStudioChoices();
     paintJobList($("model-jobs"), asArray(received.jobs).map(job => ({...job, kind: "model", title: job.title || job.model, progress: job.progress ?? job.percent})), "");
   } catch (error) {
+    state.modelCatalogStale = true;
+    paintAuto();
+    paintStudioChoices();
     if (discover || !state.catalog) paintDiscovery({detail: error.message});
   } finally {
     state.busy.delete(key);
@@ -556,7 +599,7 @@ function paintStudioChoices() {
     const picker = $("studio-model");
     fillChoices(picker, choices, "Auto", "auto");
     picker.value = selected;
-    help.textContent = selected === "auto" ? "Auto vælger en lokal model til din besked."
+    help.textContent = selected === "auto" ? autoHint(state.catalog?.autoPreview)
       : unavailable ? "Modellen er utilgængelig. Vælg Auto eller en anden model."
       : modelUse(picked);
   }
@@ -788,6 +831,9 @@ function jobCard(job) {
   title.append(elem("h3", "", job.title || pages[getJobKind(job)]?.[0] || "Opgave"), tag(job.state));
   card.append(title);
   if (job.detail) card.append(elem("p", "muted", job.detail));
+  if (job.kind === "goal") card.append(button("Åbn opgaven", "secondary", () => {
+    location.hash = "overview"; openPage(); work?.visit(job.id);
+  }));
   if (Number.isFinite(job.progress)) {
     const progress = elem("progress");
     progress.setAttribute("aria-label", "Opgavens fremdrift");
@@ -954,9 +1000,16 @@ async function refreshJobs(showErrors = false) {
   state.busy.add("jobs");
   try {
     const jobs = await request(apiRoot + "/jobs");
-    asArray(jobs.jobs || jobs).forEach(rememberJob);
+    const received = asArray(jobs.jobs || jobs);
+    const goals = new Set(received.filter(job => job.kind === "goal").map(job => job.id));
+    for (const [id, job] of state.jobs) {
+      if (job.kind === "goal" && !goals.has(id)) state.jobs.delete(id);
+    }
+    received.forEach(rememberJob);
+    if (state.repairReview) paintRepairReview(received.find(job => job.id === state.repairReview));
     paintAllJobs();
   } catch (error) {
+    if (state.repairReview) paintRepairReview();
     if (showErrors) toast(error.message);
   } finally {
     state.busy.delete("jobs");
@@ -1362,6 +1415,145 @@ function appendRepairTurn(node) {
   thread.scrollTop = thread.scrollHeight;
 }
 
+function diagnosticCards(checks) {
+  const list = elem("div", "diagnostic-grid"), healthy = elem("details", "diagnostic-ok");
+  const good = elem("div", "diagnostic-grid");
+  const attention = {low:"Lav kapacitet", warning:"Tjek dette", unavailable:"Ikke tilgængelig", missing:"Mangler", failed:"Fejl"};
+  for (const check of checks) {
+    if (!check) continue;
+    const title = typeof check === "string" ? check : check.title || check.name;
+    const copy = check.detail || check.result;
+    if (!title && !copy) continue;
+    const card = elem("div", "diagnostic-card");
+    const line = elem("div", "split");
+    if (title) line.append(elem("strong", "", title));
+    if (Object.hasOwn(attention, check.state)) {
+      line.append(elem("small", "", attention[check.state]));
+      card.classList.add("diagnostic-attention");
+    }
+    card.append(line);
+    if (typeof copy === "string") card.append(elem("p", "", copy));
+    (check.state === "ready" ? good : list).append(card);
+  }
+  if (good.childElementCount) {
+    healthy.append(elem("summary", "", "Normale målinger · " + good.childElementCount), good);
+    healthy.open = !list.childElementCount; list.append(healthy);
+  }
+  return list;
+}
+
+function paintRepairReview(job) {
+  const panel = $("pc-review"), summary = $("pc-review-status");
+  if (panel.hidden || !state.repairReview) return;
+  if (!job) {
+    $("pc-review-result")?.removeAttribute("data-stamp");
+    summary.textContent = "Mangler svar på den godkendte rettelse. Tjek Aktivitet, før du prøver igen.";
+    return;
+  }
+  const done = terminalStates.has(job.state);
+  const verified = done && job.state === "ready" && job.result?.verified === true && job.result?.afterState === "ready";
+  const label = verified ? "Efterkontrol bestået" : !done ? "Arian arbejder" :
+    job.state === "cancelled" ? "Stoppet" : "Kræver gennemgang";
+  const card = $("pc-review-result");
+  if (!card || card.dataset.job !== job.id) return;
+  const stamp = JSON.stringify([job.state,job.summary,job.steps,job.result]);
+  if (stamp === card.dataset.stamp) return;
+  card.dataset.stamp = stamp;
+  const title = elem("div","split");
+  title.append(elem("strong","",job.title), tag(verified ? "verified" : done ? "needsInput" : "working",label));
+  card.replaceChildren(title);
+  const stages = elem("ol","repair-timeline");
+  for (const step of asArray(job.steps)) if (typeof step === "string") stages.append(elem("li","",step));
+  card.append(stages, elem("p","",job.summary || job.detail));
+  if (job.result?.observation) card.append(elem("small","muted","Efter måling · " + job.result.observation));
+  summary.textContent = done ? "Kun den godkendte rettelse blev behandlet." : "Følg den godkendte rettelse her.";
+  if (done) {
+    state.repairReview = null;
+    card.append(button("Tjek PC’en igen","secondary",inspectPC));
+  }
+}
+
+async function inspectPC() {
+  const trigger = $("review-pc-health"), panel = $("pc-review"), content = $("pc-review-content");
+  const summary = $("pc-review-status"), close = $("close-pc-review");
+  if (trigger.disabled) return;
+  state.repairReview = null;
+  panel.hidden = false;
+  trigger.disabled = close.disabled = true;
+  summary.textContent = "Arian læser PC’ens aktuelle målinger…";
+  content.replaceChildren(); panel.focus();
+  // Diagnostics run outside any selected agent task. Never include chat history,
+  // case IDs or references with this read-only request or its separate approval.
+  const call = body => request(apiRoot + "/repair", {body});
+  try {
+    const report = await call({action:"inspectDesktop"});
+    const checked = new Date().toLocaleTimeString("da-DK",{hour:"2-digit",minute:"2-digit"});
+    summary.textContent = "Kontrolleret " + checked + " · " + report.reply;
+    const suggested = report.recommended;
+    const run = async (action, guided = false) => {
+      if (trigger.disabled) return;
+      trigger.disabled = close.disabled = true;
+      const buttons = content.querySelectorAll("button");
+      buttons.forEach(item => item.disabled = true);
+      let approved = false;
+      try {
+        const preview = await call(guided ? {action:"reviewGuided", target:action.id} : {action:action.id, target:action.target});
+        const proposal = preview.confirmation;
+        if (!proposal?.id || (guided && (!proposal.guided || proposal.action !== action.id))) {
+          summary.textContent = "Forslaget kunne ikke kontrolleres. Tjek PC’en igen."; return;
+        }
+        if (!await confirmAction(proposal.title || action.title, proposal.detail || proposal.summary || preview.reply)) {
+          if (guided) {
+            const receipt = await call({action:"declineGuided", target:proposal.id});
+            summary.textContent = receipt.reply;
+          }
+          return;
+        }
+        approved = true;
+        summary.textContent = "Afventer kvittering på din godkendelse…";
+        const result = await call({confirmation:proposal.id});
+        if (result.job) { rememberJob(result.job); paintAllJobs(); }
+        if (guided && result.job?.id === proposal.id && result.job?.guided) {
+          state.repairReview = result.job.id;
+          const card = elem("div","repair-proposal stack");
+          card.id = "pc-review-result"; card.dataset.job = result.job.id;
+          content.replaceChildren(card);
+          paintRepairReview(result.job);
+        } else summary.textContent = result.reply + " Se Aktivitet og tjek derefter PC’en igen.";
+      } catch (error) {
+        summary.textContent = approved ? "Udfaldet er ukendt. Se Aktivitet og tjek PC’en før et nyt forsøg." : error.message;
+      } finally {
+        trigger.disabled = close.disabled = false;
+        buttons.forEach(item => item.disabled = approved);
+        if (approved) panel.focus({preventScroll:true});
+      }
+    };
+    if (suggested) {
+      const card = elem("div", "repair-proposal stack");
+      card.append(elem("small", "eyebrow", "Arians forslag"),
+        elem("h3", "", suggested.title), elem("p", "", suggested.observation),
+        elem("p", "muted", suggested.detail), elem("small", "", "Efterkontrol · " + suggested.verification));
+      if (suggested.history) card.append(elem("small","muted",suggested.history));
+      card.append(button("Gennemgå rettelsen", "primary", () => run(suggested, true)));
+      content.append(card);
+    }
+    content.append(diagnosticCards(asArray(report.checks)));
+    const offered = elem("div", "button-row");
+    const allowed = new Set(["startImages","releaseImageMemory","startSearch","retryImage","openStorage","openTaskManager","closeApp"]);
+    for (const action of asArray(report.actions)) {
+      if (!allowed.has(action.id) || !action.title || suggested?.id === action.id) continue;
+      offered.append(button(action.title, "secondary", () => run(action)));
+    }
+    if (offered.childElementCount) {
+      const more = elem("details","diagnostic-ok");
+      more.append(elem("summary","","Andre muligheder · gennemgå inden godkendelse"), offered);
+      content.append(more);
+    }
+  } catch (error) {
+    summary.textContent = "Kontrollen kunne ikke gennemføres. " + error.message;
+  } finally { trigger.disabled = close.disabled = false; }
+}
+
 function repairActions(actions, parent) {
   const row = elem("div", "button-row");
   for (const action of asArray(actions)) {
@@ -1418,12 +1610,7 @@ function writeRepairResult(data) {
   addReleaseLink(bubble, data.officialURL || proposal?.candidate?.releaseURL);
   appendResearchSources(bubble, data.sources);
   if (asArray(data.checks).length) {
-    const list = elem("ul");
-    for (const check of data.checks) {
-      const item = typeof check === "string" ? check : [check.title || check.name, check.detail || check.result].filter(value => typeof value === "string").join(" · ");
-      if (item) list.append(elem("li", "", item));
-    }
-    if (list.childElementCount) bubble.append(list);
+    bubble.append(diagnosticCards(data.checks));
   }
   if (proposal?.id) {
     state.voicePaused = true;
@@ -2285,7 +2472,7 @@ async function tick() {
 function paintCommands() {
   const query = $("command-search").value.trim().toLocaleLowerCase("da");
   const routeCommands = [
-    ["Hjem · Arian", "samtale skrive opgave hjælp", () => { location.hash = "overview"; openPage(); $("repair-input").focus(); }],
+    ["Hovedkvarter · Arian", "hjem samtale skrive opgave hjælp", () => { location.hash = "overview"; openPage(); $("repair-input").focus(); }],
     ["Ring til Arian", "mikrofon opkald stemme", () => $("call-shortcut").click()],
     ...["chat", "private", "image", "video", "song", "pc", "models", "voices", "builds"].map(key =>
       [pages[key][0], {image:"foto", video:"klip", song:"musik remix lyd", pc:"motorer drift", builds:"ipa github"}[key] || "", () => { location.hash = key; }]),
@@ -2343,6 +2530,14 @@ $("studio-model").addEventListener("change", event => {
   if (!isChat(state.page)) return;
   studioModels.set(state.page, event.target.value);
   paintStudioChoices();
+});
+$("auto-scenario").addEventListener("change", paintAuto);
+$("review-pc-health").addEventListener("click", inspectPC);
+$("close-pc-review").addEventListener("click", () => {
+  state.repairReview = null;
+  $("pc-review-content").replaceChildren();
+  $("pc-review-status").textContent = "";
+  $("pc-review").hidden = true; $("review-pc-health").focus();
 });
 $("models-auto-chat").addEventListener("click", () => selectChatFromCatalog("auto"));
 $("improve-models").addEventListener("click", () => {
@@ -2532,7 +2727,7 @@ liveWindow = globalThis.FadedDesktopLive?.mount({root: $("arian-live"), request}
 window.FadedPerformance?.mount($("desktop-performance"), request);
 window.FadedHelpers?.mount($("desktop-helpers"), request);
 cases = window.FadedCases?.mount({root: $("desktop-cases"), request});
-work = window.FadedWork?.mount({root: $("desktop-work"), memoryRoot: $("desktop-memory"), followupRoot: $("desktop-followups"), request,
+work = window.FadedWork?.mount({root: $("desktop-work"), activityRoot: $("home-activity"), memoryRoot: $("desktop-memory"), followupRoot: $("desktop-followups"), request,
   onRestore: row => {
     state.repair = [];
     $("repair-thread").replaceChildren();

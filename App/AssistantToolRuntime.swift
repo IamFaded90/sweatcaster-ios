@@ -1,4 +1,5 @@
 import Foundation
+import PhoneAgentCore
 
 /// One turn, one agent's files, with a bounded tool budget. Scripts run in the isolated phone worker.
 @MainActor final class AssistantToolRuntime {
@@ -74,7 +75,8 @@ import Foundation
         NotificationCenter.default.post(name: AgentWorkspaceRunner.changed, object: owner)
     }
 
-    func execute(_ call: AgentLocalTool.Request) async throws -> String? {
+    func execute(_ call: AgentLocalTool.Request, publicExtracts: Bool = false) async throws -> String? {
+        guard !publicExtracts || call.tool == AssistantToolCatalog.ID.web.rawValue else { return nil }
         guard let id = AssistantToolCatalog.ID(rawValue: call.tool) else {
             return resumeID == nil ? nil : "Kun lokale arbejdsrumsværktøjer er tilgængelige for denne genoptagelse."
         }
@@ -166,6 +168,13 @@ import Foundation
         case .web:
             guard (1...180).contains(call.input.count) else { return "Søgningen skal være kortere." }
             let result = try await AgentInternetTools.research(query: call.input, api: api)
+            guard !result.sources.isEmpty, !result.context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw APIError.input
+            }
+            if publicExtracts {
+                return PublicLookupEvidence.render(question: original, context: result.context,
+                    urls: result.sources.filter { $0.readPage || result.indexedExcerpts == true }.map { $0.url.absoluteString })
+            }
             return "Søgeresultat, kildedata: " + String(result.context.prefix(650)) + "\n"
                 + result.sources.prefix(2).map { $0.title + " " + $0.url.absoluteString }.joined(separator: "\n")
         case .song, .images, .browser, .workspace:

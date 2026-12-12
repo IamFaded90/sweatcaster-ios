@@ -386,8 +386,7 @@ extension Home {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
             TextField(title, value: value, format: .number.locale(Locale(identifier: "da_DK")))
-                .keyboardType(.numbersAndPunctuation).textFieldStyle(.roundedBorder)
-                .frame(minHeight: 48)
+                .keyboardType(.numbersAndPunctuation).textFieldStyle(.fadedTask)
         }
     }
     func heading(_ title: String) -> some View {

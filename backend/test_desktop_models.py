@@ -368,3 +368,46 @@ def test_auto_does_not_learn_from_a_version_replaced_during_chat(center, monkeyp
     monkeypatch.setattr(center.ollama, "chat", reply)
     assert center.chat([], model="auto")["text"] == "Samtalens svar"
     assert not center.outcomes
+
+
+def test_preview_matches_actual_local_selection_without_model_calls(center, monkeypatch):
+    center.ollama.add("qwen3.5:4b", OLD)
+    center.ollama.add("qwen2.5-coder:7b", NEW)
+    center.ollama.add("iamfaded:local", OLD)
+    center.ollama.add("x:cloud", OLD)
+    monkeypatch.setattr(center.ollama, "chat", lambda *args: pytest.fail("A preview cannot send a prompt"))
+    preview = center.inventory()["autoPreview"]
+    assert preview["state"] == "available"
+    examples = {"chat": {"role":"user","content":"Hej"}, "code":{"role":"user","content":"Python"},
+                "agent":{"role":"system","content":"AGENT_WORKFLOW"}, "analysis":{"role":"user","content":"Sammenlign"},
+                "creative":{"role":"user","content":"Digt"}, "vision":{"role":"user","images":["test"]}}
+    for task, example in examples.items():
+        assert preview["choices"][task]["id"] == center.auto_model([example])["model"]
+    assert "iamfaded" not in str(preview) and "x:cloud" not in str(preview)
+    assert not center.ollama.probes
+    center.outcomes[NEW] = [False,False,False]
+    updated = center.inventory()["autoPreview"]["choices"]
+    assert updated["code"]["id"] == center.auto_model([examples["code"]])["model"]
+    assert updated["code"]["id"] != preview["choices"]["code"]["id"]
+
+
+def test_preview_has_real_missing_busy_and_disconnected_states(center, monkeypatch):
+    assert center.inventory()["autoPreview"]["state"] == "missing"
+    center.ollama.add("qwen2.5-coder:7b", NEW)
+    center.active = "test"
+    preview = center.inventory()["autoPreview"]
+    assert preview["state"] == "busy" and "vision" not in preview["choices"]
+    def offline(*args):
+        raise ModelError("Offline")
+    monkeypatch.setattr(center.ollama, "models", offline)
+    assert center.inventory()["autoPreview"] == {"state":"offline", "choices":{}}
+
+
+def test_read_only_desktop_review_never_starts_a_repair_or_returns_process_list():
+    from sweatcaster.desktop_app import Desktop
+    checks = [{"title":"RAM", "state":"warning", "detail":"0,8 GB ledig"}]
+    actions = [{"id":"openTaskManager", "title":"Åbn Jobliste"}]
+    report = {"summary":"Tjek RAM", "checks":checks, "actions":actions, "resources":{"secret":"private process"}}
+    app = SimpleNamespace(repair=SimpleNamespace(diagnose=lambda: report, guided_repair=lambda _:None))
+    reply = Desktop._repair_action(app, {"action":"inspectDesktop"})
+    assert reply == {"reply":"Tjek RAM", "inspection":True, "checks":checks, "actions":actions, "recommended":None}

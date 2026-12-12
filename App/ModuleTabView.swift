@@ -184,7 +184,7 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
             }
             FadedDetailText("Bed fx om en pakkeliste med en tjeklisteknap. Du kan gennemgå forslaget før installation.")
             TextField("Hvad skal din tilføjelse gøre?", text: $brief, axis: .vertical)
-                .lineLimit(2...5)
+                .lineLimit(2...5).textFieldStyle(.fadedTask)
             Button("Lav forslag", systemImage: "sparkles", action: generate)
                 .frame(minHeight: 44)
                 .disabled(working != nil || !(1...800).contains(brief.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count))
@@ -195,6 +195,7 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
         Section("Fra GitHub") {
             TextField("https://github.com/ejer/projekt", text: $gitHubLink)
                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                .textFieldStyle(.fadedTask)
                 .accessibilityLabel("Link til et GitHub-projekt")
             Toggle("Hent en lokal webpakke", isOn: $localGitHubPackage)
                 .disabled(working != nil)

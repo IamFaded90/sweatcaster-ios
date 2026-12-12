@@ -8,11 +8,23 @@ import UIKit
         let title: String
     }
 
+    struct DraftPreview {
+        let text: String
+        let save: (String) -> Void
+    }
+
     let bot: VillageBot
     let api: LiveAPI?
     let startsOnPhone: Bool
     let opensAction: UUID?
+    struct SharedPhoto {
+        let data: Data
+        let onUse: () -> Void
+    }
+
     let sharedAttachment: AgentShareAttachment?
+    let sharedPhoto: SharedPhoto?
+    let draftPreview: DraftPreview?
     enum Source: String, CaseIterable, Identifiable {
         case phone = "iPhone", pc = "PC", composio = "Composio"
         var id: Self { self }
@@ -114,12 +126,15 @@ import UIKit
     @StateObject var kokoro = ChristelPlayer()
 
     init(bot: VillageBot, api: LiveAPI? = nil, startsOnPhone: Bool = false, opensAction: UUID? = nil,
-         sharedAttachment: AgentShareAttachment? = nil) {
+         sharedAttachment: AgentShareAttachment? = nil, sharedPhoto: SharedPhoto? = nil, draftPreview: DraftPreview? = nil) {
         self.bot = bot
         self.api = api
         self.startsOnPhone = startsOnPhone
         self.opensAction = opensAction
         self.sharedAttachment = sharedAttachment
+        self.sharedPhoto = sharedPhoto
+        self.draftPreview = draftPreview
+        _attachedPhoto = State(initialValue: sharedPhoto?.data)
         _nextDocument = State(initialValue: sharedAttachment?.document)
         _rememberedModel = AppStorage(wrappedValue: "", PhoneModels.agentModelKey(bot.id))
         _rememberedPCModel = AppStorage(wrappedValue: "", PhoneModels.agentPCModelKey(bot.id))
@@ -230,7 +245,18 @@ import UIKit
             }
             .onChange(of: gmailCheck?.id) { _, _ in scroll.scrollTo("end", anchor: .bottom) }
             .onChange(of: openAgentAction) { _, id in if let id { scroll.scrollTo(id, anchor: .center) } }
-            .safeAreaInset(edge: .bottom) { composer }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: FadedSpacing.xs) {
+                    PhoneAgentLiveControls(id: activePhoneTaskID ?? turns.last?.phoneTaskID, owner: bot.id)
+                    if keepHistory, phase == .active, source == .phone, routePreference == .phone || usePhoneOnce,
+                       running == nil, pendingPrompt == nil, !handsFree, !appleDictation.active, !whisper.active,
+                       !web, !answerAsCard, imageRevision == nil, !loadingPhoto, attachedPhoto == nil, interactiveTool == nil {
+                        AgentWorkflowSuggestion(owner: bot.id, draft: $draft, limit: 1_200)
+                            .id(bot.id)
+                    }
+                    composer
+                }
+            }
         }
     }
 
@@ -335,7 +361,29 @@ import UIKit
                                receipt: "Lokal kodekørsel · \(file.name)\n\n" + String(file.text.prefix(6_000)), source: "iPhone")
             }
         case .skills:
-            AgentSkillsView(bot: bot) { receipt in addAgentAction("Valgt kontakt", kind: .workflow("Telefonværktøjer"), receipt: receipt, source: "iPhone") }
+            AgentSkillsView(bot: bot, onResult: { receipt in
+                addAgentAction("Valgt kontakt", kind: .workflow("Telefonværktøjer"), receipt: receipt, source: "iPhone")
+            }, onDraft: { invocation in
+                guard pendingPrompt == nil, running == nil else {
+                    notice = "Vent til den igangværende opgave er stoppet eller færdig."
+                    return
+                }
+                guard !AgentSkillLibrary.firstLineIsInvocation(draft), !AgentSkillLibrary.Recipe.hasMarker(draft) else {
+                    notice = "Der er allerede valgt en arbejdsmetode i kladden."
+                    return
+                }
+                let updated = invocation + "\n" + draft
+                guard updated.count <= 1_200 else {
+                    notice = "Der er ikke plads til arbejdsmetoden i den nuværende kladde."
+                    return
+                }
+                usePhoneOnce = true
+                if AgentSkillLibrary.hasPhoneMethod(invocation) {
+                    web = false
+                    answerAsCard = false
+                }
+                draft = updated
+            })
         case .contacts(let query):
             AgentContactsView(bot: bot, initialQuery: query) { receipt in addAgentAction("Valgt kontakt", kind: .workflow("Telefonværktøjer"), receipt: receipt, source: "iPhone") }
         case .browser(let task):
@@ -489,7 +537,7 @@ import UIKit
                 loadModels()
                 if !loaded && keepHistory {
                     turns = MigratedAppData.shared.regularStudioTurns().filter { $0.botID == bot.id }
-                    draft = MigratedAppData.shared.chatDraft(draftKey)
+                    draft = draftPreview?.text ?? MigratedAppData.shared.chatDraft(draftKey)
                     if let opensAction, turns.contains(where: { $0.id == opensAction }) { openAgentAction = opensAction }
                 }
                 loaded = true
@@ -553,7 +601,7 @@ import UIKit
             .sheet(isPresented: $showRecordingTranscript) {
                 if let api { AgentRecordingTranscript(api: api, language: AgentWhisper.languageCode(dictationLanguage)) }
             }
-            .sheet(item: $translating) { AgentTranslationView(original: $0.reply, suggestedModel: selectedModel) }
+            .sheet(item: $translating) { AgentTranslationView(original: $0.reply, suggestedModel: selectedModel, allowsCloud: keepHistory) }
             .sheet(item: $gmailDraft) { turn in
                 if let api { GmailDraftView(api: api, draft: turn.reply) }
             }

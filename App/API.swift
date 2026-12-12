@@ -448,14 +448,15 @@ extension LiveAPI {
         return bytes
     }
 
-    func v2Chat(_ input: V2ChatRequest, willPost: (@Sendable () async -> Void)? = nil,
+    func v2Chat(_ input: V2ChatRequest, willPost: (@Sendable () async throws -> Void)? = nil,
                 receive: @Sendable (V2ChatEvent) async -> Void) async throws {
         try await checkRenderBeforeChat()
         var req = try v2Request("chat", method: "POST")
         req.httpBody = try JSONEncoder().encode(input)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         try Task.checkCancellation()
-        await willPost?()
+        try await willPost?()
+        try Task.checkCancellation()
         let bytes = try await v2Stream(req)
         defer { bytes.task.cancel() }
         var parser = V2ChatParser()

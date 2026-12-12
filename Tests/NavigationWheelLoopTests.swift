@@ -4,6 +4,21 @@ import XCTest
 final class NavigationWheelLoopTests: XCTestCase {
     private let ids = ["chat", "private", "home", "village", "film", "music"]
 
+    func testAllModesKeepSelectionAndPinsAndRejectStaleRoutes() {
+        let routes = ["Brain", "Gallery", "Arcade", "PrivateChat", "Notes", "Tasks", "more"]
+        for mode in NavigationWheelLoop.Layout.allCases {
+            let ids = mode.visible(routes, pinned: ["Tasks", "Tasks", "oldBot"], home: "Brain", selected: "PrivateChat", custom: nil)
+            XCTAssertTrue(ids.contains("PrivateChat"))
+            XCTAssertTrue(ids.contains("Brain"))
+            XCTAssertEqual(ids.firstIndex(of: "Tasks"), ids.firstIndex(of: "Brain")! + 1)
+            XCTAssertEqual(ids.count, Set(ids).count)
+            XCTAssertTrue(Set(ids).isSubset(of: Set(routes)))
+            let custom = mode.visible(routes, pinned: [], home: "Brain", selected: "Notes", custom: ["Arcade","oldBot","Arcade","Brain"])
+            XCTAssertEqual(custom, ["Arcade","Brain","Notes"])
+        }
+        XCTAssertEqual(NavigationWheelLoop.Layout.original.visible(routes, pinned: [], home: "Brain", selected: "Notes", custom: nil), routes)
+    }
+
     func testEveryRepeatedRowHasUniqueIdentityButKeepsTheOriginalRoute() {
         let positions = NavigationWheelLoop.positions(in: ids)
         XCTAssertEqual(Set(positions).count, positions.count)

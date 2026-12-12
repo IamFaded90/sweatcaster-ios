@@ -20,7 +20,12 @@ import SwiftUI
         NavigationStack {
             List {
                 Section {
-                    TextField("Søg i projektets kildefiler", text: $query).submitLabel(.search).onSubmit(search)
+                    TextField("Søg i projektets kildefiler", text: $query)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .textFieldStyle(.fadedTask).submitLabel(.search).onSubmit(search)
+                    if !query.isEmpty && !(3...500).contains(query.trimmingCharacters(in: .whitespacesAndNewlines).count) {
+                        FadedDetailText("Skriv mellem 3 og 500 tegn for at søge.")
+                    }
                     Button("Søg på PC’en", systemImage: "magnifyingglass", action: search)
                         .frame(minHeight: 44)
                         .disabled(loading != nil || !(3...500).contains(query.trimmingCharacters(in: .whitespacesAndNewlines).count))
@@ -40,6 +45,7 @@ import SwiftUI
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .scrollContentBackground(.hidden)
             .background(FadedBackground(variant: .terminal))
             .navigationTitle("Søg i projektet")

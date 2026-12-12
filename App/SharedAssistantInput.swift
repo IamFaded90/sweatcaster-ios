@@ -99,6 +99,11 @@ struct SharedAssistantInput: Identifiable, Sendable {
         return try attachment()
     }
 
+    func photoCopy() throws -> Data {
+        guard kind == .image else { throw Failure.malformed }
+        return try attachment()
+    }
+
     /// Removes only the app group's temporary copy, never the source shared by the user.
     func remove() throws {
         guard UUID(uuidString: folder.lastPathComponent) == id,
@@ -126,7 +131,10 @@ struct SharedAssistantInput: Identifiable, Sendable {
             return try document(readable.pages.map { ($0.0, $0.1, nil) }, truncated: readable.truncated, readingNotice: readable.notice)
         case .image:
             let image = try Self.thumbnail(attachment())
-            return try document([(nil, Self.recognizeText(image), nil)], truncated: false)
+            let text = Self.recognizeText(image)
+            if let document = try? document([(nil, text, nil)], truncated: false) { return document }
+            return Prepared(id: id, title: title, kind: kind, document: nil, url: nil,
+                excerpt: "", notice: "Fotoet kan vedhæftes som billede til opgaven.")
         case .office:
             guard let filename = manifest.filename else { throw Failure.malformed }
             let type = (filename as NSString).pathExtension.lowercased()

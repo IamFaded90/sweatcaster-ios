@@ -440,6 +440,7 @@ struct AgentWebSources: Decodable, Sendable {
     }
     let context: String
     let sources: [Source]
+    var indexedExcerpts: Bool?
 }
 
 @MainActor struct AgentPCToolsView: View {

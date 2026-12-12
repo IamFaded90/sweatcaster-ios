@@ -129,6 +129,17 @@ struct FadedPalette {
     var coralText: Color { coral }
     var warning: Color { isDark ? .yellow : FadedColors.dayAmber }
     var actionFill: Color { isDark ? lime : FadedColors.dayAction }
+
+    // Fields have an opaque base even when their parent is glass or a live image.
+    var inputFill: Color { isDark ? raised : card }
+    var inputFocus: Color { isDark ? lime : FadedColors.dayBlue }
+    func controlBorder(focused: Bool, increasedContrast: Bool) -> Color {
+        if focused { return inputFocus }
+        return increasedContrast ? text : secondary.opacity(isDark ? 0.62 : 0.68)
+    }
+    func supportingText(increasedContrast: Bool) -> Color {
+        increasedContrast ? text : secondary
+    }
 }
 
 enum FadedBrand {
@@ -204,9 +215,27 @@ enum FadedTypography {
 }
 
 struct FadedBackground: View {
-    enum Variant: Equatable { case standard, privateChat, village, terminal }
+    enum Variant: Equatable {
+        case standard, privateChat, village, terminal, agents, arcade, clips, studio, conversation, pages
+        var accent: Color {
+            switch self {
+            case .standard: return FadedBrand.blue
+            case .privateChat: return Color(red: 0.63, green: 0.40, blue: 0.96)
+            case .village: return Color(red: 0.43, green: 0.72, blue: 0.78)
+            case .terminal: return Color(red: 0.42, green: 0.78, blue: 0.98)
+            case .agents: return Color(red: 0.23, green: 0.52, blue: 1)
+            case .arcade: return Color(red: 0.75, green: 0.39, blue: 1)
+            case .clips: return Color(red: 0.88, green: 0.50, blue: 0.45)
+            case .studio: return Color(red: 0.51, green: 0.45, blue: 1)
+            case .conversation: return Color(red: 0.31, green: 0.64, blue: 1)
+            case .pages: return Color(red: 0.29, green: 0.71, blue: 0.85)
+            }
+        }
+    }
 
     var variant: Variant = .standard
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var surfaceContrast
     @Environment(\.fadedPalette) private var palette
     @Environment(\.fadedLookPreset) private var lookPreset
 
@@ -220,7 +249,12 @@ struct FadedBackground: View {
         case (.faded, .standard): palette.background
         case (.faded, .privateChat): Color(red: 0.17, green: 0.16, blue: 0.21)
         case (.faded, .village): Color(red: 0.12, green: 0.17, blue: 0.25)
-        case (.faded, .terminal): Color(red: 0.14, green: 0.18, blue: 0.22)
+        case (.faded, .terminal): Color(red: 0.09, green: 0.13, blue: 0.19)
+        case (.faded, .arcade): Color(red: 0.10, green: 0.08, blue: 0.20)
+        case (.faded, .clips): Color(red: 0.09, green: 0.10, blue: 0.16)
+        case (.faded, .studio): Color(red: 0.08, green: 0.11, blue: 0.23)
+        case (.faded, .conversation): Color(red: 0.05, green: 0.10, blue: 0.19)
+        default: palette.background
         }
     }
 
@@ -232,7 +266,10 @@ struct FadedBackground: View {
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
                 }
             }
-            .overlay { if palette.theme != .oled && variant != .standard { texture } }
+            .overlay {
+                if palette.theme != .oled && !opaque && surfaceContrast != .increased &&
+                    (variant == .village || variant == .terminal || variant == .arcade) { texture }
+            }
             .overlay {
                 if let lookPreset, palette.theme == .faded && variant == .standard {
                     lookPreset.background(in: palette)
@@ -240,11 +277,17 @@ struct FadedBackground: View {
             }
             .overlay {
                 // Presets keep their pattern, but must not swallow the motion setting.
-                if palette.theme != .oled { FadedBlueWallpaper() }
+                if palette.theme != .oled && !opaque && surfaceContrast != .increased {
+                    FadedBlueWallpaper()
+                    if variant != .standard {
+                        RadialGradient(colors: [variant.accent.opacity(palette.isDark ? 0.21 : 0.095), .clear],
+                                       center: .topLeading, startRadius: 8, endRadius: 410)
+                    }
+                }
             }
             .overlay {
-                if !palette.isDark {
-                    RadialGradient(colors: [FadedBrand.blue.opacity(0.12), .clear], center: .bottomTrailing,
+                if !palette.isDark && !opaque && surfaceContrast != .increased {
+                    RadialGradient(colors: [FadedBrand.blue.opacity(0.075), .clear], center: .bottomTrailing,
                                    startRadius: 14, endRadius: 420)
                 }
             }

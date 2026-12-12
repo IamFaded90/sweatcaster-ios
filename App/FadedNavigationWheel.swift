@@ -8,6 +8,72 @@ struct FadedWheelItem: Identifiable {
     var canPin = true
 }
 
+private struct FadedWheelEditor: View {
+    let items: [FadedWheelItem]
+    let mode: NavigationWheelLoop.Layout
+    let home: String
+    let pins: [String]
+    let existing: [String]?
+    let save: ([String]?) -> Void
+    @State private var draft: [String] = []
+    @State private var reset = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
+    private var available: [String] { items.map(\.id) }
+    private var excluded: [FadedWheelItem] { items.filter { !draft.contains($0.id) && !pins.contains($0.id) } }
+    var body: some View {
+        List {
+            Section {
+                ForEach(draft, id: \.self) { id in
+                    if let item = items.first(where: { $0.id == id }) {
+                        HStack {
+                            Label(item.title, systemImage: item.icon)
+                            Spacer()
+                            if id != home {
+                                Button("Skjul " + item.title, systemImage: "minus.circle") {
+                                    draft.removeAll { $0 == id }
+                                }.labelStyle(.iconOnly).buttonStyle(.borderless).frame(minWidth: 44, minHeight: 44)
+                            }
+                        }
+                    }
+                }.onMove { draft.move(fromOffsets: $0, toOffset: $1) }
+            } header: {
+                Text("I hjulet")
+            } footer: {
+                Text("Træk for at flytte. Fastgjorte faner følger Hjem. Skjul fjerner kun genvejen fra denne arbejdsform.")
+            }.listRowBackground(palette.card)
+            if !excluded.isEmpty {
+                Section("Skjult i hjulet") {
+                    ForEach(excluded) { item in
+                        Button(item.title, systemImage: "plus.circle") { draft.append(item.id) }
+                    }
+                }.listRowBackground(palette.card)
+            }
+            if existing != nil {
+                Button("Slet min tilpasning", role: .destructive) { reset = true }
+                    .confirmationDialog("Gendan dette hjul? Dine faner, fastgørelser og andre hjul bevares.", isPresented: $reset, titleVisibility: .visible) {
+                        Button("Gendan " + mode.rawValue, role: .destructive) { save(nil); dismiss() }
+                    }
+            }
+        }
+        .scrollContentBackground(.hidden).background { FadedBackground() }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle(mode.rawValue)
+        .onAppear {
+            draft = mode.visible(available, pinned: [], home: home, selected: home, custom: existing).filter { !pins.contains($0) }
+        }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Gem") {
+                    let dormant = (existing ?? []).filter { !available.contains($0) }
+                    save(draft + pins + dormant)
+                    dismiss()
+                }.disabled(!draft.contains(home))
+            }
+        }
+    }
+}
+
 /// Scrolling previews destinations. Only a button press changes the active screen.
 struct FadedNavigationWheel: View {
     let items: [FadedWheelItem]
@@ -22,6 +88,8 @@ struct FadedNavigationWheel: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @AppStorage(AppStorageKeys.qolHaptics) private var haptics = true
     @AppStorage("fadedai.navigation.pinned-tabs") private var storedPins = "[]"
+    @AppStorage("fadedai.navigation.layout") private var layout = NavigationWheelLoop.Layout.original
+    @AppStorage("fadedai.navigation.layouts.v1") private var layoutsJSON = "{}"
     @ScaledMetric(relativeTo: .caption) private var itemWidth: CGFloat = 92
     @ScaledMetric(relativeTo: .caption) private var itemHeight: CGFloat = 64
     @State private var centeredPosition: NavigationWheelLoop.Position?
@@ -41,8 +109,32 @@ struct FadedNavigationWheel: View {
         var seen = Set<String>()
         return Array(saved.filter { pinnable.contains($0) && seen.insert($0).inserted }.prefix(3))
     }
+    private var customLayouts: [String: [String]] {
+        (try? JSONDecoder().decode([String: [String]].self, from: Data(layoutsJSON.utf8))) ?? [:]
+    }
     private var itemIDs: [String] {
-        NavigationWheelLoop.order(items.map(\.id), pinned: pinnedIDs, after: homeID)
+        layout.visible(items.map(\.id), pinned: pinnedIDs, home: homeID, selected: selectedID, custom: customLayouts[layout.id])
+    }
+    private func storeLayout(_ ids: [String]?) {
+        var customs = customLayouts
+        customs[layout.id] = ids
+        if let data = try? JSONEncoder().encode(customs) { layoutsJSON = String(decoding: data, as: UTF8.self) }
+    }
+    private var layoutSection: some View {
+        Section {
+            Picker("Mit fanehjul", selection: $layout) {
+                ForEach(NavigationWheelLoop.Layout.allCases) { mode in Text(mode.rawValue).tag(mode) }
+            }
+            NavigationLink {
+                FadedWheelEditor(items: items, mode: layout, home: homeID, pins: pinnedIDs,
+                                 existing: customLayouts[layout.id], save: storeLayout)
+            } label: { Label("Tilpas rækkefølge og synlighed", systemImage: "slider.horizontal.3") }
+        } header: {
+            Text("Arbejdsform")
+        } footer: {
+            Text("Din åbne fane og dine fastgjorte faner er altid med. Alle faner kan åbnes herfra.")
+        }
+        .listRowBackground(palette.card)
     }
 
     var body: some View {
@@ -102,6 +194,7 @@ struct FadedNavigationWheel: View {
         let unpinned = matches.filter { !pinnedIDs.contains($0.id) }
         return NavigationStack {
             List {
+                if query.isEmpty { layoutSection }
                 if matches.isEmpty {
                     ContentUnavailableView.search(text: query)
                         .listRowBackground(Color.clear)
@@ -185,8 +278,8 @@ struct FadedNavigationWheel: View {
     private func openPendingTab() {
         guard let id = pendingTabID else { return }
         pendingTabID = nil
-        if itemIDs.contains(id) {
-            center(on: id)
+        if items.contains(where: { $0.id == id }) {
+            if itemIDs.contains(id) { center(on: id) }
             open(id)
         }
     }
@@ -250,6 +343,11 @@ struct FadedNavigationWheel: View {
                 if selected {
                     RoundedRectangle(cornerRadius: 16)
                         .fill(usesOpaqueSurface ? palette.raised : selectionAccent.opacity(palette.isDark ? 0.15 : 0.12))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(
+                                LinearGradient(colors: [selectionAccent.opacity(0.45), .clear, selectionAccent.opacity(0.16)],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing))
+                        }
                 }
             }
             .contentShape(Rectangle())

@@ -58,12 +58,18 @@ import UniformTypeIdentifiers
                                 Label("Dit nye mix", systemImage: "waveform").font(.headline)
                                 if let original = bench.sourceURL {
                                     HStack {
-                                        Button("A · Original") { compare(original: original, mix: result, playOriginal: true) }
-                                        Button("B · Mit mix") { compare(original: original, mix: result, playOriginal: false) }
-                                    }.buttonStyle(.bordered).frame(minHeight: 44)
-                                    Text("Skift ved samme tidspunkt. Et ændret tempo kan flytte musikalske slag.").font(.caption).foregroundStyle(.secondary)
+                                        Button(bench.playing == original ? "Stop A" : "A · Original") {
+                                            compare(original: original, mix: result, playOriginal: true)
+                                        }
+                                        Button(bench.playing == result ? "Stop B" : "B · Mit mix") {
+                                            compare(original: original, mix: result, playOriginal: false)
+                                        }
+                                    }.buttonStyle(.bordered).controlSize(.large)
+                                    Text("Skift mellem A og B samme sted i uddraget. Positionen tilpasses mixets tempo.")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Button(bench.playing == result ? "Stop mix" : "Hør mix", systemImage: bench.playing == result ? "stop.fill" : "play.fill") { preview(result) }
                                 }
-                                Button(bench.playing == result ? "Stop mix" : "Hør mix", systemImage: bench.playing == result ? "stop.fill" : "play.fill") { preview(result) }
                                 Button("Gem i Mit bibliotek", systemImage: "music.note.list") { bench.saveMix() }
                                 Button("Brug mixet som inspiration", systemImage: "lightbulb") {
                                     bench.reference(.inspiration, onPhone: onPhone, useMix: true) { dismiss() }
@@ -117,8 +123,13 @@ import UniformTypeIdentifiers
     }
 
     private func compare(original: URL, mix: URL, playOriginal: Bool) {
-        let seconds = min(bench.clipSeconds, bench.clipSeconds / bench.mix.effectiveTempo)
-        if let id = bench.compare(original: original, version: mix, originalStart: bench.start, seconds: seconds, playOriginal: playOriginal) {
+        if bench.playing == (playOriginal ? original : mix) {
+            bench.stopPlayback()
+            previewID = nil
+            return
+        }
+        if let id = bench.compare(original: original, version: mix, originalStart: bench.start,
+                                  seconds: bench.clipSeconds, versionRate: bench.mix.effectiveTempo, playOriginal: playOriginal) {
             previewID = id
         }
     }
@@ -176,19 +187,40 @@ import UniformTypeIdentifiers
                     stem("Trommer", key: "drums", value: $bench.mix.drums)
                     stem("Bas", key: "bass", value: $bench.mix.bass)
                     stem("Øvrige instrumenter", key: "other", value: $bench.mix.other)
-                    Button("Lav karaoke · slå vokalen fra", systemImage: "mic.slash") { bench.mix.vocals = 0 }
-                        .frame(minHeight: 44)
+                    Menu {
+                        Button("Kun vokal", systemImage: "mic") { selectTracks(vocals: 1, instruments: 0) }
+                        Button("Karaoke uden vokal", systemImage: "mic.slash") { selectTracks(vocals: 0, instruments: 1) }
+                        Button("Alle spor på 100 %", systemImage: "slider.horizontal.3") { selectTracks(vocals: 1, instruments: 1) }
+                    } label: {
+                        Label("Vælg spor til mixet", systemImage: "music.note.list").frame(minHeight: 44)
+                    }
+                    Text("Afspil ét spor ad gangen med ▶. Lydstyrken og valget af spor bruges, når du laver mixet.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
     }
+    private func selectTracks(vocals: Double, instruments: Double) {
+        var settings = bench.mix
+        settings.vocals = vocals
+        settings.drums = instruments
+        settings.bass = instruments
+        settings.other = instruments
+        bench.mix = settings
+    }
+
     private func stem(_ name: String, key: String, value: Binding<Double>) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(name); Spacer()
+                VStack(alignment: .leading) {
+                    Text(name)
+                    Text(value.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Spacer()
                 if let file = bench.stems[key] {
                     Button { preview(file) } label: { Image(systemName: bench.playing == file ? "stop.fill" : "play.fill").frame(width: 44, height: 44) }
-                        .accessibilityLabel("Hør " + name)
+                        .accessibilityLabel((bench.playing == file ? "Stop " : "Hør ") + name)
                     ShareLink(item: file) { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) }.accessibilityLabel("Del " + name)
                 }
             }
@@ -218,6 +250,10 @@ import UniformTypeIdentifiers
                     }.padding(.top, 12)
                 }
                 FadedPrimaryButton("Lav mit mix", icon: "waveform") { bench.render() }
+                    .disabled(bench.stemsMatch && bench.mix.gains.values.allSatisfy { $0 == 0 })
+                if bench.stemsMatch && bench.mix.gains.values.allSatisfy({ $0 == 0 }) {
+                    Text("Alle spor er dæmpet. Skru op for mindst ét spor.").font(.footnote)
+                }
                 Text("Tryk Lav mit mix for at høre justeringerne. Din original ændres aldrig.").font(.caption).foregroundStyle(.secondary)
             }
         }

@@ -1,23 +1,392 @@
 import Foundation
 
 enum AgentSkillLibrary {
-    static let tools: Set<String> = ["calendar", "reminders", "contacts", "mail", "browser", "camera", "documents", "files", "web", "voice"]
+    static let tools: Set<String> = ["calendar", "reminders", "contacts", "mail", "browser", "camera", "documents", "files", "web", "voice", "pages"]
     struct Skill: Codable, Identifiable, Equatable {
         var id = UUID()
         let name, description, instructions: String
         let requestedTools: [String]
+        var examples: [String]? = nil
         var enabledFor: Set<UUID> = []
+        var requiresExplicitUse: Bool? = nil
+        var workflowOwner: UUID? = nil
+        // Optional for methods already on the phone. Revisions never contain
+        // material, tool arguments, the task's approval or even the task ID.
+        var rule: WorkflowRule? = nil
+        var ruleRevision: Int? = nil
+        var previousRule: RuleSnapshot? = nil
+        var revision: Int { ruleRevision ?? 1 }
+        var effectiveInstructions: String {
+            guard requiresExplicitUse == true, let rule else { return instructions }
+            return rule.instruction + "\n" + instructions
+        }
+        var invocation: String { "Brug arbejdsmetoden: «\(name)»" }
+        func visible(to owner: UUID) -> Bool { workflowOwner == nil || workflowOwner == owner }
         var unsupported: [String] { requestedTools.filter { !tools.contains($0) } }
-        var valid: Bool { !name.isEmpty && name.count <= 80 && !description.isEmpty && description.count <= 300 && !instructions.isEmpty && instructions.utf8.count <= 16_000 && requestedTools.count <= 20 && enabledFor.count <= 100 }
+        var valid: Bool {
+            !name.isEmpty && name.count <= 80 && !description.isEmpty && description.count <= 300 &&
+                !instructions.isEmpty && instructions.utf8.count <= 16_000 && requestedTools.count <= 20 &&
+                enabledFor.count <= 100 && (examples ?? []).count <= 10 &&
+                (examples ?? []).allSatisfy { !$0.isEmpty && $0.count <= 120 } &&
+                (requiresExplicitUse != true || workflowOwner.map { enabledFor.isSubset(of: [$0]) } == true) &&
+                ((rule == nil && ruleRevision == nil && previousRule == nil) ||
+                 (requiresExplicitUse == true && revision > 0 && revision < Int.max))
+        }
         func relevant(to question: String) -> Bool {
             let terms = Set((name + " " + description).lowercased().split { !$0.isLetter && !$0.isNumber }.filter { $0.count >= 4 }.map(String.init))
             let words = Set(question.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
             return !terms.isDisjoint(with: words)
         }
+        func relevance(to question: String) -> Int {
+            if requiresExplicitUse == true {
+                guard let first = question.split(whereSeparator: \.isNewline).first else { return 0 }
+                return first.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(invocation) == .orderedSame ? 3 : 0
+            }
+            let words = question.lowercased().split { !$0.isLetter && !$0.isNumber }
+            let normalizedQuestion = " " + words.joined(separator: " ") + " "
+            let matchedExample = (examples ?? []).contains { example in
+                let phrase = example.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+                return !phrase.isEmpty && normalizedQuestion.contains(" " + phrase + " ")
+            }
+            return matchedExample ? 2 : (relevant(to: question) ? 1 : 0)
+        }
+    }
+
+    /// Only known tool kinds supply these templates. Original requests, values, arguments and
+    /// receipt contents never enter the reusable method.
+    enum WorkflowStep: String, Hashable {
+        case source, web, mail, calendar, reminders, calculate, document
+
+        init?(tool: String) {
+            switch tool {
+            case "source_read", "source_search": self = .source
+            case "web_search", "web_read", "card_identity", "card_sales": self = .web
+            case "mail_find", "mail_read": self = .mail
+            case "calendar_list": self = .calendar
+            case "reminder_list": self = .reminders
+            case "calculator": self = .calculate
+            case "document_create": self = .document
+            default: return nil
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .source: "Læs det delte materiale"
+            case .web: "Undersøg offentlige kilder"
+            case .mail: "Læs relevant mail"
+            case .calendar: "Tjek kalenderen"
+            case .reminders: "Find påmindelser"
+            case .calculate: "Beregn og kontrollér tal"
+            case .document: "Gem den nye leverance"
+            }
+        }
+
+        var tool: String? {
+            switch self {
+            case .source: "documents"
+            case .web: "web"
+            case .mail: "mail"
+            case .calendar: "calendar"
+            case .reminders: "reminders"
+            case .calculate: nil
+            case .document: "files"
+            }
+        }
+
+        var instruction: String {
+            switch self {
+            case .source: "Læs det materiale, der er valgt til den nye opgave."
+            case .web: "Læs aktuelle, offentlige kilder og angiv, hvad de dokumenterer."
+            case .mail: "Læs relevant mail på den godkendte konto. Aflever et svarudkast uden afsendelse."
+            case .calendar: "Læs de relevante aftaler uden at ændre dem."
+            case .reminders: "Læs kun de påmindelser, der er relevante for den nye opgave."
+            case .calculate: "Regn med dokumenterede værdier, og vis manglende beløb særskilt."
+            case .document: "Gem og kontrollér et nyt dokument, hvis brugeren beder om det."
+            }
+        }
+    }
+
+    static func workflowSteps(verifiedTools: [String]) -> [WorkflowStep] {
+        var seen = Set<WorkflowStep>()
+        return Array(verifiedTools.compactMap(WorkflowStep.init(tool:)).filter { seen.insert($0).inserted }.prefix(4))
+    }
+
+    struct RuleSnapshot: Codable, Equatable {
+        let rule: WorkflowRule?
+    }
+
+    /// Only typed conditions and outcomes can reach the planner. The preview
+    /// and the prompt use the same branches, never a pasted tool response.
+    struct WorkflowRule: Codable, Equatable {
+        enum Condition: String, CaseIterable, Codable {
+            case shipping, evidence, duplicate
+            var title: String {
+                switch self {
+                case .shipping: "Fragt indgår i prisen"
+                case .evidence: "Kilden bekræfter oplysningen"
+                case .duplicate: "Spørgsmålet er allerede besvaret"
+                }
+            }
+            var whenTrue: String {
+                switch self {
+                case .shipping: "Medregn fragten kun én gang."
+                case .evidence: "Vis fundet med kilden."
+                case .duplicate: "Bevar svaret uden at spørge igen."
+                }
+            }
+            var whenFalse: String {
+                switch self {
+                case .shipping: "Læg særskilt oplyst fragt til én gang."
+                case .evidence: "Markér påstanden som ubekræftet."
+                case .duplicate: "Spørg kun én gang, hvis svaret er nødvendigt."
+                }
+            }
+        }
+        enum Unclear: String, CaseIterable, Codable {
+            case flag, ask
+            var title: String {
+                switch self {
+                case .flag: "Markér det uafklarede og vis delresultatet."
+                case .ask: "Spørg kun, hvis det ændrer resultatet."
+                }
+            }
+        }
+        var condition: Condition
+        var unclear: Unclear
+
+        func outcome(_ matches: Bool?) -> String {
+            guard let matches else { return unclear.title }
+            return matches ? condition.whenTrue : condition.whenFalse
+        }
+        var instruction: String {
+            "Hvis \(condition.title.lowercased()): \(outcome(true)) Ellers: \(outcome(false)) Ved tvivl: \(outcome(nil)) Gæt aldrig."
+        }
+        var examples: [(input: String, matches: Bool?)] {
+            switch condition {
+            case .shipping:
+                [("450 kr. inkl. fragt", true), ("450 kr. plus 30 kr. i fragt", false), ("450 kr. uden leveringsvilkår", nil)]
+            case .evidence:
+                [("Bilaget bekræfter tirsdag", true), ("Bilaget afviser tirsdag", false), ("Bilaget mangler", nil)]
+            case .duplicate:
+                [("Tråden oplyser tidspunktet", true), ("Tidspunktet er ikke aftalt", false), ("Der står to forskellige tidspunkter", nil)]
+            }
+        }
+    }
+
+    static func workflow(name: String, steps: [WorkflowStep], owner: UUID, rule: WorkflowRule? = nil) throws -> Skill {
+        let title = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !title.contains("«"), !title.contains("»"), (1...4).contains(steps.count),
+              Set(steps).count == steps.count else { throw Failure.workflow }
+        let instructions = (["Brug kun input fra den nye opgave. Spørg om den afgørende detalje, hvis sagen mangler. Gennemfør kun handlinger med den nødvendige godkendelse."]
+            + steps.map(\.instruction)).joined(separator: "\n")
+        let skill = Skill(name: title, description: steps.map(\.title).joined(separator: " · "),
+                          instructions: instructions, requestedTools: Set(steps.compactMap(\.tool)).sorted(),
+                          enabledFor: [owner], requiresExplicitUse: true, workflowOwner: owner, rule: rule)
+        guard skill.valid else { throw Failure.workflow }
+        return skill
+    }
+
+    static func firstLineIsInvocation(_ question: String) -> Bool {
+        question.split(whereSeparator: \.isNewline).first?.trimmingCharacters(in: .whitespaces)
+            .lowercased().hasPrefix("brug arbejdsmetoden: «") == true
+    }
+
+    static func hasPhoneMethod(_ draft: String) -> Bool {
+        firstLineIsInvocation(draft) || Recipe.hasMarker(draft)
+    }
+
+    /// Ephemeral, opt-in hint. Match only a saved owner's rule against the new
+    /// draft, never against a previous conversation, attachment or tool output.
+    struct WorkflowHint: Equatable {
+        let method: Skill
+        let reason: String
+
+        static func best(in methods: [Skill], owner: UUID, draft: String,
+                         available: Set<String>, limit: Int) -> Self? {
+            guard draft.unicodeScalars.count <= limit, draft.count >= 8 else { return nil }
+            let text = draft.lowercased()
+            let words = Set(text.split { !$0.isLetter }.map(String.init))
+            guard words.count >= 2, !text.contains("brug arbejdsmetoden:"),
+                  !text.contains(Recipe.prefix.lowercased()),
+                  !["brug ikke", "uden metode", "ingen metode", "uden arbejdsmetode", "ingen arbejdsmetode",
+                    "ret kun", "ændr kun", "gør den kortere", "hvad betyder"].contains(where: text.contains)
+            else { return nil }
+            func has(_ terms: String...) -> Bool { !words.isDisjoint(with: terms) }
+            let shipping = has("fragt", "fragten", "fragtpris", "fragtprisen", "porto", "levering", "leveringen",
+                               "leveringsomkostninger", "shipping") &&
+                has("inkl", "inklusive", "medregn", "sammenlign", "sammenhold", "tilbud", "pris", "priser",
+                    "prisen", "total", "totalpris", "billigst", "billigste", "regn", "beregn", "koster", "dkk")
+            let evidence = has("kilde", "kilder", "kilden", "kilderne", "belæg", "dokumentation", "kildekritik",
+                               "kildehenvisninger", "beviser", "påstanden", "påstandene") &&
+                has("find", "vis", "tjek", "kontrollér", "kontroller", "bekræft", "verificer", "verificér",
+                    "med", "dokumentér", "undersøg", "vurdér", "efterprøv", "sammenhold")
+            let mail = has("mail", "mailen", "mails", "mailtråden", "mailtråd", "email", "indbakken")
+            let reply = has("svarudkast", "svar", "besvar", "besvare", "kladde", "udkast", "spørg", "svarmail")
+            let duplicate = reply && (mail || has("besvaret", "spørgsmålet", "spørgsmål", "gentagelser", "igen"))
+            var winner: Self?
+            var highest = 0, tied = false
+            for skill in methods {
+                guard skill.workflowOwner == owner, skill.requiresExplicitUse == true, skill.enabledFor.contains(owner),
+                      let rule = skill.rule, Set(skill.requestedTools).isSubset(of: available),
+                      !skill.requestedTools.contains("mail") || mail,
+                      !skill.requestedTools.contains("calendar") || has("kalender", "kalenderen", "aftaler"),
+                      !skill.requestedTools.contains("reminders") || has("påmindelser", "påmindelse"),
+                      skill.invocation.unicodeScalars.count + 1 + draft.unicodeScalars.count <= limit
+                else { continue }
+                let reason: String
+                switch rule.condition {
+                case .shipping where shipping: reason = "Din regel om fragt og totalpris"
+                case .evidence where evidence: reason = "Din regel om kildebelæg"
+                case .duplicate where duplicate: reason = "Din regel om allerede besvarede spørgsmål"
+                default: continue
+                }
+                let name = skill.name.lowercased().split { !$0.isLetter }.filter { $0.count >= 4 }.map(String.init)
+                let score = 1 + words.intersection(name).count
+                if score > highest {
+                    winner = Self(method: skill, reason: reason)
+                    highest = score
+                    tied = false
+                } else if score == highest { tied = true }
+            }
+            return tied ? nil : winner
+        }
+    }
+
+    /// Built-in methods are optional and have narrower rights than ordinary chat.
+    /// The first line travels with the durable task. Never infer a method from a
+    /// source, a tool result, a clarification or a suggested action from the model.
+    enum Recipe: String, CaseIterable, Identifiable {
+        case publicPage = "Research til Page"
+        case filePage = "Bilag til Page"
+        case invoice = "Tjek min regning"
+        case conflicts = "Passer tiden fra mailen?"
+        case day = "Min dag med pauser"
+
+        var id: String { rawValue }
+        static let prefix = "iPhone-metode · "
+        var heading: String { Self.prefix + rawValue }
+        var introduction: String { heading + "\n" + request }
+
+        static func selected(in goal: String) -> Self? {
+            guard let first = goal.split(whereSeparator: \.isNewline).first else { return nil }
+            let title = first.trimmingCharacters(in: .whitespaces)
+            return allCases.first { title.caseInsensitiveCompare($0.heading) == .orderedSame }
+        }
+        static func hasMarker(_ goal: String) -> Bool {
+            goal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                .hasPrefix(prefix.trimmingCharacters(in: .whitespaces).lowercased())
+        }
+        var icon: String {
+            switch self {
+            case .publicPage: "globe"
+            case .filePage: "chart.bar.doc.horizontal"
+            case .invoice: "sum"
+            case .conflicts: "envelope.open"
+            case .day: "calendar.day.timeline.left"
+            }
+        }
+        var request: String {
+            switch self {
+            case .publicPage: "Undersøg emnet på nettet. Gem fund med kildelinks og datoer på en Page efter mit ja."
+            case .filePage: "Læs det delte materiale. Gem en Page med nøgletal, en tabel og det, der mangler, efter mit ja."
+            case .invoice: "Læs regningen og beregn summen af poster, rabat, gebyrer og moms. Vis afvigelser og manglende beløb."
+            case .conflicts: "Læs aftalen i min Gmail. Tjek min kalender og foreslå et svar til afsenderen. Send og book intet."
+            case .day: "Tjek min kalender og mine påmindelser. Foreslå dagens rækkefølge og ledige pauser uden at ændre noget."
+            }
+        }
+        var hint: String {
+            switch self {
+            case .publicPage: "Skriv et offentligt emne eller indsæt et offentligt link. Søgeord kan sendes til en søgetjeneste."
+            case .filePage: "Indsæt f.eks. månedens forbrug, eller tilføj et foto eller en fil i chatten."
+            case .invoice: "Tilføj et foto, en fil eller de relevante tal i chatten."
+            case .conflicts: "Angiv afsender og emne. Mail læses gennem din tilsluttede Gmail."
+            case .day: "Tilføj eventuelt et ønske, f.eks. en times frokostpause."
+            }
+        }
+        var capabilities: [String] {
+            switch self {
+            case .publicPage: ["web", "pages"]
+            case .filePage: ["documents", "pages"]
+            case .invoice: ["documents"]
+            case .conflicts: ["mail", "calendar"]
+            case .day: ["calendar", "reminders"]
+            }
+        }
+        var acceptsMaterial: Bool { self == .invoice || self == .filePage }
+        var writesPage: Bool { self == .publicPage || self == .filePage }
+        var requiredReads: Set<String> {
+            switch self {
+            case .publicPage: ["list_pages", "web_read"]
+            case .filePage: ["list_pages", "source_read"]
+            case .invoice: ["source_read", "calculator"]
+            case .conflicts: ["mail_read", "calendar_list"]
+            case .day: ["calendar_list", "reminder_list"]
+            }
+        }
+        var permittedTools: Set<String> {
+            var names = requiredReads.union(["tool_help", "receipt_read", "date", "calculator"])
+            if writesPage { names.formUnion(["list_pages", "get_page", "create_page", "update_page"]) }
+            if acceptsMaterial { names.insert("source_search") }
+            if self == .publicPage { names.insert("web_search") }
+            if self == .conflicts { names.insert("mail_find") }
+            return names
+        }
+        var instructions: String {
+            let rule = "Brug denne iPhone-metode. Kontrollér med " + requiredReads.sorted().joined(separator: " og ") + ". "
+            switch self {
+            case .publicPage: return rule + "Læs selve siden. Brug kun offentlige søgeord fra brugerens emne. Angiv et læst HTTPS-link pr. fund i tabellen. Kald list_pages før lagring. Ingen opdateringsinstruktion."
+            case .filePage: return rule + "Læs fra position 0. Vis enhed og kilde pr. række. Kald list_pages før lagring. Ingen opdateringsinstruktion."
+            case .invoice: return rule + "Læs fra position 0. Læg kun moms til beløb uden moms. Vis regnestykke og differencen fra den oplyste total. Gæt ikke manglende poster."
+            case .conflicts: return rule + "Find den relevante mail. Sammenhold dato, interval og tidszone med kalenderen. Spørg ved tvivl. Afslør ingen private kalenderdetaljer i svarudkastet."
+            case .day: return rule + "Vis aftaler som faste tidsrum. Undgå dobbeltbookinger og markér dine egne forslag. Nævn begrænsninger i udtrækket."
+            }
+        }
+        var accessLabels: [String] {
+            capabilities.map { Self.capabilityTitle($0) }
+        }
+        static func capabilityTitle(_ capability: String) -> String {
+            ["web": "Web", "pages": "Pages", "documents": "Delt materiale", "mail": "Gmail",
+             "calendar": "Kalender", "reminders": "Påmindelser"][capability] ?? capability
+        }
+        func issue(available: Set<String>, hasMaterial: Bool) -> String? {
+            let missing = capabilities.filter { !available.contains($0) }.map(Self.capabilityTitle)
+            if !missing.isEmpty { return "Mangler adgang til " + missing.joined(separator: " og ") + "." }
+            if hasMaterial && !acceptsMaterial { return "Fjern vedhæftningen eller vælg en metode til delt materiale." }
+            return nil
+        }
+    }
+
+    static var suggested: [Skill] {
+        [
+            Skill(name: "Sammenlign tilbud", description: "Sammenlign priser, fragt, gebyrer og vilkår i valgte tilbud.",
+                  instructions: "Læs de valgte kilder. Hold pris, fragt og gebyrer adskilt. Regn totalen i samme valuta med en oplyst eller dokumenteret kurs. Angiv manglende beløb og vis hvilke kilder, der understøtter anbefalingen. Gem kun efter brugerens ønske.",
+                  requestedTools: ["documents"], examples: ["hvilket tilbud er billigst", "sammenlign de to priser"]),
+            Skill(name: "Svarudkast til mail", description: "Læs en mailtråd og et eventuelt valgt bilag, og skriv en kladde.",
+                  instructions: "Bevar aftalte oplysninger fra tråden og det valgte bilag. Spørg kun om det, der reelt mangler, og nævn hvert spørgsmål én gang. Aflever et svarudkast uden afsendelse.",
+                  requestedTools: ["mail"], examples: ["skriv et svar til dem", "lav et svarudkast"]),
+            Skill(name: "Undersøg og dokumentér", description: "Undersøg en påstand eller et spørgsmål med offentlige webkilder.",
+                  instructions: "Læs de relevante sider og vis kildelink og dato, hvor de findes. Skeln verificerede fund fra søgetræf, antagelser og ubesvarede spørgsmål. Oplys når en kilde ikke er tilgængelig.",
+                  requestedTools: ["web"], examples: ["tjek om det passer", "find dokumentation for"]),
+            Skill(name: "Forbered min aftale", description: "Find en aftale i Kalender og lav en kort forberedelse.",
+                  instructions: "Find den relevante aftale og medtag tidspunkt, sted og det, der skal forberedes. Spørg ved tvetydige aftaler. Brug kun allerede valgte kilder til øvrige detaljer. Ændr ingen aftaler som del af forberedelsen.",
+                  requestedTools: ["calendar"], examples: ["hvad skal jeg forberede", "gør mig klar til mødet"]),
+            Skill(name: "Gem en rapport", description: "Saml en opgaves fund og næste skridt i en fil.",
+                  instructions: "Saml de verificerede fund, åbne spørgsmål og næste skridt i et dokument. Brug den eksisterende filhandling, når brugeren har bedt om at gemme. Kontrollér kvitteringen, før filen vises som gemt.",
+                  requestedTools: ["files"], examples: ["gem anbefalingen", "saml det i en fil"])
+        ]
     }
     enum Failure: LocalizedError {
-        case format, full
-        var errorDescription: String? { self == .full ? "Der er allerede 40 færdigheder. Slet en, før du importerer flere." : "Brug en UTF-8 Markdown-fil med name og description i frontmatter samt instruktioner nedenunder. Højst 24 KB." }
+        case format, full, duplicate, workflow, unavailable
+        var errorDescription: String? {
+            switch self {
+            case .full: "Der er allerede 40 færdigheder. Slet en, før du importerer flere."
+            case .duplicate: "Den samme færdighed er allerede i biblioteket."
+            case .format: "Brug en UTF-8 Markdown-fil med name og description i frontmatter samt instruktioner nedenunder. Højst 24 KB."
+            case .workflow: "Giv arbejdsmetoden et kort navn uden « eller », og vælg mindst ét trin."
+            case .unavailable: "Metoden er ændret eller ikke tilgængelig. Åbn listen igen."
+            }
+        }
     }
     static func parse(_ data: Data) throws -> Skill {
         guard data.count <= 24_000, let text = String(data: data, encoding: .utf8) else { throw Failure.format }
@@ -49,16 +418,87 @@ enum AgentSkillLibrary {
         func save(_ values: [Skill]) throws {
             guard values.count <= 40, values.allSatisfy(\.valid), Set(values.map(\.id)).count == values.count else { throw Failure.full }
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            try JSONEncoder().encode(values).write(to: file, options: [.atomic, .completeFileProtection])
+            let data = try JSONEncoder().encode(values)
+            guard data.count <= 700_000 else { throw Failure.full }
+            try data.write(to: file, options: [.atomic, .completeFileProtection])
+        }
+
+        enum Change {
+            case enable(Bool), setRule(WorkflowRule?), undoRule, remove
+        }
+
+        /// Do not save an entire stale list from a sheet. A different bot may
+        /// have added a method while the sheet was open.
+        func change(_ skill: Skill, owner: UUID, _ change: Change) throws {
+            var values = try load()
+            guard skill.visible(to: owner), let i = values.firstIndex(of: skill) else { throw Failure.unavailable }
+            switch change {
+            case .enable(let on):
+                if on {
+                    guard skill.unsupported.isEmpty else { throw Failure.unavailable }
+                    values[i].enabledFor.insert(owner)
+                } else {
+                    values[i].enabledFor.remove(owner)
+                }
+            case .setRule(let rule):
+                guard skill.workflowOwner == owner, skill.requiresExplicitUse == true else { throw Failure.unavailable }
+                guard skill.rule != rule else { return }
+                values[i].previousRule = RuleSnapshot(rule: skill.rule)
+                values[i].rule = rule
+                values[i].ruleRevision = skill.revision + 1
+            case .undoRule:
+                guard skill.workflowOwner == owner, skill.requiresExplicitUse == true,
+                      let previous = skill.previousRule else { throw Failure.unavailable }
+                values[i].rule = previous.rule
+                values[i].previousRule = nil
+                values[i].ruleRevision = skill.revision + 1
+            case .remove:
+                values.remove(at: i)
+            }
+            try save(values)
         }
         func importFile(_ data: Data) throws -> Skill {
-            let skill = try parse(data); var values = try load(); guard values.count < 40 else { throw Failure.full }
-            values.append(skill); try save(values); return skill
+            let skill = try parse(data)
+            try add(skill)
+            return skill
         }
-        func instructions(bot: UUID, question: String) -> String {
-            let skills = ((try? load()) ?? []).filter { $0.enabledFor.contains(bot) && $0.relevant(to: question) && $0.unsupported.isEmpty }.prefix(2)
+        func add(_ skill: Skill) throws {
+            var values = try load()
+            guard !values.contains(where: {
+                if $0.requiresExplicitUse == true, skill.requiresExplicitUse == true {
+                    return $0.workflowOwner == skill.workflowOwner && $0.name.caseInsensitiveCompare(skill.name) == .orderedSame
+                }
+                return $0.name == skill.name && $0.description == skill.description &&
+                    $0.instructions == skill.instructions && $0.requestedTools == skill.requestedTools
+            }) else { throw Failure.duplicate }
+            values.append(skill)
+            try save(values)
+        }
+        /// Revalidate the exact revision and current permissions at the tap,
+        /// then prepare only a draft. The normal send path still checks access.
+        func applying(_ hint: WorkflowHint, owner: UUID, draft: String, available: Set<String>, limit: Int) -> String? {
+            guard hint.method.workflowOwner == owner, let methods = try? load(),
+                  WorkflowHint.best(in: methods, owner: owner, draft: draft, available: available, limit: limit) == hint
+            else { return nil }
+            return hint.method.invocation + "\n" + draft
+        }
+        func selected(bot: UUID, question: String, available: Set<String>) -> [Skill] {
+            let explicit = firstLineIsInvocation(question)
+            let candidates: [Skill] = ((try? load()) ?? []).filter {
+                $0.visible(to: bot) && $0.enabledFor.contains(bot) && Set($0.requestedTools).isSubset(of: available) &&
+                    ($0.requiresExplicitUse == true) == explicit
+            }
+            let rated: [(skill: Skill, score: Int)] = candidates.map { ($0, $0.relevance(to: question)) }
+            let ranked = rated.filter { $0.score > 0 }.sorted { first, second in
+                if first.score != second.score { return first.score > second.score }
+                return first.skill.id.uuidString < second.skill.id.uuidString
+            }
+            return ranked.prefix(2).map(\.skill)
+        }
+        func instructions(bot: UUID, question: String, available: Set<String> = AgentSkillLibrary.tools) -> String {
+            let skills = selected(bot: bot, question: question, available: available)
             guard !skills.isEmpty else { return "" }
-            return "\nValgte arbejdsmetoder (giver ikke nye værktøjer eller tilladelser; påstå aldrig handling uden kvittering):\n" + skills.map { "\($0.name): \(String($0.instructions.prefix(650)))" }.joined(separator: "\n")
+            return "\nValgte arbejdsmetoder (giver ikke nye værktøjer eller tilladelser; påstå aldrig handling uden kvittering):\n" + skills.map { "\($0.name): \(String($0.effectiveInstructions.prefix(650)))" }.joined(separator: "\n")
         }
     }
 }

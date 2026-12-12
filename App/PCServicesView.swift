@@ -102,15 +102,17 @@ struct PCServiceLookupView: View {
                 youtubeResults
             } else {
                 TextField("Hvad vil du søge efter?", text: $query)
+                    .textFieldStyle(.fadedTask)
                     .submitLabel(.search)
                     .onSubmit { load() }
                 Button("Søg på nettet", systemImage: "magnifyingglass") { load() }
                     .disabled(api == nil || busy || !validQuery)
                 webResults
             }
-            if busy { ProgressView() }
-            if let notice { Text(notice).foregroundStyle(.secondary) }
+            if busy { ProgressView(service == .youtube ? "Henter kanaler…" : "Søger via PC’en…") }
+            if let notice { FadedDetailText(notice) }
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(service == .youtube ? "YouTube" : "Websøgning")
         .privacySensitive()
         .onDisappear {

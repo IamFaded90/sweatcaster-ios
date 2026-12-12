@@ -236,7 +236,7 @@ struct StudioImageDetails: Codable, Sendable {
 }
 
 enum StudioImageRoute: String, CaseIterable, Identifiable {
-    case automatic, phone, pc
+    case automatic, phone, pc, nvidia
 
     var id: String { rawValue }
     var title: String {
@@ -244,6 +244,7 @@ enum StudioImageRoute: String, CaseIterable, Identifiable {
         case .automatic: "Auto"
         case .phone: "Telefon"
         case .pc: "PC"
+        case .nvidia: "NVIDIA"
         }
     }
 }

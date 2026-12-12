@@ -4,6 +4,15 @@ import WebKit
 #endif
 
 enum FilmSiteSearch {
+    /// The home selector and the player must always agree, even if a bookmark
+    /// was deleted. Never display a fallback that is not actually configured.
+    static func preferredSite(in bookmarks: [String], saved: String) -> String? {
+        let valid = bookmarks.filter { URL(string: $0).flatMap(host) != nil }
+        return valid.first { $0 == saved }
+            ?? valid.first { URL(string: $0).flatMap(host) == "cinejoy.pk" }
+            ?? valid.first
+    }
+
     static func host(_ url: URL) -> String? {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               url.user == nil, url.password == nil, var host = url.host?.lowercased(), !host.isEmpty else { return nil }

@@ -52,6 +52,16 @@ class BuildWatchTests(unittest.TestCase):
             self.assertNotIn("--resume", run.call_args.args[0])
             self.assertEqual(json.loads((folder / "notified.json").read_text())["state"], "queued")
 
+    def test_single_run_never_requests_another_push(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(watch.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "queued"
+            run.return_value.stderr = ""
+            watch.notify("thread", "codex", Path(directory), self.state("failure"), single_run=True)
+            message = run.call_args.args[0][-1]
+            self.assertIn("afvent nyt ja", message)
+            self.assertNotIn("push en rettelse", message)
+
     def test_active_failure_and_escaped_status(self):
         state = self.state()
         state["failures"] = [{"name": "test", "conclusion": "failure"}]

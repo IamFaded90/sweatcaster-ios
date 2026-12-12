@@ -2,6 +2,21 @@ import XCTest
 @testable import SweatCaster
 
 final class MusicPlaybackSnapshotTests: XCTestCase {
+    func testMixComparisonKeepsPositionWhenTempoAndExcerptStartDiffer() {
+        for tempo in [0.8, 1, 1.25, 1.4] {
+            let b = MusicMixTimeline.offset(current: 52, previousStart: 28, previousRate: 1,
+                                            excerptDuration: 30, nextRate: tempo)
+            XCTAssertEqual(b, 24 / tempo, accuracy: 0.001)
+            let a = MusicMixTimeline.offset(current: b, previousStart: 0, previousRate: tempo,
+                                            excerptDuration: 30, nextRate: 1)
+            XCTAssertEqual(a, 24, accuracy: 0.001)
+        }
+        XCTAssertEqual(MusicMixTimeline.offset(current: 60, previousStart: 0, previousRate: 1,
+                                               excerptDuration: 30, nextRate: 1.25), 23.95, accuracy: 0.001)
+        XCTAssertEqual(MusicMixTimeline.offset(current: .nan, previousStart: 0, previousRate: 1,
+                                               excerptDuration: 30, nextRate: 1), 0)
+    }
+
     func testStoppedAtMediaEndIsRecognizedEvenWithoutEndNotification() {
         XCTAssertTrue(MusicPlaybackCompletion.reachedEnd(position: 90, duration: 90, requested: true, paused: true, seeking: false))
         XCTAssertTrue(MusicPlaybackCompletion.reachedEnd(position: 89.98, duration: 90, requested: true, paused: true, seeking: false))

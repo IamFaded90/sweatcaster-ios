@@ -52,6 +52,14 @@ _ACTIONS = {
 }
 ENGINE_REPAIRS = ("startImages", "releaseImageMemory", "retryImage", "startSearch")
 
+# PC-center recommendations never choose third-party software, private job
+# retries, Windows settings changes, app closures or elevated actions.
+_GUIDED = {
+    "startImages": ("engine", "unavailable", "Jeg åbner et lokalt prøvebillede og tjekker motoren igen."),
+    "releaseImageMemory": ("memory", "low", "Jeg sammenligner ledig grafikhukommelse før og efter og tjekker grænsen på 1 GB."),
+    "startSearch": ("search", "unavailable", "Jeg prøver søgningen »Python official documentation« via SearXNG og tjekker tjenesten igen. Det bruger internet."),
+}
+
 
 class RepairError(ValueError):
     pass
@@ -437,6 +445,40 @@ class DesktopRepair:
                       None: ""}[last_result(row)]
         return row, reason
 
+    def guided_repair(self, report):
+        """Pick one currently justified, reversible engine intervention."""
+        checks = {row["id"]: row for row in report.get("checks", []) if row.get("id")}
+        options = []
+        for option in report.get("actions", []):
+            action = option.get("id")
+            if action not in _GUIDED or option.get("target") is not None:
+                continue
+            check, required, verification = _GUIDED[action]
+            observation = checks.get(check, {})
+            if observation.get("state") != required:
+                continue
+            if action != "startSearch" and checks.get("queue", {}).get("state") == "busy":
+                continue
+            if action == "releaseImageMemory" and checks.get("queue", {}).get("state") != "ready":
+                continue
+            options.append({**self._action(action), "observation": observation.get("detail", ""),
+                            "check": check, "beforeState": required, "verification": verification})
+        selected, why = self.recommended_engine_repair(options)
+        return {**selected, "history": why} if selected else None
+
+    def review_guided(self, action):
+        match = self.guided_repair(self.diagnose())
+        if not match or match["id"] != action:
+            raise RepairError("Målingen er ændret. Tjek PC’en igen, før du vælger en rettelse.")
+        return self.propose(action, guided=True)
+
+    def decline_guided(self, key):
+        with self._lock:
+            proposal = self._proposals.get(key) if isinstance(key, str) else None
+            if not proposal or not proposal[1].get("guided"):
+                raise RepairError("Forslaget er udløbet eller allerede behandlet.")
+            self._proposals.pop(key)
+
     def _image_control(self):
         if self.control is None:
             from sweatcaster.pc_image_engine import ComfyControl
@@ -526,15 +568,21 @@ class DesktopRepair:
                                              detail=f"Målt til {row['cpu']} % CPU og {row['memory'] / _GIB:.1f} GB RAM. "
                                                     "Programmet kan spørge, om du vil gemme.")
                                for row in busy_apps[:3])
-        warnings = [row["title"] for row in checks if row["state"] in ("low", "warning", "unavailable")]
+        warnings = [row["title"] for row in checks if row["state"] in ("low", "warning", "unavailable", "missing", "failed")]
         summary = "Jeg fandt forhold at tjekke ved " + ", ".join(warnings[:5]) + "." if warnings else "De tilgængelige kontroller ser normale ud lige nu."
         return {"summary": summary, "checks": checks, "actions": actions,
                 "resources": {**resources, "processes": [{key: row[key] for key in ("id", "name", "cpu", "memory")} for row in processes]}}
 
-    def propose(self, action, target=None):
+    def propose(self, action, target=None, *, guided=False):
         if not isinstance(action, str) or action not in _ACTIONS:
             raise RepairError("Vælg en af de viste rettelser.")
         proposal = self._action(action, target)
+        if guided:
+            if action not in _GUIDED or target is not None:
+                raise RepairError("Vælg en målt motorfejl.")
+            check, required, verification = _GUIDED[action]
+            proposal.update(guided=True, check=check, beforeState=required, verification=verification,
+                            detail=proposal["detail"] + " " + verification + " Godkendelsen gælder kun dette forsøg.")
         if action == "installPackage":
             candidate = self.packages.inspect(target)
             scope = ("Installeres til din Windows-bruger." if candidate.get("scope", "user") == "user"
@@ -662,8 +710,26 @@ class DesktopRepair:
                 if result is None:
                     raise _Stopped()
             else:
+                if job.get("guided"):
+                    step("Kontrollerer, at den godkendte rettelse stadig er nødvendig…")
+                    current = self.guided_repair(self.diagnose())
+                    if not current or current["id"] != action or not self._idle():
+                        raise _NeedsInput("Situationen har ændret sig. Ingen rettelse er udført. Tjek PC’en igen.")
                 begin()
                 result = self._repair(action, job, step)
+                if job.get("guided"):
+                    step("Kontrollerer den samme måling igen…")
+                    try:
+                        report = self.diagnose()
+                        check = next((row for row in report["checks"] if row.get("id") == job["check"]), {})
+                    except Exception:
+                        check = {}
+                    result.update(beforeState=job["beforeState"], afterState=check.get("state", "unknown"),
+                                  observation=check.get("detail", "Efterkontrollen mangler."))
+                    if result.get("verified") is not True or result["afterState"] != "ready":
+                        result.update(state="needsInput", verified=False,
+                                      message="Ændringen kunne ikke bekræftes. " + result["observation"] +
+                                              " Tjek PC’en igen, før du prøver mere.")
             state = result.get("state", "ready")
             with self._lock:
                 job.update(state=state, summary=result["message"], result=result)

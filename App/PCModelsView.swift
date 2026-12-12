@@ -294,9 +294,10 @@ struct ChatModelOption: Identifiable {
 
     var id: String { "\(source.rawValue):\(modelID ?? "")" }
     var isAdultRoleplay: Bool { source == .pc && PCModelSelection.isAdultRoleplayModel(modelID) }
+    var detail: String? { source == .nvidia ? modelID.flatMap(NvidiaCloud.modelDetail) : nil }
 
     func matches(_ query: String) -> Bool {
-        var terms = [title, source.rawValue, modelID ?? ""]
+        var terms = [title, source.rawValue, modelID ?? "", detail ?? ""]
         if isAdultRoleplay { terms.append(PCModelSelection.adultRoleplayLabel) }
         let key = terms.joined(separator: " ")
         return query.prefix(120).split(whereSeparator: \.isWhitespace)
@@ -414,6 +415,7 @@ struct ChatModelSelectionButton: View {
                 Image(systemName: row.source.icon).foregroundStyle(palette.cyan)
                 VStack(alignment: .leading, spacing: FadedSpacing.xs) {
                     Text(row.title).font(FadedTypography.action)
+                    if let detail = row.detail { FadedDetailText(detail) }
                     if row.isAdultRoleplay { FadedBadge(PCModelSelection.adultRoleplayLabel, tone: .info) }
                 }
                 Spacer()

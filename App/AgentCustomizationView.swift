@@ -52,11 +52,11 @@ import SwiftUI
                 FadedCard {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("Personlighed og svar").font(.headline)
-                        TextField("Agentens rolle eller speciale", text: $specialty)
+                        TextField("Agentens rolle eller speciale", text: $specialty).textFieldStyle(.fadedTask)
                         TextField("Hvem er agenten?", text: $personality, axis: .vertical).lineLimit(4...8)
-                            .textFieldStyle(.plain).padding(12).background(.white.opacity(0.05), in: .rect(cornerRadius: 14))
+                            .textFieldStyle(.fadedTask)
                         FadedDetailText("Personligheden bruges med op til 600 tegn i agentens instruktioner. \(personality.count)/600")
-                        TextField("Ansvar og grænser", text: $responsibility, axis: .vertical).lineLimit(2...5)
+                        TextField("Ansvar og grænser", text: $responsibility, axis: .vertical).lineLimit(2...5).textFieldStyle(.fadedTask)
                         Picker("Sprog", selection: $language) {
                             Text("Dansk").tag("da-DK"); Text("Engelsk").tag("en-US")
                             if language != "da-DK" && language != "en-US" { Text(language).tag(language) }
@@ -72,7 +72,7 @@ import SwiftUI
                         }
                         Toggle("Bed agenten kontrollere sit arbejde", isOn: $behavior.checkWork)
                         TextField("Dine egne instruktioner til \(bot.name)", text: $behavior.instructions, axis: .vertical).lineLimit(3...8)
-                            .textFieldStyle(.plain).padding(12).background(.white.opacity(0.05), in: .rect(cornerRadius: 14))
+                            .textFieldStyle(.fadedTask)
                         FadedDetailText("\(behavior.instructions.count)/1.200 tegn · gælder kun denne agent")
                     }
                 }

@@ -286,6 +286,8 @@ class Desktop:
         key = body.get("confirmation")
         if isinstance(key, dict):
             key = key.get("id")
+        if body.get("action") == "declineGuided" and response.get("declined"):
+            self.studios.projects.forget_approval(response["declined"])
         if key or proposal:
             projects = self.studios.projects
             if key:
@@ -349,6 +351,17 @@ class Desktop:
                 elif phrase in {"forbedr modelvalg", "forbedr dit modelvalg", "forbedr mit modelvalg",
                                 "bliv bedre til at vælge modeller"}:
                     improvement = "improveModels"
+            if improvement == "inspectDesktop":
+                report = self.repair.diagnose()
+                return {"reply": report["summary"], "checks": report["checks"],
+                        "actions": report["actions"], "inspection": True,
+                        "recommended": self.repair.guided_repair(report)}
+            if improvement == "reviewGuided":
+                proposal = self.repair.review_guided(body.get("target"))
+                return {"reply": proposal["title"], "confirmation": proposal}
+            if improvement == "declineGuided":
+                self.repair.decline_guided(body.get("target"))
+                return {"reply": "Forslaget er afvist. Ingen ændring er udført.", "declined": body["target"]}
             if improvement == "improveDesktop":
                 return self.improve_desktop()
             if improvement == "improveModels":
@@ -565,9 +578,12 @@ class Desktop:
                 with suppress(*MODEL_ERRORS):
                     rows.append(self.job_view(api.status(key), kind))
         if hasattr(self, "agent"):
-            rows.extend({"id": row["id"], "kind": "goal", "title": row["title"],
-                         "state": "working" if row["state"] in {"queued", "working", "waiting"} else "ready" if row["state"] == "completed" else "needsInput",
-                         "detail": row["events"][-1]["text"][:220] if row["events"] else "",
+            # Shared activity cards never expose a private prompt or the last tool response.
+            labels = {"compare": "Sammenligning", "draft": "Svarudkast", "decision": "Sagsoverblik",
+                      "brief": "Designbrief", "research": "Undersøgelse"}
+            rows.extend({"id": row["id"], "kind": "goal", "title": labels.get(row.get("method"), "Arian-opgave"),
+                         "state": "ready" if row["state"] == "completed" else row["state"],
+                         "detail": f"Version {row['version']}" if row.get("version") else "",
                          "createdAt": row["created"], "cancellable": row["state"] in {"queued", "working", "waiting"}}
                         for row in self.agent.list()["tasks"][:12])
         return {"jobs": rows}
@@ -712,8 +728,31 @@ class Handler(BaseHTTPRequestHandler):
     def read_route(self, app, route, query):
         if route == "followups":
             return self.json(app.followups.list())
+        if match := re.fullmatch(r"work/scope/([0-9a-f]{32})", route):
+            from sweatcaster.desktop_skills import source_preview
+            return self.json(source_preview(app.cases.get(match[1])))
+        if match := re.fullmatch(r"work/(goal-[0-9a-f]{32})/versions", route):
+            return self.json(app.agent.versions(match[1], before=query.get("before", [None])[0]))
+        if route == "work/methods":
+            return self.json(app.agent.method_history())
+        if route == "work/skills":
+            from sweatcaster.desktop_skills import catalog, rule_options
+            data = catalog(app)
+            saved = app.agent.rules()
+            for item in data["methods"]:
+                item["savedRule"] = next((option for option in rule_options(item["id"])
+                                          if option["id"] == saved.get(item["id"])), None)
+            return self.json(data)
         if route == "work":
-            return self.json(app.agent.list())
+            data = app.agent.list()
+            selected = query.get("selected", [""])[0]
+            if re.fullmatch(r"goal-[0-9a-f]{32}", selected) and all(t["id"] != selected for t in data["tasks"]):
+                try:
+                    data["tasks"].append(app.agent.get(selected))
+                except DesktopError as exc:
+                    if exc.status != 404:
+                        raise
+            return self.json(data)
         if route == "memory":
             return self.json(app.memory.list())
         if match := re.fullmatch(r"work/(goal-[0-9a-f]{32})/document", route):
@@ -796,6 +835,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(app.followups.action(body))
         if route == "memory":
             return self.json(app.memory.action(body))
+        if route == "work/selection":
+            return self.json(app.agent.edit_selection(body))
+        if route == "work/review":
+            return self.json(app.agent.review(body))
+        if route == "work/restore":
+            return self.json(app.agent.restore(body))
+        if route == "work/rule":
+            return self.json(app.agent.change_rule(body))
+        if route == "work/remove":
+            return self.json(app.agent.remove_work(body))
         if route == "work":
             if body.get("id"):
                 return self.json(app.agent.interact(body["id"], body))

@@ -24,6 +24,7 @@ import SwiftUI
     private(set) var playbackID: UUID?
     private var comparisonKey: String?
     private var comparisonOffset = 0.0
+    private var comparisonRate = 1.0
     private var stemKey: StemCacheKey?
     private var task: Task<Void, Never>?
     private var playback: AVAudioPlayer?
@@ -139,18 +140,28 @@ import SwiftUI
 
     /// Switch at the same relative time, so A/B is useful for judging a remix.
     @discardableResult
-    func compare(original: URL, version: URL, originalStart: Double = 0, seconds: Double, playOriginal: Bool) -> UUID? {
-        let key = original.absoluteString + "|" + version.absoluteString + "|\(originalStart)|\(seconds)"
-        let position = comparisonKey == key ? SongComparison.position(current: playback?.currentTime ?? comparisonOffset, offset: comparisonOffset, seconds: seconds) : 0
+    func compare(original: URL, version: URL, originalStart: Double = 0, seconds: Double,
+                 versionRate: Double = 1, playOriginal: Bool) -> UUID? {
+        guard (0.8...1.4).contains(versionRate), seconds.isFinite, seconds > 0, originalStart.isFinite, originalStart >= 0 else {
+            notice = "Vælg et gyldigt uddrag og tempo."
+            return nil
+        }
+        let key = original.absoluteString + "|" + version.absoluteString + "|\(originalStart)|\(seconds)|\(versionRate)"
+        let rate = playOriginal ? 1 : versionRate
+        let position = comparisonKey == key ? MusicMixTimeline.offset(
+            current: playback?.currentTime ?? comparisonOffset, previousStart: comparisonOffset,
+            previousRate: comparisonRate, excerptDuration: seconds, nextRate: rate
+        ) : 0
         let offset = playOriginal ? originalStart : 0
         do {
             let file = playOriginal ? original : version
             let player = try AVAudioPlayer(contentsOf: file)
             player.currentTime = min(offset + position, max(0, player.duration - 0.05))
-            let remaining = min(max(0.05, seconds - position), max(0.05, player.duration - player.currentTime))
+            let remaining = min(max(0.05, seconds / rate - position), max(0.05, player.duration - player.currentTime))
             let id = try startPlayback(player, file: file, seconds: remaining)
             comparisonKey = key
             comparisonOffset = offset
+            comparisonRate = rate
             return id
         } catch {
             notice = "Sammenligningen kunne ikke afspilles. " + error.localizedDescription

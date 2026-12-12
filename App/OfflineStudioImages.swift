@@ -59,9 +59,9 @@ extension OfflineStudio {
         let showsAttempt = generatingImages || imagePhase == .failed || imagePhase == .stopped
         let request = showsAttempt ? activeImageRequest ?? studioImageRequest : studioImageRequest
         let usesPC = showsAttempt && !imageActualRoute.isEmpty ? imageActualRoute == "PC" : request.route == .pc
-        let modelTitle = usesPC
-            ? (request.isPrivate ? request.pcModel.title : StudioImageModel.stableDiffusion.title)
-            : StudioImageModel(rawValue: request.model)?.title ?? request.model
+        let modelTitle = if request.route == .nvidia { NvidiaCloud.imageTitle }
+            else if usesPC { request.isPrivate ? request.pcModel.title : StudioImageModel.stableDiffusion.title }
+            else { StudioImageModel(rawValue: request.model)?.title ?? request.model }
         return FadedCard {
             VStack(alignment: .leading, spacing: 10) {
                 Label(imagePhase.title, systemImage: generatingImages ? "circle.dotted" : "photo").font(.headline)
@@ -138,6 +138,14 @@ extension OfflineStudio {
     }
 
     func imageBlocker(for request: StudioImageRequest) -> String? {
+        if request.route == .nvidia {
+            guard !request.isPrivate else { return "Brug en iPhone- eller PC-model i Privat chat." }
+            guard studioNvidiaAccount.enabled else { return "Forbind NVIDIA under Cloud → Forbindelser." }
+            guard request.sourceImage == nil, request.secondReference == nil, request.referenceMask == nil else {
+                return "NVIDIAs prøve-endpoint bruger kun tekst her. Fjern referencebilledet, eller vælg Telefon."
+            }
+            return nil
+        }
         if let reason = request.referencePairBlocker { return reason }
         let modelReady = isImageModelReady(request.model)
         if request.isPrivate && request.route == .pc {
@@ -158,6 +166,8 @@ extension OfflineStudio {
 
     private func imageRouteDetail(for request: StudioImageRequest) -> String {
         switch request.route {
+        case .nvidia:
+            NvidiaCloud.imageTitle + " · " + NvidiaCloud.imageDetail
         case .pc:
             "Din PC bruger sin ComfyUI-model og får kun din billedbeskrivelse."
         case .phone:
@@ -214,7 +224,12 @@ extension OfflineStudio {
     }
 
     @ViewBuilder var privateImageSettings: some View {
-        if privateSession && sessionPreferences.imageRoute == .pc {
+        if !privateSession && studioImageRoute == .nvidia {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(NvidiaCloud.imageTitle, systemImage: "cloud")
+                FadedDetailText(NvidiaCloud.imageDetail)
+            }
+        } else if privateSession && sessionPreferences.imageRoute == .pc {
             VStack(alignment: .leading, spacing: 6) {
                 Label(sessionPreferences.pcImageModel.title + " på din PC", systemImage: "desktopcomputer")
                 FadedDetailText("Brug modelmenuen ved skrivefeltet, hvis du vil skifte tilbage til iPhone.")
@@ -367,16 +382,22 @@ extension OfflineStudio {
     }
 
     private func imageGenerationButton(_ request: StudioImageRequest, blocked: Bool) -> some View {
-        let action = request.route == .pc ? "Lav billede på PC" : "Lav billede"
+        let action = switch request.route {
+        case .pc: "Lav billede på PC"
+        case .nvidia: "Lav billede med NVIDIA"
+        default: "Lav billede"
+        }
         let label = pendingImages.isEmpty ? action : "\(action) · I kø (\(pendingImages.count))"
         let waitingForBase = (request.isPrivate || request.route != .pc) && (loadingBaseImage || loadingSecondBase)
         return HStack(spacing: 12) {
             FadedPrimaryButton(label, icon: "photo.badge.plus") { generateImage(request) }
-            Button("4 forslag", systemImage: "square.grid.2x2") {
-                var batch = request
-                batch.count = 4
-                generateImage(batch)
-            }.frame(minHeight: 44).accessibilityLabel("Lav fire billedforslag")
+            if request.route != .nvidia {
+                Button("4 forslag", systemImage: "square.grid.2x2") {
+                    var batch = request
+                    batch.count = 4
+                    generateImage(batch)
+                }.frame(minHeight: 44).accessibilityLabel("Lav fire billedforslag")
+            }
         }
         .disabled(blocked || !canEnqueueImage || waitingForBase || pendingImages.count >= 5
             || request.prompt.isEmpty || request.prompt.count > 2_000 || request.negative.count > 1_000)
@@ -537,8 +558,8 @@ extension OfflineStudio {
                                     pairModel: StudioPCImageModel? = nil, useReferenceMask: Bool = true) -> StudioImageRequest {
         let route = privateSession ? sessionPreferences.imageRoute : studioImageRoute
         let pcModel = pairModel ?? sessionPreferences.pcImageModel
-        let usesPhoneOptions = route != .pc
-        let model = imageRevision != nil ? StudioImageModel.fluxKlein.id : usesPhoneOptions && !imageReady
+        let usesPhoneOptions = route != .pc && route != .nvidia
+        let model = route == .nvidia ? NvidiaCloud.imageModel : imageRevision != nil ? StudioImageModel.fluxKlein.id : usesPhoneOptions && !imageReady
             ? StudioImageModel.allCases.first(where: { isImageModelReady($0.id) })?.id ?? imageModel
             : imageModel
         let usesNegative = (usesPhoneOptions || privateSession) && !(privateSession && route == .pc && pcModel.isFlux)
@@ -547,7 +568,7 @@ extension OfflineStudio {
         return StudioImageRequest(
             model: model, route: route, pcModel: pcModel, prompt: prompt,
             negative: negative, lora: lora, count: 1,
-            seed: usesPhoneOptions || privateSession ? studioSeed : nil, sourceImage: usesPhoneOptions || privateSession ? reference : nil,
+            seed: usesPhoneOptions || privateSession ? studioSeed : nil, sourceImage: usesPhoneOptions || privateSession || route == .nvidia ? reference : nil,
             secondReference: second,
             referenceMode: imageRevision != nil ? .edit : privateSession && reference != nil ? sessionPreferences.referenceMode : nil,
             referenceMask: privateSession && reference != nil && useReferenceMask ? referenceMask : nil,
@@ -601,7 +622,9 @@ extension OfflineStudio {
                 catch {
                     imagePhase = .failed
                     AppDiagnostics.record(error)
-                    status = studioImageErrorMessage(error, model: next.model)
+                    status = next.route == .nvidia
+                        ? (error as? ComposioCloudError)?.errorDescription ?? "Billedet kunne ikke hentes fra NVIDIA. Tjek internet og NVIDIA-forbindelsen."
+                        : studioImageErrorMessage(error, model: next.model)
                 }
                 if next.count > 1 && !batchImageURLs.isEmpty && batchImageURLs != previousResults {
                     status += " Du kan vælge mellem de \(batchImageURLs.count) færdige forslag."

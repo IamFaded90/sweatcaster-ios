@@ -26,13 +26,15 @@ struct VillageSimulationSnapshot: Codable, Equatable {
     var jobHistory: [String: [UUID]]?
     var socialHistory: [String]?
     var paused: Bool?
+    var chronicle: VillageChronicle?
 
     init(states: [UUID: BotSimulationState], jobHistory: [String: [UUID]]? = nil,
-         socialHistory: [String]? = nil, paused: Bool? = nil) {
+         socialHistory: [String]? = nil, paused: Bool? = nil, chronicle: VillageChronicle? = nil) {
         self.states = Dictionary(uniqueKeysWithValues: states.map { ($0.key.uuidString, $0.value) })
         self.jobHistory = jobHistory
         self.socialHistory = socialHistory
         self.paused = paused
+        self.chronicle = chronicle
     }
 
     func keyed() -> [UUID: BotSimulationState] {
@@ -88,6 +90,7 @@ enum VillageSeeder {
     var calendar = Calendar.current
     var clock: () -> Date = { Date.now }
     var runsLoop = true
+    private(set) var chronicle = VillageChronicle()
     private var villageVisible = false
     private var lastScenePersist = Date.distantPast
     func setVillageVisible(_ visible: Bool) {
@@ -97,8 +100,9 @@ enum VillageSeeder {
         else { stopLoop(); persist() }
     }
     /// Life computes visible scene drift; this store is its single durable owner.
-    func captureSceneNeeds(_ bots: [VillageLifeBot]) {
+    func captureSceneNeeds(_ bots: [VillageLifeBot], chronicle scene: VillageChronicle? = nil, immediately: Bool = false) {
         guard villageVisible, !isPaused else { return }
+        if let scene { chronicle = scene }
         for bot in bots {
             guard let id = UUID(uuidString: bot.id), ensureState(id), var state = states[id] else { continue }
             state.energy = bot.needs.energy * 100; state.social = bot.needs.social * 100; state.workJoy = bot.needs.fulfillment * 100
@@ -108,7 +112,7 @@ enum VillageSeeder {
         // The visible life loop updates once per second. Keep live needs in memory
         // and checkpoint periodically; leaving the village/background flushes them.
         // Real task events use GRDB and are never delayed by this visual checkpoint.
-        if clock().timeIntervalSince(lastScenePersist) >= 15 { persist() }
+        if immediately || clock().timeIntervalSince(lastScenePersist) >= 15 { persist() }
     }
 
     private let repository: any VillageBotRepository
@@ -133,6 +137,7 @@ enum VillageSeeder {
             do {
                 let snapshot = try JSONDecoder().decode(VillageSimulationSnapshot.self, from: data)
                 states = snapshot.keyed()
+                chronicle = snapshot.chronicle ?? VillageChronicle()
                 jobHistory = snapshot.jobHistory ?? [:]
                 socialHistory = Array((snapshot.socialHistory ?? []).suffix(500))
                 isPaused = snapshot.paused ?? false
@@ -192,6 +197,12 @@ enum VillageSeeder {
         isPaused = paused
         if !paused { updateScheduledActivity(at: lastTick, elapsed: 0) }
         if paused { stopLoop() } else { startLoopIfNeeded() }
+        persist()
+    }
+
+    /// Called only from the visible saved village. Never resets a profile, real job or its needs.
+    func resetChronicle() {
+        chronicle = VillageChronicle()
         persist()
     }
 
@@ -295,7 +306,7 @@ enum VillageSeeder {
     private func persist() {
         do {
             store.save(try JSONEncoder().encode(
-                VillageSimulationSnapshot(states: states, jobHistory: jobHistory, socialHistory: socialHistory, paused: isPaused)
+                VillageSimulationSnapshot(states: states, jobHistory: jobHistory, socialHistory: socialHistory, paused: isPaused, chronicle: chronicle)
             ))
             lastScenePersist = clock()
         }

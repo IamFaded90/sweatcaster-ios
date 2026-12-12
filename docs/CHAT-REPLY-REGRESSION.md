@@ -1,5 +1,30 @@
 # Almindelig samtale og værktøjskald
 
+## Aktuelle opslag og almindelig samtale
+
+Den fælles Swift-beslutning i `AgentChatIntent` bruges af almindelig chat og
+agentchat. Tydelig samtale går direkte til modellen. Et tydeligt spørgsmål om
+aktuelle oplysninger bruger søgeforløbet. En kort vejrforespørgsel uden sted
+spørger efter byen og bevarer den ønskede periode ved svaret. Blandede opgaver
+og valgte bilag beholder agentens almindelige udførelse og adgangskontrol.
+
+På den moderne PC-rute prøves et offentligt læsekald højst én ekstra gang,
+hvis modellen svarer uden et gyldigt kald. En opgave om aktuelle oplysninger
+i den fælles telefonmotor kræver en bekræftet webkvittering fra dens egen
+revision. De lokale tests bruger fiktive kilder. Fysisk iPhone og et aktuelt
+opslag gennem brugerens forbindelse afventer.
+
+- Semantic Router gav mønstret med særskilte ruter og tilbagefald til den
+  eksisterende beslutning ved tvivl. Produktkoden bruger Swift.
+- ToolSandbox og Berkeley BFCL gav testmønstre for afklaring over to beskeder,
+  uvedkommende værktøjsvalg og manglende belæg før et svar.
+- `tools/compare_chat_routers.py` sammenligner udviklingskandidater på 12
+  danske beskeder uden faktisk værktøjsudførelse. SetFit trænede sin
+  klassifikationsdel på 40 andre eksempler og ramte 10/12. Den forvekslede
+  en almen vejrforklaring med en afklaring og overså gemmekravet i en blandet
+  opgave. FunctionGemma 270M ramte 0/12 i begge afprøvede kaldformater.
+  Ingen af de to kandidater styrer produktchatten.
+
 Lokal rettelse oven på build 143 på `codex/fadedai-abc-local-20261205`.
 Ingen ændring er committet eller sendt til GitHub, og der er ikke bygget en iPhone-app.
 

@@ -3,6 +3,7 @@
 import SwiftUI
 import UIKit
 import AVFoundation
+import PhoneAgentCore
 
 struct DashboardVideoCard: View {
     let file: URL
@@ -47,10 +48,216 @@ struct DashboardVideoCard: View {
     }
 }
 
+/// Persist only a list of shortcut identifiers. Counts are read from the agent's current journal.
+private enum HeadquartersCard: String, CaseIterable, Identifiable {
+    case journal, pages, overview, projects, camera, search, models, code, clips, activity
+    var id: String { rawValue }
+    static let initial = "journal,pages,overview,projects"
+
+    static func decode(_ value: String) -> [Self] {
+        var seen = Set<String>()
+        return value.split(separator: ",").compactMap {
+            let key = String($0)
+            return seen.insert(key).inserted ? Self(rawValue: key) : nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .journal: "Mine opgaver"
+        case .pages: "Pages"
+        case .overview: "Dagens overblik"
+        case .projects: "Projekter"
+        case .camera: "Kamera"
+        case .search: "Søg i FadedAI"
+        case .models: "Modeller"
+        case .code: "Code Bot"
+        case .clips: "Klip"
+        case .activity: "Seneste aktivitet"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .journal: "checklist"
+        case .pages: "chart.xyaxis.line"
+        case .overview: "sunrise"
+        case .projects: "folder"
+        case .camera: "camera"
+        case .search: "magnifyingglass"
+        case .models: "cpu"
+        case .code: "terminal"
+        case .clips: "film"
+        case .activity: "clock"
+        }
+    }
+}
+
+private struct HeadquartersCounts {
+    private(set) var waiting = 0
+    private(set) var running = 0
+    private(set) var queued = 0
+    private(set) var paused = 0
+
+    init(_ records: [AgentRecord], owner: UUID) {
+        for task in records where task.owner == owner {
+            switch task.state {
+            case .awaitingApproval: waiting += 1
+            case .needsHelp, .paused: paused += 1
+            case .running: running += 1
+            case .queued: queued += 1
+            case .completed: break
+            }
+        }
+    }
+
+    var summary: String {
+        var pieces: [String] = []
+        if waiting > 0 { pieces.append("\(waiting) afventer godkendelse") }
+        if paused > 0 { pieces.append("\(paused) kræver opfølgning") }
+        if running > 0 { pieces.append("\(running) i gang") }
+        if queued > 0 { pieces.append("\(queued) i kø") }
+        return pieces.isEmpty ? "Opgaver og resultater" : pieces.joined(separator: " · ")
+    }
+}
+
+@MainActor private struct PhoneHeadquarters: View {
+    private enum Panel: String, Identifiable {
+        case edit, journal
+        var id: String { rawValue }
+    }
+    let api: LiveAPI?
+    let open: (HeadquartersCard) -> Void
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("fadedai.home.shortcuts.v1") private var order = HeadquartersCard.initial
+    @ObservedObject private var coordinator = PhoneAgentCoordinator.shared
+    @State private var panel: Panel?
+    private var cards: [HeadquartersCard] { HeadquartersCard.decode(order) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Hovedkvarter").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                Button { panel = .edit } label: {
+                    Label("Tilpas", systemImage: "slider.horizontal.3")
+                        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                }.accessibilityLabel("Tilpas dit hovedkvarter")
+            }
+            if cards.isEmpty {
+                Button("Vælg genveje") { panel = .edit }.frame(minHeight: 44)
+            } else {
+                let columns = textSize.isAccessibilitySize ? [GridItem(.flexible())]
+                    : [GridItem(.adaptive(minimum: 142), spacing: 10)]
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
+                    ForEach(cards) { card in shortcut(card) }
+                }
+            }
+        }
+        .foregroundStyle(palette.text)
+        .opacity(phase == .active ? 1 : 0)
+        .accessibilityHidden(phase != .active)
+        .allowsHitTesting(phase == .active)
+        .sheet(item: $panel) { item in
+            NavigationStack {
+                Group {
+                    switch item {
+                    case .edit: editor
+                    case .journal: PhoneAgentTasksView(owner: ChatView.mainPreferenceOwnerID, api: api)
+                    }
+                }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Færdig") { panel = nil } } }
+            }
+            .opacity(phase == .active ? 1 : 0)
+            .accessibilityHidden(phase != .active)
+        }
+    }
+
+    private func shortcut(_ card: HeadquartersCard) -> some View {
+        Button {
+            if card == .journal { panel = .journal }
+            else { open(card) }
+        } label: {
+            FadedCard(size: .compact) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Image(systemName: card.icon).font(.title3).foregroundStyle(palette.cyan)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(palette.secondary)
+                    }.accessibilityHidden(true)
+                    Text(card.title).font(FadedTypography.action).fixedSize(horizontal: false, vertical: true)
+                    if card == .journal, phase == .active {
+                        Text(HeadquartersCounts(coordinator.records, owner: ChatView.mainPreferenceOwnerID).summary)
+                            .font(.caption).foregroundStyle(palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .privacySensitive()
+                    }
+                }.frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func save(_ items: [HeadquartersCard]) {
+        order = items.map(\.rawValue).joined(separator: ",")
+    }
+    private var editor: some View {
+        List {
+            Section {
+                ForEach(cards) { card in
+                    Label(card.title, systemImage: card.icon)
+                }
+                .onMove { offsets, destination in
+                    var items = cards
+                    items.move(fromOffsets: offsets, toOffset: destination)
+                    save(items)
+                }
+                .onDelete { offsets in
+                    var items = cards
+                    items.remove(atOffsets: offsets)
+                    save(items)
+                }
+            } header: { Text("Synlige kort") } footer: {
+                Text("Træk for at flytte et kort. Fjerner du det her, bevarer du funktionen og alle dine data.")
+            }
+            Section("Tilføj et kort") {
+                ForEach(HeadquartersCard.allCases.filter { !cards.contains($0) }) { card in
+                    Button { save(cards + [card]) } label: {
+                        Label(card.title, systemImage: "plus.circle").frame(minHeight: 44)
+                    }
+                }
+            }
+            Button("Gendan standardkort") { order = HeadquartersCard.initial }
+        }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("Tilpas hovedkvarter")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 extension Home {
     @ViewBuilder var header: some View {
         FadedDashboardHero(openAssistant: { showAgentAssistant = true }, openVillage: openDashboardVillage,
                            openEvening: { showEvening = true }, openContinue: { selectSpace(.resume) })
+        if !model.isDemo && !privateStudioPresented {
+            PhoneHeadquarters(api: studioAPI) { card in
+                switch card {
+                case .journal: break // Presented in the card's own navigation stack.
+                case .pages: showPages = true
+                case .overview: showMorningOverview = true
+                case .projects: showProjects = true
+                case .camera: showFadedCamera = true
+                case .search: openSearch()
+                case .models: showPhoneModels = true
+                case .code: selectSpace(.library)
+                case .clips: selectSpace(.clips)
+                case .activity: openDashboardActivity()
+                }
+            }
+        }
         if !model.isDemo {
             PhoneAIHomeCard(openChat: openPhoneChat, openModels: { showPhoneModels = true },
                             openPrivate: { openStudio(.chat) })
@@ -471,6 +678,10 @@ extension Home {
         case OpenFadedAICamera.destination:
             guard !privateStudioPresented else { return }
             showFadedCamera = true
+        case OpenFadedAIAssistantDraft.destination:
+            guard !privateStudioPresented, !model.isDemo else { return }
+            do { try AssistantDraftEntry.request() }
+            catch { studioToast = StudioToast(text: "FadedAI kunne ikke åbne kladden. Prøv igen.") }
         case OpenFadedAIVillage.destination:
             guard !privateStudioPresented else { return }
             selectSpace(.village)

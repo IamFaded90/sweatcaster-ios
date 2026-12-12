@@ -147,6 +147,33 @@ final class AgentInternetTests: XCTestCase {
         XCTAssertThrowsError(try AgentInternetPayload.pages(["error": "quota"], extracted: false))
     }
 
+    func testExaSearchAndFetchKeepSourceIdentityAndEvidenceType() throws {
+        let first = """
+        Title: Lokalt vejr
+        URL: https://example.com/weather
+        Published: N/A
+        Author: N/A
+        Highlights:
+        # Aalborg
+
+        12. dec · kl. 12 · 2 °C
+        """
+        let duplicate = first.replacingOccurrences(of: "2 °C", with: "99 °C")
+        let privateLink = first.replacingOccurrences(of: "weather", with: "weather?access_token=secret")
+        let search = try AgentInternetPayload.exaPages([first, duplicate, privateLink], readURL: nil)
+        XCTAssertEqual(search.count, 1)
+        XCTAssertEqual(search[0].text, "# Aalborg · 12. dec · kl. 12 · 2 °C")
+        XCTAssertFalse(search[0].readPage)
+
+        let read = "# Lokalt vejr\nURL: https://example.com/weather\n\nVejrudsigten.\n\nTo timer."
+        XCTAssertThrowsError(try AgentInternetPayload.exaPages([first], readURL: search[0].url))
+        XCTAssertThrowsError(try AgentInternetPayload.exaPages([read.replacingOccurrences(of: "/weather", with: "/other")], readURL: search[0].url))
+        XCTAssertNil(AgentInternetPayload.exaURL("https://127.0.0.1/weather"))
+        let pages = try AgentInternetPayload.exaPages([read], readURL: search[0].url)
+        XCTAssertEqual(pages[0].text, "Vejrudsigten.\n\nTo timer.")
+        XCTAssertTrue(pages[0].readPage)
+    }
+
     func testInstantSearchCannotSilentlySpendBalance() {
         XCTAssertFalse(AgentInternetPayload.searchNeedsConsent(["has_active_connection": true], slug: "TAVILY_SEARCH"))
         XCTAssertTrue(AgentInternetPayload.searchNeedsConsent(["instant_account": [:]], slug: "TAVILY_SEARCH"))

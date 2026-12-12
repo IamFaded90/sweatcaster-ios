@@ -33,6 +33,50 @@ import XCTest
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 5)
         XCTAssertEqual(done.receipts.count, 5)
     }
+    func testScopedMethodRequiresItsActualSourcesBeforeApprovalAndDelivery() async throws {
+        let (store, loop, task) = try setup()
+        let specs = [AgentToolSpec("source_read", "Kilde"), .init("calculator", "Regnemaskine"),
+                     .init("create_page", "Opret side", changesData: true, approval: true)]
+        var invocation = 0
+        let model: PhoneAgentLoop.Model = { _, _ in
+            invocation += 1
+            switch invocation {
+            case 1: return #"{"tool":"source_read","input":"0"}"#
+            case 2, 5: return #"{"tool":"create_page","input":"test"}"#
+            case 4: return #"{"tool":"calculator","input":"2+2"}"#
+            default: return self.finish(try store.load(task.id))
+            }
+        }
+        let execute: PhoneAgentLoop.Execute = { call, _ in
+            .init(call: call, output: "Fiktivt svar", verified: true, changesData: call.tool == "create_page")
+        }
+        let required = Set(["source_read", "calculator"])
+        let waiting = try await loop.run(task.id, tools: specs, model: model, execute: execute, requiredReads: required)
+        XCTAssertEqual(waiting.state, .awaitingApproval)
+        XCTAssertEqual(invocation, 5)
+        XCTAssertEqual(waiting.calls.map(\.tool), ["source_read", "calculator"])
+        try loop.approve(task.id, callID: XCTUnwrap(waiting.pending).id)
+        let completed = try await loop.run(task.id, tools: specs, model: model, execute: execute, requiredReads: required)
+        XCTAssertEqual(completed.state, .completed)
+        XCTAssertEqual(completed.calls.map(\.tool), ["source_read", "calculator", "create_page"])
+    }
+
+    func testMissingDeletedAndEarlierReceiptsCannotCompleteMethod() async throws {
+        let (store, loop, original) = try setup()
+        var task = original
+        let old = AgentCall(tool: "calendar_list", input: "0")
+        let removed = AgentCall(tool: "calendar_list", input: "1")
+        task.receipts = [old, removed].map { .init(call: $0, output: "Fiktivt svar", verified: true) }
+        task.revisionReceiptStart = 1
+        task.deletedResults.insert(removed.id)
+        try store.save(task)
+        let incomplete = try await loop.run(task.id, tools: [.init("calendar_list", "Kalender")],
+            model: { _, _ in self.finish(task) }, execute: { _, _ in throw PhoneAgentError.missing }, requiredReads: ["calendar_list"])
+        XCTAssertTrue(incomplete.answer.isEmpty)
+        XCTAssertEqual(incomplete.state, .needsHelp)
+        XCTAssertTrue(incomplete.message.contains("Kalender"))
+    }
+
     func testApprovalBoundToExactCallAndNoWriteBeforeApproval() async throws {
         let (store, loop, task) = try setup()
         let spec = [AgentToolSpec("calendar", "Add", changesData: true, approval: true)]
@@ -76,6 +120,30 @@ import XCTest
         let (_, loop, task) = try setup()
         let result = try await loop.run(task.id, tools: [], model: { _, _ in "{\"finish\":\"Done\",\"evidence\":[\"\(UUID())\"]}" }, execute: { _, _ in throw PhoneAgentError.missing }, limit: 3)
         XCTAssertEqual(result.state, .paused); XCTAssertTrue(result.answer.isEmpty)
+    }
+    func testFreshWeatherNeedsAWebReceiptRatherThanAnUnrelatedToolResult() async throws {
+        let store = try AgentTaskStore()
+        let task = AgentRecord(owner: owner, goal: "Regner det i Aalborg i eftermiddag?", model: "fixture")
+        try store.save(task)
+        var steps = 0
+        var calls: [String] = []
+        let result = try await PhoneAgentLoop(store: store).run(task.id,
+            tools: [.init("calculator", "Regn"), .init("web_search", "Læs offentlig kilde")], model: { _, _ in
+                steps += 1
+                switch steps {
+                case 1: return #"{"tool":"calculator","input":"2+2"}"#
+                case 3: return #"{"tool":"web_search","input":"regner aalborg i eftermiddag"}"#
+                default:
+                    let receipt = try XCTUnwrap(store.load(task.id).receipts.last)
+                    return "{\"finish\":\"Fiktiv prognose\",\"evidence\":[\"\(receipt.id)\"]}"
+                }
+            }, execute: { call, _ in
+                calls.append(call.tool)
+                return .init(call: call, output: "Fiktive testdata", verified: true, changesData: false)
+            })
+        XCTAssertEqual(steps, 4)
+        XCTAssertEqual(calls, ["calculator", "web_search"])
+        XCTAssertEqual(result.state, .completed)
     }
     func testFailedWriteNotReportedAsDone() async throws {
         let (store, loop, task) = try setup()
@@ -313,12 +381,12 @@ import XCTest
     }
 
     func testOnlyStandaloneGreetingsBypassPreviousTaskClassification() {
-        for message in ["Hej", "  HEJ!  ", "Hej med dig", "Godmorgen! Hvordan går det?", "Hello."] {
+        for message in ["Hej", "  HEJ!  ", "Hej med dig", "Godmorgen! Hvordan går det?", "Hello.", "Hej 👋", "Tak for hjælpen!"] {
             XCTAssertTrue(AgentContinuation.isIndependentGreeting(message, hasSharedMaterial: false), message)
             XCTAssertFalse(AgentContinuation.isIndependentGreeting(message, hasSharedMaterial: true), message)
         }
         for message in ["Hej, fortsæt", "Hej! Find det billigste tilbud", "Hvad skete der?",
-                        "Hej, er den færdig?", "Hej https://example.test", ""] {
+                        "Hej, er den færdig?", "Hej https://example.test", "Tak. Gem den.", ""] {
             XCTAssertFalse(AgentContinuation.isIndependentGreeting(message, hasSharedMaterial: false), message)
         }
     }

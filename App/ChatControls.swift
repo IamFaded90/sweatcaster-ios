@@ -392,6 +392,27 @@ extension ChatView {
                         } label: {
                             ChatToolRow(title: "Hjælp og research", detail: "Søg, planlæg og brug dine værktøjer", icon: "sparkle.magnifyingglass")
                         }.buttonStyle(.plain)
+                        if !demo, effectiveReplySource == .phone, preferenceOwnerID != VillageBot.lumiID {
+                            NavigationLink {
+                                AgentRecipePicker(owner: preferenceOwnerID) { introduction in
+                                    showComposerTools = false
+                                    guard task == nil, !AgentSkillLibrary.Recipe.hasMarker(draft),
+                                          !AgentSkillLibrary.firstLineIsInvocation(draft) else {
+                                        chatNotice = "Afslut først opgaven eller fjern arbejdsmetoden i kladden."
+                                        return
+                                    }
+                                    let merged = introduction + "\n" + draft
+                                    guard merged.unicodeScalars.count <= 2_000 else {
+                                        chatNotice = "Forkort kladden for at gøre plads til metoden."
+                                        return
+                                    }
+                                    draft = merged
+                                    savedDraft = merged
+                                }
+                            } label: {
+                                ChatToolRow(title: "iPhone-metoder", detail: "Fra bilag til Page, tjek regningen eller find ledig tid", icon: "list.bullet.rectangle")
+                            }.buttonStyle(.plain)
+                        }
                         if openImageStudio != nil {
                             Button {
                                 imageHandoff = draft

@@ -19,11 +19,14 @@ done
 cp /src/Dependencies/PhoneAgentCore/Sources/PhoneAgentCore/AgentCalculator.swift Sources/SweatCaster/
 # Extract unchanged Foundation-only definitions from mixed SwiftUI source files.
 printf 'import Foundation\n' > Sources/SweatCaster/Protocol.swift
+sed -n '/^public enum AgentContinuation {/,/^    \/\/\/ Resolve common/ p' /src/Dependencies/PhoneAgentCore/Sources/PhoneAgentCore/AgentContinuation.swift | sed '/^    public enum Relation:/d;$d' >> Sources/SweatCaster/Protocol.swift
+printf '}\n' >> Sources/SweatCaster/Protocol.swift
+sed -n '/^public enum AgentChatIntent/,/^public enum AgentIntent/ p' /src/Dependencies/PhoneAgentCore/Sources/PhoneAgentCore/AgentIntent.swift | sed '$d' >> Sources/SweatCaster/Protocol.swift
 sed -n '/^enum AgentLocalTool {/,/^struct AgentWebSources/ p' /src/App/AgentConversationTools.swift | sed '$d' >> Sources/SweatCaster/Protocol.swift
 sed -n '/^extension AgentLocalTool {/,$p' /src/App/AgentReplyDriver.swift >> Sources/SweatCaster/Protocol.swift
 sed -n '/^enum ModelJSON {/,/^enum WorkspacePatch/ p' /src/App/RuntimeSupport.swift | sed '$d' >> Sources/SweatCaster/Protocol.swift
 printf '\nenum AgentReplyDriver {\n' >> Sources/SweatCaster/Protocol.swift
-sed -n '/^    static func finishToolRounds/,/^    private func request/ p' /src/App/AgentReplyDriver.swift | sed '$d' >> Sources/SweatCaster/Protocol.swift
+sed -n '/^    static func conversationReply/,/^    private func request/ p' /src/App/AgentReplyDriver.swift | sed '$d' >> Sources/SweatCaster/Protocol.swift
 printf '}\n' >> Sources/SweatCaster/Protocol.swift
 cp /src/Tests/ChatReplyTests.swift /src/Tests/AssistantToolLoopTests.swift /src/Tests/AssistantToolCatalogTests.swift Tests/ChatTests/
 swift test --disable-sandbox -j 1 -Xswiftc -disable-batch-mode

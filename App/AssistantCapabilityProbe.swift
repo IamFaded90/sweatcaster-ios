@@ -18,6 +18,9 @@ import Foundation
                            state: AssistantCapabilities.modelState(installed: PhoneSongStudio.shared.installed, requiredMiB: 3_800,
                                 headroomMiB: memory, busy: PhoneSongStudio.shared.busy || LocalCompute.isRunning),
                            detail: "Sangmotor; RAM kontrolleres ved start"))
+        items.append(.init(id: "web.phone", name: "Offentlig websøgning", location: "iPhone",
+                           state: AgentInternetTools.phoneWebAvailable ? .unknown : .missing,
+                           detail: AgentInternetTools.webProvider.title + " · internetforbindelsen kontrolleres ved opslag"))
         items.append(.init(id: "composio.phone", name: "Composio", location: "iPhone",
                            state: ComposioPhoneKey.exists() ? .unknown : .missing,
                            detail: "En gemt nøgle er ikke bevis for en aktiv tjenesteforbindelse"))

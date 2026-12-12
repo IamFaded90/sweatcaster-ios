@@ -96,6 +96,7 @@ extension AgentPhoneChat {
                     Picker("Cloudmodel", selection: $selectedComposioModel) {
                         ForEach(cloudModels) { Text($0.title).tag($0.id) }
                     }.disabled(running != nil)
+                    if let detail = NvidiaCloud.modelDetail(selectedComposioModel) { FadedDetailText(detail) }
                     FadedDetailText("Virker over internet med PC’en slukket. Forbrug afhænger af kontoen.")
                 }
                 if routePreference == .pc || routePreference == .auto {

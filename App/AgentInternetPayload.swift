@@ -52,6 +52,68 @@ enum AgentInternetPayload {
         return Array(pages.prefix(5))
     }
 
+    enum WebFailure: LocalizedError {
+        case disabled, publicURLRequired, noSources, unavailable
+
+        var errorDescription: String? {
+            switch self {
+            case .disabled: "Vælg en tilgængelig søgetjeneste under Internet uden PC."
+            case .publicURLRequired: "Brug et offentligt HTTPS-link uden adgangsnøgle eller privat deling."
+            case .noSources: "Søgningen gav ingen læsbare kilder. Prøv et andet søgeord eller link."
+            case .unavailable: "Exas gratis søgning svarede ikke. Prøv igen senere."
+            }
+        }
+    }
+
+    static func exaURL(_ value: String) -> URL? {
+        guard let url = AssistantWatchRequest.url(value),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.fragment == nil else { return nil }
+        let privateParameters: Set<String> = ["token", "access_token", "auth", "authorization", "key", "api_key",
+            "apikey", "signature", "sig", "password", "session", "sessionid", "code", "share_token"]
+        guard !(parts.queryItems ?? []).contains(where: {
+            let name = $0.name.lowercased()
+            return privateParameters.contains(name) || name.hasPrefix("x-amz-") || name.hasPrefix("x-goog-")
+        }) else { return nil }
+        return url
+    }
+
+    /// The hosted search tool returns labelled highlights in MCP text blocks.
+    /// Attribute each block to its own URL and keep search hits marked as excerpts.
+    static func exaPages(_ content: [String], readURL: URL?) throws -> [Page] {
+        var pages = [Page]()
+        var seen = Set<URL>()
+        for item in content.prefix(5) {
+            let text = String(item.prefix(70_000)).replacingOccurrences(of: "\r\n", with: "\n")
+            if let readURL {
+                let header = text.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+                guard header.count == 3, header[0].hasPrefix("# "), header[1] == "URL: " + readURL.absoluteString else { continue }
+                let body = header[2].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !body.isEmpty else { continue }
+                return [.init(title: String(header[0].dropFirst(2).prefix(300)), url: readURL,
+                              text: String(body.prefix(8_000)), readPage: true)]
+            }
+            guard text.hasPrefix("Title: ") else { continue }
+            for block in String(text.dropFirst(7)).components(separatedBy: "\n---\n\nTitle: ").prefix(10) {
+                let header = block.split(separator: "\n", maxSplits: 4, omittingEmptySubsequences: false)
+                guard header.count == 5, header[1].hasPrefix("URL: "), header[2].hasPrefix("Published: "),
+                      header[3].hasPrefix("Author: "), let url = exaURL(String(header[1].dropFirst(5))) else { continue }
+                let body = String(header[4])
+                guard body.hasPrefix("Highlights:\n") || body.hasPrefix("Text:\n"),
+                      let newline = body.firstIndex(of: "\n") else { continue }
+                let excerpt = body[body.index(after: newline)...].split(whereSeparator: \.isNewline).compactMap { line -> String? in
+                    let clean = line.trimmingCharacters(in: .whitespaces)
+                    return clean.isEmpty ? nil : clean
+                }.joined(separator: " · ")
+                guard !excerpt.isEmpty, seen.insert(url).inserted else { continue }
+                pages.append(.init(title: String(header[0].prefix(300)), url: url, text: String(excerpt.prefix(1_400)), readPage: false))
+                if pages.count == 5 { return pages }
+            }
+        }
+        guard !pages.isEmpty else { throw WebFailure.noSources }
+        return pages
+    }
+
     static func mails(_ output: [String: Any]) throws -> [Mail] {
         guard let rows = object(output)["messages"] as? [[String: Any]] else { throw Failure.malformed }
         var seen = Set<String>()

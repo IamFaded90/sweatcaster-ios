@@ -122,10 +122,21 @@ extension ChatView {
         guard !ownerNeedsSelection else { chatNotice = "Vælg en AI til samtalen først."; return }
         let route = requested ?? resolvedRoute
         if documentImportTask != nil { chatNotice = "Vent til filen er læst, før du sender opgaven."; return }
-        if attachedDocument == nil, handleSongJob(draft.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
-        if stagedPhoto == nil, imageRevision == nil, attachedNote == nil, attachedQuote == nil, attachedDocument == nil,
+        // Check the exact first line that will be sent, even after leading
+        // blank lines from paste or dictation are removed.
+        let message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isMethod = AgentSkillLibrary.hasPhoneMethod(message)
+        if isMethod {
+            do {
+                guard !demo, imageRevision == nil else { chatNotice = "Afslut demoen eller billedredigeringen først."; return }
+                _ = try PhoneAgentCoordinator.checkedPhoneMethod(goal: message, owner: preferenceOwnerID,
+                    onPhone: route.source == .phone, hasMaterial: attachedDocument != nil || stagedPhoto != nil || attachedNote != nil || attachedQuote != nil)
+            } catch { chatNotice = error.localizedDescription; return }
+        }
+        if !isMethod, attachedDocument == nil, handleSongJob(draft.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
+        if !isMethod, stagedPhoto == nil, imageRevision == nil, attachedNote == nil, attachedQuote == nil, attachedDocument == nil,
            handlePreference(draft.trimmingCharacters(in: .whitespacesAndNewlines)) { return }
-        if attachedDocument == nil, handleWorkingRevision(draft.trimmingCharacters(in: .whitespacesAndNewlines), route: route) { return }
+        if !isMethod, attachedDocument == nil, handleWorkingRevision(draft.trimmingCharacters(in: .whitespacesAndNewlines), route: route) { return }
         if attachedDocument != nil {
             guard imageRevision == nil, stagedPhoto == nil else { chatNotice = "Send fil og foto hver for sig i samme samtale."; return }
             guard route.source == documentDestination, preferenceOwnerID == documentOwnerID else {
@@ -144,15 +155,21 @@ extension ChatView {
         if stagedPhoto != nil { sendStagedPhoto(via: requested ?? resolvedRoute); return }
         dictation.stop()
         let originalDraft = draft
-        let message = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasSharedMaterial = attachedNote != nil || attachedQuote != nil || attachedDocument != nil
+        let previousTurn = agentScopedTurns.last
+        let goal = (isMethod || hasSharedMaterial) ? message : AgentChatIntent.lookupGoal(message,
+            previousPrompt: previousTurn?.prompt, previousReply: previousTurn?.reply)
+        let intent = AgentChatIntent.classify(goal, hasSharedMaterial: hasSharedMaterial)
+        let conversationOnly = !isMethod && intent == .conversation
         var outgoing = transportMessage(for: route.source)
-        if !demo, task == nil, attachedNote == nil, attachedQuote == nil, attachedDocument == nil,
+        if goal != message && !hasSharedMaterial { outgoing = goal }
+        if !isMethod, !demo, task == nil, attachedNote == nil, attachedQuote == nil, attachedDocument == nil,
            let request = FilmPlaybackRequest.parse(message) {
             draft = ""; savedDraft = ""; composerFocused = false
             CastLibraryBridge.play(request)
             return
         }
-        if route.source != .pc, route.automatic != nil, PhoneModels.shouldUseLiteModel,
+        if !isMethod, route.source != .pc, route.automatic != nil, PhoneModels.shouldUseLiteModel,
            ModelRouter.intent(for: message) == .cardCollection {
             chatNotice = "Kortsamlingen ligger på PC’en. Vælg PC manuelt for at spørge den."
             return
@@ -161,7 +178,7 @@ extension ChatView {
             chatNotice = "Telefonmodellen er ikke klar. Din kladde bliver gemt."
             return
         }
-        if !demo, (route.source == .phone || route.source == .pc), attachedNote == nil, attachedQuote == nil, attachedDocument == nil {
+        if !isMethod, !demo, !conversationOnly, (route.source == .phone || route.source == .pc), attachedNote == nil, attachedQuote == nil, attachedDocument == nil {
             outgoing = workingContext(for: route.source)?.append(to: outgoing) ?? outgoing
         }
         guard task == nil, !message.isEmpty, outgoing.unicodeScalars.count <= 2000,
@@ -183,7 +200,7 @@ extension ChatView {
                 destination: source == .phone ? nil : source.rawValue, tasks: PhoneAgentCoordinator.shared.records)
         }
         let collectionQuestion = message.lowercased().hasPrefix("kortsamling:")
-        let toolbox = source == .grok || demo ? nil : sharedToolbox(original: message, source: source)
+        let toolbox = source == .grok || demo || conversationOnly || intent == .clarifyWeather ? nil : sharedToolbox(original: goal, source: source)
         let toolRules = toolbox.map { AgentLocalTool.instructions + $0.instructions } ?? ""
         let preferences = responsePreferences()
         let modelPreferences = preferences + (toolRules.isEmpty ? [] : [toolRules])
@@ -207,7 +224,7 @@ extension ChatView {
         streamedText = ""
         responseDuration = nil
         let owner = preferenceOwnerID
-        let previousPhoneTask = agentScopedTurns.last?.phoneTaskID
+        let previousPhoneTask = goal == message ? agentScopedTurns.last?.phoneTaskID : nil
         let turn = ChatTurn(prompt: message, createdAt: .now, agentOwnerID: owner, attachedFileName: document?.name)
         turns.append(turn)
         let turnID = turn.id
@@ -234,11 +251,13 @@ extension ChatView {
                     turns[index].reply = "Jeg fandt et testklip. "
                     try await Task.sleep(for: .milliseconds(600))
                     if let current = turnIndex(turnID) { turns[current].reply += "Demoen starter ikke et video-job." }
+                } else if !isMethod, intent == .clarifyWeather {
+                    if let index = turnIndex(turnID) { turns[index].reply = AgentChatIntent.weatherQuestion }
                 } else {
                     switch source {
                     case .phone:
-                        if owner != VillageBot.lumiID || document != nil {
-                            let reply = try await PhoneAgentCoordinator.shared.respond(owner: owner, goal: message,
+                        if !conversationOnly && (owner != VillageBot.lumiID || document != nil) {
+                            let reply = try await PhoneAgentCoordinator.shared.respond(owner: owner, goal: goal,
                                 prompt: agentPrompt, model: phoneReplyModel, history: history, previousTaskID: previousPhoneTask,
                                 messagePassages: messagePassages, sharedFile: document != nil, filePassages: document?.agentSharedPassages ?? [], registered: { id in
                                     registerPhoneTask(id, in: turnID)
@@ -246,14 +265,14 @@ extension ChatView {
                             if let current = turnIndex(turnID) { turns[current].reply = reply; turns[current].replyModelID = phoneReplyModel }
                         } else {
                             try await answerOnPhone(outgoing, original: message, history: history, preferences: modelPreferences,
-                                                    modelID: phoneReplyModel, turnID: turnID)
+                                                    modelID: phoneReplyModel, turnID: turnID, conversationOnly: conversationOnly)
                         }
                     case .pc: try await answerOnPC(input, modelID: pcReplyModel, usesLegacy: usesLegacyPC, turnID: turnID,
-                        prompt: outgoing, history: history, preferences: preferences, toolbox: toolbox)
+                        prompt: outgoing, original: goal, history: history, preferences: preferences, toolbox: toolbox, intent: intent)
                     case .grok: try await answerOnGrok(cloudMessages, turnID: turnID)
                     case .openrouter, .nvidia, .composio, .openAI, .anthropic:
-                        if owner != VillageBot.lumiID || document != nil {
-                            let reply = try await PhoneAgentCoordinator.shared.respond(owner: owner, goal: message,
+                        if !conversationOnly && (owner != VillageBot.lumiID || document != nil || source == .nvidia) {
+                            let reply = try await PhoneAgentCoordinator.shared.respond(owner: owner, goal: goal,
                                 prompt: agentPrompt, model: route.modelID ?? "", history: history, cloud: source, previousTaskID: previousPhoneTask,
                                 messagePassages: messagePassages, sharedFile: document != nil, filePassages: document?.agentSharedPassages ?? [], registered: { id in
                                     registerPhoneTask(id, in: turnID)
@@ -266,7 +285,8 @@ extension ChatView {
                     try Task.checkCancellation()
                     // The coordinator and modern PC driver already completed their
                     // tool loop. Never reinterpret a delivered artifact as a new call.
-                    let needsLegacyToolLoop = source == .pc ? usesLegacyPC : (owner == VillageBot.lumiID && document == nil && source != .grok)
+                    let needsLegacyToolLoop = source == .pc ? usesLegacyPC
+                        : (owner == VillageBot.lumiID && document == nil && source != .grok && source != .nvidia)
                     if needsLegacyToolLoop, let toolbox, let index = turnIndex(turnID), AgentReplyDriver.isToolPayload(turns[index].reply) {
                         let provider: AgentReplyDriver.Provider
                         if source == .pc {
@@ -545,11 +565,20 @@ extension ChatView {
     }
 
     private func answerOnPhone(_ message: String, original: String, history: [PhoneModels.ChatExchange], preferences: [String],
-                               modelID: String, turnID: UUID) async throws {
+                               modelID: String, turnID: UUID, conversationOnly: Bool = false) async throws {
         guard let index = turnIndex(turnID) else { return }
         turns[index].source = "Telefon"
         turns[index].replyModelID = modelID
         status = "Telefon · Forbereder svar…"
+        if conversationOnly {
+            let driver = AgentReplyDriver(provider: .phone, model: modelID)
+            let answer = try await driver.respond(to: message, original: original,
+                instructions: AgentModelContract.plainConversation + "\n" + preferences.joined(separator: "\n"),
+                history: history, usesTools: false, showsPartialText: false, conversationOnly: true) { _ in }
+            try Task.checkCancellation()
+            if let current = turnIndex(turnID) { turns[current].reply = safeText(answer, complete: true) }
+            return
+        }
         let instructions = PhonePromptCache.instructions + " " + preferences.joined(separator: ", ") + "."
         let scope = PhonePromptCache.Scope(sessionID: sessionID, cache: phonePromptCache)
         let prior = agentScopedTurns.filter { $0.id != turnID && $0.imageRequest != true && $0.notice == nil }.suffix(3).map(\.reply)
@@ -586,8 +615,8 @@ extension ChatView {
     }
 
     private func answerOnPC(_ input: ChatRequest, modelID: String?, usesLegacy: Bool, turnID: UUID,
-                            prompt: String, history: [PhoneModels.ChatExchange], preferences: [String],
-                            toolbox: AssistantToolRuntime?) async throws {
+                            prompt: String, original: String, history: [PhoneModels.ChatExchange], preferences: [String],
+                            toolbox: AssistantToolRuntime?, intent: AgentChatIntent) async throws {
         guard let index = turnIndex(turnID) else { return }
         guard let api else {
             turns[index].notice = "Denne besked kræver en model, der er klar. Forbind til PC’en, eller vælg en lokal model i Indstillinger."
@@ -601,11 +630,12 @@ extension ChatView {
             // role-separated history, selected PC model, bounded app-tool runtime.
             guard let modelID else { throw APIError.input }
             let rules = try AgentModelContract.chatInstructions(preferences: preferences,
-                tools: AgentLocalTool.instructions + (toolbox?.instructions ?? ""))
+                tools: intent == .conversation ? "" : AgentLocalTool.instructions + (toolbox?.instructions ?? ""))
             let driver = AgentReplyDriver(provider: .computer(live), model: modelID, toolRuntime: toolbox,
                 onActivity: { step in status = "PC · " + step })
-            let answer = try await driver.respond(to: prompt, original: prompt, instructions: rules,
-                history: history, usesTools: toolbox != nil, showsPartialText: true) { partial in
+            let answer = try await driver.respond(to: prompt, original: original, instructions: rules,
+                history: history, usesTools: toolbox != nil, showsPartialText: true,
+                conversationOnly: intent == .conversation, requiresPublicSource: intent == .publicLookup) { partial in
                     guard !Task.isCancelled, let current = turnIndex(turnID) else { return }
                     turns[current].reply = safeText(partial)
                 }

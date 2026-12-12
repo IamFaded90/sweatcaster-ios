@@ -8,21 +8,50 @@ import UIKit
 struct FadedNotesSheet: View {
     let onClose: () -> Void
     @State private var unsavedNotes: String?
+    @Environment(\.fadedPalette) private var palette
+    @FocusState private var editing: Bool
+    @State private var discarding = false
 
     var body: some View {
         NavigationStack {
             TextEditor(text: Binding(get: { unsavedNotes ?? MigratedAppData.shared.notes }, set: saveNotes))
                 .font(FadedTypography.body)
+                .focused($editing)
                 .scrollContentBackground(.hidden)
+                .padding(FadedSpacing.s)
+                .fadedInputSurface(focused: editing)
                 .padding(FadedSpacing.edge)
                 .background(FadedBackground())
                 .accessibilityLabel("Dine noter")
                 .navigationTitle("Noter")
-                .toolbar { Button("Luk", action: onClose) }
+                .toolbar {
+                    Button("Luk") {
+                        if unsavedNotes != nil { discarding = true }
+                        else { onClose() }
+                    }
+                }
                 .safeAreaInset(edge: .bottom) {
-                    if unsavedNotes != nil { Text("Noten kunne ikke gemmes.").font(.footnote).padding() }
+                    if let unsavedNotes {
+                        FadedCard(size: .compact, accent: palette.coral) {
+                            VStack(alignment: .leading, spacing: FadedSpacing.xs) {
+                                Label("De seneste ændringer kunne ikke gemmes.", systemImage: "exclamationmark.triangle")
+                                    .font(.footnote.weight(.semibold)).foregroundStyle(palette.text)
+                                    .accessibilityAddTraits(.updatesFrequently)
+                                Button("Prøv at gemme igen", systemImage: "arrow.clockwise") {
+                                    saveNotes(unsavedNotes)
+                                }.frame(minHeight: 44)
+                            }
+                        }.padding(.horizontal, FadedSpacing.edge)
+                    }
+                }
+                .confirmationDialog("Luk uden at gemme?", isPresented: $discarding, titleVisibility: .visible) {
+                    Button("Kassér ændringer", role: .destructive, action: onClose)
+                    Button("Bliv i noten", role: .cancel) {}
+                } message: {
+                    Text("Den sidst gemte tekst bevares. De seneste ændringer går tabt.")
                 }
         }
+        .interactiveDismissDisabled(unsavedNotes != nil)
     }
 
     private func saveNotes(_ text: String) {
@@ -224,24 +253,9 @@ extension Home {
         case .appearance: palette.lime
         case .diagnostics: palette.secondary
         }
-        return FadedCard {
-            HStack(spacing: FadedSpacing.m) {
-                Image(systemName: category.icon)
-                    .foregroundStyle(palette.isDark ? accent : palette.text)
-                    .frame(width: 38, height: 38)
-                    .background(accent.opacity(0.15), in: RoundedRectangle(cornerRadius: FadedRadius.medium))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: FadedSpacing.xs) {
-                    Text(category.rawValue).font(FadedTypography.action).foregroundStyle(palette.text)
-                    Text(category.detail).font(.subheadline).foregroundStyle(palette.secondary)
-                }
-                Spacer(minLength: FadedSpacing.xs)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.secondary)
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: 44)
+        return FadedCard(size: .compact) {
+            FadedNavigationRow(title: category.rawValue, detail: category.detail, icon: category.icon, accent: accent)
+                .padding(.horizontal, FadedSpacing.s)
         }
     }
 

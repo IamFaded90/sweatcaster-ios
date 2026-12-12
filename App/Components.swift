@@ -67,13 +67,110 @@ extension View {
     }
 }
 
+private struct FadedInputSurface: ViewModifier {
+    let focused: Bool
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let increased = contrast == .increased
+        let shape = RoundedRectangle(cornerRadius: FadedRadius.medium, style: .continuous)
+        content
+            .foregroundStyle(palette.text).tint(palette.inputFocus)
+            .background(palette.inputFill, in: shape)
+            .overlay {
+                shape.strokeBorder(palette.controlBorder(focused: focused, increasedContrast: increased),
+                                   lineWidth: focused || increased ? 2 : 1)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .contentShape(shape)
+    }
+}
+
+extension View {
+    func fadedInputSurface(focused: Bool = false) -> some View {
+        modifier(FadedInputSurface(focused: focused))
+    }
+}
+
+/// Search, clear and VoiceOver behave identically in settings and global search.
+struct FadedSearchField: View {
+    let title: String
+    @Binding var query: String
+    let focus: FocusState<Bool>.Binding
+    let clear: () -> Void
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let secondary = palette.supportingText(increasedContrast: contrast == .increased)
+        HStack(spacing: FadedSpacing.s) {
+            Image(systemName: "magnifyingglass").foregroundStyle(secondary).accessibilityHidden(true)
+            TextField(title, text: $query, prompt: Text(title).foregroundStyle(secondary))
+                .textFieldStyle(.plain)
+                .focused(focus).submitLabel(.search)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .onSubmit { focus.wrappedValue = false }
+                .accessibilityLabel(title)
+            if !query.isEmpty {
+                Button(action: clear) {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Ryd søgning")
+            }
+        }
+        .padding(.leading, FadedSpacing.edge).padding(.trailing, query.isEmpty ? FadedSpacing.edge : 4)
+        .frame(minHeight: 52)
+        .fadedInputSurface(focused: focus.wrappedValue)
+    }
+}
+
+/// Use in plain buttons or in NavigationLink, which adds its own chevron.
+struct FadedNavigationRow: View {
+    let title: String
+    let detail: String
+    let icon: String
+    var accent: Color? = nil
+    var showsChevron = true
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        let color = accent ?? palette.cyan
+        let secondary = palette.supportingText(increasedContrast: contrast == .increased)
+        HStack(spacing: FadedSpacing.m) {
+            if !size.isAccessibilitySize {
+                Image(systemName: icon)
+                    .foregroundStyle(contrast == .increased ? palette.text : color)
+                    .frame(width: 36, height: 36)
+                    .background(color.opacity(palette.isDark ? 0.13 : 0.08), in: .rect(cornerRadius: 11))
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: FadedSpacing.xs) {
+                Text(title).font(FadedTypography.action).foregroundStyle(palette.text)
+                if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(secondary) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if showsChevron {
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                    .foregroundStyle(secondary).accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: 44).padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Shared input surface for agent task sheets, including multiline text fields.
 struct FadedTaskFieldStyle: TextFieldStyle {
     @Environment(\.fadedPalette) private var palette
     func _body(configuration: TextField<Self._Label>) -> some View {
         configuration.foregroundStyle(palette.text)
             .padding(12).frame(minHeight: 48, alignment: .leading)
-            .fadedGlassSurface(radius: 16)
+            .fadedInputSurface()
     }
 }
 
@@ -123,12 +220,13 @@ struct FadedFieldLabel: View {
 
 struct FadedDetailText: View {
     let text: String
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.fadedPalette) private var palette
 
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text).font(.footnote).foregroundStyle(palette.secondary)
+        Text(text).font(.footnote).foregroundStyle(palette.supportingText(increasedContrast: contrast == .increased))
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -202,6 +300,7 @@ struct FadedButtonStyle: ButtonStyle {
     let kind: Kind
     @Environment(\.fadedPalette) private var palette
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AppStorageKeys.qolHaptics) private var haptics = true
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
@@ -216,6 +315,7 @@ struct FadedButtonStyle: ButtonStyle {
         let label = configuration.label
             .font(FadedTypography.action)
             .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, FadedSpacing.m)
             .padding(.vertical, FadedSpacing.s)
             .frame(minHeight: primary ? 52 : 44)
@@ -238,7 +338,7 @@ struct FadedButtonStyle: ButtonStyle {
     @ViewBuilder private func buttonSurface<Label: View>(_ label: Label, shape: RoundedRectangle, fill: Color) -> some View {
         if enabled && kind == .secondary {
             label.fadedGlassSurface(interactive: true)
-        } else if enabled && primary && palette.theme == .faded {
+        } else if enabled && primary && palette.theme == .faded && contrast != .increased {
             label.background(FadedBrand.gradient, in: shape)
         } else {
             label.background(fill, in: shape)
@@ -315,6 +415,7 @@ struct FadedCard<Content: View>: View {
     let content: Content
     @Environment(\.fadedPalette) private var palette
     @Environment(\.fadedLookPreset) private var lookPreset
+    @Environment(\.colorSchemeContrast) private var contrast
 
     init(size: FadedCardSize = .standard, accent: Color? = nil, @ViewBuilder content: () -> Content) {
         self.size = size
@@ -323,9 +424,10 @@ struct FadedCard<Content: View>: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size.radius)
-        let tint = lookPreset?.cardColor(in: palette) ?? palette.card
-        let border = lookPreset?.borderColor(in: palette) ?? palette.border
+        let shape = RoundedRectangle(cornerRadius: size.radius, style: .continuous)
+        let increased = contrast == .increased
+        let tint = increased ? palette.card : (lookPreset?.cardColor(in: palette) ?? palette.card)
+        let border = increased ? palette.secondary : (lookPreset?.borderColor(in: palette) ?? palette.border)
         content
             .padding(size.inset)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -338,7 +440,7 @@ struct FadedCard<Content: View>: View {
                 }
             }
             .clipShape(shape)
-            .overlay { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
+            .overlay { shape.strokeBorder(border, lineWidth: increased ? 2 : 1).allowsHitTesting(false) }
     }
 }
 

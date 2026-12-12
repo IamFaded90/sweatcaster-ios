@@ -24,7 +24,7 @@ public enum PhoneAgentContextError: LocalizedError {
         Finished: {"finish":"useful result with sources","evidence":["receipt UUID"]}. Essential missing information: {"question":"one specific question"}.
         Only verified receipts are completed steps. An unsuccessful read is not evidence. Try a different already-authorized source or ask for the single missing fact. Never infer a missing price, fee or delivery cost is zero.
         Example of progress: after calculator returns a number, use that number in the requested document, then finish with its receipt.
-        If the user requests a saved deliverable, call document_create with title and text BEFORE finishing. Previous versions remain available.
+        If the user requests a saved deliverable, save it BEFORE finishing. For documents use document_create with title and text; for an explicitly requested Page use its Page tools. Previous versions remain available.
         Write copy-ready deliverables: a message the user can send is the actual draft for its recipient, not an offer to write/send it or a question to the user inside the draft.
         For a reply, write in the user's voice and preserve who said, owns or must do each thing. An incoming sender's "our" does not establish that it belongs to the user; use a neutral noun if ownership is uncertain. Ask the recipient directly for the missing information. Write just the agreed facts and the question. Use a neutral sign-off unless the user's name or role is known. Do not invent recipients, urgency, conditions, consequences, a reason for asking, forwarding or promises.
         Cover each stated requirement, including those still unmet. A source's current limitation is not the user's acceptance of it. Preserve unresolved requirements when revising a deliverable.
@@ -54,6 +54,7 @@ public enum PhoneAgentContextError: LocalizedError {
     }
     public func run(_ id: UUID, tools: [AgentToolSpec], model: Model, review: Model? = nil, execute: Execute,
                     validate: @MainActor (AgentCall, AgentRecord) throws -> Void = { _, _ in }, limit: Int = 16, useMemory: Bool = true,
+                    requiredReads: Set<String> = [],
                     steeringPending: @MainActor () -> Bool = { false }) async throws -> AgentRecord {
         enum SteeringBoundary: Error { case reached }
         func checkSteering() throws { if steeringPending() { throw SteeringBoundary.reached } }
@@ -72,12 +73,21 @@ public enum PhoneAgentContextError: LocalizedError {
         let photoShowsCard = task.photoInput != nil && (task.userRequest + " " + task.context).range(
             of: #"(?i)\b(?:pokémon|pokemon|samlekort\w*|trading card|collector number|(?:PSA|CGC|BGS)\s*\d+(?:\.\d+)?)\b"#,
             options: .regularExpression) != nil
+        // Explicit task methods can narrow acceptable evidence without adding
+        // new permissions. Read-only follow-up explanations need no new lookup.
+        func missingReads() -> [String] {
+            guard !requiredReads.isEmpty, task.readOnlyTurn != true, task.contextOnlyTurn != true else { return [] }
+            let verified = task.currentReceipts.filter { $0.verified && !$0.changesData && !task.deletedResults.contains($0.id) }
+            return requiredReads.subtracting(verified.map(\.tool)).sorted()
+        }
+        var incompleteAnswers = 0
         var invalidReplies = 0
         var repeatedReads = 0
         var failedReads: [String: Set<String>] = [:]
         var repeatedWrites = 0
         var reviewCalls = 0
         var attemptedComposition = false
+        var pairedReadAttempted = false
         var priceCorrections = 0
         func check(_ candidate: String, purpose: AgentResultReview.Purpose = .answer) async throws -> String? {
             guard let review else { return nil }
@@ -96,6 +106,24 @@ public enum PhoneAgentContextError: LocalizedError {
             for _ in 0..<max(1, min(32, limit)) {
                 try checkSteering()
                 try Task.checkCancellation()
+                if task.pending == nil, var files = task.remainingWorkspaceFiles, !files.isEmpty {
+                    let file = files.removeFirst()
+                    guard catalog["workspace_read"]?.changesData == false, files.count < 4,
+                          AgentSourceAccess.listed(file, task: task) else {
+                        task.remainingWorkspaceFiles = nil
+                        throw PhoneAgentError.invalid("Adgangen eller fillisten er ændret. Find filerne igen.")
+                    }
+                    task.pending = AgentCall(tool: "workspace_read", input: file.uuidString)
+                    task.remainingWorkspaceFiles = files.isEmpty ? nil : files
+                    try commit(&task)
+                }
+                if !pairedReadAttempted, task.pending == nil, task.currentReceipts.last?.tool == "workspace_read",
+                   catalog["workspace_read"]?.changesData == false, AgentCostEvidence.unreadSources(in: task) != nil,
+                   let remaining = AgentSourceAccess.remainingPairMember(task) {
+                    pairedReadAttempted = true
+                    task.pending = AgentCall(tool: "workspace_read", input: remaining.uuidString)
+                    try commit(&task)
+                }
                 if task.pending == nil, let valuation = task.deferredCardReport {
                     task.pending = valuation; task.deferredCardReport = nil
                     try commit(&task)
@@ -164,14 +192,17 @@ public enum PhoneAgentContextError: LocalizedError {
                     }
                 }
                 if task.pending == nil {
-                    let memories = useMemory ? try store.contextMemories(owner: task.owner, query: task.goal).prefix(3).map(\.text).joined(separator: "\n") : ""
+                    let inputs = useMemory && task.contextOnlyTurn != true
+                        ? try store.contextMemories(owner: task.owner, query: task.userRequest, taskID: task.id).prefix(3) : []
+                    let memories = inputs.map(\.text).joined(separator: "\n")
                     let prompt = Self.prompt(task, memories: memories)
                     let discovery = allowedTools.contains { $0.name == AgentToolDiscovery.spec.name }
                     let toolText = allowedTools.map { spec in
                         // Keep short argument contracts visible. Hiding even "offset" or
                         // "title/text" makes the model guess the input type unnecessarily.
                         // Long schemas still use the existing on-demand help mechanism.
-                        let full = !discovery || spec.summary.count <= 200 || spec.name == AgentToolDiscovery.spec.name || task.describedTools?.contains(spec.name) == true
+                        let shortLimit = AgentIntent.requestsPage(task.userRequest) ? 105 : 200
+                        let full = !discovery || spec.summary.count <= shortLimit || spec.name == AgentToolDiscovery.spec.name || task.describedTools?.contains(spec.name) == true
                         return "\(spec.name): " + (full ? spec.summary : String(spec.title.prefix(64)))
                     }.joined(separator: "\n")
                     let instructions = Self.rules + "\n" + toolText + "\n" + String(task.instructions.prefix(1_500))
@@ -198,9 +229,44 @@ public enum PhoneAgentContextError: LocalizedError {
                         try commit(&task, events: [event])
                         return task
                     }
+                    // Keep references only. Revisions and deletion must never make
+                    // a later value appear to have been supplied to this model.
+                    var used = task.memoryInputs ?? []
+                    var remaining = activePrompt == prompt ? 600 : 150
+                    for fact in inputs where remaining > 0 {
+                        let ref = AgentRecord.MemoryInput(id: fact.id, version: fact.version)
+                        if !used.contains(ref) { used.append(ref) }
+                        remaining -= fact.text.unicodeScalars.count + 1
+                    }
+                    if !used.isEmpty { task.memoryInputs = Array(used.suffix(24)) }
                     try Task.checkCancellation()
                     try checkSteering()
-                    guard let reply = Self.parse(raw) else {
+                    let publicLookup = AgentChatIntent.classify(task.userRequest,
+                        hasSharedMaterial: task.hasSharedFile == true) == .publicLookup
+                    let response = publicLookup ? (PublicLookupEvidence.trailingSearch(raw) ?? raw) : raw
+                    var decoded = Self.parse(response)
+                    // Some small models cite a made-up file ID before even reading
+                    // the supplied notes. Discard both the prose and that citation.
+                    // Only the independently assembled deliverable may finish.
+                    if decoded == nil, !noArtifact, task.requiresArtifact == true,
+                       task.readOnlyTurn != true, !publicLookup, task.contextOnlyTurn != true,
+                       task.messageNotes != nil, task.clarifications.isEmpty,
+                       Self.deliverableTool("document_create", task: task),
+                       let raw = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
+                       Set(raw.keys) == Set(["finish", "evidence"]), raw["finish"] is String, raw["evidence"] is [String],
+                       AgentMessageDraft.applicable(task) || task.messageLayout != nil {
+                        decoded = Reply(finish: "Kontrollér den bestilte fil.", evidence: [])
+                    }
+                    if publicLookup, decoded == nil || decoded?.finish != nil,
+                       catalog["web_search"] != nil,
+                       !task.calls.contains(where: { $0.tool == "web_search" }),
+                       let query = PublicLookupEvidence.currencyQuery(task.userRequest),
+                       AgentIntent.publicQuery(query, original: task.userRequest) {
+                        task.pending = AgentCall(tool: "web_search", input: query)
+                        try commit(&task)
+                        continue
+                    }
+                    guard let reply = decoded else {
                         invalidReplies += 1
                         task.exchanges.append("Svar i det beskrevne JSON-format. Intet værktøj blev kørt.")
                         if invalidReplies >= 2 { throw PhoneAgentError.invalid("Modellen gav ikke et gyldigt opgavesvar. Vælg en anden lokal model og fortsæt.") }
@@ -220,10 +286,35 @@ public enum PhoneAgentContextError: LocalizedError {
                         }
                         try commit(&task); continue
                     }
+                    if isDelivery, let question = AgentCostEvidence.missingRate(in: task) {
+                        task.state = .needsHelp; task.message = question
+                        try commit(&task); return task
+                    }
                     if isDelivery, let comparison = AgentCostEvidence.comparison(in: task) {
                         if let question = comparison.question {
                             task.state = .needsHelp; task.message = question
                             try commit(&task); return task
+                        }
+                        // The planner may provide prose when a file was requested. A cost
+                        // report can be saved only if the independent scope check accepts
+                        // the complete request and no additional action remains open.
+                        if reply.finish != nil, task.requiresArtifact == true, !noArtifact,
+                           task.readOnlyTurn != true, task.contextOnlyTurn != true, !publicLookup,
+                           !photoShowsCard, missingReads().isEmpty,
+                           AgentMailEvidence.unfinishedSource(in: task) == nil,
+                           Self.deliverableTool("document_create", task: task),
+                           catalog["document_create"]?.changesData == true,
+                           task.rejectedCalls?.isEmpty != false,
+                           !task.currentReceipts.contains(where: { $0.changesData }),
+                           task.costScopeReviewRevision != (task.revision ?? 0),
+                           let summary = comparison.summary {
+                            task.costScopeReviewRevision = task.revision ?? 0
+                            try commit(&task)
+                            if try await AgentCostEvidence.coversRequest(task, report: summary, model: model) {
+                                let data = try JSONEncoder().encode(["title": "Leverede priser i DKK", "text": summary])
+                                task.pending = AgentCall(tool: "document_create", input: String(decoding: data, as: UTF8.self))
+                                try commit(&task); continue
+                            }
                         }
                         let proposed: String?
                         if reply.tool == "document_create", let input = reply.input {
@@ -236,7 +327,10 @@ public enum PhoneAgentContextError: LocalizedError {
                             task.exchanges.append(correction)
                             priceCorrections += 1
                             if reply.tool == "document_create", let input = reply.input,
-                               task.requiresArtifact == true, catalog["document_create"] != nil,
+                               task.requiresArtifact == true, catalog["document_create"] != nil, !noArtifact,
+                               !task.currentReceipts.contains(where: { $0.changesData }),
+                               task.rejectedCalls?.isEmpty != false, Self.deliverableTool("document_create", task: task),
+                               missingReads().isEmpty, AgentMailEvidence.unfinishedSource(in: task) == nil, !publicLookup, !photoShowsCard,
                                let summary = comparison.summary, task.costScopeReviewRevision != (task.revision ?? 0) {
                                 // Freeze the one scope check in the journal before inference.
                                 // The model can judge the requested format/scope, never the totals.
@@ -304,12 +398,26 @@ public enum PhoneAgentContextError: LocalizedError {
                         }
                         task.answer = String(answer.prefix(12_000))
                         task.state = .completed
-                        task.message = "Forklaring klar. Den tidligere leverance er uændret."
+                        task.message = task.isSharedExcerpt == true ? "Lokal vurdering klar · ingen nye opslag" : "Forklaring klar. Den tidligere leverance er uændret."
                         try commit(&task, events: [AgentUIEvent("RUN_FINISHED", task: task)])
                         return task
                     }
                     var messageDraft: String?
-                    if (reply.finish != nil && task.requiresArtifact != true || reply.tool == "document_create"), AgentMessageDraft.applicable(task) {
+                    if reply.finish != nil || reply.tool.flatMap({ catalog[$0]?.changesData }) == true {
+                        let missing = missingReads()
+                        if !missing.isEmpty {
+                            incompleteAnswers += 1
+                            task.exchanges.append("Metoden mangler verificerede opslag fra " + missing.joined(separator: ", ") + ". Udfør dem eller spørg konkret efter det, der mangler.")
+                            if incompleteAnswers >= 3 {
+                                task.state = .needsHelp
+                                task.message = "Jeg kan ikke kontrollere hele opgaven endnu. Mangler " + missing.compactMap { catalog[$0]?.title }.joined(separator: ", ")
+                                try commit(&task)
+                                return task
+                            }
+                            try commit(&task); continue
+                        }
+                    }
+                    if (reply.finish != nil || reply.tool == "document_create"), AgentMessageDraft.applicable(task), !publicLookup, !photoShowsCard {
                         guard catalog["source_read"] != nil else { throw PhoneAgentError.invalid("Denne AI har ikke tilladelse til at læse det valgte materiale.") }
                         if !task.currentReceipts.contains(where: { $0.tool == "source_read" && $0.verified && !task.deletedResults.contains($0.id) }) {
                             task.pending = AgentCall(tool: "source_read", input: "0")
@@ -325,12 +433,45 @@ public enum PhoneAgentContextError: LocalizedError {
                         }
                     }
                     if let answer = reply.finish, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        let evidence = Set(reply.evidence ?? [])
+                        var evidence = Set(reply.evidence ?? [])
+                        // A read-back of exactly this source-grounded draft is stronger than
+                        // the model remembering to copy a UUID. Keep general citation rules.
+                        if task.requiresArtifact == true, task.readOnlyTurn != true, !noArtifact,
+                           Self.deliverableTool("document_create", task: task),
+                           let saved = task.currentReceipts.last(where: { $0.changesData }),
+                           saved.tool == "document_create", saved.verified, !task.deletedResults.contains(saved.id),
+                           let call = task.calls.first(where: { $0.id == saved.id && $0.tool == saved.tool }),
+                           let exact = AgentGroundedReply.render(for: task) ?? AgentCostEvidence.comparison(in: task)?.summary
+                               ?? AgentMessageDraft.assembledText(in: task),
+                           (try? AgentDocumentInput.decode(call.input).text) == exact {
+                            evidence.insert(saved.id)
+                        }
                         let verified = Set(task.currentReceipts.filter { $0.verified && !task.deletedResults.contains($0.id) && (!task.requiresEvidence || $0.tool != AgentToolDiscovery.spec.name) }.map(\.id))
+                        if publicLookup,
+                           !task.currentReceipts.contains(where: {
+                               evidence.contains($0.id) && verified.contains($0.id) &&
+                                   ["web_search", "web_read"].contains($0.tool)
+                           }) {
+                            task.exchanges.append("Afslutning afvist: aktuelle oplysninger kræver en kvittering fra en offentlig kilde. Hvis den mangler, så brug opslaget eller forklar, hvorfor du ikke kan slå det op.")
+                            try commit(&task); continue
+                        }
                         let effects = task.receipts.filter(\.changesData)
                         if task.requiresArtifact == true && !task.currentReceipts.contains(where: {
-                            $0.verified && !task.deletedResults.contains($0.id) && $0.changesData && ["document_create", "run_javascript"].contains($0.tool) && evidence.contains($0.id)
+                            $0.verified && !task.deletedResults.contains($0.id) && $0.changesData && Self.deliverableTool($0.tool, task: task) && evidence.contains($0.id)
                         }) {
+                            // A model can finish with chat text despite an explicit save request.
+                            // Only a fully sourced, local draft can substitute for the missing call.
+                            // Never replay a write, save the model's footer, or send an email.
+                            if task.readOnlyTurn != true, !noArtifact, effects.isEmpty,
+                               Self.deliverableTool("document_create", task: task), catalog["document_create"]?.changesData == true,
+                               task.rejectedCalls?.isEmpty != false, !publicLookup, !photoShowsCard,
+                               let draft = AgentGroundedReply.render(for: task) ?? messageDraft,
+                               AgentMessageDraft.deliveryIssue(draft, task: task) == nil {
+                                let data = try JSONEncoder().encode(["title": messageDraft == nil ? "Svarudkast" : "Besked", "text": draft])
+                                let input = try AgentDocumentInput.canonical(String(decoding: data, as: UTF8.self), fallbackTitle: "Svarudkast")
+                                task.pending = AgentCall(tool: "document_create", input: input)
+                                try commit(&task); continue
+                            }
                             task.exchanges.append("Afslutning afvist: brugeren bad om en gemt leverance. Gem og genlæs den, og citér den nye kvittering.")
                             try commit(&task); continue
                         }
@@ -358,6 +499,19 @@ public enum PhoneAgentContextError: LocalizedError {
                             task.reviewedResult = task.reviewedArtifacts?.contains(call.id) == true ? true : nil
                         } else if let cardReport, task.remainingCardRequirement == nil, task.currentReceipts.allSatisfy({ ["card_identity", "web_search", "web_read", "card_sales", "receipt_read", "source_read", "calculator", "tool_help"].contains($0.tool) }) {
                             delivered = cardReport.output
+                        } else if publicLookup {
+                            let sources = task.currentReceipts.filter { evidence.contains($0.id) && verified.contains($0.id) }
+                            let searches = sources.filter { $0.tool == "web_search" }
+                            var context = searches.map(\.output).joined(separator: "\n\n")
+                            var urls = searches.flatMap { $0.sourceURLs ?? [] }
+                            for read in sources where read.tool == "web_read" {
+                                guard let object = try? JSONDecoder().decode([String: String].self, from: Data(read.output.utf8)),
+                                      let url = object["url"], let text = object["text"] else { continue }
+                                if !context.isEmpty { context += "\n\n" }
+                                context += url + "\n" + text
+                                urls.append(url)
+                            }
+                            delivered = PublicLookupEvidence.render(question: task.userRequest, context: context, urls: urls)
                         } else if task.requiresEvidence || !task.receipts.isEmpty {
                             if let issue = try await check(delivered) {
                                 task.exchanges.append("Result review rejected completion: " + issue + ". Correct the deliverable using existing receipts, then finish.")
@@ -391,7 +545,9 @@ public enum PhoneAgentContextError: LocalizedError {
                         if name == "document_create", let messageDraft {
                             let fields = try JSONEncoder().encode(["title": "Besked", "text": messageDraft])
                             normalized = try AgentDocumentInput.canonical(String(decoding: fields, as: UTF8.self), fallbackTitle: "Besked")
-                        } else if name == "web_search", let publicTerms = CardSaleEvidence.publicSearchTerms(input, task: task) {
+                        } else if name == "web_search", let publicTerms = CardSaleEvidence.publicSearchTerms(
+                            publicLookup ? PublicLookupEvidence.alignQuery(input, to: task.userRequest) : input, task: task
+                        ) {
                             normalized = publicTerms
                         } else if name == "mail_find" {
                             normalized = try AgentMailEvidence.preferredMailSearch(input, task: task)
@@ -403,7 +559,13 @@ public enum PhoneAgentContextError: LocalizedError {
                                 normalized = input
                             }
                         }
-                        task.pending = AgentCall(tool: name, input: normalized)
+                        if name == "workspace_read", catalog[name]?.changesData == false,
+                           var files = try AgentSourceAccess.groupedRead(normalized, task: task) {
+                            task.pending = AgentCall(tool: name, input: files.removeFirst().uuidString)
+                            task.remainingWorkspaceFiles = files.isEmpty ? nil : files
+                        } else {
+                            task.pending = AgentCall(tool: name, input: normalized)
+                        }
                     } catch {
                         task.exchanges.append("Argumenterne blev afvist før udførelse: " + error.localizedDescription)
                         try commit(&task); continue
@@ -466,6 +628,9 @@ public enum PhoneAgentContextError: LocalizedError {
                 }
                 if !task.executing {
                     do {
+                        if spec.changesData && !missingReads().isEmpty {
+                            throw PhoneAgentError.invalid("Der mangler kontrollerede kilder til dette trin.")
+                        }
                         if call.tool == "document_create" { _ = try AgentDocumentInput.decode(call.input) }
                         try validate(call, task)
                     }
@@ -516,7 +681,7 @@ public enum PhoneAgentContextError: LocalizedError {
                     if let issue = AgentMessageDraft.deliveryIssue(document.text, task: task) {
                         if issue == AgentDraftQuestion.missing {
                             if let corrected = AgentDraftQuestion.insert(in: document.text, task: task) {
-                                let fields = ["title": document.title ?? "Svarudkast", "text": corrected]
+                                let fields = ["title": document.title, "text": corrected]
                                 let raw = String(decoding: try JSONEncoder().encode(fields), as: UTF8.self)
                                 let input = try AgentDocumentInput.canonical(raw, fallbackTitle: "Svarudkast")
                                 task.pending = AgentCall(id: call.id, tool: call.tool, input: input)
@@ -642,6 +807,13 @@ public enum PhoneAgentContextError: LocalizedError {
         return content + marginWhole + marginRemainder
     }
 
+    private static func deliverableTool(_ name: String, task: AgentRecord) -> Bool {
+        if AgentIntent.requestsPage(task.goal) || AgentIntent.requestsPage(task.userRequest) {
+            return ["create_page", "update_page", "set_page_schedule"].contains(name)
+        }
+        return ["document_create", "run_javascript"].contains(name)
+    }
+
     static func prompt(_ task: AgentRecord, memories: String, compact: Bool = false) -> String {
         let current = task.clarifications.last ?? task.goal
         let last = task.currentReceipts.last(where: { !task.deletedResults.contains($0.id) }).map { receipt in
@@ -649,14 +821,15 @@ public enum PhoneAgentContextError: LocalizedError {
                 ? "\nLatest completed step: \(receipt.tool), receipt \(receipt.id), verified=true. Use its result in the NEXT unfinished step, not the same call."
                 : "\nLatest attempt with \(receipt.tool) failed. Read the error below its receipt; choose another allowed route or identify the missing information."
         } ?? ""
-        let saved = task.currentReceipts.contains { $0.verified && !task.deletedResults.contains($0.id) && $0.changesData && ["document_create", "run_javascript"].contains($0.tool) }
-        let requirement = task.requiresArtifact == true && !saved ? "\nUNFINISHED REQUIREMENT: Save the requested deliverable with document_create. A calculator receipt alone cannot finish this task." : ""
+        let saved = task.currentReceipts.contains { $0.verified && !task.deletedResults.contains($0.id) && $0.changesData && deliverableTool($0.tool, task: task) }
+        let destination = AgentIntent.requestsPage(task.goal) || AgentIntent.requestsPage(task.userRequest) ? "the Page tools" : "document_create"
+        let requirement = task.requiresArtifact == true && !saved ? "\nUNFINISHED REQUIREMENT: Save the requested deliverable with \(destination). A calculator receipt alone cannot finish this task." : ""
         let completed = task.currentReceipts.last(where: { $0.verified && !task.deletedResults.contains($0.id) && $0.tool == "document_create" }).map {
             "\nA NEW DOCUMENT IS ALREADY SAVED: receipt \($0.id). Do not save identical content again. If the requested work is complete, respond {\"finish\":\"result\",\"evidence\":[\"\($0.id)\"]}. Otherwise do the remaining work."
         } ?? ""
         let instruction = "\nLATEST USER MESSAGE (overrides earlier values): " + current + "\nRespond to this message. If it only needs conversation, finish with the direct reply and no tool calls. Otherwise choose the next necessary unfinished step, using actual results above. Never invent work from the tool examples." + last + requirement + completed
         let header = "Oprindelig opgave: \(task.goal)\nTidligere brugerrettelser: " + task.clarifications.dropLast().joined(separator: "\n") + "\n" + task.exchanges.suffix(2).map { bounded($0, 500) }.joined(separator: "\n")
-        let contextLimit = compact ? 300 : 900
+        let contextLimit = task.isSharedExcerpt == true && task.contextOnlyTurn == true ? (task.isTeamSummary == true ? 7500 : 3200) : (compact ? 300 : 900)
         let context = "\nKontekst (data): " + bounded(task.context, contextLimit) + "\nHukommelse (data): " + bounded(memories, compact ? 150 : 600)
             + (task.context.unicodeScalars.count > contextLimit ? "\nKilden er forkortet; source_read kan læse resten. Påstå ikke at hele materialet er læst." : "")
             + (task.previousAnswer.map { "\nTidligere modeltekst (historik, kan indeholde fejl): " + bounded($0, compact ? 150 : 500) } ?? "")

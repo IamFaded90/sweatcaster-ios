@@ -18,6 +18,7 @@ struct GamingClipChat: View {
     @State private var showModels = false
     @State private var listening: Task<Void, Never>?
     @State private var playsOriginal = false
+    @State private var sourceRange: CMTimeRange?
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -26,7 +27,9 @@ struct GamingClipChat: View {
                     highlightSection
                     Text("Beskriv klipning, slowmotion i slutningen eller lyd. Agenten arbejder på din iPhone og viser resultatet før gemning.").foregroundStyle(.secondary)
                     if let player { VideoPlayer(player: player).frame(height: 230).clipShape(RoundedRectangle(cornerRadius: 18)) }
-                    if comparisonClip != nil || clip.edited != nil {
+                    if let preview = editor.preview, let plan = editor.plan, let range = sourceRange {
+                        previewComparison(preview, plan: plan, range: range)
+                    } else if comparisonClip != nil || clip.edited != nil {
                         HStack {
                             Button("Før ændringen", systemImage: "film") {
                                 let url = comparisonClip.flatMap { $0.id != clip.id ? GamingClipStorage.shared.playback($0) : nil }
@@ -40,6 +43,14 @@ struct GamingClipChat: View {
                             }
                         }.buttonStyle(.bordered).disabled(editor.busy)
                         Text(playsOriginal ? "Viser klippet før ændringen" : "Viser nyeste gemte version").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let range = sourceRange {
+                        ClipTimelineControls(duration: range.duration.seconds, plan: editor.plan) { start, end in
+                            pauseClipPlayback()
+                            audio.stopPreview()
+                            editor.trim(from: start, to: end, duration: range.duration.seconds, mix: audio.mix)
+                        }
+                        .disabled(editor.busy || audio.busy || audio.recording || dictation.active)
                     }
                     ForEach(Array(editor.history.enumerated()), id: \.offset) { _, message in
                         Text(message).padding(14).frame(maxWidth: .infinity, alignment: .leading).fadedGlassSurface(radius: 18)
@@ -82,13 +93,22 @@ struct GamingClipChat: View {
                     }
                     if let saved = editor.saved { ShareLink(item: GamingClipStorage.shared.playback(saved)) { Label("Del den nye version", systemImage: "square.and.arrow.up") } }
                 }.padding(FadedSpacing.edge)
-            }.background { FadedBackground() }
+            }.background { FadedBackground(variant: .clips) }
                 .navigationTitle("Ret klippet i chat").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { editor.cancel(); dismiss() } } }
         }
         .sheet(isPresented: $showModels) { PhoneModelsView() }
+        .task(id: clip.id) {
+            sourceRange = nil
+            let asset = AVURLAsset(url: GamingClipStorage.shared.playback(clip))
+            guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+                  let range = try? await track.load(.timeRange),
+                  range.start.seconds.isFinite, range.duration.seconds.isFinite,
+                  range.duration.seconds >= 0.1, !Task.isCancelled else { return }
+            sourceRange = range
+        }
         .onAppear {
-            player = AVPlayer(url: GamingClipStorage.shared.playback(clip))
+            if player == nil { player = AVPlayer(url: GamingClipStorage.shared.playback(clip)) }
             if !initialInstruction.isEmpty, editor.draft.isEmpty, editor.history.isEmpty {
                 editor.draft = initialInstruction; editor.propose(for: clip, soundtrack: audio)
             } else if initialHighlights && !openedHighlights {
@@ -106,6 +126,7 @@ struct GamingClipChat: View {
         }
         .onChange(of: editor.preview) { _, url in
             player?.pause(); player = AVPlayer(url: url ?? GamingClipStorage.shared.playback(clip))
+            playsOriginal = false
         }
         .onChange(of: editor.saved?.id) { _, _ in
             if let saved = editor.saved {
@@ -116,6 +137,28 @@ struct GamingClipChat: View {
         .onChange(of: audio.mix) { _, value in editor.updateAudio(value) }
         .onChange(of: phase) { _, value in if value == .background { editor.cancel(); dictation.stop(); pauseClipPlayback(); audio.leave() } }
         .onDisappear { editor.cancel(); listening?.cancel(); dictation.stop(); pauseClipPlayback(); audio.leave() }
+    }
+
+    private func previewComparison(_ preview: URL, plan: GamingEditPlan, range: CMTimeRange) -> some View {
+        Picker("Sammenlign klip", selection: Binding(
+            get: { playsOriginal }, set: { source in
+                guard source != playsOriginal else { return }
+                let current = player?.currentTime().seconds ?? 0
+                let time = GamingClipTimeline.switchTime(for: plan, current: current, sourceStart: range.start.seconds,
+                                                        duration: range.duration.seconds, showingSource: playsOriginal)
+                pauseClipPlayback()
+                audio.stopPreview()
+                let next = AVPlayer(url: source ? GamingClipStorage.shared.playback(clip) : preview)
+                if let time {
+                    next.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+                player = next
+                playsOriginal = source
+            }
+        )) {
+            Text("A · Før klipning").tag(true)
+            Text("B · Resultat").tag(false)
+        }.pickerStyle(.segmented).disabled(editor.busy || audio.recording || dictation.active)
     }
 
     private var highlightSection: some View {
@@ -196,5 +239,57 @@ struct GamingClipChat: View {
     private func pauseClipPlayback() {
         player?.pause()
         highlightPlayer?.pause()
+    }
+}
+
+/// Draft only. An explicit tap updates the same checked plan used by chat and highlights.
+private struct ClipTimelineControls: View {
+    let duration: Double
+    let plan: GamingEditPlan?
+    let apply: (Double, Double) -> Void
+    @State private var start = 0.0
+    @State private var end = 0.0
+
+    var body: some View {
+        let minimum = min(duration, max(0.11, plan?.slowLast ?? 0))
+        return DisclosureGroup {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                GeometryReader { area in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.secondary.opacity(0.24))
+                        Capsule().fill(Color.accentColor)
+                            .frame(width: area.size.width * CGFloat(max(0, end - start) / duration))
+                            .offset(x: area.size.width * CGFloat(start / duration))
+                    }
+                }.frame(height: 12).accessibilityHidden(true)
+                Text(String(format: "Fra %.1f til %.1f sek. · %.1f sek. valgt", start, end, max(0, end - start)))
+                    .font(.subheadline.monospacedDigit())
+                Slider(value: Binding(get: { start }, set: { start = max(0, min($0, end - minimum)) }),
+                       in: 0...duration) { Text("Start på udsnit") }
+                    .accessibilityValue(String(format: "%.1f sekunder", start))
+                Slider(value: Binding(get: { end }, set: { end = min(duration, max($0, start + minimum)) }),
+                       in: 0...duration) { Text("Slut på udsnit") }
+                    .accessibilityValue(String(format: "%.1f sekunder", end))
+                if (plan?.slowLast ?? 0) > 0 {
+                    Text("Udsnittet skal være langt nok til den valgte slowmotion.").font(.caption)
+                }
+                Text("Vælg tiden i klippet før ændringerne. En ny markering erstatter kun dit forslag.").font(.footnote)
+                HStack {
+                    Button("Hele klippet") { start = 0; end = duration }
+                    Spacer()
+                    Button("Brug udsnit") { apply(start, end) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(end - start < 0.1 || (plan?.trimStart == start && plan?.trimEnd == end))
+                }.frame(minHeight: 44)
+            }.padding(.top, FadedSpacing.s)
+        } label: {
+            Label("Justér tidslinjen", systemImage: "timeline.selection").frame(minHeight: 44)
+        }
+        .padding(.horizontal, FadedSpacing.m)
+        .fadedGlassSurface(radius: 16)
+        .onChange(of: plan, initial: true) { _, next in
+            start = min(duration, max(0, next?.trimStart ?? 0))
+            end = min(duration, next?.trimEnd ?? duration)
+        }
     }
 }

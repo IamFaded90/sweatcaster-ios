@@ -1,5 +1,9 @@
 # FadedAI: én opgavemotor på iPhone
 
+[Seneste lokale gennemgang og dansk testliste](FADEDAI-ONE-LOKAL.md) · iPhone-verifikation udestår.
+
+12. december 2026 · [De fem iPhone-metoder, Pages, Windows og den levende Landsby](LANDSBY-OG-ARBEJDSMETODER.md) med verificerede lokale kontroller og test på telefonen.
+
 Lokal rettelse efter build 143: [almindelig samtale og værktøjskald](CHAT-REPLY-REGRESSION.md). Notatet adskiller de lokale tests fra den endnu manglende iPhone-verifikation og beskriver de vurderede åbne projekter.
 
 Status: implementeret lokalt, ikke udgivet i en ny IPA. Der er ikke startet Xcode-, IPA- eller GitHub-build. Lumi og PC/iPhone-forbindelsen er bevaret. Der er endnu ikke dokumentation for samme opgavekvalitet som Grok Bot, dot eller Muse.

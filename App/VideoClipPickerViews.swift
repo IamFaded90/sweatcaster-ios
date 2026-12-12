@@ -102,7 +102,7 @@ struct VideoClipList: View {
         let filtered = filteredClips(clips)
         return VStack(alignment: .leading, spacing: FadedSpacing.section) {
             DisclosureGroup("Filtrér klip") {
-                TextField("Søg i filnavn", text: $clipGame).textFieldStyle(.roundedBorder).frame(minHeight: 44)
+                TextField("Søg i filnavn", text: $clipGame).textFieldStyle(.fadedTask)
                 Toggle("Under ét minut", isOn: $shortClips)
                 Toggle("Seneste jobdato først", isOn: $recentJobsFirst)
                 Picker("Jobdato", selection: $clipDateRange) {

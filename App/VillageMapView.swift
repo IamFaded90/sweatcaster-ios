@@ -1,6 +1,65 @@
 import SwiftUI
 import UIKit
 
+
+/// Small, original map ornaments. They follow the same image transform as the
+/// buildings (including pan and zoom). No new textures, display links or timers.
+private struct VillageCommonsArt: View {
+    let book: VillageChronicle
+    let night: Bool
+    var body: some View {
+        Canvas { canvas, size in
+            let rect = VillageMapLayout.imageRect(in: size)
+            let pixel = rect.width / 185
+            guard pixel > 0 else { return }
+            func stamp(_ pattern: [String], x: CGFloat, y: CGFloat) {
+                let origin = VillageMapLayout.point(CGPoint(x: x, y: y), in: size)
+                let colors: [Character: Color] = [
+                    "#": Color(red: 0.08, green: 0.12, blue: 0.16),
+                    "b": Color(red: 0.49, green: 0.24, blue: 0.13),
+                    "w": Color(red: 0.94, green: 0.67, blue: 0.33),
+                    "l": Color(red: 0.56, green: 0.8, blue: 0.19),
+                    "g": Color(red: 0.1, green: 0.4, blue: 0.2),
+                    "r": Color(red: 0.98, green: 0.36, blue: 0.46),
+                    "s": Color(red: 0.54, green: 0.78, blue: 1),
+                    "y": Color(red: 1, green: 0.92, blue: 0.56), "o": .white
+                ]
+                let left = origin.x - CGFloat(pattern.first?.count ?? 0) * pixel / 2
+                let top = origin.y - CGFloat(pattern.count) * pixel
+                for (line, row) in pattern.enumerated() {
+                    for (column, part) in row.enumerated() {
+                        guard let color = colors[part] else { continue }
+                        let tile = CGRect(x: left + CGFloat(column) * pixel, y: top + CGFloat(line) * pixel,
+                                          width: pixel + 0.2, height: pixel + 0.2)
+                        let glow = part == "y" || part == "o"
+                        canvas.fill(Path(tile), with: .color(color.opacity(night && !glow ? 0.72 : 1)))
+                    }
+                }
+            }
+            if book.complete(.research) {
+                stamp(["...##.....", "..#ww#....", ".#wwww#...", "#wwwwww#..", "#bbbbbb#..", ".#rsys#...", ".#rrys#...", ".#wwww#...", "...#b#....", "..##b##..."], x: 0.305, y: 0.282)
+            }
+            if book.complete(.video) {
+                stamp(["#############", "#sssssssssss#", "#ssoosssssys#", "#sssssssssss#", "#sssggssggss#", "#sggllggllgg#", "#############", ".#b#.....#b#.", ".###.....###."], x: 0.881, y: 0.571)
+            }
+            if book.complete(.cafe) || book.feastActive {
+                stamp(["..o...oyo...", ".#ywwwrrww#.", "#wwoywwywww#", "#rrrrrrrrrr#", ".#b#....#b#.", ".###....###."], x: 0.165, y: 0.545)
+            }
+            for i in 0..<book.steps(.sleep) {
+                let xx = CGFloat(i) * 0.034 + 0.33
+                let yy = 0.705 + CGFloat(i % 2) * 0.028
+                stamp(["..y..", ".yoy.", "..g.l", ".lgg.", "..g.."], x: xx, y: yy)
+            }
+            if book.feastActive {
+                stamp(["#...........#", ".##.......##.", ".rr###.###yy.", "..r.ss#rr.y..", ".....sy.r...."], x: 0.20, y: 0.338)
+                stamp(["#...........#", ".##.......##.", ".yy###.###ss.", "..y.rr#yy.s..", ".....ry.y...."], x: 0.824, y: 0.33)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 @MainActor struct VillageMapView: View {
     @Environment(\.fadedPalette) private var palette
     @AppStorage(AppStorageKeys.villageMapNames) private var showNames = true
@@ -18,11 +77,15 @@ import UIKit
     var onSelectBuilding: (VillageZoneID) -> Void = { _ in }
     var onSelectCemetery: () -> Void = {}
     var onSelectCreator: () -> Void = {}
+    var demo = false
+    var chronicle = VillageChronicle()
+    var onBless: (String) -> Void = { _ in }
 
     @GestureState private var magnification: CGFloat = 1
     @GestureState private var translation: CGSize = .zero
     @ObservedObject private var ambience = VillageAmbienceHub.shared
     @State private var ambienceOpen = false
+    private var mapSettings: VillageAmbience.Settings { demo ? .init() : ambience.settings("village") }
     @State private var followingID: String?
     @State private var onscreen = false
 
@@ -132,7 +195,7 @@ import UIKit
         .accessibilityLabel("Landsbykort")
         .onAppear { onscreen = true }
         .onDisappear { onscreen = false }
-        .modifier(VillageAmbienceLifecycle(scene: "village"))
+        .modifier(VillageAmbienceLifecycle(scene: "village", enabled: !demo))
         .sheet(isPresented: $ambienceOpen) { VillageAmbienceView(scene: "village", title: "landsbyen") }
     }
 
@@ -140,6 +203,7 @@ import UIKit
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 Label(paused ? "På pause" : night ? "Aften" : "Dag", systemImage: paused ? "pause.fill" : night ? "moon.stars.fill" : "sun.max.fill")
+                if let season = chronicle.season { Label(season.rawValue, systemImage: season.symbol) }
                 if !bots.isEmpty { Label("\(bots.count) beboere", systemImage: "person.2.fill") }
             }
             Label(paused ? "På pause" : night ? "Aften" : "Dag", systemImage: paused ? "pause.fill" : night ? "moon.stars.fill" : "sun.max.fill")
@@ -151,20 +215,21 @@ import UIKit
 
     private var placesMenu: some View {
         Menu {
-            Button("Lys, lyd og stemning", systemImage: "sun.haze") { ambienceOpen = true }
+            if !demo { Button("Lys, lyd og stemning", systemImage: "sun.haze") { ambienceOpen = true } }
             Section("Steder") {
                 ForEach(VillageZoneID.allCases, id: \.self) { zone in
                     Button(zone.title) { onSelectBuilding(zone) }
                 }
-                Button("Kirkegården", action: onSelectCemetery)
-                Button("Skaberens kontor", action: onSelectCreator)
+                if !demo { Button("Kirkegården", action: onSelectCemetery) }
+                Button(demo ? "Skaberens gaver" : "Skaberens kontor", action: onSelectCreator)
             }
             if !bots.isEmpty {
                 Section("Beboere") {
                     ForEach(bots.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }) { bot in
-                        Menu(bot.displayName + " · " + bot.zoneID.title) {
+                        Menu(VillageChronicle.name(bot, among: bots) + " · " + bot.zoneID.title) {
                             Button("Følg i landsbyen", systemImage: "scope") { follow(bot) }
                             Button("Åbn profil", systemImage: "person.crop.circle") { onSelect(bot) }
+                            Button("Giv en gave", systemImage: "gift") { onBless(bot.id) }
                         }
                     }
                 }
@@ -177,47 +242,66 @@ import UIKit
         .accessibilityLabel("Find et sted eller en beboer")
     }
 
+    private func landmark(_ zone: VillageZoneID) -> (symbol: String, description: String)? {
+        if chronicle.gatheringActive(zone) { return ("gift.fill", VillageChronicle.Gathering.title(zone)) }
+        if chronicle.ballot(zone) != nil { return ("person.3.fill", "Beboerne stemmer om en udvidelse") }
+        guard let custom = chronicle.invitation(at: zone) else { return nil }
+        return (custom.activity == .community ? "person.2.fill" : "graduationcap.fill", custom.title)
+    }
+
     private func mapContent(size: CGSize, placements: [BotPlacement]) -> some View {
         ZStack {
-            if let map = ambience.image("village") ?? VillageProductionArt.image(night ? "map-night" : "map-day") {
+            if let map = (demo ? nil : ambience.image("village")) ?? VillageProductionArt.image(night ? "map-night" : "map-day") {
                 Image(uiImage: map)
                     .resizable().scaledToFit()
                     .frame(width: size.width, height: size.height)
-                    .brightness(ambience.settings("village").brightness).saturation(ambience.settings("village").saturation)
-                    .overlay { VillageAmbienceLight(settings: ambience.settings("village")) }
+                    .brightness(mapSettings.brightness).saturation(mapSettings.saturation)
+                    .overlay { VillageAmbienceLight(settings: mapSettings) }
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
             ForEach(VillageZoneID.allCases, id: \.self) { zone in
                 Button { onSelectBuilding(zone) } label: {
                     Rectangle().fill(.clear).frame(width: 80, height: 76)
                         .contentShape(Rectangle())
+                        .overlay(alignment: .topTrailing) {
+                            if let badge = landmark(zone) {
+                                Image(systemName: badge.symbol)
+                                    .font(.caption.bold()).foregroundStyle(palette.text)
+                                    .frame(width: 26, height: 26).background(palette.card, in: Circle())
+                                    .allowsHitTesting(false)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
                 .position(buildingCenter(zone, size: size))
                 .accessibilityLabel("Åbn \(zone.title)")
+                .accessibilityValue(landmark(zone)?.description ?? "")
             }
-            Button(action: onSelectCemetery) {
-                Color.clear.frame(width: 80, height: 76).contentShape(Rectangle())
+            if !demo {
+                Button(action: onSelectCemetery) {
+                    Color.clear.frame(width: 80, height: 76).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .position(VillageMapLayout.point(VillageMapLayout.cemetery, in: size))
+                .accessibilityLabel("Åbn Kirkegården")
             }
-            .buttonStyle(.plain)
-            .position(VillageMapLayout.point(VillageMapLayout.cemetery, in: size))
-            .accessibilityLabel("Åbn Kirkegården")
             Button(action: onSelectCreator) {
                 VillageCreatorMonument()
             }
             .buttonStyle(.plain)
             .position(VillageMapLayout.point(VillageMapLayout.creator, in: size))
-            .accessibilityLabel("Åbn Skaberens kontor")
+            .accessibilityLabel(demo ? "Åbn Skaberens gaver" : "Åbn Skaberens kontor")
+            VillageCommonsArt(book: chronicle, night: night)
             ForEach(placements) { placement in
                 botNode(placement.bot, at: placement.foot, facing: facing(placement, among: placements))
             }
-            if ambience.image("village") == nil {
+            if demo || ambience.image("village") == nil {
                 VillageMapForeground(night: night)
-                    .brightness(ambience.settings("village").brightness).saturation(ambience.settings("village").saturation)
-                    .overlay { VillageAmbienceLight(settings: ambience.settings("village")) }
+                    .brightness(mapSettings.brightness).saturation(mapSettings.saturation)
+                    .overlay { VillageAmbienceLight(settings: mapSettings) }
             }
             VillageWindowLights(night: night)
-            VillageSceneAtmosphere(outdoors: true, night: night, rain: ambience.settings("village").sound == .rain,
+            VillageSceneAtmosphere(outdoors: true, night: night, rain: mapSettings.sound == .rain || chronicle.season == .autumn,
                                    enabled: !paused && !reduceMotion)
         }
         .frame(width: size.width, height: size.height)
@@ -411,6 +495,13 @@ import UIKit
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
                     HStack(spacing: 3) {
+                        if let gift = chronicle.residents[bot.id]?.activeGift {
+                            Image(systemName: gift.symbol)
+                                .font(.caption.bold()).foregroundStyle(.yellow)
+                                .padding(4).background(.black.opacity(0.7), in: Circle())
+                        } else if chronicle.residents[bot.id]?.stage == .elder {
+                            Image(systemName: "laurel.leading").font(.caption.bold()).foregroundStyle(.yellow)
+                        }
                         if bot.carrying != nil {
                             Image(systemName: "shippingbox.fill")
                                 .font(.caption2)
@@ -460,6 +551,7 @@ import UIKit
         .position(VillageStageGeometry.center(foot: foot, size: figureSize))
         .contextMenu {
             Button("Følg " + bot.displayName, systemImage: "scope") { follow(bot) }
+            Button("Giv en gave", systemImage: "gift") { onBless(bot.id) }
             Button("Åbn profil", systemImage: "person.crop.circle") { onSelect(bot) }
         }
         .accessibilityLabel(accessibilityText(for: bot))
@@ -468,7 +560,11 @@ import UIKit
     }
 
     private func accessibilityText(for bot: VillageLifeBot) -> String {
-        var parts = ["\(bot.displayName), \(bot.poseLabel) på \(bot.zoneID.title)"]
+        var parts = ["\(VillageChronicle.name(bot, among: bots)), \(bot.poseLabel) på \(bot.zoneID.title)"]
+        if let resident = chronicle.residents[bot.id] {
+            parts.append(resident.age)
+            if let gift = resident.activeGift { parts.append("Gave " + gift.title) }
+        }
         if bot.pcJobRunning { parts.append("PC-opgave i gang") }
         else if bot.pcJobQueued { parts.append("Venter på en opgave") }
         return parts.joined(separator: ", ")

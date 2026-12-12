@@ -224,3 +224,84 @@ def test_image_recovery_uses_existing_job_and_checks_for_image_result(tmp_path):
     job = repair.confirm(repair.propose("retryImage", original)["id"])
     assert submitted[0][:2] == ("retryImage", original)
     assert job["result"]["repairID"] == submitted[0][2]
+
+
+def guided_report(state="unavailable", action="startImages", check="engine"):
+    return {"summary":"Testmåling", "checks":[{"id":check,"state":state,"detail":"Observation"}],
+            "actions":[{"id":action}, {"id":"installPackage"}, {"id":"retryImage","target":"test"}]}
+
+
+def test_guided_repair_uses_real_checks_and_does_not_infer_permission(tmp_path, monkeypatch):
+    repair = service(tmp_path)
+    assert not repair.guided_repair(guided_report(state="ready"))
+    for action in ["retryImage", "installPackage", "unmuteMicrophone", "closeApp", "openTaskManager"]:
+        assert not repair.guided_repair(guided_report(action=action))
+        with pytest.raises(RepairError):
+            repair.propose(action, guided=True)
+    report = guided_report("low", "releaseImageMemory", "memory")
+    assert not repair.guided_repair(report)
+    report["checks"].append({"id":"queue", "state":"busy"})
+    assert not repair.guided_repair(report)
+    report["checks"][-1]["state"] = "ready"
+    assert repair.guided_repair(report)["id"] == "releaseImageMemory"
+    monkeypatch.setattr(repair,"diagnose",lambda:guided_report())
+    with pytest.raises(RepairError):
+        repair.review_guided("startSearch")
+    proposal = repair.review_guided("startImages")
+    assert proposal["guided"] and proposal["check"] == "engine" and proposal["verification"] in proposal["detail"]
+    assert repair.can_confirm(proposal["id"])
+    repair.decline_guided(proposal["id"])
+    assert not repair.can_confirm(proposal["id"])
+    with pytest.raises(RepairError):
+        repair.confirm(proposal["id"])
+
+
+def test_guided_repair_rechecks_before_mutation_and_never_acts_twice(tmp_path, monkeypatch):
+    calls = []
+    repair = service(tmp_path)
+    reports = iter([guided_report(), guided_report("ready")])
+    monkeypatch.setattr(repair, "diagnose", lambda:next(reports))
+    monkeypatch.setattr(repair, "_repair", lambda *args:calls.append(args))
+    proposal = repair.review_guided("startImages")
+    result = repair.confirm(proposal["id"])
+    assert result["state"] == "needsInput" and not calls
+    assert repair.confirm(proposal["id"]) == result and not calls
+
+
+@pytest.mark.parametrize("final,expected", [("ready","ready"), ("unavailable","needsInput"), (None,"needsInput")])
+def test_guided_repair_requires_probe_and_independent_measurement(tmp_path, monkeypatch, final, expected):
+    calls = []
+    png = BytesIO()
+    Image.new("RGB", (4, 4), "blue").save(png, "PNG")
+    control = SimpleNamespace(start=lambda: calls.append("start") or "Started", idle=lambda:None)
+    repair = service(tmp_path, control=control, image_test=lambda:png.getvalue())
+    responses = [guided_report(), guided_report()]
+    if final:
+        responses.append(guided_report(final))
+    monkeypatch.setattr(repair, "diagnose", lambda:responses.pop(0))
+    key = repair.review_guided("startImages")["id"]
+    assert not calls
+    result = repair.confirm(key)
+    assert result["state"] == expected and result["result"]["verified"] == (final == "ready")
+    assert result["result"]["beforeState"] == "unavailable"
+    assert result["result"]["afterState"] == (final or "unknown")
+    assert repair.confirm(key) == result and calls == ["start"]
+
+
+def test_guided_decline_removes_pending_approval_from_user_view(tmp_path, monkeypatch):
+    from sweatcaster.desktop_app import Desktop
+    repair = service(tmp_path)
+    monkeypatch.setattr(repair, "diagnose", lambda:guided_report("unavailable", "startSearch", "search"))
+    approvals = set()
+    projects = SimpleNamespace(remember_approval=lambda proposal,valid: approvals.add(proposal["id"]),
+                               forget_approval=approvals.discard)
+    app = SimpleNamespace(repair=repair, studios=SimpleNamespace(projects=projects), can_confirm=repair.can_confirm)
+    app._repair_action = lambda body: Desktop._repair_action(app,body)
+    def call(body):
+        return Desktop.repair_action(app, body)
+    report = call({"action":"inspectDesktop"})
+    assert report["recommended"]["id"] == "startSearch" and not approvals
+    review = call({"action":"reviewGuided","target":"startSearch"})["confirmation"]
+    assert "internet" in review["detail"] and approvals == {review["id"]}
+    call({"action":"declineGuided","target":review["id"]})
+    assert not approvals and not repair.can_confirm(review["id"])

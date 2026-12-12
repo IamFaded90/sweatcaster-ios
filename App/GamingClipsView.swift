@@ -48,7 +48,7 @@ struct GamingClipsView: View {
                 .padding(FadedSpacing.edge)
                 .frame(maxWidth: .infinity)
             }
-            .background { FadedBackground() }.foregroundStyle(palette.text)
+            .background { FadedBackground(variant: .clips) }.foregroundStyle(palette.text)
             .navigationTitle("Klip").navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true).toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
@@ -91,7 +91,7 @@ struct GamingClipsView: View {
             Button("Slet klip", role: .destructive) { Task { await library.remove(clip) } }
             Button("Annuller", role: .cancel) {}
         } message: { clip in
-            Text("»\(clip.title)« og dets gemte redigeringer fjernes fra FadedAI. Din kildefil i Fotos eller Filer og andre klip, herunder selvstændige montager, bevares.")
+            Text("»\(clip.title)«, gemte redigeringer og eventuelle undertekster fjernes fra FadedAI. Din kildefil i Fotos eller Filer og andre klip, herunder selvstændige montager, bevares.")
         }
         .fullScreenCover(item: $editing) { clip in GamingClipEditor(clip: clip) }
         .sheet(isPresented: $showMontage) { GamingMontageView() }
@@ -99,9 +99,11 @@ struct GamingClipsView: View {
             GamingClipChat(clip: selection.clip, initialHighlights: selection.highlights)
         }
         .sheet(item: $previewClip) { clip in
-            Preview(media: Media(url: GamingClipStorage.shared.playback(clip), demo: false),
+            let latest = GamingClipStorage.shared.playback(clip)
+            let available = FileManager.default.fileExists(atPath: latest.path)
+            Preview(media: Media(url: available ? latest : GamingClipStorage.shared.original(clip), demo: false),
                     inspectionTitle: clip.title,
-                    inspectionOriginal: clip.edited == nil ? nil : GamingClipStorage.shared.original(clip))
+                    inspectionOriginal: clip.edited == nil || !available ? nil : GamingClipStorage.shared.original(clip))
         }
         .sheet(isPresented: $showCredits) { ArcadeCredits() }
     }
@@ -222,6 +224,12 @@ struct GamingClipsView: View {
                 VStack(alignment: .leading, spacing: 0) { clipActions(clip) }
             }
             .padding(.horizontal, 12)
+            if let file = GamingClipStorage.shared.subtitleURL(clip), FileManager.default.fileExists(atPath: file.path) {
+                ShareLink(item: file) {
+                    Label("Del undertekster · SRT", systemImage: "captions.bubble")
+                        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                }.padding(.horizontal, 12)
+            }
             Divider().padding(.horizontal, 12)
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
@@ -256,8 +264,9 @@ struct GamingClipsView: View {
 
     @ViewBuilder private func clipActions(_ clip: GamingClip) -> some View {
         let storage = GamingClipStorage.shared
-        if [storage.playback(clip), storage.original(clip)].contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
-            Button("Forhåndsvis", systemImage: "play.rectangle") { previewClip = clip }
+        let latestAvailable = FileManager.default.fileExists(atPath: storage.playback(clip).path)
+        if latestAvailable || FileManager.default.fileExists(atPath: storage.original(clip).path) {
+            Button(latestAvailable ? "Forhåndsvis" : "Vis original", systemImage: "play.rectangle") { previewClip = clip }
                 .buttonStyle(.plain).font(.subheadline.weight(.semibold))
                 .frame(minHeight: 44).contentShape(Rectangle()).accessibilityHint(clip.title)
         }

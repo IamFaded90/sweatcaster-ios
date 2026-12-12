@@ -365,7 +365,7 @@ import UniformTypeIdentifiers
     func inputControls(_ client: BotComputerClient) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             TextField("Skriv på skrivebordet", text: $remoteText)
-                .textFieldStyle(.roundedBorder).frame(minHeight: 44)
+                .textFieldStyle(.fadedTask)
                 .submitLabel(.send)
                 .onSubmit { sendRemoteText(client) }
             FadedSecondaryButton("Send tekst", icon: "keyboard") { sendRemoteText(client) }

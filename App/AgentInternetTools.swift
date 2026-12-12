@@ -1,36 +1,139 @@
 import Foundation
+import MCP
+
+private enum ExaPublicSearch {
+    private static let endpoint = URL(string: "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa")!
+
+    static func search(_ query: String) async throws -> [AgentInternetPayload.Page] {
+        let content = try await call("web_search_exa", [
+            "query": .string(query), "numResults": .int(5),
+            "objective": .string("Return relevant public sources and exact excerpts that support the query. Prefer current, original sources with dates, locations and units where relevant.")
+        ])
+        return try AgentInternetPayload.exaPages(content, readURL: nil)
+    }
+
+    static func fetch(_ url: URL) async throws -> [AgentInternetPayload.Page] {
+        let content = try await call("web_fetch_exa", [
+            "urls": .array([.string(url.absoluteString)]), "maxCharacters": .int(8_000)
+        ])
+        return try AgentInternetPayload.exaPages(content, readURL: url)
+    }
+
+    private static func call(_ tool: String, _ arguments: [String: MCP.Value]) async throws -> [String] {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 25
+        configuration.timeoutIntervalForResource = 35
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        let transport = MCP.HTTPClientTransport(endpoint: endpoint, configuration: configuration,
+            streaming: false, protocolVersion: "2025-03-26", requestModifier: { original in
+                var request = original
+                request.setValue("FadedAI/1.0", forHTTPHeaderField: "User-Agent")
+                return request
+            })
+        let client = MCP.Client(name: "FadedAI", version: "1.0")
+        return try await withTaskCancellationHandler {
+            do {
+                try await client.connect(transport: transport)
+                let pending = try await client.send(MCP.CallTool.request(.init(name: tool, arguments: arguments)))
+                let result = try await pending.value
+                try Task.checkCancellation()
+                guard result.isError != true else { throw AgentInternetPayload.WebFailure.unavailable }
+                let content = result.content.compactMap { item -> String? in
+                    if case let .text(text, _, _) = item { return text }
+                    return nil
+                }
+                await client.disconnect()
+                return content
+            } catch {
+                await client.disconnect()
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                throw AgentInternetPayload.WebFailure.unavailable
+            }
+        } onCancel: { Task { await client.disconnect() } }
+    }
+}
 
 @MainActor enum AgentInternetTools {
     static var phoneAvailable: Bool { ComposioPhoneKey.exists() }
+    enum WebProvider: String, CaseIterable {
+        case exa, composio, disabled
+
+        var title: String {
+            switch self {
+            case .exa: "Exa · gratis"
+            case .composio: "Composio · Tavily"
+            case .disabled: "Slået fra"
+            }
+        }
+    }
+
+    nonisolated static let webProviderKey = "fadedai.phone.public-web-provider.v1"
+    static var webProvider: WebProvider {
+        UserDefaults.standard.string(forKey: webProviderKey).flatMap(WebProvider.init(rawValue:)) ?? .exa
+    }
+    static var phoneWebAvailable: Bool {
+        webProvider == .exa || (webProvider == .composio && phoneAvailable)
+    }
     static let paidSearchKey = "fadedai.composio.phone.paid-search.v1"
 
-    static func research(query: String, api: LiveAPI?) async throws -> AgentWebSources {
+    static func research(query: String, api: LiveAPI?, rankWithNvidia: Bool = false) async throws -> AgentWebSources {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, query.count <= 2_000 else { throw APIError.input }
         let pc: (() async throws -> AgentWebSources)? = api.map { api in
             { _ = try await api.health(); return try await api.chatResearch(query: query) }
         }
-        return try await AgentInternetRead.run(phoneAvailable: phoneAvailable, computer: pc,
+        let provider = webProvider
+        let available = phoneWebAvailable
+        return try await AgentInternetRead.run(phoneAvailable: available, computer: pc,
             mayFallback: isConnectionFailure) {
-            let client = try await ComposioCloud.client()
+            guard available else { throw AgentInternetPayload.WebFailure.disabled }
             let url = URL(string: query)
             let isLink = url?.host != nil && ["https", "http"].contains(url?.scheme?.lowercased() ?? "")
-            let slug = isLink ? "TAVILY_EXTRACT" : "TAVILY_SEARCH"
-            let discovery = try await client.discover(isLink
-                ? "Read one public web page with TAVILY_EXTRACT."
-                : "Search the public web with TAVILY_SEARCH and return source URLs and text snippets.")
-            try checkAccess("tavily", slug: slug, discovery: discovery)
-            let arguments: [String: Any] = isLink
-                ? ["urls": [query], "format": "text", "extract_depth": "basic", "include_images": false]
-                : ["query": query, "max_results": 5, "search_depth": "basic", "include_answer": false,
-                   "include_images": false, "include_raw_content": false]
-            let output = try await client.execute(slug, arguments: arguments, discovery: discovery)
-            let pages: [AgentInternetPayload.Page]
-            do { pages = try AgentInternetPayload.pages(output, extracted: isLink) }
-            catch { throw ComposioCloudError.unavailable("Søgningen gav ingen læsbare kilder. Prøv et andet søgeord eller link.") }
+            var pages: [AgentInternetPayload.Page]
+            if provider == .exa {
+                if isLink {
+                    guard let link = AgentInternetPayload.exaURL(query) else {
+                        throw AgentInternetPayload.WebFailure.publicURLRequired
+                    }
+                    pages = try await ExaPublicSearch.fetch(link)
+                } else {
+                    pages = try await ExaPublicSearch.search(query)
+                }
+            } else {
+                pages = try await composioPages(query, isLink: isLink)
+            }
+            if rankWithNvidia, !isLink, pages.count > 1 {
+                do {
+                    let order = try await NvidiaCloud.rerank(query: query, excerpts: pages.map { $0.title + "\n" + $0.text })
+                    let original = pages
+                    pages = order.map { original[$0] }
+                } catch {
+                    // Ranking is optional. Keep the actual evidence when NVIDIA is unavailable.
+                    try Task.checkCancellation()
+                }
+            }
             return AgentWebSources(context: pages.map { "\($0.title)\n\($0.url.absoluteString)\n\($0.text)" }.joined(separator: "\n\n"),
-                sources: pages.map { .init(title: $0.title, url: $0.url, readPage: $0.readPage) })
+                sources: pages.map { .init(title: $0.title, url: $0.url, readPage: $0.readPage) },
+                indexedExcerpts: provider == .exa && !isLink)
         }
+    }
+
+    private static func composioPages(_ query: String, isLink: Bool) async throws -> [AgentInternetPayload.Page] {
+        let client = try await ComposioCloud.client()
+        let slug = isLink ? "TAVILY_EXTRACT" : "TAVILY_SEARCH"
+        let discovery = try await client.discover(isLink
+            ? "Read one public web page with TAVILY_EXTRACT."
+            : "Search the public web with TAVILY_SEARCH and return source URLs and text snippets.")
+        try checkAccess("tavily", slug: slug, discovery: discovery)
+        let arguments: [String: Any] = isLink
+            ? ["urls": [query], "format": "text", "extract_depth": "basic", "include_images": false]
+            : ["query": query, "max_results": 5, "search_depth": "basic", "include_answer": false,
+               "include_images": false, "include_raw_content": false]
+        let output = try await client.execute(slug, arguments: arguments, discovery: discovery)
+        do { return try AgentInternetPayload.pages(output, extracted: isLink) }
+        catch { throw AgentInternetPayload.WebFailure.noSources }
     }
 
     static func gmailMessages(query: String, api: LiveAPI?) async throws -> BotMailMessages {

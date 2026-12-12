@@ -138,7 +138,7 @@ struct TeamPCRoutine: Decodable, Identifiable, Sendable {
                 FadedSectionLabel("Tilføj rutine")
                 TextField("GitHub-repo · ejer/projekt", text: $repo)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .textFieldStyle(.roundedBorder).frame(minHeight: 44)
+                    .textFieldStyle(.fadedTask)
                 Picker("Handling", selection: $action) {
                     ForEach(TeamPCRoutine.Action.allCases) { Text($0.title).tag($0) }
                 }.frame(minHeight: 44)

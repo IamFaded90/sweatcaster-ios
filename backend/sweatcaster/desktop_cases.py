@@ -25,6 +25,19 @@ FIELDS = {"index": {"type": "integer"}, "passage": {"type": "integer"},
 SCHEMA = {"type": "object", "required": ["rows"], "properties": {"rows": {"type": "array", "items": {
     "type": "object", "properties": FIELDS, "required": list(FIELDS)}}}}
 GMAIL = "/api/modules/v1/composio/gmail/"
+
+
+def followup_role(text):
+    """Classify conservatively. Never treat a quoted offer as a new offer."""
+    latest = re.split(r"(?im)^\s*(?:>|fra:|from:|den .+? skrev|on .+? wrote:|--+.*(?:original|oprindelig))", text, 1)[0]
+    if re.search(r"(?i)\b(?:afslag|afvist|faktura|kvittering|annulleret|udløbet|tilbagekaldt|ordrebekræftelse|invoice|receipt|cancelled|expired)\b", latest):
+        return "source"
+    offer = re.search(r"(?i)\b(?:tilbud(?:det|spris)?|tilbyde[r]?|offer|quotation|quote)\b", latest)
+    price = re.search(r"(?i)(?:\b\d[\d., ]{0,14}\s*(?:kr\b|dkk\b|eur\b|usd\b|€)|\b(?:dkk|eur|usd)\s*\d)", latest)
+    return "offer" if offer and price and not re.search(r"(?i)\b(?:ikke|intet|uden|no)\s+(?:et\s+)?(?:tilbud|offer)\b", latest) else "source"
+
+
+
 CASE_OPEN = re.compile(r"^(?:(?:kan du |vil du )?(?:åbn|åbne|vis|find|genoptag|fortsæt(?: med)?|hent)(?: min)? sag(?:en)?(?: om)?|hvor (?:var|kom) vi (?:nået|til)(?: med)?(?: min)? sag(?:en)?(?: om)?)\s*[:«„\"]?\s*(.+?)[.?!»”\"]*$", re.I)
 CASE_NEW = re.compile(r"^(?:opret|lav|start)(?: en)?(?: ny)? sag(?:en)?(?: om| med navnet| der hedder)?\s*[:«„\"]?\s*(.+?)[.»”\"]*$", re.I)
 CASE_RESUME = re.compile(r"^(?:hvor (?:langt )?(?:kom|nåede) vi(?: til)? med|fortsæt med|genoptag)\s+(.+?)[?!. ]*$", re.I)
@@ -220,8 +233,11 @@ class DesktopCases:
             text = field(mail.get("text"), 8000, "mailtekst")
             content = "Gmail · " + mid + "\n" + text
             # The stored document is an excerpt explicitly fetched by the user, not the original MIME mail.
-            return self.store.add_source(key, "Gmail " + mid + ".txt", content.encode(), "text/plain",
-                                         content, body.get("role", "source"))
+            role = body.get("role", "source")
+            if role == "auto":
+                role = followup_role(text)
+            case = self.store.add_source(key, "Gmail " + mid + ".txt", content.encode(), "text/plain", content, role)
+            return {**case, "attachedRole": role}
         raise CaseError("Ukendt handling i sagen.")
 
     def compare(self, key):

@@ -30,7 +30,7 @@ import SwiftUI
                     Text("Fortæl botten, hvordan du vil have en opgave løst. Du gennemgår trinnene og vælger selv, om de skal gemmes.")
                         .font(.subheadline).foregroundStyle(palette.secondary)
                     TextField("Beskriv opgaven og dine trin", text: $description, axis: .vertical)
-                        .textFieldStyle(.roundedBorder).lineLimit(4...8).frame(minHeight: 44)
+                        .textFieldStyle(.fadedTask).lineLimit(4...8)
                         .disabled(task != nil)
                     if let status { Text(status).font(.footnote).accessibilityAddTraits(.updatesFrequently) }
                     if !ready { Text("Vælg en klar telefonmodel under Lokale modeller.").font(.footnote) }

@@ -781,11 +781,25 @@ class DesktopModels:
             engines, media_models = self.media(hardware)
         except (ImportError, OSError, ModelError):
             engines, media_models = [], []
+        # Preview only the same actual local inventory and digest-bound outcomes.
+        # This reads no personal prompts and never starts a model or HTTP request.
+        preferred = prefs["selectedModel"] or self.configured_model()
+        auto_choices = {}
+        for task in TASK_PREFERENCES:
+            selected = self._auto_candidate(task, installed, hardware, preferred, outcomes)
+            if selected:
+                recent = outcomes.get(selected["digest"], [])[-4:]
+                auto_choices[task] = {"id": selected["model"], "title": selected["modelTitle"],
+                                      "reason": selected["autoReason"],
+                                      "tested": len(recent), "passed": sum(bool(item) for item in recent)}
+        auto_state = ("offline" if ollama_state == "offline" else "busy" if active else
+                      "available" if "chat" in auto_choices else "missing")
         info = "Ollama svarer på denne PC." if ollama_state == "ready" else "Ollama svarer ikke på denne PC."
         if active:
             ollama_state, info = "busy", "Modelcenter kører en opgave."
         return {"hardware": hardware, "engines": [_engine("chat", "Ollama · chat", ollama_state, info), *engines],
                 "models": rows + media_models, "jobs": jobs,
+                "autoPreview": {"state": auto_state, "choices": auto_choices},
                 "selectedModel": prefs["selectedModel"], "configuredModel": getattr(self.settings, "ollama_model", None),
                 "discovery": {"state": "checked" if self.last_discovery is not None else "idle",
                               "detail": self.discovery_detail}}
@@ -982,8 +996,15 @@ class DesktopModels:
         preferred = self.preferred_model() or self.configured_model()
         with self.lock:
             outcomes = dict(self.outcomes)
+        selection = self._auto_candidate(task, self.ollama.models(), hardware, preferred, outcomes)
+        if selection is None:
+            raise ModelError("Auto fandt ingen egnet lokal model. Åbn Modelcenter for at se mulighederne.")
+        return selection
+
+    def _auto_candidate(self, task, installed, hardware, preferred, outcomes):
+        """One scoring path for the preview and live inference. Never probes or generates."""
         choices = []
-        for tag, row in self.ollama.models().items():
+        for tag, row in installed.items():
             digest = _digest(row.get("digest"))
             if not digest or tag == SERVICE_PROFILE or not self._can_run(tag, row):
                 continue
@@ -1008,9 +1029,7 @@ class DesktopModels:
                 reason += " Modellen har svaret ved tidligere brug på PC’en."
             specialty = -rank if rank is not None else -100
             choices.append((score, specialty, tag, {"model": tag, "modelTitle": title, "digest": digest, "autoReason": reason}))
-        if not choices:
-            raise ModelError("Auto fandt ingen egnet lokal model. Åbn Modelcenter for at se mulighederne.")
-        return max(choices, key=lambda item: item[:3])[3]
+        return max(choices, key=lambda item: item[:3])[3] if choices else None
 
     def chat(self, messages, model=None, *, allow_installed=False, private=False, auto_selection=None, schema=None):
         if not self.is_idle():

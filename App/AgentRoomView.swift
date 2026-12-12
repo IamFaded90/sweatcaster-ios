@@ -35,11 +35,11 @@ import UniformTypeIdentifiers
                 FadedCard {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Byg et rum fra din skitse").font(.title2.bold())
-                        TextField("Rummets navn", text: $title).textFieldStyle(.roundedBorder)
+                        TextField("Rummets navn", text: $title).textFieldStyle(.fadedTask)
                         if title.count > 90 { FadedDetailText("Brug højst 90 tegn i rummets navn.") }
                         sketchPicker
                         TextField("Hvordan skal rummet være?", text: $brief, axis: .vertical)
-                            .lineLimit(3...7).textFieldStyle(.roundedBorder).frame(minHeight: 70)
+                            .lineLimit(3...7).textFieldStyle(.fadedTask).frame(minHeight: 70)
                         if brief.count > 390 {
                             FadedDetailText("Forkort beskrivelsen til højst 390 tegn.")
                         }
@@ -290,7 +290,7 @@ import UniformTypeIdentifiers
         FadedCard {
             VStack(alignment: .leading, spacing: 10) {
                 TextField("Fx Gør Adam større og behold lyset", text: $instruction, axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(2...4)
+                    .textFieldStyle(.fadedTask).lineLimit(2...4)
                 if instruction.count > 250 { FadedDetailText("Forkort justeringen til højst 250 tegn.") }
                 let resolution = AgentRoomRevisionIntent.resolve(instruction, figures: version.figures)
                 if case .adjustment(let change) = resolution {

@@ -524,6 +524,10 @@ extension AgentPhoneChat {
     func saveDraft() {
         guard keepHistory, loaded else { return }
         let value = String(recoverableDraft.prefix(1200))
+        if let draftPreview {
+            draftPreview.save(value)
+            return
+        }
         guard value != MigratedAppData.shared.chatDraft(draftKey) else { return }
         do { try MigratedAppData.shared.saveChatDraft(value, sessionKey: draftKey) }
         catch { AppDiagnostics.record(error) }
@@ -536,7 +540,14 @@ extension AgentPhoneChat {
             notice = "Send filerne og fotoet hver for sig."; return
         }
         defer { if usePhoneOnce && (running != nil || cleanDraft.isEmpty) { usePhoneOnce = false } }
-        if imageRevision != nil { reviseSelectedImage(); return }
+        if imageRevision != nil {
+            guard !AgentSkillLibrary.hasPhoneMethod(cleanDraft) else {
+                notice = "Afslut billedredigeringen, før du bruger en iPhone-metode."
+                return
+            }
+            reviseSelectedImage()
+            return
+        }
         if let attachedPhoto {
             sendPhoto(attachedPhoto)
             return

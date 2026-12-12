@@ -2,11 +2,13 @@ import Foundation
 
 enum AgentModelContract {
     static let followUpReserve = 384
+    static let plainConversation = "Svar naturligt og direkte på brugerens aktuelle besked i almindelig tekst. Denne besked kræver ingen handling. Brug ingen værktøjer, foreslå ingen værktøjskald, og skriv ingen værktøjs-JSON."
+    static let toolChoice = "Besvar hilsner, småsnak og forklaringer direkte. Brug kun et værktøj, når brugerens aktuelle besked kræver en handling eller oplysninger, du skal slå op. En tidligere opgave er ikke en ny anmodning. Når brugeren beder om et opslag, må du udføre det med et tilgængeligt læseværktøj. Spørg kun, hvis en afgørende detalje mangler eller værktøjet kræver godkendelse."
     /// Keep mandatory tool schemas whole, instead of a suffix cut mid-JSON by
     /// the legacy PC chat transport. Optional preferences are whole blocks too.
     static func chatInstructions(preferences: [String], tools: String) throws -> String {
         try pack([
-            .init(id: "conversation", text: "Svar på dansk. Følg brugerens aktuelle besked. Hilsner og almindelig samtale besvares direkte. Meld kun handlinger som udført med en konkret værktøjskvittering.", required: true),
+            .init(id: "conversation", text: "Svar på dansk. " + (tools.isEmpty ? plainConversation : toolChoice + " Meld kun handlinger som udført med en konkret værktøjskvittering."), required: true),
             .init(id: "tools", text: tools, required: true)
         ] + preferences.enumerated().map { .init(id: "preference-\($0.offset)", text: $0.element) },
         limit: Route.computer.instructionLimit - followUpReserve).text

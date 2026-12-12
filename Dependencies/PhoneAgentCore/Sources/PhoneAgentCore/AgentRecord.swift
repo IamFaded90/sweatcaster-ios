@@ -83,11 +83,36 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
     public var message = "Klar på iPhone"
     public var answer = ""
     public var pending: AgentCall?
+    // Only IDs, never free-form actions. Resume each read with the same access checks.
+    var remainingWorkspaceFiles: [UUID]? = nil
     public var approved: UUID?
     public var rejectedCalls: [AgentCall]? = nil
     public var revision: Int? = nil
     public var revisionReceiptStart: Int? = nil
     public var previousAnswer: String? = nil
+    public var memoryInputs: [MemoryInput]? = nil
+    public struct MemoryInput: Codable, Equatable, Sendable {
+        public let id: UUID
+        public let version: Date
+    }
+    public var parentTaskID: UUID? = nil
+    public var parentRevision: Int? = nil
+    public var isTeamSummary: Bool? = nil
+    public var isSharedExcerpt: Bool? = nil
+
+    public var hasUncertainChange: Bool {
+        executing || receipts.contains { $0.changesData && !$0.verified }
+    }
+
+    public func matchesJournal(_ query: String, owner requestedOwner: UUID) -> Bool {
+        guard owner == requestedOwner else { return false }
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return true }
+        let fields = [userRequest, message, deletedResults.isEmpty ? answer : ""] + receipts
+            .filter { $0.verified && !deletedResults.contains($0.id) }
+            .flatMap { [$0.tool, $0.output] + ($0.sourceURLs ?? []) }
+        return words.allSatisfy { term in fields.contains { $0.localizedStandardContains(term) } }
+    }
     public var contextOnlyTurn: Bool? = nil
     public var deliveredDocumentID: UUID? = nil
     public var editKind: AgentRevisionEdit.Kind? = nil
@@ -146,10 +171,23 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
 
 /// A durable, user-visible memory item. No automatic extraction of private conversation history.
 public struct AgentFact: Codable, Equatable, Sendable, Identifiable {
+    public enum Scope: String, Codable, Sendable, CaseIterable {
+        case owner = "Hos denne AI", task = "Kun i oprindelig opgave", paused = "Brug ikke"
+    }
+    public var scope: Scope? = nil
+    public var modified: Date? = nil
+    public var version: Date { modified ?? created }
+    public func permits(_ id: UUID?) -> Bool {
+        switch scope ?? .owner {
+        case .owner: return true
+        case .task: return id == taskID
+        case .paused: return false
+        }
+    }
     public let id: UUID
     public let taskID: UUID
     public let text: String
-    public let created: Date
+    public internal(set) var created: Date
     public init(id: UUID, taskID: UUID, text: String) {
         self.id = id; self.taskID = taskID; self.text = text; created = Date()
     }

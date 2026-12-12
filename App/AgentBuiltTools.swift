@@ -19,6 +19,10 @@ struct AgentBuiltTool: Decodable, Identifiable {
     @State private var requestID = UUID()
     @State private var selected: AgentBuiltTool?
     @State private var opened = false
+    private var briefLength: Int { brief.count }
+    private var canBuild: Bool {
+        !building && briefLength <= 1_000 && !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         ScrollView {
@@ -29,10 +33,17 @@ struct AgentBuiltTool: Decodable, Identifiable {
                         Text("Beskriv et værktøj til billeder, filnavne, CSV-kolonner, tekster eller ZIP-pakker. Code Bot bygger og afprøver det, før det bliver gemt.")
                             .font(.callout)
                         TextField("Fx gør mine billeder klar til en annonce og pak dem", text: $brief, axis: .vertical)
-                            .lineLimit(2...5).padding(12).fadedGlassSurface()
+                            .lineLimit(2...5).textFieldStyle(.fadedTask)
+                            .accessibilityLabel("Beskriv dit PC-værktøj")
                             .disabled(building)
+                        if briefLength > 1_000 {
+                            Label("Forkort beskrivelsen med \(briefLength - 1_000) tegn.", systemImage: "exclamationmark.triangle")
+                                .font(.footnote.weight(.semibold))
+                        } else if briefLength > 800 {
+                            FadedDetailText("\(briefLength) af 1.000 tegn")
+                        }
                         FadedPrimaryButton(building ? "Bygger og tester…" : "Byg værktøjet", icon: "hammer") { build() }
-                            .disabled(building || brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || brief.count > 1000)
+                            .disabled(!canBuild)
                         if building { ProgressView("Afprøver på prøvefiler…") }
                     }
                 }
@@ -54,6 +65,7 @@ struct AgentBuiltTool: Decodable, Identifiable {
             }.padding(FadedSpacing.edge)
         }
         .background { FadedBackground() }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Agenternes værktøjer")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $selected) { tool in
@@ -80,7 +92,7 @@ struct AgentBuiltTool: Decodable, Identifiable {
     }
 
     private func build() {
-        guard !building, (1...1000).contains(brief.trimmingCharacters(in: .whitespacesAndNewlines).count) else { return }
+        guard canBuild else { return }
         building = true; message = nil
         let input = ["brief": brief, "requestID": requestID.uuidString.lowercased()]
         Task {

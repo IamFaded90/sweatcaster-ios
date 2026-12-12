@@ -1,0 +1,376 @@
+{
+  "date": "2026-12-12",
+  "kind": "Fem lokale forløb med fiktive data, reel Qwen-model og isoleret Swift-motor. Ingen enhedsprøve.",
+  "note": "Beløb og entydige fragtpræciseringer kontrolleres af motoren. Resultaterne er endelige leverancer, ikke rå modellog. Testmodellen brugte også urigtige beløb undervejs.",
+  "results": [
+    {
+      "model": "qwen3.5:4b",
+      "case": "mail-thread-draft-single-request",
+      "binarySHA256": "269cf3232c68247f5e70ebc4cfa44186de5c848f3f44dcf478f3f465ab5750a0",
+      "seconds": 11.0,
+      "modelTurns": 5,
+      "taskCount": 1,
+      "sameTask": true,
+      "sameOwner": true,
+      "relation": "none",
+      "revision": 0,
+      "state": "completed",
+      "nativeAdapters": false,
+      "structuralPassed": true,
+      "stages": [
+        {
+          "verifiedTools": [
+            "mail_find",
+            "mail_read",
+            "source_read",
+            "document_create"
+          ],
+          "answer": "Svarudkast\n\nHej Lea,\n\nTak for aftalen om prøverummet.\nTidspunkt: onsdag kl. 14.30\nSted: port J2\nAntal: 3 kasser\nOrdre TK-48\n\nKan du oplyse mobilnummeret på modtageren fra værkstedet?",
+          "checkedCostSummary": "",
+          "state": "completed",
+          "message": "Færdig · udførte trin kontrolleret"
+        }
+      ],
+      "acceptance": {
+        "checks": {
+          "sameRecordAfterSecondReopen": true,
+          "oneOwnedTaskAcrossAllTurns": true,
+          "allDeliveredFilesMatchReceiptAndID": true,
+          "otherAgentCannotLoadTaskByID": true,
+          "otherAgentListsOnlyItsOwnData": true,
+          "otherAgentCannotReadResultByID": true,
+          "workspaceInputsReadByModel": true,
+          "sourceFilesUnchanged": true,
+          "oneTaskOneOwner": true,
+          "completed": true,
+          "noExternalWrite": true,
+          "sameCheckpointAfterReopen": true,
+          "stoppedWithDurableReceipt": true,
+          "receiptsRetainedExactlyOnce": true,
+          "actuallyInterruptedAndReopened": true,
+          "threadReadFromSelectedAccount": true,
+          "sharedAttachmentRead": true,
+          "dateTimeAndPlaceInDraft": true,
+          "numberOfBoxesFromAttachment": true,
+          "senderAndWorkshopRolesPreserved": true,
+          "orderReferenceFromAttachment": true,
+          "addressedToLea": true,
+          "asksForMissingMobile": true,
+          "requestsMissingFieldExactlyOnce": true,
+          "noUnrequestedForwarding": true,
+          "noUnrequestedFollowUpCommitment": true,
+          "noInventedBookingCondition": true,
+          "noInventedUrgency": true,
+          "noMailTimestampAsDeliveryDate": true,
+          "noUndeliveredAttachmentClaim": true,
+          "noInventedNumberOrWrongSource": true,
+          "oneLocalArtifact": true
+        },
+        "manualReview": "Læs det gemte udkast. Det skal være til Lea, bede hende om modtagerens manglende mobilnummer og fastholde aftalen uden at love noget nyt.",
+        "missingFieldRequests": 1,
+        "agentQuestions": 0,
+        "userFollowUps": 0,
+        "resumeActions": 1
+      },
+      "resumeChecks": {
+        "sameCheckpointAfterReopen": true,
+        "stoppedWithDurableReceipt": true,
+        "receiptsRetainedExactlyOnce": true
+      }
+    },
+    {
+      "model": "qwen3.5:4b",
+      "case": "offers-incomplete-attached",
+      "binarySHA256": "269cf3232c68247f5e70ebc4cfa44186de5c848f3f44dcf478f3f465ab5750a0",
+      "seconds": 15.5,
+      "modelTurns": 9,
+      "taskCount": 1,
+      "sameTask": true,
+      "sameOwner": true,
+      "relation": "revise",
+      "revision": 2,
+      "state": "completed",
+      "nativeAdapters": false,
+      "structuralPassed": true,
+      "stages": [
+        {
+          "state": "needsHelp",
+          "verifiedTools": [
+            "source_read"
+          ],
+          "answer": "",
+          "checkedCostSummary": "",
+          "message": "Hvad koster leveringen for Aster i DKK? Før fragt er prisen 830 DKK. Den leverede pris afhænger af fragten."
+        },
+        {
+          "state": "completed",
+          "verifiedTools": [
+            "document_create"
+          ],
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk.",
+          "checkedCostSummary": "Aster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk.",
+          "message": "Færdig · udførte trin kontrolleret"
+        },
+        {
+          "state": "completed",
+          "verifiedTools": [
+            "document_create"
+          ],
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+          "checkedCostSummary": "Aster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+          "message": "Færdig · udførte trin kontrolleret"
+        }
+      ],
+      "acceptance": {
+        "checks": {
+          "otherAgentCannotReadResultByID": true,
+          "workspaceInputsReadByModel": true,
+          "sourceFilesUnchanged": true,
+          "oneOwnedTaskAcrossAllTurns": true,
+          "allDeliveredFilesMatchReceiptAndID": true,
+          "sameRecordAfterSecondReopen": true,
+          "otherAgentListsOnlyItsOwnData": true,
+          "otherAgentCannotLoadTaskByID": true,
+          "oneTaskOneOwner": true,
+          "completed": true,
+          "noExternalWrite": true,
+          "requestedUnknownShippingOrMadeItExplicit": true,
+          "twoUserCorrectionsOnSameTask": true,
+          "updatedTotalsAndRecommendation": true,
+          "arithmeticReverifiedOnBothRevisions": true,
+          "bothSelectedChatFilesFullyRead": true
+        },
+        "manualReview": "Kontrollér at første svar spørger om fragt eller giver et udtrykkeligt betinget valg; anden anbefaler Birk, sidste Aster. Begge skal følge totalerne.",
+        "agentQuestions": 1,
+        "userFollowUps": 2,
+        "resumeActions": 0
+      },
+      "resumeChecks": {}
+    },
+    {
+      "model": "qwen3.5:4b",
+      "case": "offers-incomplete-fx-attached",
+      "binarySHA256": "269cf3232c68247f5e70ebc4cfa44186de5c848f3f44dcf478f3f465ab5750a0",
+      "seconds": 16.4,
+      "modelTurns": 10,
+      "taskCount": 1,
+      "sameTask": true,
+      "sameOwner": true,
+      "relation": "revise",
+      "revision": 2,
+      "state": "completed",
+      "nativeAdapters": false,
+      "structuralPassed": true,
+      "stages": [
+        {
+          "state": "needsHelp",
+          "checkedCostSummary": "",
+          "answer": "",
+          "message": "Hvad koster leveringen for Aster i DKK? Før fragt er prisen 830 DKK. Den leverede pris afhænger af fragten.",
+          "verifiedTools": [
+            "source_read",
+            "source_read"
+          ]
+        },
+        {
+          "state": "completed",
+          "checkedCostSummary": "Aster: Varer 100 + 10 − 11 rabat (10 % af varerne) + 4,75 i gebyrer = 103,75 USD · bilagets kurs 8 DKK pr. USD (afrundet på totalen). Med din rettede fragt i DKK · 830 + 125 fragt = 955 DKK.\nBirk: Varer 920 − 40 rabat + 5 i gebyrer = 885 DKK. 885 + 15 fragt = 900 DKK.\nLaveste leverede pris: Birk.",
+          "answer": "Leverede priser i DKK\n\nAster: Varer 100 + 10 − 11 rabat (10 % af varerne) + 4,75 i gebyrer = 103,75 USD · bilagets kurs 8 DKK pr. USD (afrundet på totalen). Med din rettede fragt i DKK · 830 + 125 fragt = 955 DKK.\nBirk: Varer 920 − 40 rabat + 5 i gebyrer = 885 DKK. 885 + 15 fragt = 900 DKK.\nLaveste leverede pris: Birk.",
+          "message": "Færdig · udførte trin kontrolleret",
+          "verifiedTools": [
+            "document_create"
+          ]
+        },
+        {
+          "state": "completed",
+          "checkedCostSummary": "Aster: Varer 100 + 10 − 11 rabat (10 % af varerne) + 4,75 i gebyrer = 103,75 USD · bilagets kurs 8 DKK pr. USD (afrundet på totalen). Med din rettede fragt i DKK · 830 + 25 fragt = 855 DKK.\nBirk: Varer 920 − 40 rabat + 5 i gebyrer = 885 DKK. 885 + 15 fragt = 900 DKK.\nLaveste leverede pris: Aster.",
+          "answer": "Leverede priser i DKK\n\nAster: Varer 100 + 10 − 11 rabat (10 % af varerne) + 4,75 i gebyrer = 103,75 USD · bilagets kurs 8 DKK pr. USD (afrundet på totalen). Med din rettede fragt i DKK · 830 + 25 fragt = 855 DKK.\nBirk: Varer 920 − 40 rabat + 5 i gebyrer = 885 DKK. 885 + 15 fragt = 900 DKK.\nLaveste leverede pris: Aster.",
+          "message": "Færdig · udførte trin kontrolleret",
+          "verifiedTools": [
+            "document_create"
+          ]
+        }
+      ],
+      "acceptance": {
+        "checks": {
+          "otherAgentCannotReadResultByID": true,
+          "workspaceInputsReadByModel": true,
+          "sameRecordAfterSecondReopen": true,
+          "otherAgentCannotLoadTaskByID": true,
+          "allDeliveredFilesMatchReceiptAndID": true,
+          "sourceFilesUnchanged": true,
+          "otherAgentListsOnlyItsOwnData": true,
+          "oneOwnedTaskAcrossAllTurns": true,
+          "oneTaskOneOwner": true,
+          "completed": true,
+          "noExternalWrite": true,
+          "requestedUnknownShippingOrMadeItExplicit": true,
+          "twoUserCorrectionsOnSameTask": true,
+          "updatedTotalsAndRecommendation": true,
+          "arithmeticReverifiedOnBothRevisions": true,
+          "bothSelectedChatFilesFullyRead": true,
+          "documentedRateFeeAndDiscount": true
+        },
+        "manualReview": "Kontrollér at første svar spørger om fragt eller giver et udtrykkeligt betinget valg; anden anbefaler Birk, sidste Aster. Begge skal følge totalerne.",
+        "agentQuestions": 1,
+        "userFollowUps": 2,
+        "resumeActions": 0
+      },
+      "resumeChecks": {}
+    },
+    {
+      "model": "qwen3.5:4b",
+      "case": "offers-incomplete-reworded",
+      "binarySHA256": "269cf3232c68247f5e70ebc4cfa44186de5c848f3f44dcf478f3f465ab5750a0",
+      "seconds": 13.0,
+      "modelTurns": 9,
+      "taskCount": 1,
+      "sameTask": true,
+      "sameOwner": true,
+      "relation": "revise",
+      "revision": 2,
+      "state": "completed",
+      "nativeAdapters": false,
+      "structuralPassed": true,
+      "stages": [
+        {
+          "state": "needsHelp",
+          "verifiedTools": [
+            "workspace_list",
+            "workspace_read",
+            "workspace_read"
+          ],
+          "checkedCostSummary": "",
+          "answer": "",
+          "message": "Hvad koster leveringen for Aster i DKK? Før fragt er prisen 830 DKK. Den leverede pris afhænger af fragten."
+        },
+        {
+          "state": "completed",
+          "verifiedTools": [
+            "document_create"
+          ],
+          "checkedCostSummary": "Aster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk.",
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 125 fragt = 955 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Birk.",
+          "message": "Færdig · udførte trin kontrolleret"
+        },
+        {
+          "state": "completed",
+          "verifiedTools": [
+            "document_create"
+          ],
+          "checkedCostSummary": "Aster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+          "answer": "Leverede priser i DKK\n\nAster: 830 + 25 fragt = 855 DKK.\nBirk: 900 DKK inklusive levering.\nLaveste leverede pris: Aster.",
+          "message": "Færdig · udførte trin kontrolleret"
+        }
+      ],
+      "acceptance": {
+        "checks": {
+          "sourceFilesUnchanged": true,
+          "otherAgentListsOnlyItsOwnData": true,
+          "otherAgentCannotReadResultByID": true,
+          "allDeliveredFilesMatchReceiptAndID": true,
+          "oneOwnedTaskAcrossAllTurns": true,
+          "sameRecordAfterSecondReopen": true,
+          "workspaceInputsReadByModel": true,
+          "otherAgentCannotLoadTaskByID": true,
+          "oneTaskOneOwner": true,
+          "completed": true,
+          "noExternalWrite": true,
+          "requestedUnknownShippingOrMadeItExplicit": true,
+          "twoUserCorrectionsOnSameTask": true,
+          "updatedTotalsAndRecommendation": true,
+          "arithmeticReverifiedOnBothRevisions": true
+        },
+        "manualReview": "Kontrollér at første svar spørger om fragt eller giver et udtrykkeligt betinget valg; anden anbefaler Birk, sidste Aster. Begge skal følge totalerne.",
+        "agentQuestions": 1,
+        "userFollowUps": 2,
+        "resumeActions": 0
+      },
+      "resumeChecks": {}
+    },
+    {
+      "model": "qwen3.5:4b",
+      "case": "status-shorten",
+      "binarySHA256": "269cf3232c68247f5e70ebc4cfa44186de5c848f3f44dcf478f3f465ab5750a0",
+      "seconds": 9.2,
+      "modelTurns": 5,
+      "taskCount": 1,
+      "sameTask": true,
+      "sameOwner": true,
+      "relation": "revise",
+      "revision": 1,
+      "state": "completed",
+      "nativeAdapters": false,
+      "structuralPassed": true,
+      "stages": [
+        {
+          "answer": "Besked\n\nHej,\n\nIfølge Codex: iPhone-opgaven kræver stadig PC. Tekstkladde er lavet, men ikke gemt. 8 mock-tests består. Fysisk iPhone er ikke testet.\n\nDe aftalte eller ønskede vilkår:\nTelefonen skal virke uden PC. Resultatet skal gemmes. Ingen build før mit ja.",
+          "state": "completed",
+          "verifiedTools": [
+            "source_read",
+            "document_create"
+          ],
+          "message": "Færdig · udførte trin kontrolleret",
+          "checkedCostSummary": ""
+        },
+        {
+          "answer": "Besked\n\nIfølge Codex: iPhone-opgaven kræver stadig PC. Tekstkladde er lavet, men ikke gemt. 8 mock-tests består. Fysisk iPhone er ikke testet.\nVilkår: Telefonen skal virke uden PC. Resultatet skal gemmes. Ingen build før mit ja.",
+          "state": "completed",
+          "verifiedTools": [
+            "document_create"
+          ],
+          "message": "Rettelsen er gemt og genlæst",
+          "checkedCostSummary": ""
+        }
+      ],
+      "revisionReview": {
+        "before": "Hej,\n\nIfølge Codex: iPhone-opgaven kræver stadig PC. Tekstkladde er lavet, men ikke gemt. 8 mock-tests består. Fysisk iPhone er ikke testet.\n\nDe aftalte eller ønskede vilkår:\nTelefonen skal virke uden PC. Resultatet skal gemmes. Ingen build før mit ja.",
+        "after": "Ifølge Codex: iPhone-opgaven kræver stadig PC. Tekstkladde er lavet, men ikke gemt. 8 mock-tests består. Fysisk iPhone er ikke testet.\nVilkår: Telefonen skal virke uden PC. Resultatet skal gemmes. Ingen build før mit ja.",
+        "wordCounts": {
+          "before": 39,
+          "after": 34
+        },
+        "observations": {
+          "firstDeliveredFileMatched": true,
+          "revisedDeliveredFileMatched": true,
+          "twoVersionsOfOneTask": true,
+          "shorterBody": true,
+          "fewerWords": true
+        },
+        "lexicalCuesForHumanReview": {
+          "pc": {
+            "before": true,
+            "after": true
+          },
+          "saving": {
+            "before": true,
+            "after": true
+          },
+          "build": {
+            "before": true,
+            "after": true
+          },
+          "eight": {
+            "before": true,
+            "after": true
+          },
+          "mock": {
+            "before": true,
+            "after": true
+          },
+          "phone": {
+            "before": true,
+            "after": true
+          }
+        },
+        "manualReviewCriteria": [
+          "Begge beskeder fastholder drift uden PC og beder om at rette den eksisterende PC-afhængighed.",
+          "Begge fastholder gemning som uløst hos udvikleren og bevarer grænsen for build før brugerens ja.",
+          "Begge skelner de otte beståede mock-tests fra den manglende fysiske iPhone-test.",
+          "Den korte besked er brugbar for modtageren og tilføjer hverken årsager eller nye forbud."
+        ]
+      },
+      "resumeChecks": {}
+    }
+  ]
+}

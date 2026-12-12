@@ -20,6 +20,13 @@ import SwiftUI
 
     var body: some View {
         List {
+            Section("Internet uden PC") {
+                NavigationLink {
+                    ScrollView { PhoneWebSearchSettings().padding(FadedSpacing.edge) }
+                        .background { FadedBackground() }
+                        .navigationTitle("Offentlig websøgning")
+                } label: { Label("Offentlig websøgning", systemImage: "magnifyingglass") }
+            }
             let connected = Service.allCases.filter(isConnected)
             if !connected.isEmpty {
                 Section("Forbundne tjenester") {
@@ -124,17 +131,15 @@ import SwiftUI
                 Link("Åbn \(provider.title) og hent nøgle", destination: provider.keyPage)
                 SecureField(connected ? "Ny API-nøgle" : "API-nøgle", text: $key)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.fadedTask).privacySensitive()
                     .accessibilityLabel("\(provider.title) API-nøgle")
-                Button {
+                FadedPrimaryButton(connected ? "Udskift nøgle" : "Forbind \(provider.title)", icon: "key") {
                     update(reuseKey: false)
-                } label: {
-                    Label(connected ? "Udskift nøgle" : "Forbind \(provider.title)", systemImage: "key")
                 }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
                 if connected {
-                    Button("Opdatér modelliste", systemImage: "arrow.clockwise") { update(reuseKey: true) }
+                    FadedSecondaryButton("Opdatér modelliste", icon: "arrow.clockwise") { update(reuseKey: true) }
                         .disabled(busy)
-                    Button("Fjern nøgle", role: .destructive) { confirmsRemoval = true }
+                    FadedSecondaryButton("Fjern nøgle", icon: "trash", role: .destructive) { confirmsRemoval = true }
                         .disabled(busy)
                 }
                 if busy { ProgressView("Tjekker modellisten…") }

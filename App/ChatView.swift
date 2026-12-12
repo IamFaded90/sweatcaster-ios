@@ -434,7 +434,18 @@ struct ChatView: View {
             } else {
                 transcriptScroll(userBubbleWidth: userBubbleWidth)
                 if ownerNeedsSelection { chooseChatOwner }
-                else { composer(compact: compactEditing, showHistoryShortcut: !wide).layoutPriority(1) }
+                else {
+                    if !demo && !compactEditing {
+                        PhoneAgentLiveControls(id: activePhoneTaskID ?? agentScopedTurns.last?.phoneTaskID, owner: preferenceOwnerID)
+                        if chatVisible, chatScenePhase == .active, loaded, task == nil, !voiceMode, !dictation.active,
+                           !showComposerTools, imageRevision == nil, stagedPhoto == nil, documentImportTask == nil,
+                           preferenceOwnerID != VillageBot.lumiID, effectiveReplySource == .phone {
+                            AgentWorkflowSuggestion(owner: preferenceOwnerID, draft: $draft, limit: 2_000)
+                                .id(preferenceOwnerID)
+                        }
+                    }
+                    composer(compact: compactEditing, showHistoryShortcut: !wide).layoutPriority(1)
+                }
             }
         }
         return column

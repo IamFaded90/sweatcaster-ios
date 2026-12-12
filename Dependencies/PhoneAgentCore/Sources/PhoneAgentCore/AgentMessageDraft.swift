@@ -239,6 +239,15 @@ public enum AgentMessageDraft {
 
     /// Only remove connective text we generated. If the user has since changed the
     /// document, this layout is no longer authoritative for the delivered text.
+    static func assembledText(in task: AgentRecord) -> String? {
+        guard task.clarifications.isEmpty, (task.revision ?? 0) == 0,
+              let layout = task.messageLayout, let notes = task.messageNotes,
+              task.currentReceipts.contains(where: {
+                  $0.tool == "source_read" && $0.verified && !task.deletedResults.contains($0.id)
+              }) else { return nil }
+        return render(layout, notes: notes)
+    }
+
     static func shorter(_ source: String, task: AgentRecord) -> String? {
         guard let layout = task.messageLayout, let notes = task.messageNotes,
               render(layout, notes: notes) == source,

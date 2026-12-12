@@ -232,8 +232,8 @@ extension AgentPhoneChat {
         }
         let command = AgentWorkspace.directTask(message)
         let model = PhoneModels.isReady(selectedModel) ? selectedModel : PhoneModels.readyTextModel(for: bot.id)
-        if command?.kind == .research && !AgentInternetTools.phoneAvailable {
-            notice = "Tilslut websøgning under Composio på iPhone for at gemme kilder direkte. Du kan også bruge Agentbrowseren med telefonens internet."
+        if command?.kind == .research && !AgentInternetTools.phoneWebAvailable {
+            notice = "Vælg en tjeneste under Internet uden PC for at gemme kilder direkte. Du kan også bruge Agentbrowseren."
             return true
         }
         if command?.kind == .document && !PhoneModels.isReady(model) {
