@@ -131,7 +131,7 @@ struct SharedAssistantInput: Identifiable, Sendable {
             return try document(readable.pages.map { ($0.0, $0.1, nil) }, truncated: readable.truncated, readingNotice: readable.notice)
         case .image:
             let image = try Self.thumbnail(attachment())
-            let text = Self.recognizeText(image)
+            let text = try Self.recognizeText(image)
             if let document = try? document([(nil, text, nil)], truncated: false) { return document }
             return Prepared(id: id, title: title, kind: kind, document: nil, url: nil,
                 excerpt: "", notice: "Fotoet kan vedhæftes som billede til opgaven.")
