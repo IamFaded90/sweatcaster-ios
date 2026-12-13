@@ -267,25 +267,51 @@ import UIKit
         if let catalog {
             Section("Tradera-annonce") {
                 Button(categoryName) { selectingCategory = true }
-                Picker("Hvem må købe?", selection: $bidderID) {
-                    Text("Vælg område").tag(0)
-                    ForEach(catalog.bidders) { Text($0.description ?? "Område").tag($0.id) }
-                }
-                Picker("Fragtfirma", selection: $providerID) {
-                    Text("Kun oplysningerne ovenfor").tag(0)
-                    ForEach(catalog.shipping) { Text($0.name).tag($0.id) }
-                }
+                bidderPicker(catalog)
+                shippingPicker(catalog)
                 if providerID != 0 {
                     TextField("Fragtpris i svenske kroner", text: $shippingCost).keyboardType(.numberPad)
                 }
-                ForEach(attributes.filter { !($0.possibleTermValues ?? []).isEmpty }) { field in
-                    Picker((field.name ?? "Egenskab") + ((field.minNumberOfValues ?? 0) > 0 ? " *" : ""),
-                           selection: Binding(get: { terms[field.id] ?? "" }, set: { terms[field.id] = $0 })) {
-                        Text("Vælg").tag("")
-                        ForEach(field.possibleTermValues ?? [], id: \.self) { Text($0).tag($0) }
-                    }
+                ForEach(selectableFields) { field in
+                    attributePicker(field)
                 }
             }
+        }
+    }
+
+    private func bidderPicker(_ catalog: AgentSaleCatalog) -> some View {
+        Picker("Hvem må købe?", selection: $bidderID) {
+            Text("Vælg område").tag(0)
+            ForEach(catalog.bidders) { (item: AgentSaleCatalog.Bidder) in
+                Text(item.description ?? "Område").tag(item.id)
+            }
+        }
+    }
+
+    private func shippingPicker(_ catalog: AgentSaleCatalog) -> some View {
+        Picker("Fragtfirma", selection: $providerID) {
+            Text("Kun oplysningerne ovenfor").tag(0)
+            ForEach(catalog.shipping) { (item: AgentSaleCatalog.Shipping) in
+                Text(item.name).tag(item.id)
+            }
+        }
+    }
+
+    private var selectableFields: [AgentSaleAttributes.Field] {
+        attributes.filter { $0.possibleTermValues?.isEmpty == false }
+    }
+
+    private func attributePicker(_ field: AgentSaleAttributes.Field) -> some View {
+        let required = (field.minNumberOfValues ?? 0) > 0
+        let label = (field.name ?? "Egenskab") + (required ? " *" : "")
+        let options: [String] = field.possibleTermValues ?? []
+        let selection = Binding<String>(
+            get: { terms[field.id] ?? "" },
+            set: { terms[field.id] = $0 }
+        )
+        return Picker(label, selection: selection) {
+            Text("Vælg").tag("")
+            ForEach(options, id: \.self) { value in Text(value).tag(value) }
         }
     }
 
