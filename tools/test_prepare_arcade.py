@@ -2,11 +2,31 @@
 from pathlib import Path
 import tempfile
 import unittest
+import subprocess
+from unittest.mock import patch
+from prepare_arcade import git
 
 from prepare_arcade import patch_compatibility, replace_pinned
 
 
 class ArcadeCompatibilityTests(unittest.TestCase):
+    @patch("prepare_arcade.time.sleep")
+    @patch("prepare_arcade.subprocess.run")
+    def test_dns_retry(self, run, sleep):
+        dns = subprocess.CompletedProcess([], 128, stderr=b"Could not resolve host: github.com")
+        run.side_effect = [dns, subprocess.CompletedProcess([], 0, stderr=b"")]
+        git("fetch", "origin", "pinned")
+        sleep.assert_called_once_with(5)
+        self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+        run.side_effect = [dns] * 4
+        with self.assertRaises(subprocess.CalledProcessError):
+            git("fetch")
+        self.assertEqual(run.call_count, 6)
+        run.side_effect = [subprocess.CompletedProcess([], 128, stderr=b"invalid revision")]
+        with self.assertRaises(subprocess.CalledProcessError):
+            git("checkout")
+        self.assertEqual(run.call_count, 7)
+
     def test_clean_checkout_and_repeat_are_identical(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

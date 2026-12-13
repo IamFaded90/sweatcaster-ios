@@ -5,6 +5,8 @@ ignored dependency directory; the pinned upstream commit pins every submodule to
 """
 from pathlib import Path
 import subprocess
+import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 DEST = ROOT / "Dependencies/Delta"
@@ -51,9 +53,18 @@ def patch_compatibility(root=DEST):
                    '\t\t\t\tPRODUCT_NAME = MelonDS;\n', count=2)
 
 def git(*args, cwd=DEST):
-    subprocess.run(["git", "-c", "core.longpaths=true", "-c",
+    command = ["git", "-c", "core.longpaths=true", "-c",
                     "url.https://github.com/.insteadOf=git@github.com:", "-c",
-                    "url.https://git.code.sf.net/.insteadOf=git://git.code.sf.net/", *args], cwd=cwd, check=True)
+                    "url.https://git.code.sf.net/.insteadOf=git://git.code.sf.net/", *args]
+    for delay in (5, 15, 45, None):
+        result = subprocess.run(command, cwd=cwd, stderr=subprocess.PIPE)
+        sys.stderr.write(result.stderr.decode(errors="replace"))
+        if result.returncode == 0:
+            return
+        if delay is None or b"could not resolve host" not in result.stderr.lower():
+            result.check_returncode()
+        print(f"DNS failure during git {args[0]}; retrying in {delay}s", flush=True)
+        time.sleep(delay)
 
 def main():
     if not (DEST / ".git").exists():
