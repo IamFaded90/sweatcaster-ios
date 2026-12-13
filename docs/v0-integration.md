@@ -1,6 +1,6 @@
 # FadedAI · v0-integration
 
-Oversigten sammenholder komponenterne i det købte v0-projekt med de ruter og handlinger, der er implementeret i SwiftUI. Status beskriver læst kode. Test af installeret build og funktioner på den parrede PC foregår særskilt. [v0-projektets kodetræ](https://v0.app/lydonlaigaard-2345/chat/ai-bot-feature-request-b7dfAEJwtNa/code)
+Oversigten sammenholder komponenterne i det købte v0-projekt med de ruter og handlinger, der er implementeret i SwiftUI. Status beskriver læst kode. Test af installeret build og funktioner på den parrede PC foregår særskilt.
 
 | v0-komponent | Native status | Rute og implementering |
 | --- | --- | --- |
