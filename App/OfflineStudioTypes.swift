@@ -378,7 +378,7 @@ struct StudioImageRequest {
         switch route {
         case .phone: return model == StudioImageModel.fluxKlein.id
         case .pc: return pcModel.isFlux
-        case .automatic: return false
+        case .automatic, .nvidia: return false
         }
     }
 
