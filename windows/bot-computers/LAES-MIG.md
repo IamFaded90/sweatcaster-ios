@@ -1,6 +1,6 @@
 # FadedAI-computere
 
-Adam og Eva får hver sin computer på din Windows-pc. Telefonen åbner skrivebordet fra Landsbyen. Den kørende installation i `C:\Users\LydonVanBeek\AppData\Local\SweatCaster\app\fadedai-checkpoint-20261107` bliver ikke ændret.
+Adam og Eva får hver sin computer på din Windows-pc. Telefonen åbner skrivebordet fra Landsbyen. Den kørende installation bliver ikke ændret.
 
 ## Sådan lægger du genvejen
 
