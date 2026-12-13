@@ -1088,47 +1088,11 @@ private extension AssistantPage.PoloOffer {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Annonce") {
-                    Text(selection.listing.title).font(.headline)
-                    LabeledContent("Kontantpris", value: Offer.money(selection.listing.priceOere))
-                    if let url = AssistantWatchRequest.url(selection.listing.source) {
-                        Link(destination: url) { Text(url.absoluteString).font(.footnote) }
-                    }
-                    Text("Gem kun et konkret tilbud på netop din Polo. Forhandlerens generelle vilkår er ikke et tilbud.")
-                        .font(.footnote)
-                }
-                if let old = selection.previous, !selection.editable || old.requiresReconfirmation {
-                    Section("Tidligere tilbud · bruges ikke") {
-                        Text(old.listing.title + " · " + Offer.money(old.listing.priceOere))
-                        Text(verbatim: old.reference)
-                        Text(old.offeredAt.formatted(date: .abbreviated, time: .omitted))
-                        LabeledContent("Polo", value: Offer.money(old.amountOere))
-                        LabeledContent("Ekstra gebyrer", value: old.extraFeeOere.map(Offer.money) ?? "Ukendt")
-                    }
-                }
+                listingSection
+                previousOfferSection
                 if selection.editable {
-                    Section("Dit tilbud i DKK") {
-                        TextField("Kilde, fx forhandler og tilbudsnummer", text: $reference).textFieldStyle(.fadedTask)
-                        DatePicker("Tilbudsdato", selection: $date, in: ...Date.now, displayedComponents: .date)
-                        TextField("Pris for din Polo", text: $amount).textFieldStyle(.fadedTask).keyboardType(.decimalPad)
-                        TextField("Ekstra gebyrer, hvis kendt", text: $fee).textFieldStyle(.fadedTask).keyboardType(.decimalPad)
-                        Text("Kun gebyrer ud over kontantprisen. Skriv 0, hvis der ingen er, eller lad feltet stå tomt, hvis du er i tvivl.")
-                            .font(.footnote)
-                    }
-                    Section("Din beregning") {
-                        if let offer = proposed {
-                            Text(Offer.money(offer.listing.priceOere) + " − " + Offer.money(offer.amountOere)
-                                 + (offer.extraFeeOere.map { " + " + Offer.money($0) } ?? ""))
-                            Text(offer.calculation).font(.headline).monospacedDigit()
-                        } else {
-                            Text("Angiv kilde og en positiv indbytningspris. Brug fx 24.500,00.").font(.footnote)
-                        }
-                        Toggle("Jeg bekræfter tilbuddet til denne bil og pris", isOn: $confirmed)
-                        Button("Gem tilbud på iPhone") {
-                            if let proposed, confirmed { save(proposed) }
-                        }.disabled(!confirmed || proposed == nil)
-                        Text("Kun gemt i denne Page. Ingen kontakt til forhandleren.").font(.footnote)
-                    }
+                    offerInputSection
+                    calculationSection
                 }
                 if selection.previous != nil {
                     Button("Slet dette tilbud", role: .destructive) { removing = true }
@@ -1148,6 +1112,65 @@ private extension AssistantPage.PoloOffer {
                 Button("Annuller", role: .cancel) {}
             }
         }
+    }
+
+    private var listingSection: some View {
+        Section("Annonce") {
+            Text(selection.listing.title).font(.headline)
+            LabeledContent("Kontantpris", value: Offer.money(selection.listing.priceOere))
+            if let url = AssistantWatchRequest.url(selection.listing.source) {
+                Link(destination: url) { Text(url.absoluteString).font(.footnote) }
+            }
+            Text("Gem kun et konkret tilbud på netop din Polo. Forhandlerens generelle vilkår er ikke et tilbud.")
+                .font(.footnote)
+        }
+    }
+
+    @ViewBuilder
+    private var previousOfferSection: some View {
+        if let old = selection.previous, !selection.editable || old.requiresReconfirmation {
+            Section("Tidligere tilbud · bruges ikke") {
+                Text(old.listing.title + " · " + Offer.money(old.listing.priceOere))
+                Text(verbatim: old.reference)
+                Text(old.offeredAt.formatted(date: .abbreviated, time: .omitted))
+                LabeledContent("Polo", value: Offer.money(old.amountOere))
+                LabeledContent("Ekstra gebyrer", value: old.extraFeeOere.map(Offer.money) ?? "Ukendt")
+            }
+        }
+    }
+
+    private var offerInputSection: some View {
+        Section("Dit tilbud i DKK") {
+            TextField("Kilde, fx forhandler og tilbudsnummer", text: $reference).textFieldStyle(.fadedTask)
+            DatePicker("Tilbudsdato", selection: $date, in: ...Date.now, displayedComponents: .date)
+            TextField("Pris for din Polo", text: $amount).textFieldStyle(.fadedTask).keyboardType(.decimalPad)
+            TextField("Ekstra gebyrer, hvis kendt", text: $fee).textFieldStyle(.fadedTask).keyboardType(.decimalPad)
+            Text("Kun gebyrer ud over kontantprisen. Skriv 0, hvis der ingen er, eller lad feltet stå tomt, hvis du er i tvivl.")
+                .font(.footnote)
+        }
+    }
+
+    private var calculationSection: some View {
+        Section("Din beregning") {
+            if let offer = proposed {
+                Text(calculationInputs(offer))
+                Text(offer.calculation).font(.headline).monospacedDigit()
+            } else {
+                Text("Angiv kilde og en positiv indbytningspris. Brug fx 24.500,00.").font(.footnote)
+            }
+            Toggle("Jeg bekræfter tilbuddet til denne bil og pris", isOn: $confirmed)
+            Button("Gem tilbud på iPhone") {
+                if let proposed, confirmed { save(proposed) }
+            }.disabled(!confirmed || proposed == nil)
+            Text("Kun gemt i denne Page. Ingen kontakt til forhandleren.").font(.footnote)
+        }
+    }
+
+    private func calculationInputs(_ offer: Offer) -> String {
+        let price = Offer.money(offer.listing.priceOere)
+        let tradeIn = Offer.money(offer.amountOere)
+        let extraFee = offer.extraFeeOere.map { " + " + Offer.money($0) } ?? ""
+        return "\(price) − \(tradeIn)" + extraFee
     }
 
     private func save(_ offer: Offer?) {
