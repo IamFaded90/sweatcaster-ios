@@ -7,10 +7,31 @@ import tempfile
 import time
 import unittest
 
-from resolve_packages import attempt
+from unittest.mock import patch
+from resolve_packages import attempt, resolve
 
 
 class PackageResolutionTests(unittest.TestCase):
+    @patch('resolve_packages.time.sleep')
+    def test_partial_transfer_retry(self, sleep):
+        calls = []
+        def run(command, log, *, timeout, env):
+            calls.append(env)
+            log.write("curl 56 Recv failure: Operation timed out" if len(calls) < 3 else "OK")
+            return 74 if len(calls) < 3 else 0
+        with patch('resolve_packages.attempt', run):
+            log = io.StringIO()
+            self.assertEqual(resolve([], log, {}), 0)
+            self.assertEqual(calls[1]['GIT_CONFIG_VALUE_0'], 'HTTP/1.1')
+            self.assertEqual(log.getvalue().count('curl 56'), 2)
+            self.assertEqual(sleep.call_count, 2)
+
+    @patch('builtins.print', new=lambda *args, **kwargs: None)
+    def test_permanent_failure_gets_no_third_attempt(self):
+        with patch('resolve_packages.attempt', return_value=74) as run:
+            self.assertEqual(resolve([], io.StringIO(), {}), 74)
+            self.assertEqual(run.call_count, 2)
+
     def run_child(self, script, **kwargs):
         log = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()):

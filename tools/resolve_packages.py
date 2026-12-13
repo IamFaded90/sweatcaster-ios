@@ -90,14 +90,43 @@ def main():
     command = ['xcodebuild', '-resolvePackageDependencies', '-project', 'SweatCaster.xcodeproj',
                '-scheme', 'SweatCaster', '-clonedSourcePackagesDirPath', str(args.packages),
                '-scmProvider', 'system']
-    with args.log.open('w', encoding='utf-8') as log:
-        for number in range(1, 3):
-            print(f'Resolving packages, attempt {number}/2 (10 minutes without output, 20 minutes total limit).', flush=True)
-            code = attempt(command, log, env=env)
-            if code == 0:
-                return 0
-        print(f'::error::Package resolution failed twice (exit {code}). See FadedAI-Packages.log.', flush=True)
-        return code
+    with args.log.open('w+', encoding='utf-8') as log:
+        return resolve(command, log, env)
+
+
+def resolve(command, log, env):
+    # Both jobs allow 42 minutes. Keep two minutes for process cleanup.
+    deadline = time.monotonic() + 2400
+    for number in range(1, 4):
+        remaining = int(deadline - time.monotonic())
+        if number > 1 and remaining < 60:
+            break
+        offset = log.tell()
+        print(f'Resolving packages, attempt {number}, {remaining}s left.', flush=True)
+        code = attempt(command, log, timeout=min(1200, remaining), env=env)
+        if code == 0:
+            return 0
+        log.seek(offset)
+        output = log.read().lower()
+        log.seek(0, os.SEEK_END)
+        transient = any(marker in output for marker in (
+            'curl 56', 'operation timed out', 'could not resolve host',
+            'connection reset', 'early eof', 'bytes of body are still expected'))
+        if number == 3 or (number == 2 and not transient):
+            break
+        if transient:
+            # Retry in the same checkout with less concurrent Git traffic.
+            env = env.copy()
+            index = int(env.get('GIT_CONFIG_COUNT', '0'))
+            for key, value in [('http.version', 'HTTP/1.1'), ('http.maxRequests', '2')]:
+                env[f'GIT_CONFIG_KEY_{index}'] = key
+                env[f'GIT_CONFIG_VALUE_{index}'] = value
+                index += 1
+            env['GIT_CONFIG_COUNT'] = str(index)
+            time.sleep(10 * number)
+    print(f'::error::Package resolution failed (exit {code}). See FadedAI-Packages.log.', flush=True)
+    return code
+
 
 
 if __name__ == '__main__':
