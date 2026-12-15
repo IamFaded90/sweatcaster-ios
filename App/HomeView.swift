@@ -346,7 +346,8 @@ struct Home: View {
         }
     }
 
-    private var selectedHomeTab: String {
+    // Shared by the tab selection and the embedded chat focus in HomePresentation.swift.
+    var selectedHomeTab: String {
         if let selectedCodeBotWheelID { return selectedCodeBotWheelID }
         if case .module(let selection, _) = currentDestination { return selection }
         // Both entries use one live village engine and preserve its map and selection.

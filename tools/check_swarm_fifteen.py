@@ -1,5 +1,6 @@
 """Source-level integration checks only. Run device checks in SWARM-FEMTEN-TRIN.md too."""
 from pathlib import Path
+import re
 
 root = Path(__file__).resolve().parents[1]
 app = root / "App"
@@ -29,8 +30,12 @@ def main():
     check('model.isDemo' in home.split('selectedHomeTab == Space.resume.rawValue', 1)[1]
           .split('FadedContinueView(', 1)[0] and 'if !demo { PinnedPhoneResult' in dash,
           "demo isolates the real work destination and pin")
-    check('homeChatFocus = true' in dash and '$homeChatFocus' in read(app, "HomePresentation")
+    presentation = read(app, "HomePresentation")
+    check('homeChatFocus = true' in dash and '$homeChatFocus' in presentation
           and 'focusRequest = false' in chat, "one-shot focus from home")
+    if "selectedHomeTab" in presentation:
+        check(not re.search(r"\b(?:fileprivate|private)\s+var\s+selectedHomeTab\b", home),
+              "embedded chat can read Home's selected tab across files")
     check('NavigationWheelLoop.fixedRoutes' in picker and 'Faste faner' in picker
           and '.allTabs' in nav and 'media("Film"' in nav and 'media("Musik"' in nav,
           "media and wheel remain reachable")
