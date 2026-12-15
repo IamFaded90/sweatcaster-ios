@@ -351,12 +351,20 @@ import MusicWorkbenchRuntime
         let voice = try AVAudioFile(forReading: vocal, commonFormat: .pcmFormatFloat32, interleaved: false)
         let music = try AVAudioFile(forReading: backing, commonFormat: .pcmFormatFloat32, interleaved: false)
         let block: AVAudioFrameCount = 4_800
-        guard seconds.isFinite, (10...180).contains(seconds), output != vocal, output != backing,
-              [voice, music].allSatisfy({ $0.processingFormat.sampleRate == 48_000 &&
-                  $0.processingFormat.channelCount == 2 && $0.length == AVAudioFramePosition(seconds * 48_000) }),
-              let a = AVAudioPCMBuffer(pcmFormat: voice.processingFormat, frameCapacity: block),
+        guard seconds.isFinite, seconds >= 10, seconds <= 180, output != vocal, output != backing else {
+            throw SongVocalBalance.Failure.invalid
+        }
+        let sampleRate: Double = 48_000
+        let expectedFrames = AVAudioFramePosition(seconds * sampleRate)
+        for track in [voice, music] {
+            let format = track.processingFormat
+            guard format.sampleRate == sampleRate, format.channelCount == 2, track.length == expectedFrames else {
+                throw SongVocalBalance.Failure.invalid
+            }
+        }
+        guard let a = AVAudioPCMBuffer(pcmFormat: voice.processingFormat, frameCapacity: block),
               let b = AVAudioPCMBuffer(pcmFormat: music.processingFormat, frameCapacity: block),
-              let disk = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 2, interleaved: true)
+              let disk = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 2, interleaved: true)
         else { throw SongVocalBalance.Failure.invalid }
 
         // Rewind the same two short local PCM files. Keep only the current

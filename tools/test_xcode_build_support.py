@@ -170,6 +170,17 @@ class BuildProcessTests(unittest.TestCase):
         self.assertLess(330 - 30 + 6, 330 - 15)
         self.assertLess(330 - 30 + 6 + 10 + 5, 330)
 
+    def test_build_155_cold_fastwan_has_time_for_both_slices(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        # On the slow Intel runner the first slice took 55 min and the second
+        # was at 158/224 when the old 90 min step limit terminated clang.
+        steps = workflow.split("      - name: Prepare pinned native FastWan runtime\n")[1:]
+        self.assertEqual(len(steps), 2)
+        for step in steps:
+            preparation = step.split("      - name:", 1)[0]
+            self.assertIn("run: python3 tools/prepare_fastwan_native.py", preparation)
+            self.assertGreaterEqual(int(re.search(r"timeout-minutes: (\d+)", preparation)[1]), 2 * 55 + 10)
+
     def test_workflow_and_wrapper_share_the_simulator_budget(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/build.yml").read_text(encoding="utf-8")
         test_job = workflow.split("\n  test:\n", 1)[1].split("\n  build:\n", 1)[0]
@@ -186,6 +197,7 @@ class BuildProcessTests(unittest.TestCase):
         self.assertGreaterEqual(step_limit - command_limit, 5)
         self.assertLess(command_limit + 85 + reserve, job_limit)
         self.assertLessEqual(step_limit + 85 + reserve, job_limit)
+        self.assertGreaterEqual(job_limit - reserve - 115, command_limit)
 
     def test_main_passes_explicit_job_budget_and_rejects_invalid_values_before_launch(self):
         with tempfile.TemporaryDirectory() as directory:

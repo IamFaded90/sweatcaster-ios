@@ -44,12 +44,12 @@ jobs:
     # The installable device build below retains its normal Release optimization.
     runs-on: macos-26-intel
     # The command wrapper stops earlier and leaves room to upload diagnostics.
-    timeout-minutes: 330
+    timeout-minutes: 355
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      # Build 133 needed 85 min of setup and 137 min for dependencies alone.
+      # Build 155 was still compiling the second FastWan slice at minute 90.
       # Keep the wrapper deadline 30 min before this job ends, so cache uploads fit.
-      FADEDAI_JOB_LIMIT_MINUTES: '330'
+      FADEDAI_JOB_LIMIT_MINUTES: '355'
       FADEDAI_JOB_RESERVE_MINUTES: '30'
       FADEDAI_REQUIRE_FASTWAN_NATIVE: '1'
       # Explicit preview branches let one push run the complete device build and tests.
@@ -102,7 +102,7 @@ jobs:
           key: fastwan-native-v1-intel-${{ env.FADEDAI_WITH_VACE_PROBE }}-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py', 'tools/fastwan_framework_metadata.py', 'tools/wan_vace_preprocess/apply_sd_cpp_experiment.py', 'tools/wan_vace_preprocess/anchor_guide.hpp', 'tools/wan_vace_preprocess/sd_cpp_conditioning.hpp') }}
       - name: Prepare pinned native FastWan runtime
         # A cold Intel runner compiles both the iPhone and simulator slices.
-        timeout-minutes: 90
+        timeout-minutes: 150
         run: python3 tools/prepare_fastwan_native.py
       - name: Install native framework in a small simulator probe
         # Includes two cold compilers and CoreSimulator first-boot migration.
@@ -282,7 +282,7 @@ jobs:
           path: Dependencies/OfflineVideoRuntime/Frameworks
           key: fastwan-native-v1-intel-${{ env.FADEDAI_WITH_VACE_PROBE }}-${{ hashFiles('Dependencies/FastWanNative/**', 'Dependencies/FastWanKernels/Sources/CFastWan/**', 'tools/prepare_fastwan_native.py', 'tools/patch_fastwan_native.py', 'tools/fastwan_framework_metadata.py', 'tools/wan_vace_preprocess/apply_sd_cpp_experiment.py', 'tools/wan_vace_preprocess/anchor_guide.hpp', 'tools/wan_vace_preprocess/sd_cpp_conditioning.hpp') }}
       - name: Prepare pinned native FastWan runtime
-        timeout-minutes: 90
+        timeout-minutes: 150
         run: python3 tools/prepare_fastwan_native.py
       - name: Save prepared native framework before later tests
         if: steps.native-cache.outputs.cache-hit != 'true'
