@@ -176,45 +176,67 @@ import SwiftUI
     @State private var editingOffer: PoloOfferEditor.Selection?
     private let store = AssistantPageStore.shared
 
+    private var visiblePage: AssistantPage? {
+        guard let page, page.owner == owner, page.id == id else { return nil }
+        return page
+    }
+
     var body: some View {
+        pageScroll
+            .task(id: owner.uuidString + id) {
+                resetFilters()
+                await load()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .assistantPagesChanged)) { _ in
+                Task { await load() }
+            }
+            .sheet(item: $editingSchedule) { snapshot in
+                // Keep the draft bound to the version the user opened even if another run finishes.
+                AssistantPageScheduleEditor(page: snapshot, saved: { editingSchedule = nil })
+            }
+            .sheet(item: $editingOffer) { selection in
+                if selection.page.owner == owner, selection.page.id == id, selection.page.instanceID == page?.instanceID {
+                    PoloOfferEditor(selection: selection)
+                }
+            }
+            .confirmationDialog("Slet denne Page?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                Button("Slet Page", role: .destructive) {
+                    if let deleteCandidate { deletePage(deleteCandidate) }
+                }
+                Button("Annuller", role: .cancel) { deleteCandidate = nil }
+            } message: {
+                Text("Siden, dens sammenligning, opdateringsplan, favoritter, eventuelle indbytningstilbud og historik slettes fra FadedAI. Eksterne kilder og oplysninger i andre dele af appen bevares.")
+            }
+            .alert("Slet sammenligningen?", isPresented: Binding<Bool>(
+                get: { comparisonToClear != nil }, set: { if !$0 { comparisonToClear = nil } }
+            ), presenting: comparisonToClear) { candidate in
+                Button("Slet sammenligning", role: .destructive) {
+                    Task {
+                        do {
+                            try await store.clearComparison(id: id, owner: owner, expectedVersion: candidate.version,
+                                                            expectedInstanceID: candidate.instanceID)
+                            await load()
+                        } catch { notice = error.localizedDescription }
+                    }
+                }
+                Button("Annuller", role: .cancel) {}
+            } message: { _ in
+                Text("De sammenlignede rækker fjernes. Siden og historikken med tidligere nøgletal bevares. Næste indholdsopdatering laver en ny sammenligning.")
+            }
+    }
+
+    private var pageScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.l) {
-                if let page, page.owner == owner, page.id == id {
-                    header(page)
-                    if let notice {
-                        FadedCard(size: .compact) { Label(notice, systemImage: "info.circle") }
-                            .accessibilityAddTraits(.updatesFrequently)
-                    }
-                    if !page.content.summary.isEmpty { summary(page.content.summary) }
-                    if let changes = page.comparison { comparisonCard(changes, page: page) }
-                    if !page.content.kpis.isEmpty { kpis(page.content.kpis) }
-                    ForEach(page.content.charts, id: \.id) { data in
-                        AssistantPageChartView(data: data)
-                    }
-                    if page.isMineBilfund {
-                        carControls(page)
-                        retiredOffers(page)
-                    }
-                    else if !page.content.tables.isEmpty {
-                        FadedSearchField(title: "Søg i tabeller", query: $query, focus: $searchFocused) { query = ""; searchFocused = true }
-                    }
-                    if !query.isEmpty || !maxPrice.isEmpty || onlyFavorites || !ordering.isEmpty {
-                        Button("Nulstil filtre og sortering", systemImage: "arrow.counterclockwise") {
-                            resetFilters()
-                        }.frame(minHeight: 44)
-                    }
-                    ForEach(page.content.tables.indices, id: \.self) { index in
-                        detailTable(page.content.tables[index], index: index, page: page)
-                    }
-                    if page.isMineBilfund && page.content.tables.isEmpty && !onlyFavorites && page.canRefresh && page.lastRefreshProblem == nil {
-                        FadedCard { Text("Der er ingen bilfund endnu. Tryk Opdatér nu for at søge.") }
-                    }
+                if let page = visiblePage {
+                    overview(page)
+                    tables(page)
                     history(page)
                     management(page)
-                } else if let notice {
-                    Label(notice, systemImage: "exclamationmark.circle")
+                } else if let message = notice {
+                    Label(message, systemImage: "exclamationmark.circle")
                     Button("Prøv igen", systemImage: "arrow.clockwise") {
-                        notice = nil
+                        self.notice = nil
                         Task { await load() }
                     }.frame(minHeight: 44)
                 } else {
@@ -229,46 +251,40 @@ import SwiftUI
         .foregroundStyle(palette.text)
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle(page?.owner == owner && page?.id == id ? (page?.title ?? "Page") : "Page")
-        .task(id: owner.uuidString + id) {
-            resetFilters()
-            await load()
+        .navigationTitle(visiblePage?.title ?? "Page")
+    }
+
+    @ViewBuilder private func overview(_ page: AssistantPage) -> some View {
+        header(page)
+        if let notice {
+            FadedCard(size: .compact) { Label(notice, systemImage: "info.circle") }
+                .accessibilityAddTraits(.updatesFrequently)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .assistantPagesChanged)) { _ in
-            Task { await load() }
+        if !page.content.summary.isEmpty { summary(page.content.summary) }
+        if let changes = page.comparison { comparisonCard(changes, page: page) }
+        if !page.content.kpis.isEmpty { kpis(page.content.kpis) }
+        ForEach(page.content.charts, id: \.id) { data in
+            AssistantPageChartView(data: data)
         }
-        .sheet(item: $editingSchedule) { snapshot in
-            // Keep the draft bound to the version the user opened even if another run finishes.
-            AssistantPageScheduleEditor(page: snapshot, saved: { editingSchedule = nil })
+    }
+
+    @ViewBuilder private func tables(_ page: AssistantPage) -> some View {
+        if page.isMineBilfund {
+            carControls(page)
+            retiredOffers(page)
+        } else if !page.content.tables.isEmpty {
+            FadedSearchField(title: "Søg i tabeller", query: $query, focus: $searchFocused) { query = ""; searchFocused = true }
         }
-        .sheet(item: $editingOffer) { selection in
-            if selection.page.owner == owner, selection.page.id == id, selection.page.instanceID == page?.instanceID {
-                PoloOfferEditor(selection: selection)
-            }
+        if !query.isEmpty || !maxPrice.isEmpty || onlyFavorites || !ordering.isEmpty {
+            Button("Nulstil filtre og sortering", systemImage: "arrow.counterclockwise") {
+                resetFilters()
+            }.frame(minHeight: 44)
         }
-        .confirmationDialog("Slet denne Page?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Slet Page", role: .destructive) {
-                if let deleteCandidate { deletePage(deleteCandidate) }
-            }
-            Button("Annuller", role: .cancel) { deleteCandidate = nil }
-        } message: {
-            Text("Siden, dens sammenligning, opdateringsplan, favoritter, eventuelle indbytningstilbud og historik slettes fra FadedAI. Eksterne kilder og oplysninger i andre dele af appen bevares.")
+        ForEach(page.content.tables.indices, id: \.self) { index in
+            detailTable(page.content.tables[index], index: index, page: page)
         }
-        .alert("Slet sammenligningen?", isPresented: Binding(
-            get: { comparisonToClear != nil }, set: { if !$0 { comparisonToClear = nil } }
-        ), presenting: comparisonToClear) { candidate in
-            Button("Slet sammenligning", role: .destructive) {
-                Task {
-                    do {
-                        try await store.clearComparison(id: id, owner: owner, expectedVersion: candidate.version,
-                                                        expectedInstanceID: candidate.instanceID)
-                        await load()
-                    } catch { notice = error.localizedDescription }
-                }
-            }
-            Button("Annuller", role: .cancel) {}
-        } message: { _ in
-            Text("De sammenlignede rækker fjernes. Siden og historikken med tidligere nøgletal bevares. Næste indholdsopdatering laver en ny sammenligning.")
+        if page.isMineBilfund && page.content.tables.isEmpty && !onlyFavorites && page.canRefresh && page.lastRefreshProblem == nil {
+            FadedCard { Text("Der er ingen bilfund endnu. Tryk Opdatér nu for at søge.") }
         }
     }
 
