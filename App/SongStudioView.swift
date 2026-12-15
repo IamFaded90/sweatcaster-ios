@@ -92,194 +92,252 @@ import UniformTypeIdentifiers
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Text("Musik, du selv er med til at skabe").font(.title2.bold())
-                    Text("Lav en ny sang, brug en favorit som inspiration, eller giv en lydfil en ny stil. Originalen bliver bevaret.").foregroundStyle(.secondary)
-                    projectCard
-                    Button {
+        NavigationStack { studioLifecycle }
+    }
+
+    // Keep ownership in the shared session. Split the modifier chains so Swift
+    // can type-check each set of bindings independently.
+    private var studioLifecycle: some View {
+        connectedStudio
+            .task(id: onPhone) { await refreshActivePCSongs() }
+            .onAppear { contextVisible = true; AssistantContextStore.shared.publish(session.assistantContext) }
+            .onDisappear { contextVisible = false; stopSongPreview() }
+            .onChange(of: phase) { _, value in
+                if value == .background { stopSongPreview() }
+            }
+            .onChange(of: session.assistantContext) { _, value in
+                if contextVisible { AssistantContextStore.shared.publish(value, refreshing: true) }
+            }
+    }
+
+    private var connectedStudio: some View {
+        draftObservers
+            .task {
+                if let initial, session.appliedInitialID != initial.id, !busy, !phone.busy {
+                    session.clearPhoneMusic(); session.clearPhoneVoice(); session.clearStyleReference()
+                    draft = initial; previous = nil; session.appliedInitialID = initial.id
+                }
+                session.connectCatalog(api)
+                refresh(); await phone.refreshReferenceModel()
+            }
+            .onChange(of: api?.queueTargetID) { session.connectCatalog(api); refresh() }
+            .onChange(of: busy) { _, value in
+                if !value, session.connectionID != api?.queueTargetID { session.connectCatalog(api); refresh() }
+            }
+    }
+
+    private var draftObservers: some View {
+        studioPresentation
+            .onChange(of: draft.instrumental) { _, value in
+                if value { draft.voice = nil; voiceName = ""; session.clearPhoneVoice() }
+            }
+            .onChange(of: draft.mode) { _, value in
+                if value == .new { draft.source = nil; sourceName = ""; session.clearPhoneMusic() }
+                if value != .remix { session.clearStyleReference() }
+                if value == .remix, draft.keepsOriginalLyrics, let original = session.originalLyrics { draft.lyrics = original }
+            }
+            .onChange(of: draft.lyricsChoice) { old, value in
+                guard draft.mode == .remix else { return }
+                if old != .new, value == .new { session.originalLyrics = draft.lyrics; draft.lyrics = "" }
+                else if value != .new { draft.lyrics = session.originalLyrics ?? "" }
+            }
+            .onChange(of: onPhone) { _, value in
+                if (value && phoneVoiceURL != nil) || (!value && draft.voice != nil) { draft.seconds = 30 }
+                if !value { refresh() }
+            }
+    }
+
+    private var studioPresentation: some View {
+        removalDialogs
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Opdatér", systemImage: "arrow.clockwise") { refresh() }.disabled(busy) }
+            }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.audio]) { (result: Result<URL, Error>) in
+                switch result { case .success(let url):
+                    importAudio(url, voice: pickingVoice, style: pickingStyle)
+                case .failure: notice = "Lydfilen kunne ikke vælges." }
+            }
+            .sheet(isPresented: $session.showRevision) { SongRevisionChat(api: api) }
+            .sheet(isPresented: $showWorkbench) { MusicWorkbenchView(onPhone: onPhone) }
+    }
+
+    private var removalDialogs: some View {
+        studioContents
+            .confirmationDialog("Slet sang og forsøg?", isPresented: Binding<Bool>(
+                get: { pendingSongRemoval != nil }, set: { if !$0 { pendingSongRemoval = nil } }),
+                titleVisibility: .visible, presenting: pendingSongRemoval) { request in
+                Button(request.computer == nil ? "Slet på iPhone" : "Slet på PC og iPhone", role: .destructive) {
+                    remove(request)
+                }.disabled(busy || phone.busy || phone.referenceBusy)
+            } message: { request in
+                Text("»\(request.job.title)« fjernes fra bibliotek, favoritter, playlister og kø. Forsøget, lydfilen, omslaget og den gemte remixreference slettes. Originaler i Filer og dine eksporter bevares." +
+                     (request.computer == nil ? "" : " PC’en kan fortsætte et igangværende forsøg."))
+            }
+            .confirmationDialog("Slet modeldata på iPhone?", isPresented: Binding<Bool>(
+                get: { pendingModelRemoval != nil }, set: { if !$0 { pendingModelRemoval = nil } }),
+                titleVisibility: .visible, presenting: pendingModelRemoval) { selection in
+                Button(selection == .full ? "Slet ACE-Step og modeldele" : "Slet kun modeldele til lydreference",
+                       role: .destructive) {
+                    guard !busy && !phone.busy && !phone.referenceBusy else { return }
+                    if selection == .full { phone.removeModel() } else { phone.removeReferenceModel() }
+                }.disabled(busy || phone.busy || phone.referenceBusy)
+            } message: { selection in
+                Text(selection == .full
+                     ? "Sletter ACE-Step, modeldele til lydreference og delvise hentninger. Dine sange bevares. Modellen kan hentes igen."
+                     : "Fjerner modeldele til lydreference. ACE-Step og dine sange bevares. Du kan hente delene igen.")
+            }
+    }
+
+    private var studioContents: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                studioHeader
+                engineControls
+                songEditor
+                songHistory
+            }.padding()
+        }
+        .background { MusicBackdrop() }
+        .navigationTitle("Sangstudie")
+        .safeAreaInset(edge: .top, spacing: 0) { if focusedField == nil { songStatus } }
+    }
+
+    @ViewBuilder private var studioHeader: some View {
+        Text("Musik, du selv er med til at skabe").font(.title2.bold())
+        Text("Lav en ny sang, brug en favorit som inspiration, eller giv en lydfil en ny stil. Originalen bliver bevaret.").foregroundStyle(.secondary)
+        projectCard
+        Button {
+            stopSongPreview()
+            focusedField = nil; showWorkbench = true
+        } label: {
+            Label(workbench.busy ? workbench.status : "YouTube, vokal og lydmix", systemImage: "waveform.path")
+                .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+        }.buttonStyle(.plain).fadedGlassSurface(radius: 18, interactive: true)
+    }
+
+    @ViewBuilder private var engineControls: some View {
+        Picker("Skab sangen på", selection: $session.onPhone) {
+            Label("iPhone", systemImage: "iphone").tag(true)
+            Label("PC", systemImage: "desktopcomputer").tag(false)
+        }.pickerStyle(.segmented).disabled(busy || phone.busy || phone.referenceBusy)
+        if onPhone { DisclosureGroup("RAM og andre lokale AI-opgaver") { PhoneResourceStatusView() } }
+        if !onPhone { activePCSongs }
+        if onPhone {
+            phoneControls
+        } else if api == nil {
+            Label("Forbind PC’en for at skabe musik. Dine færdige sange kan afspilles uden PC.", systemImage: "desktopcomputer")
+        } else if catalog?.ready != true {
+            Label("Musikmotoren skal være klar på PC’en. Din beskrivelse kan skrives imens.", systemImage: "music.note")
+        }
+    }
+
+    @ViewBuilder private var phoneControls: some View {
+        Label("ACE-Step 1.5 · musik med vokal · uden PC efter hentning", systemImage: "iphone")
+        Text("Du kan skifte side i FadedAI, mens sangen skabes. Hold appen åben; iPhone kan stoppe arbejdet i baggrunden. Første klargøring kan tage ekstra tid. Start med 30 sekunder.").font(.caption).foregroundStyle(.secondary)
+        if !phone.installed {
+            FadedSecondaryButton("Hent ACE-Step · ca. 10 GB", icon: "arrow.down.circle") { phone.download() }.disabled(busy || phone.busy || phone.referenceBusy)
+            if !phone.busy && !phone.referenceBusy && phone.hasModelFolder {
+                Button("Ryd rester af sangmodellen", systemImage: "trash", role: .destructive) { pendingModelRemoval = .full }
+                    .frame(minHeight: 44).disabled(busy)
+            }
+            Text("ACE-Step 1.5 2B · MIT · iPhone-port af Yu Yao-Hsing. Modellen hentes én gang og fylder cirka 10 GB udpakket.").font(.caption).foregroundStyle(.secondary)
+        } else {
+            Button("Slet sangmodellen fra iPhone", systemImage: "trash", role: .destructive) { pendingModelRemoval = .full }.disabled(busy || phone.busy || phone.referenceBusy)
+            referenceControls
+        }
+        downloadStatus
+        if !phone.showingSongStatus, let notice = phone.notice { Text(notice).foregroundStyle(.secondary) }
+    }
+
+    @ViewBuilder private var referenceControls: some View {
+        if phone.referenceBusy {
+            ProgressView(phone.deletingReferenceModel ? "Sletter modeldele…" : phone.referenceProgress)
+            if !phone.deletingReferenceModel {
+                Button("Stop klargøring", systemImage: "stop.circle") { phone.cancelReferenceModel() }.frame(minHeight: 44)
+            }
+        } else if phone.referenceReady {
+            Label("Modeldele til lydreference er hentet", systemImage: "checkmark.circle")
+            Button("Slet modeldelene til lydreference", systemImage: "trash", role: .destructive) { pendingModelRemoval = .reference }.disabled(busy || phone.busy)
+        } else {
+            FadedSecondaryButton("Hent lydreference · ca. 380 MB", icon: "arrow.down.circle") { phone.downloadReferenceModel() }.disabled(busy || phone.busy)
+            Text("Bruges til remix og stemmeprøve. Klargøringen kræver ca. 1,5 GB ledig plads. Første prøve skal testes på iPhone.").font(.caption).foregroundStyle(.secondary)
+            Button("Slet delvist hentede modeldele", systemImage: "trash", role: .destructive) { pendingModelRemoval = .reference }.disabled(busy || phone.busy)
+        }
+    }
+
+    @ViewBuilder private var downloadStatus: some View {
+        if phone.busy && !phone.showingSongStatus {
+            if let fraction = phone.downloadFraction {
+                VStack(alignment: .leading, spacing: 8) {
+                    ProgressView(value: fraction)
+                    Text(phone.progress).font(.subheadline)
+                    if !phone.downloadSize.isEmpty {
+                        Text(phone.downloadSize + " · \(Int(fraction * 100)) %")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }.accessibilityElement(children: .combine)
+            } else {
+                ProgressView(phone.deletingModel ? "Sletter sangmodellen…" : phone.progress)
+            }
+            if !phone.deletingModel {
+                Button(phone.downloadFraction == nil ? "Stop forsøget" : "Stop hentning", systemImage: "stop.circle") { phone.cancel() }.frame(minHeight: 44)
+            }
+        }
+    }
+
+    private var songEditor: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 14) {
+                songInputs.disabled(busy || phone.busy || phone.referenceBusy)
+                if !onPhone, currentPCJob?.state == "failed", let job = currentPCJob {
+                    Label(job.progressTitle, systemImage: "exclamationmark.circle").font(.headline)
+                    Text(job.notice).foregroundStyle(palette.text).textSelection(.enabled)
+                    Text("Et nyt forsøg opretter en ny sangopgave. Din beskrivelse og lydreference er bevaret.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if !busy, let notice { Text(notice).foregroundStyle(.secondary) }
+                if let problem = currentProblem {
+                    Label(problem, systemImage: "info.circle").font(.subheadline).foregroundStyle(palette.text)
+                }
+                if onPhone && needsPhoneReferences && !phone.referenceReady {
+                    Text("Hent først modeldelene til lydreference ovenfor.").font(.caption).foregroundStyle(.secondary)
+                }
+                FadedPrimaryButton(createTitle, icon: "music.note") { create() }
+                    .disabled(busy || phone.busy || phone.referenceBusy)
+            }
+        }
+    }
+
+    @ViewBuilder private var songHistory: some View {
+        let jobs: [SongJob] = phone.songs + (catalog?.jobs ?? [])
+        let visibleJobs = jobs.filter { $0.state != "removed" && (onPhone || $0.finished) }
+        if !jobs.isEmpty {
+            Text("Dine sange og forsøg").font(.title3.bold())
+            ForEach(visibleJobs) { job in
+                songCard(job)
+            }
+        }
+    }
+
+    private func songCard(_ job: SongJob) -> some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(job.title).font(.headline)
+                Text(job.notice).font(.subheadline).foregroundStyle(.secondary)
+                if job.state == "completed" {
+                    Button("Ret i chat", systemImage: "pencil") {
                         stopSongPreview()
-                        focusedField = nil; showWorkbench = true
-                    } label: {
-                        Label(workbench.busy ? workbench.status : "YouTube, vokal og lydmix", systemImage: "waveform.path")
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                    }.buttonStyle(.plain).fadedGlassSurface(radius: 18, interactive: true)
-                    Picker("Skab sangen på", selection: $session.onPhone) {
-                        Label("iPhone", systemImage: "iphone").tag(true)
-                        Label("PC", systemImage: "desktopcomputer").tag(false)
-                    }.pickerStyle(.segmented).disabled(busy || phone.busy || phone.referenceBusy)
-                    if onPhone { DisclosureGroup("RAM og andre lokale AI-opgaver") { PhoneResourceStatusView() } }
-                    if !onPhone { activePCSongs }
-                    if onPhone {
-                        Label("ACE-Step 1.5 · musik med vokal · uden PC efter hentning", systemImage: "iphone")
-                        Text("Du kan skifte side i FadedAI, mens sangen skabes. Hold appen åben; iPhone kan stoppe arbejdet i baggrunden. Første klargøring kan tage ekstra tid. Start med 30 sekunder.").font(.caption).foregroundStyle(.secondary)
-                        if !phone.installed {
-                            FadedSecondaryButton("Hent ACE-Step · ca. 10 GB", icon: "arrow.down.circle") { phone.download() }.disabled(busy || phone.busy || phone.referenceBusy)
-                            if !phone.busy && !phone.referenceBusy && phone.hasModelFolder {
-                                Button("Ryd rester af sangmodellen", systemImage: "trash", role: .destructive) { pendingModelRemoval = .full }
-                                    .frame(minHeight: 44).disabled(busy)
-                            }
-                            Text("ACE-Step 1.5 2B · MIT · iPhone-port af Yu Yao-Hsing. Modellen hentes én gang og fylder cirka 10 GB udpakket.").font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Button("Slet sangmodellen fra iPhone", systemImage: "trash", role: .destructive) { pendingModelRemoval = .full }.disabled(busy || phone.busy || phone.referenceBusy)
-                            if phone.referenceBusy {
-                                ProgressView(phone.deletingReferenceModel ? "Sletter modeldele…" : phone.referenceProgress)
-                                if !phone.deletingReferenceModel {
-                                    Button("Stop klargøring", systemImage: "stop.circle") { phone.cancelReferenceModel() }.frame(minHeight: 44)
-                                }
-                            } else if phone.referenceReady {
-                                Label("Modeldele til lydreference er hentet", systemImage: "checkmark.circle")
-                                Button("Slet modeldelene til lydreference", systemImage: "trash", role: .destructive) { pendingModelRemoval = .reference }.disabled(busy || phone.busy)
-                            } else {
-                                FadedSecondaryButton("Hent lydreference · ca. 380 MB", icon: "arrow.down.circle") { phone.downloadReferenceModel() }.disabled(busy || phone.busy)
-                                Text("Bruges til remix og stemmeprøve. Klargøringen kræver ca. 1,5 GB ledig plads. Første prøve skal testes på iPhone.").font(.caption).foregroundStyle(.secondary)
-                                Button("Slet delvist hentede modeldele", systemImage: "trash", role: .destructive) { pendingModelRemoval = .reference }.disabled(busy || phone.busy)
-                            }
-                        }
-                        if phone.busy && !phone.showingSongStatus {
-                            if let fraction = phone.downloadFraction {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    ProgressView(value: fraction)
-                                    Text(phone.progress).font(.subheadline)
-                                    if !phone.downloadSize.isEmpty {
-                                        Text(phone.downloadSize + " · \(Int(fraction * 100)) %")
-                                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                    }
-                                }.accessibilityElement(children: .combine)
-                            } else {
-                                ProgressView(phone.deletingModel ? "Sletter sangmodellen…" : phone.progress)
-                            }
-                            if !phone.deletingModel {
-                                Button(phone.downloadFraction == nil ? "Stop forsøget" : "Stop hentning", systemImage: "stop.circle") { phone.cancel() }.frame(minHeight: 44)
-                            }
-                        }
-                        if !phone.showingSongStatus, let notice = phone.notice { Text(notice).foregroundStyle(.secondary) }
-                    } else if api == nil {
-                        Label("Forbind PC’en for at skabe musik. Dine færdige sange kan afspilles uden PC.", systemImage: "desktopcomputer")
-                    } else if catalog?.ready != true {
-                        Label("Musikmotoren skal være klar på PC’en. Din beskrivelse kan skrives imens.", systemImage: "music.note")
+                        session.chooseRevision(job)
                     }
-                    FadedCard {
-                        VStack(alignment: .leading, spacing: 14) {
-                            songInputs.disabled(busy || phone.busy || phone.referenceBusy)
-                            if !onPhone, currentPCJob?.state == "failed", let job = currentPCJob {
-                                Label(job.progressTitle, systemImage: "exclamationmark.circle").font(.headline)
-                                Text(job.notice).foregroundStyle(palette.text).textSelection(.enabled)
-                                Text("Et nyt forsøg opretter en ny sangopgave. Din beskrivelse og lydreference er bevaret.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            } else if !busy, let notice { Text(notice).foregroundStyle(.secondary) }
-                            if let problem = currentProblem {
-                                Label(problem, systemImage: "info.circle").font(.subheadline).foregroundStyle(palette.text)
-                            }
-                            if onPhone && needsPhoneReferences && !phone.referenceReady {
-                                Text("Hent først modeldelene til lydreference ovenfor.").font(.caption).foregroundStyle(.secondary)
-                            }
-                            FadedPrimaryButton(createTitle, icon: "music.note") { create() }
-                                .disabled(busy || phone.busy || phone.referenceBusy)
-                        }
+                        .frame(minHeight: 44)
+                    if let version = SongVersion.Store().read(job.id) {
+                        Text("Ny version · " + version.instruction).font(.caption).foregroundStyle(.secondary)
                     }
-                    let jobs = phone.songs + (catalog?.jobs ?? [])
-                    if !jobs.isEmpty {
-                        Text("Dine sange og forsøg").font(.title3.bold())
-                        ForEach(jobs.filter { $0.state != "removed" && (onPhone || $0.finished) }) { job in
-                            FadedCard {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Text(job.title).font(.headline)
-                                    Text(job.notice).font(.subheadline).foregroundStyle(.secondary)
-                                    if job.state == "completed" {
-                                        Button("Ret i chat", systemImage: "pencil") {
-                                            stopSongPreview()
-                                            session.chooseRevision(job)
-                                        }
-                                            .frame(minHeight: 44)
-                                        if let version = SongVersion.Store().read(job.id) {
-                                            Text("Ny version · " + version.instruction).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                        completedSongActions(job)
-                                    }
-                                    Button("Slet sang og forsøg", systemImage: "trash", role: .destructive) { requestRemoval(job) }.frame(minHeight: 44)
-                                }.disabled(busy || phone.busy || phone.referenceBusy)
-                            }
-                        }
-                    }
-                }.padding()
-            }.background { MusicBackdrop() }.navigationTitle("Sangstudie")
-                .safeAreaInset(edge: .top, spacing: 0) { if focusedField == nil { songStatus } }
-                .confirmationDialog("Slet sang og forsøg?", isPresented: Binding(
-                    get: { pendingSongRemoval != nil }, set: { if !$0 { pendingSongRemoval = nil } }),
-                    titleVisibility: .visible, presenting: pendingSongRemoval) { request in
-                    Button(request.computer == nil ? "Slet på iPhone" : "Slet på PC og iPhone", role: .destructive) {
-                        remove(request)
-                    }.disabled(busy || phone.busy || phone.referenceBusy)
-                } message: { request in
-                    Text("»\(request.job.title)« fjernes fra bibliotek, favoritter, playlister og kø. Forsøget, lydfilen, omslaget og den gemte remixreference slettes. Originaler i Filer og dine eksporter bevares." +
-                         (request.computer == nil ? "" : " PC’en kan fortsætte et igangværende forsøg."))
+                    completedSongActions(job)
                 }
-                .confirmationDialog("Slet modeldata på iPhone?", isPresented: Binding(
-                    get: { pendingModelRemoval != nil }, set: { if !$0 { pendingModelRemoval = nil } }),
-                    titleVisibility: .visible, presenting: pendingModelRemoval) { selection in
-                    Button(selection == .full ? "Slet ACE-Step og modeldele" : "Slet kun modeldele til lydreference",
-                           role: .destructive) {
-                        guard !busy && !phone.busy && !phone.referenceBusy else { return }
-                        if selection == .full { phone.removeModel() } else { phone.removeReferenceModel() }
-                    }.disabled(busy || phone.busy || phone.referenceBusy)
-                } message: { selection in
-                    Text(selection == .full
-                         ? "Sletter ACE-Step, modeldele til lydreference og delvise hentninger. Dine sange bevares. Modellen kan hentes igen."
-                         : "Fjerner modeldele til lydreference. ACE-Step og dine sange bevares. Du kan hente delene igen.")
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) { Button("Opdatér", systemImage: "arrow.clockwise") { refresh() }.disabled(busy) }
-                }
-                .fileImporter(isPresented: $picking, allowedContentTypes: [.audio]) { result in
-                    switch result { case .success(let url):
-                        importAudio(url, voice: pickingVoice, style: pickingStyle)
-                    case .failure: notice = "Lydfilen kunne ikke vælges." }
-                }
-                .sheet(isPresented: $session.showRevision) { SongRevisionChat(api: api) }
-                .sheet(isPresented: $showWorkbench) { MusicWorkbenchView(onPhone: onPhone) }
-                .onChange(of: draft.instrumental) { _, value in
-                    if value { draft.voice = nil; voiceName = ""; session.clearPhoneVoice() }
-                }
-                .onChange(of: draft.mode) { _, value in
-                    if value == .new { draft.source = nil; sourceName = ""; session.clearPhoneMusic() }
-                    if value != .remix { session.clearStyleReference() }
-                    if value == .remix, draft.keepsOriginalLyrics, let original = session.originalLyrics { draft.lyrics = original }
-                }
-                .onChange(of: draft.lyricsChoice) { old, value in
-                    guard draft.mode == .remix else { return }
-                    if old != .new, value == .new { session.originalLyrics = draft.lyrics; draft.lyrics = "" }
-                    else if value != .new { draft.lyrics = session.originalLyrics ?? "" }
-                }
-                .onChange(of: onPhone) { _, value in
-                    if (value && phoneVoiceURL != nil) || (!value && draft.voice != nil) { draft.seconds = 30 }
-                    if !value { refresh() }
-                }
-                .task {
-                    if let initial, session.appliedInitialID != initial.id, !busy, !phone.busy {
-                        session.clearPhoneMusic(); session.clearPhoneVoice(); session.clearStyleReference()
-                        draft = initial; previous = nil; session.appliedInitialID = initial.id
-                    }
-                    session.connectCatalog(api)
-                    refresh(); await phone.refreshReferenceModel()
-                }
-                .onChange(of: api?.queueTargetID) { session.connectCatalog(api); refresh() }
-                .onChange(of: busy) { _, value in
-                    if !value, session.connectionID != api?.queueTargetID { session.connectCatalog(api); refresh() }
-                }
-                .task(id: onPhone) { await refreshActivePCSongs() }
-                .onAppear { contextVisible = true; AssistantContextStore.shared.publish(session.assistantContext) }
-                .onDisappear { contextVisible = false; stopSongPreview() }
-                .onChange(of: phase) { _, value in
-                    if value == .background { stopSongPreview() }
-                }
-                .onChange(of: session.assistantContext) { _, value in
-                    if contextVisible { AssistantContextStore.shared.publish(value, refreshing: true) }
-                }
-                // Work is owned by the session and PhoneSongStudio, not this view.
+                Button("Slet sang og forsøg", systemImage: "trash", role: .destructive) { requestRemoval(job) }.frame(minHeight: 44)
+            }.disabled(busy || phone.busy || phone.referenceBusy)
         }
     }
 
@@ -463,7 +521,21 @@ import UniformTypeIdentifiers
             }
         }
     }
+
     @ViewBuilder private var songInputs: some View {
+        songDescriptionInputs
+        favoriteInputs
+        musicFileInputs
+        Toggle("Instrumental · uden sang", isOn: $session.draft.instrumental)
+        if !draft.instrumental { vocalInputs }
+        HStack {
+            Text("Længde")
+            Slider(value: $session.draft.seconds, in: 10...180, step: 10).disabled(phoneVoiceURL != nil || draft.voice != nil)
+            Text("\(Int(draft.seconds)) sek.").font(.caption.monospacedDigit())
+        }
+    }
+
+    @ViewBuilder private var songDescriptionInputs: some View {
         Picker("Hvad vil du lave?", selection: $session.draft.mode) {
             ForEach(SongMode.allCases) { Text($0.title).tag($0) }
         }.pickerStyle(.segmented)
@@ -478,6 +550,9 @@ import UniformTypeIdentifiers
                 Text(SongPrompt.expanded(draft.prompt, instrumental: draft.instrumental)).font(.caption).textSelection(.enabled)
             }
         }
+    }
+
+    @ViewBuilder private var favoriteInputs: some View {
         if !library.saved.favorites.isEmpty {
             Picker("Vælg fra favoritter", selection: $session.favoriteID) {
                 Text("Ingen favorit valgt").tag("")
@@ -496,6 +571,9 @@ import UniformTypeIdentifiers
                 }
             }
         }
+    }
+
+    @ViewBuilder private var musicFileInputs: some View {
         if draft.mode != .new {
             let musicName = musicReferenceName
             Button(musicName.isEmpty ? "Vælg lydfil" : "Skift lydfil · " + musicName, systemImage: "waveform") {
@@ -514,57 +592,60 @@ import UniformTypeIdentifiers
                 }
             }
         }
-        Toggle("Instrumental · uden sang", isOn: $session.draft.instrumental)
-        if !draft.instrumental {
-            Picker("Sangsprog", selection: $session.draft.language) {
-                Text("Dansk").tag("da"); Text("Engelsk").tag("en")
-            }
-            if draft.mode == .remix {
-                Picker("Sangtekst", selection: Binding(get: { draft.lyricsChoice ?? .original }, set: { draft.lyricsChoice = $0 })) {
-                    ForEach(SongLyricsChoice.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented)
-                if draft.lyricsChoice != .new {
-                    Toggle("Behold originalens indspillede vokal", isOn: Binding(
-                        get: { draft.preserveRecordedVocal == true }, set: { draft.preserveRecordedVocal = $0 }))
-                    if draft.keepsRecordedVocal {
-                        Text("Vokalen isoleres og lægges over det nye instrumentale remix i samme tempo. Der tilføjes ingen rumklang. Adskillelsen kan efterlade lyd fra originalen.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+    }
+
+    @ViewBuilder private var vocalInputs: some View {
+        Picker("Sangsprog", selection: $session.draft.language) {
+            Text("Dansk").tag("da"); Text("Engelsk").tag("en")
+        }
+        if draft.mode == .remix {
+            Picker("Sangtekst", selection: Binding(get: { draft.lyricsChoice ?? .original }, set: { draft.lyricsChoice = $0 })) {
+                ForEach(SongLyricsChoice.allCases) { Text($0.title).tag($0) }
+            }.pickerStyle(.segmented)
+            if draft.lyricsChoice != .new {
+                Toggle("Behold originalens indspillede vokal", isOn: Binding(
+                    get: { draft.preserveRecordedVocal == true }, set: { draft.preserveRecordedVocal = $0 }))
+                if draft.keepsRecordedVocal {
+                    Text("Vokalen isoleres og lægges over det nye instrumentale remix i samme tempo. Der tilføjes ingen rumklang. Adskillelsen kan efterlade lyd fra originalen.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-            }
-            if !draft.keepsRecordedVocal {
-            songTextField("Sangtekst",
-                          placeholder: draft.keepsOriginalLyrics ? "Originalens sangtekst · indsæt og ret her" : "Tomt felt giver en ny sangtekst",
-                          text: $session.draft.lyrics, field: .lyrics, lines: 4...12)
-            if draft.keepsOriginalLyrics {
-                Text("Ved dine egne FadedAI-sange genbruges den gemte tekst. Ved importerede sange kan du indsætte teksten eller forsøge at læse den fra lyden. Den nye vokal kan afvige fra originalens indspilning.").font(.caption).foregroundStyle(.secondary)
-                Button("Find teksten i originalens lyd", systemImage: "text.magnifyingglass") { transcribeOriginalLyrics() }.frame(minHeight: 44)
-            } else {
-                Button("Skriv et nyt tekstforslag", systemImage: "pencil.and.sparkles") { suggest(style: false) }.frame(minHeight: 44)
-            }
-            DisclosureGroup("Prøv med din egen sangstemme") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Vælg en ren optagelse af dig selv. Det første forsøg er et kort omkvæd; resultatet er en stemmereference og kan afvige fra din rigtige stemme.").font(.subheadline)
-                    let name = voiceReferenceName
-                    Button(name.isEmpty ? "Vælg min egen optagelse" : "Skift optagelse · " + name, systemImage: "mic") {
-                        pickingVoice = true; pickingStyle = false; picking = true
-                    }.frame(minHeight: 44)
-                    if phoneVoiceURL != nil || draft.voice != nil {
-                        Button("Fjern stemmereference", role: .destructive) {
-                            session.clearPhoneVoice()
-                        }
-                    }
-                    Text("Din personlige iPhone-stemme til oplæsning bliver bevaret. Sangprøven bruger optagelsen, du vælger her.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            } else if phoneVoiceURL != nil || draft.voice != nil {
-                Button("Fjern stemmereference for at beholde originalens vokal", role: .destructive) { session.clearPhoneVoice() }
             }
         }
-        HStack {
-            Text("Længde")
-            Slider(value: $session.draft.seconds, in: 10...180, step: 10).disabled(phoneVoiceURL != nil || draft.voice != nil)
-            Text("\(Int(draft.seconds)) sek.").font(.caption.monospacedDigit())
+        if !draft.keepsRecordedVocal {
+            lyricInputs
+            voiceRecordingInputs
+        } else if phoneVoiceURL != nil || draft.voice != nil {
+            Button("Fjern stemmereference for at beholde originalens vokal", role: .destructive) { session.clearPhoneVoice() }
+        }
+    }
+
+    @ViewBuilder private var lyricInputs: some View {
+        songTextField("Sangtekst",
+                      placeholder: draft.keepsOriginalLyrics ? "Originalens sangtekst · indsæt og ret her" : "Tomt felt giver en ny sangtekst",
+                      text: $session.draft.lyrics, field: .lyrics, lines: 4...12)
+        if draft.keepsOriginalLyrics {
+            Text("Ved dine egne FadedAI-sange genbruges den gemte tekst. Ved importerede sange kan du indsætte teksten eller forsøge at læse den fra lyden. Den nye vokal kan afvige fra originalens indspilning.").font(.caption).foregroundStyle(.secondary)
+            Button("Find teksten i originalens lyd", systemImage: "text.magnifyingglass") { transcribeOriginalLyrics() }.frame(minHeight: 44)
+        } else {
+            Button("Skriv et nyt tekstforslag", systemImage: "pencil.and.sparkles") { suggest(style: false) }.frame(minHeight: 44)
+        }
+    }
+
+    private var voiceRecordingInputs: some View {
+        DisclosureGroup("Prøv med din egen sangstemme") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Vælg en ren optagelse af dig selv. Det første forsøg er et kort omkvæd; resultatet er en stemmereference og kan afvige fra din rigtige stemme.").font(.subheadline)
+                let name = voiceReferenceName
+                Button(name.isEmpty ? "Vælg min egen optagelse" : "Skift optagelse · " + name, systemImage: "mic") {
+                    pickingVoice = true; pickingStyle = false; picking = true
+                }.frame(minHeight: 44)
+                if phoneVoiceURL != nil || draft.voice != nil {
+                    Button("Fjern stemmereference", role: .destructive) {
+                        session.clearPhoneVoice()
+                    }
+                }
+                Text("Din personlige iPhone-stemme til oplæsning bliver bevaret. Sangprøven bruger optagelsen, du vælger her.").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 

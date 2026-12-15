@@ -109,7 +109,7 @@ import PhoneAgentCore
         guard task.owner != VillageBot.lumiID, task.pending == nil, !task.hasUncertainChange,
               task.isSharedExcerpt != true, task.readOnlyTurn != true, task.contextOnlyTurn != true,
               task.hasSharedFile != true, task.photoInput == nil, task.messageNotes?.isEmpty != false,
-              task.filePassageIndex?.isEmpty != false, task.receipts.isEmpty,
+              !task.hasIndexedFilePassages, task.receipts.isEmpty,
               task.clarifications.isEmpty, (task.revision ?? 0) == 0,
               PhoneAgentToolAccess.allowed("mail_find", owner: task.owner),
               let spec = PhoneAgentTools.specs.first(where: { $0.name == "mail_find" }),

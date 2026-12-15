@@ -95,6 +95,8 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
     }
     public var hasSharedFile: Bool? = nil
     var filePassageIndex: [AgentSourceAccess.PassageRange]? = nil
+    /// Callers can check for indexed input without reading or changing the internal ranges.
+    public var hasIndexedFilePassages: Bool { filePassageIndex?.isEmpty == false }
     public var messageNotes: [AgentMessageDraft.Statement]? = nil
     public var messageLayout: AgentMessageDraft.Layout? = nil
     public let instructions: String
