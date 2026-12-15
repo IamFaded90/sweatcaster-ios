@@ -74,6 +74,75 @@ class SimulatorProbeTests(unittest.TestCase):
         self.assertEqual([call.args[0][2] for call in run.call_args_list], ["bootstatus", "install", "launch"])
         cleanup.assert_called_once()
 
+    def test_build_157_pid_only_uses_this_launch_receipt_before_cleanup(self):
+        with TemporaryDirectory() as root:
+            folder = Path(root) / "tmp"
+            folder.mkdir()
+            commands = []
+            def simctl(command, **kwargs):
+                commands.append(command[2])
+                if command[2] == "launch":
+                    self.assertEqual(command[-2], probe.IDENTIFIER)
+                    self.assertRegex(command[-1], r"^[a-f0-9]{32}$")
+                    (folder / f"fastwan-{command[-1]}.txt").write_text(probe.MARKER, encoding="utf-8")
+                    return "dk.fadedai.native-install-probe: 20762"
+                if command[2] == "get_app_container":
+                    self.assertEqual(command[3:], ["test-simulator", probe.IDENTIFIER, "data"])
+                    return root
+                return ""
+            with patch.object(probe, "run", side_effect=simctl), patch.object(probe.subprocess, "run") as cleanup:
+                probe.install_and_load(dict(self.device, state="Booted"), self.app)
+            self.assertEqual(commands, ["bootstatus", "install", "launch", "get_app_container"])
+            cleanup.assert_called_once()
+
+    def test_stale_success_and_pid_alone_cannot_pass_even_after_retry(self):
+        with TemporaryDirectory() as root:
+            folder = Path(root) / "tmp"
+            folder.mkdir()
+            (folder / "fastwan-old.txt").write_text(probe.MARKER)
+            pid = probe.IDENTIFIER + ": 20762"
+            with patch.object(probe, "run", side_effect=[pid, root, pid, root]) as run, \
+                 patch.object(probe, "RECEIPT_TIMEOUT", 0), \
+                 self.assertRaisesRegex(RuntimeError, "did not confirm"):
+                probe.verify_launch("test-simulator")
+            self.assertEqual(run.call_count, 4)
+            self.assertNotEqual(run.call_args_list[0].args[0][-1], run.call_args_list[2].args[0][-1])
+
+    def test_missing_handshake_can_recover_on_second_launch(self):
+        with TemporaryDirectory() as root, patch.object(probe, "RECEIPT_TIMEOUT", 0), \
+             patch.object(probe, "run", side_effect=[probe.IDENTIFIER + ": 1", root, probe.MARKER]) as run:
+            probe.verify_launch("test-simulator")
+        self.assertEqual([call.args[0][2] for call in run.call_args_list], ["launch", "get_app_container", "launch"])
+
+    def test_receipt_can_arrive_after_console_detaches(self):
+        with TemporaryDirectory() as root:
+            folder = Path(root) / "tmp"
+            folder.mkdir()
+            def deliver(_):
+                (folder / "fastwan-delayed.txt").write_text(probe.MARKER)
+            with patch.object(probe, "run", return_value=root), patch.object(probe.time, "sleep", side_effect=deliver):
+                self.assertTrue(probe.read_receipt("test-simulator", "delayed"))
+
+    def test_loader_error_or_damaged_receipt_never_retries(self):
+        for result in ("Native framework entry points are missing", "bad " + probe.MARKER, ""):
+            with self.subTest(result=result), TemporaryDirectory() as root:
+                folder = Path(root) / "tmp"
+                folder.mkdir()
+                (folder / "fastwan-test.txt").write_text(result)
+                with patch.object(probe.secrets, "token_hex", return_value="test"), \
+                     patch.object(probe, "run", side_effect=[probe.IDENTIFIER + ": 2", root]) as run, \
+                     self.assertRaisesRegex(RuntimeError, "probe reported"):
+                    probe.verify_launch("test-simulator")
+                self.assertEqual(run.call_count, 2)
+
+    def test_launch_errors_are_not_retried_or_masked_by_receipt(self):
+        error = subprocess.CalledProcessError(3, "launch")
+        with patch.object(probe, "run", side_effect=error) as run, \
+             self.assertRaises(subprocess.CalledProcessError) as raised:
+            probe.verify_launch("test-simulator")
+        self.assertIs(raised.exception, error)
+        run.assert_called_once()
+
     def test_uninstall_timeout_keeps_successful_framework_load(self):
         timeout = subprocess.TimeoutExpired("uninstall", 30)
         with patch.object(probe, "run", side_effect=["", "", probe.MARKER]) as run, \

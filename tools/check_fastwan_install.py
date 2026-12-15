@@ -5,9 +5,12 @@ import os
 from pathlib import Path
 import platform
 import plistlib
+import re
+import secrets
 import shutil
 import subprocess
 import tempfile
+import time
 
 from embed_fastwan_native import select
 from fastwan_framework_metadata import validate_xcframework
@@ -17,11 +20,24 @@ IDENTIFIER = "dk.fadedai.native-install-probe"
 MARKER = "FADEDAI_NATIVE_INSTALL_OK"
 BOOT_TIMEOUT = 600
 COMPILE_TIMEOUT = 300
+RECEIPT_TIMEOUT = 15
 SOURCE = r'''
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+// A short-lived simulator app can finish before simctl attaches its console.
+// Write the result inside this probe's own data container before exiting.
+static NSString *receiptPath;
+static void report(NSString *result) {
+    NSError *error = nil;
+    if (receiptPath && ![result writeToFile:receiptPath atomically:YES
+                                 encoding:NSUTF8StringEncoding error:&error]) {
+        fprintf(stderr, "Could not write probe receipt: %s\n", error.localizedDescription.UTF8String);
+    }
+    puts(result.UTF8String);
+    fflush(stdout);
+}
 @interface NativeInstallProbe : UIResponder <UIApplicationDelegate>
 @end
 @implementation NativeInstallProbe
@@ -29,20 +45,26 @@ SOURCE = r'''
     NSString *path = [[[NSBundle mainBundle] privateFrameworksPath] stringByAppendingPathComponent:@"FastWanNative.framework"];
     NSBundle *bundle = [NSBundle bundleWithPath:path];
     if (![bundle.bundleIdentifier isEqualToString:@"dk.fadedai.fastwan.native"]) {
-        fprintf(stderr, "Native framework metadata is unreadable\n"); exit(2);
+        report(@"Native framework metadata is unreadable"); exit(2);
     }
     void *handle = dlopen(bundle.executablePath.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
-    if (!handle) { fprintf(stderr, "Native framework load failed: %s\n", dlerror()); exit(3); }
+    if (!handle) { report([NSString stringWithFormat:@"Native framework load failed: %s", dlerror()]); exit(3); }
     if (!dlsym(handle, "fw_video_generate") || !dlsym(handle, "fw_job_cancel")) {
-        fprintf(stderr, "Native framework entry points are missing\n"); exit(4);
+        report(@"Native framework entry points are missing"); exit(4);
     }
-    puts("FADEDAI_NATIVE_INSTALL_OK"); fflush(stdout);
+    report(@"FADEDAI_NATIVE_INSTALL_OK");
     dispatch_async(dispatch_get_main_queue(), ^{ exit(0); });
     return YES;
 }
 @end
 int main(int argc, char **argv) {
-    @autoreleasepool { return UIApplicationMain(argc, argv, nil, @"NativeInstallProbe"); }
+    @autoreleasepool {
+        if (argc > 1) {
+            NSString *file = [NSString stringWithFormat:@"fastwan-%s.txt", argv[1]];
+            receiptPath = [NSTemporaryDirectory() stringByAppendingPathComponent:file.lastPathComponent];
+        }
+        return UIApplicationMain(argc, argv, nil, @"NativeInstallProbe");
+    }
 }
 '''
 
@@ -79,6 +101,44 @@ def start_simulator(device):
         run(["xcrun", "simctl", "boot", device["udid"]])
 
 
+def read_receipt(udid, nonce):
+    container = run(["xcrun", "simctl", "get_app_container", udid, IDENTIFIER, "data"], quiet=True)
+    if not Path(container).is_absolute():
+        raise RuntimeError("Cannot locate the simulator probe's data container")
+    receipt = Path(container) / "tmp" / f"fastwan-{nonce}.txt"
+    deadline = time.monotonic() + RECEIPT_TIMEOUT
+    while True:
+        try:
+            result = receipt.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.25)
+            continue
+        if result != MARKER:
+            raise RuntimeError(f"Native framework probe reported: {result[:500]}")
+        print("Verified FastWan load and both entry points via the launch receipt.", flush=True)
+        return True
+
+
+def verify_launch(udid):
+    for attempt in range(2):
+        nonce = secrets.token_hex(16)
+        output = run(["xcrun", "simctl", "launch", "--console", "--terminate-running-process",
+                      udid, IDENTIFIER, nonce], timeout=120)
+        if MARKER in output.splitlines():
+            return
+        # A PID is proof of launch only. Retry once for a missing handshake,
+        # never for an explicit failure, a rejected launch or an invalid result.
+        if not re.fullmatch(re.escape(IDENTIFIER) + r":\s*[1-9]\d*", output.strip()):
+            break
+        if read_receipt(udid, nonce):
+            return
+        if not attempt:
+            print("Simulator returned only a PID and no receipt. Retrying the probe once.", flush=True)
+    raise RuntimeError("Native framework probe did not confirm successful loading")
+
+
 def install_and_load(device, app):
     udid = device["udid"]
     start_simulator(device)
@@ -90,9 +150,7 @@ def install_and_load(device, app):
         ) from error
     try:
         run(["xcrun", "simctl", "install", udid, app])
-        output = run(["xcrun", "simctl", "launch", "--console", "--terminate-running-process", udid, IDENTIFIER], timeout=60)
-        if MARKER not in output:
-            raise RuntimeError("Native framework probe did not confirm successful loading")
+        verify_launch(udid)
     finally:
         # Only the probe's bundle is removed, never FadedAI or another app.
         try:
