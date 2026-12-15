@@ -3,7 +3,7 @@ import GoogleCast
 import UIKit
 
 extension CastAppModel {
-    private var confirmedMediaRoute: CastMediaRoute? {
+    var confirmedMediaRoute: CastMediaRoute? {
         guard let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus,
               media.playerState == .playing || media.playerState == .paused || media.playerState == .buffering,
               let tags = media.mediaInformation?.customData as? [String: String],
@@ -18,6 +18,7 @@ extension CastAppModel {
     }
 
     var retryPlaybackTitle: String {
+        if needsStatusCheck { return "Tjek TV igen" }
         if let position = retryTarget?.position, position.isFinite, position > 0 {
             return "Genoptag fra " + position.clockString
         }
@@ -25,27 +26,32 @@ extension CastAppModel {
     }
 
     var canControlConfirmedPlayback: Bool {
-        guard castFeedback == nil, !canRetryCast,
+        guard castFeedback == nil, !canRetryCast, !needsStatusCheck,
               let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus
         else { return false }
         return media.playerState == .playing || media.playerState == .paused
     }
 
     var needsPhoneAwake: Bool {
-        guard hasSession else { return false }
+        guard hasSession, transferState != .running else { return false }
         let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus
         let route = (media?.mediaInformation?.customData as? [String: String])?["fadedaiRoute"]
         return (route == "phone" && (media?.playerState == .playing || media?.playerState == .buffering))
             || (mediaRoute == .phone && castFeedback != nil)
     }
 
+    var directCastConfirmed: Bool { canControlConfirmedPlayback && confirmedMediaRoute == .direct }
+
     var screenOffMessage: String {
+        if needsStatusCheck { return "Afventer bekræftelse fra TV’et. Filmen kan stadig spille." }
+        if canRetryCast { return "Afspilningen er ikke bekræftet. Vent med at låse iPhone." }
         guard hasActiveMedia else { return "Start en film for at se, om skærmen kan slukkes." }
         guard castFeedback == nil, !canRetryCast,
               let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus,
               media.playerState == .playing || media.playerState == .paused else {
             return "Vent, til TV’et er begyndt at afspille, før du slukker skærmen."
         }
+        if confirmedMediaRoute == .phone, let relayMessage { return relayMessage }
         return confirmedMediaRoute?.backgroundGuidance
             ?? "TV’et oplyser ikke ruten. Lad FadedAI være åben for at undgå en afbrydelse."
     }
@@ -102,7 +108,13 @@ extension CastAppModel {
 
     var playbackMessage: String {
         if let feedback = castFeedback { return feedback }
-        if canRetryCast { return "Afspilningen blev afbrudt. Prøv igen." }
+        if canRetryCast {
+            if needsStatusCheck { return "Forbindelsen er usikker. Tjek TV’et uden at starte filmen igen." }
+            if directAttemptOnly && castDelivery == .direct {
+                return "TV’et kunne ikke starte direkte. Prøv en anden kilde, eller vælg “Via iPhone” og prøv igen."
+            }
+            return status
+        }
         if !hasSession { return "Vælg din Chromecast på samme Wi-Fi." }
         if isPlaying { return "Afspiller på " + (deviceName ?? "Chromecast") }
         if hasActiveMedia && playbackDuration > 0 { return "Afspilningen er sat på pause." }

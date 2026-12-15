@@ -92,10 +92,13 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
     @State private var retiringBot: VillageLifeBot?
     @State private var confirmRetirement = false
 
+    @State private var selectedTask: VillageDeskIdentity.TaskTarget?
+
     private var filteredBots: [VillageLifeBot] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return bots }
         return bots.filter { $0.displayName.localizedCaseInsensitiveContains(query) ||
+                             $0.id.localizedCaseInsensitiveContains(query) ||
                              $0.zoneID.title.localizedCaseInsensitiveContains(query) }
     }
 
@@ -152,7 +155,7 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
                     }
                 }
                 if filteredBots.isEmpty {
-                    Text("Ingen botter matcher din søgning.")
+                    Text(bots.isEmpty ? "Opret en bot for at åbne dens computer." : "Ingen bots matcher din søgning.")
                         .foregroundStyle(palette.secondary)
                 }
             }
@@ -161,18 +164,28 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
             .frame(maxWidth: .infinity)
         }
         .background { FadedBackground(variant: .village) }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationDestination(item: $selectedTask) { target in
+            if bots.contains(where: { UUID(uuidString: $0.id) == target.owner }) {
+                PhoneAgentTaskDetail(id: target.id, owner: target.owner)
+                    .toolbarVisibility(.visible, for: .navigationBar)
+            } else {
+                ContentUnavailableView("Botten er ikke tilgængelig", systemImage: "lock")
+            }
+        }
         .navigationTitle("Kontoret")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Slet bot og gem minde?", isPresented: $confirmRetirement,
                             presenting: retiringBot) { bot in
             Button("Slet bot", role: .destructive) { onRetireBot(bot) }
         } message: { bot in
-            Text("\(bot.displayName) fjernes fra telefonen. Et minde bliver i Kirkegården.")
+            Text("\(VillageDeskIdentity.title(for: bot, in: bots)) fjernes fra telefonen. Et minde bliver i Kirkegården.")
         }
     }
 
     private func officeBotRow(_ bot: VillageLifeBot) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let title = VillageDeskIdentity.title(for: bot, in: bots)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 let figure = VillageAssets.newArtName(name: bot.displayName, id: bot.id)
                 if VillageAssets.image(named: "room-" + figure, subdirectory: "new") != nil {
@@ -188,7 +201,7 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(FadedBrand.mint)
                     }
-                    Text(bot.displayName).font(FadedTypography.section).lineLimit(1)
+                    Text(title).font(FadedTypography.section).lineLimit(2)
                     Text(bot.poseLabel + " · " + bot.zoneID.title)
                         .font(.caption)
                         .foregroundStyle(palette.secondary)
@@ -209,7 +222,7 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
                 }
                 .buttonStyle(.plain)
                 .fadedGlassSurface(radius: FadedRadius.medium)
-                .accessibilityLabel("Åbn profil for \(bot.displayName)")
+                .accessibilityLabel("Åbn profil for \(title)")
 
                 Button {
                     onOpenComputer(bot)
@@ -222,7 +235,19 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
                 .buttonStyle(.plain)
                 .fadedGlassSurface(radius: FadedRadius.medium, tint: FadedBrand.mint.opacity(0.16),
                                    border: FadedBrand.mint.opacity(0.45))
-                .accessibilityLabel("Åbn computer for \(bot.displayName)")
+                .accessibilityLabel("Åbn computer for \(title)")
+            }
+            if let owner = UUID(uuidString: bot.id), let task = bot.phoneTaskID {
+                Button {
+                    selectedTask = .init(owner: owner, id: task)
+                } label: {
+                    Label("Se opgaven", systemImage: "checklist")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .fadedGlassSurface(radius: FadedRadius.medium)
+                .accessibilityLabel("Se opgaven hos \(title)")
             }
             if UUID(uuidString: bot.id) != nil {
                 Button(role: .destructive) {
@@ -409,12 +434,13 @@ private struct VillageCreationScene: View {
                                     detail: "Opret først en bot i Kontoret.")
                 }
                 ForEach(bots) { bot in
+                    let title = VillageDeskIdentity.title(for: bot, in: bots)
                     Button { onOpenComputer(bot) } label: {
                         FadedCard {
                             HStack(spacing: 12) {
                                 VillageBotAvatar(bot: bot, size: 44, radius: 12)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(bot.name).font(.headline)
+                                    Text(title).font(.headline)
                                     Text(bot.specialtyTitle).font(.caption).foregroundStyle(palette.secondary)
                                 }
                                 Spacer()
@@ -424,7 +450,7 @@ private struct VillageCreationScene: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Åbn opgaver for \(bot.name)")
+                    .accessibilityLabel("Åbn opgaver for \(title)")
                 }
             }
             .padding(FadedSpacing.edge)
@@ -519,5 +545,45 @@ struct VillageZoomSlider: View {
         .foregroundStyle(palette.text)
         .navigationTitle("Indstillinger")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Use short IDs only as visible disambiguation. Routing uses the full UUID pair.
+enum VillageDeskIdentity {
+    struct TaskTarget: Hashable {
+        let owner: UUID
+        let id: UUID
+    }
+
+    static func selection(_ selected: UUID?, in roster: [VillageBot]) -> VillageBot? {
+        guard let id = selected ?? roster.first?.id else { return nil }
+        return profile(id, in: roster)
+    }
+
+    static func profile(_ id: UUID, in roster: [VillageBot]) -> VillageBot? {
+        let matches = roster.filter { $0.id == id }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    static func workers(_ residents: [VillageLifeBot], in roster: [VillageBot]) -> [VillageLifeBot] {
+        residents.filter { bot in
+            guard let id = UUID(uuidString: bot.id) else { return false }
+            return profile(id, in: roster) != nil
+        }
+    }
+
+    static func title(for bot: VillageBot, in roster: [VillageBot]) -> String {
+        title(name: bot.name, id: bot.id.uuidString, roster: roster.map { ($0.name, $0.id.uuidString) })
+    }
+
+    static func title(for bot: VillageLifeBot, in roster: [VillageLifeBot]) -> String {
+        title(name: bot.displayName, id: bot.id, roster: roster.map { ($0.displayName, $0.id) })
+    }
+
+    private static func title(name: String, id: String, roster: [(String, String)]) -> String {
+        let others = roster.filter { $0.1 != id && $0.0.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        guard !others.isEmpty else { return name }
+        let prefix = String(id.prefix(6))
+        return name + " · " + (others.contains { $0.1.hasPrefix(prefix) } ? id : prefix)
     }
 }

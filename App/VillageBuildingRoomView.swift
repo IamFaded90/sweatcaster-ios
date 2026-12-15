@@ -1,12 +1,31 @@
 import SwiftUI
 
 @MainActor struct VillageBuildingRoomView: View {
-    let zone: VillageZoneID
+    @Binding var zone: VillageZoneID
     @ObservedObject var life: VillageLifeSimulator
     let onOpenProfile: (VillageLifeBot) -> Void
     var onOpenComputer: (VillageLifeBot) -> Void = { _ in }
     @Environment(\.fadedPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.villagePlannerAPI) private var plannerAPI
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    @ObservedObject private var ambience = VillageAmbienceHub.shared
+    @State private var detailsVisible = false
+    @State private var adjustingAmbience = false
+    @State private var movingForward = true
+
+    private var animated: Bool { !life.paused && !reduceMotion && !calmMotion }
+    private var scene: String { VillageAmbience.zone(zone.rawValue) }
+    private var roomOrder: [VillageZoneID] { [.cafe, .research, .video, .sleep] }
+
+    private var artworkAspectRatio: CGFloat {
+        let custom = life.isDemoClock ? nil : ambience.image(scene)
+        guard let size = (custom ?? VillageProductionArt.image(imageName))?.size,
+              size.width > 0, size.height > 0 else { return 1 }
+        return size.width / size.height
+    }
 
     private var imageName: String {
         switch zone {
@@ -35,18 +54,160 @@ import SwiftUI
     }
 
     var body: some View {
+        VStack(spacing: 4) {
+            roomHeader
+            GeometryReader { area in
+                let wide = area.size.width > area.size.height
+                let split = wide ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 6))
+                split {
+                    VStack(spacing: 6) {
+                        ZStack {
+                            roomScene
+                                .id(zone)
+                                .transition(roomTransition)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                        roomControls
+                    }
+                    if detailsVisible {
+                        roomDetails
+                            .id(zone)
+                            .frame(width: wide ? area.size.width * 0.46 : nil,
+                                   height: wide ? nil : area.size.height * 0.47)
+                    }
+                }
+            }
+        }
+        .padding(.bottom, 6)
+        .background { FadedBackground(variant: .village) }
+        .foregroundStyle(palette.text)
+        .toolbarVisibility(.hidden, for: .navigationBar)
+        .accessibilityAction(.escape) {
+            if detailsVisible { detailsVisible = false } else { dismiss() }
+        }
+        .sheet(isPresented: $adjustingAmbience) {
+            VillageAmbienceView(scene: scene, title: zone.title)
+        }
+    }
+
+    private var roomHeader: some View {
+        HStack(spacing: 8) {
+            Button { dismiss() } label: {
+                Label("Kort", systemImage: "map.fill")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .fadedGlassSurface(tint: palette.card)
+            }
+            .accessibilityLabel("Tilbage til landsbykortet")
+            Spacer(minLength: 0)
+            Menu {
+                ForEach(roomOrder, id: \.self) { place in
+                    Button { select(place, forward: true) } label: {
+                        if place == zone { Label(place.title, systemImage: "checkmark") }
+                        else { Text(place.title) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(zone.title).font(.headline).lineLimit(2).minimumScaleFactor(0.8)
+                    Image(systemName: "chevron.down").font(.caption.bold())
+                }
+                .frame(minHeight: 44)
+            }
+            .accessibilityLabel("Vælg rum")
+            .accessibilityValue(zone.title)
+            Spacer(minLength: 0)
+            if life.isDemoClock {
+                Text("Demo").font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
+            } else {
+                Button { adjustingAmbience = true } label: {
+                    Image(systemName: "sun.haze.fill")
+                        .frame(width: 44, height: 44)
+                        .fadedGlassSurface(tint: palette.card)
+                }
+                .accessibilityLabel("Lys, lyd og stemning")
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+    }
+
+    @ViewBuilder private var roomScene: some View {
+        if life.isDemoClock {
+            VillageInteriorArtwork(name: imageName, label: zone.title, residents: residents,
+                                   animateResidents: animated, showNames: true)
+                .aspectRatio(artworkAspectRatio, contentMode: .fit)
+        } else {
+            VillageSpeakingRoom(artwork: imageName, zone: zone, residents: residents,
+                                animated: animated, artworkAspectRatio: artworkAspectRatio)
+        }
+    }
+
+    private var roomTransition: AnyTransition {
+        guard animated else { return .identity }
+        return .asymmetric(insertion: .move(edge: movingForward ? .trailing : .leading),
+                           removal: .move(edge: movingForward ? .leading : .trailing))
+    }
+
+    private func select(_ place: VillageZoneID, forward: Bool) {
+        guard place != zone else { return }
+        movingForward = forward
+        withAnimation(animated ? .easeInOut(duration: 0.23) : nil) { zone = place }
+    }
+
+    private func neighbour(_ offset: Int) -> VillageZoneID {
+        let index = roomOrder.firstIndex(of: zone) ?? 0
+        return roomOrder[(index + offset + roomOrder.count) % roomOrder.count]
+    }
+
+    private func changeRoom(forward: Bool) -> some View {
+        let place = neighbour(forward ? 1 : -1)
+        return Button { select(place, forward: forward) } label: {
+            HStack(spacing: 5) {
+                if !forward { Image(systemName: "chevron.left") }
+                ViewThatFits(in: .horizontal) {
+                    Text(place.title).font(.caption.bold()).fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                if forward { Image(systemName: "chevron.right") }
+            }
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 48)
+            .contentShape(Rectangle())
+            .fadedGlassSurface(tint: palette.card)
+        }
+        .accessibilityLabel((forward ? "Næste rum, " : "Forrige rum, ") + place.title)
+    }
+
+    private var roomControls: some View {
+        HStack(spacing: 8) {
+            changeRoom(forward: false)
+            Button {
+                withAnimation(animated ? .easeInOut(duration: 0.2) : nil) { detailsVisible.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: detailsVisible ? "xmark" : "person.2.fill")
+                    Text(detailsVisible ? "Luk" : "Her · \(residents.count)")
+                        .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                .padding(.horizontal, 10)
+                .frame(minWidth: 44, minHeight: 48)
+                .contentShape(Rectangle())
+                .fadedGlassSurface(tint: palette.card)
+            }
+            .accessibilityLabel(detailsVisible ? "Luk rumdetaljer" : "Beboere, aktiviteter og værker")
+            .accessibilityValue("\(residents.count) her, \(incoming.count) på vej")
+            changeRoom(forward: true)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+    }
+
+    private var roomDetails: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(description).font(.subheadline).foregroundStyle(palette.secondary)
-                if life.isDemoClock {
-                    VillageInteriorArtwork(name: imageName, label: zone.title, residents: residents,
-                                           animateResidents: !life.paused && !reduceMotion, showNames: true)
-                        .frame(height: 300).frame(maxWidth: .infinity)
-                } else {
-                    VillageAmbienceButton(scene: VillageAmbience.zone(zone.rawValue), title: zone.title)
-                    VillageSpeakingRoom(artwork: imageName, zone: zone, residents: residents, animated: !life.paused && !reduceMotion)
-                    RoomWorksPanel(scene: VillageAmbience.zone(zone.rawValue))
-                }
                 localStory
                 Text("Her lige nu").font(.headline)
                 if residents.isEmpty {
@@ -57,12 +218,16 @@ import SwiftUI
                 }
                 ForEach(residents) { bot in
                     residentRow(bot, status: life.planDescription(for: bot))
-                    if !life.isDemoClock {
+                    if !life.isDemoClock && !bot.isVillageOnly {
                         Button("Åbn computer · " + VillageChronicle.name(bot, among: life.bots),
                                systemImage: "laptopcomputer") { onOpenComputer(bot) }.frame(minHeight: 44)
                     }
                 }
-                if !life.isDemoClock { VillageRoomActivities(residents: residents) }
+                if !life.isDemoClock {
+                    VillageRoomActivities(residents: residents)
+                        .id(plannerAPI?.queueTargetID)
+                    RoomWorksPanel(scene: scene)
+                }
                 if !incoming.isEmpty {
                     Text("På vej hertil").font(.headline)
                     ForEach(incoming) { bot in residentRow(bot, status: life.planDescription(for: bot)) }
@@ -72,10 +237,8 @@ import SwiftUI
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
         }
-        .background { FadedBackground(variant: .village) }
-        .foregroundStyle(palette.text)
-        .navigationTitle(zone.title)
-        .navigationBarTitleDisplayMode(.inline)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 18))
+        .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 
     @ViewBuilder private var localStory: some View {

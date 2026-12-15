@@ -18,6 +18,15 @@ struct AgentComputerScreen: Equatable {
             }
         }
         var active: Bool { [.drafting, .starting, .running, .checking].contains(self) }
+        var symbol: String {
+            switch self {
+            case .ready: "terminal"
+            case .failed: "exclamationmark.circle"
+            case .stopped: "pause.circle"
+            case .completed: "checkmark.circle"
+            default: "circle.dotted"
+            }
+        }
     }
     var id = UUID().uuidString
     var title = "Lokal computer"
@@ -44,6 +53,14 @@ struct AgentComputerScreen: Equatable {
 }
 
 enum LocalCode {
+    // Load these exactly like a draft: the user chooses the input, reviews
+    // the script, and must explicitly run it in the offline guest.
+    static let linuxPresets: [Recipe] = [
+        .init(name: "Tæl gentagelser", code: "sort input.txt | uniq -c"),
+        .init(name: "Fjern dubletter i rækkefølge", code: "awk 'NF && !seen[$0]++' input.txt"),
+        .init(name: "Find dubletter", code: "sort input.txt | uniq -d | awk '{print; found=1} END {if(!found) print \"Ingen dubletter\"}'"),
+        .init(name: "Tæl linjer og ord", code: "awk '{words+=NF} END {print \"Linjer\", NR; print \"Ord\", words+0}' input.txt")
+    ]
     struct Recipe: Codable, Equatable {
         let name, code: String
         static func decode(_ raw: String) throws -> Self {

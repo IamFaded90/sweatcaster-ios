@@ -8,6 +8,9 @@ public struct AgentMailEvidence: Codable, Sendable {
     public let threadIDs: [String]?
     public let messageThreads: [String: String]?
     public let summary: String
+    // Set only by the account adapter using structured header fields. No
+    // additional personal details, message bodies or prompt-derived IDs.
+    public var matchedPair: Bool? = nil
     public init(accountID: String, messageIDs: [String], summary: String, threadIDs: [String]? = nil, messageThreads: [String:String]? = nil) {
         self.accountID = accountID; self.messageIDs = messageIDs; self.summary = summary; self.threadIDs = threadIDs
         self.messageThreads = messageThreads
@@ -39,6 +42,74 @@ public struct AgentMailEvidence: Codable, Sendable {
         return "thread:" + id
     }
 
+    private static func pairRequested(_ task: AgentRecord) -> Bool {
+        guard task.editKind == nil,
+              task.goal.range(of: #"(?i)^\s*(?:(?:kan|vil) du (?:lige )?|please )?(?:find|hent|læs|åbn|sammenhold|sammenlign|gennemgå|tjek|read|open|compare)\s+(?:begge(?: de)?(?: to)?|de to|both(?: of the)?|the two)\s+(?:e[-‑]?)?mails\b"#,
+                              options: .regularExpression) != nil else { return false }
+        return true
+    }
+
+    private static func pairFilter(_ task: AgentRecord) -> (sender: String, topic: String)? {
+        guard pairRequested(task), permitsMailboxAccess(task), task.clarifications.isEmpty,
+              task.isSharedExcerpt != true, task.readOnlyTurn != true, task.contextOnlyTurn != true,
+              task.hasSharedFile != true, task.photoInput == nil,
+              task.goal.range(of: #"(?i)\b(?:ikke|aldrig|uden|undtagen|kun (?:én|en|den|emne\w*|overskrift\w*|titl\w*|afsender\w*|metadata)|except|never|not|don.t|without|only (?:one|subjects?|titles?|headers?|metadata))\b"#,
+                              options: .regularExpression) == nil,
+              let sender = try? explicitCorrespondent(in: task.goal) else { return nil }
+        let marker = #"(?i)\bmails\s+(?:fra|from)\s+"# + NSRegularExpression.escapedPattern(for: sender)
+            + #"\s+(?:om|about|regarding)\s+"#
+        guard let span = task.goal.range(of: marker, options: .regularExpression),
+              let topic = explicitTopic(in: "mailen om " + String(task.goal[span.upperBound...])) else { return nil }
+        return (sender, topic)
+    }
+
+    public mutating func confirmPair(in task: AgentRecord, headers: [(id: String, sender: String, subject: String)]) {
+        matchedPair = nil
+        guard let filter = Self.pairFilter(task), headers.count == 2, headers.map(\.id) == messageIDs,
+              Set(messageIDs).count == 2, headers[0].sender == headers[1].sender,
+              headers.allSatisfy({ $0.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+                  .caseInsensitiveCompare(filter.topic) == .orderedSame }) else { return }
+        let sender = headers[0].sender.trimmingCharacters(in: .whitespacesAndNewlines)
+        let display = String(sender.prefix { $0 != "<" }).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard sender.caseInsensitiveCompare(filter.sender) == .orderedSame ||
+              (sender.hasSuffix(">") && display.caseInsensitiveCompare(filter.sender) == .orderedSame) else { return }
+        matchedPair = true
+    }
+
+    static let ambiguousPair = "Jeg kan ikke knytte præcis to mails til samme afsender og emne. Angiv afsender og emne, eller del de to mails direkte."
+
+    // The pair is a closed set. An explicit request for two messages never
+    // authorizes expanding either ID to a conversation or using older hits.
+    private static func pairIDs(_ task: AgentRecord) -> [String]? {
+        guard pairFilter(task) != nil else { return nil }
+        let searches = task.currentReceipts.filter { $0.tool == "mail_find" && $0.verified && !task.deletedResults.contains($0.id) }
+        guard searches.count == 1, let hit = searches.first,
+              let found = try? JSONDecoder().decode(Self.self, from: Data(hit.output.utf8)),
+              found.matchedPair == true, found.messageIDs.count == 2, Set(found.messageIDs).count == 2,
+              found.messageIDs.allSatisfy({ id in
+                  id.range(of: #"^[a-zA-Z0-9_-]{1,200}$"#, options: .regularExpression) != nil &&
+                  (try? account(for: id, task: task)) == found.accountID
+              }) else { return nil }
+        return found.messageIDs
+    }
+
+    private static func unreadPair(_ task: AgentRecord) -> [String]? {
+        guard let ids = pairIDs(task) else { return nil }
+        let reads = Set(task.currentReceipts.filter {
+            $0.tool == "mail_read" && $0.verified && $0.completeMailThreadID == nil && !task.deletedResults.contains($0.id)
+        }.map(\.id))
+        let seen = Set(task.calls.filter { $0.tool == "mail_read" && reads.contains($0.id) }.map(\.input))
+        return ids.filter { !seen.contains($0) }
+    }
+
+    static func secondMessage(_ task: AgentRecord) -> String? {
+        guard task.pending == nil, task.approved == nil, !task.hasUncertainChange,
+              task.rejectedCalls?.isEmpty != false, task.currentReceipts.last?.tool == "mail_read",
+              task.currentReceipts.allSatisfy({ $0.verified && !$0.changesData && !task.deletedResults.contains($0.id) }),
+              let remaining = unreadPair(task), remaining.count == 1 else { return nil }
+        return remaining.first
+    }
+
     public static func selection(for raw: String, task: AgentRecord) throws -> String {
         let input: String
         if raw.hasPrefix("{") {
@@ -46,6 +117,10 @@ public struct AgentMailEvidence: Codable, Sendable {
                   let reference = structuredReference(object) else { throw PhoneAgentError.invalid("Vælg ét mail- eller tråd-ID fra mail_find.") }
             input = reference
         } else { input = raw }
+        if pairRequested(task) {
+            guard pairIDs(task)?.contains(input) == true else { throw PhoneAgentError.invalid(ambiguousPair) }
+            return input
+        }
         if !input.hasPrefix("thread:"), referencesThread(task.userRequest) {
             let matching = Set(task.receipts.compactMap { receipt -> String? in
                 guard receipt.tool == "mail_find", receipt.verified, !task.deletedResults.contains(receipt.id),
@@ -68,6 +143,10 @@ public struct AgentMailEvidence: Codable, Sendable {
     /// single message is insufficient. Offline work on a user-supplied transcript
     /// does not require a connection or a mailbox search.
     static func unfinishedSource(in task: AgentRecord) -> String? {
+        if pairRequested(task), permitsMailboxAccess(task), task.readOnlyTurn != true {
+            guard let missing = unreadPair(task) else { return ambiguousPair }
+            return missing.isEmpty ? nil : "Læs begge bekræftede mails hver for sig, inden du leverer."
+        }
         guard referencesThread(task.userRequest), task.readOnlyTurn != true else { return nil }
         let live = task.receipts.filter { $0.verified && !task.deletedResults.contains($0.id) }
         guard let found = live.last(where: { $0.tool == "mail_find" }) else {
@@ -154,10 +233,20 @@ public struct AgentMailEvidence: Codable, Sendable {
 
     static func preferredMailSearch(_ proposed: String, task: AgentRecord) throws -> String {
         guard permitsMailboxAccess(task) else { throw PhoneAgentError.invalid("Der er ikke valgt adgang til indbakken i denne opgave.") }
+        if let pair = pairFilter(task) { return pair.sender + " " + pair.topic }
         let plural = #"(?i)\b(?:(?:de |begge |to |flere |mine |the |both |two )+(?:(?:e-?)?mails|mailtråde|tråde|threads)\b|(?:(?:e-?)?mail\w*\s+(?:fra|from))[^.!?\n]{1,70}?\s+(?:og|and)\s+(?:en |an? )?(?:e-?)?mail\w*\s+(?:fra|from)\b)"#
         if task.userRequest.range(of: plural, options: .regularExpression) != nil { return proposed }
         if let exact = try explicitCorrespondent(in: task.userRequest),
            !task.calls.contains(where: { $0.tool == "mail_find" && $0.input.caseInsensitiveCompare(exact) == .orderedSame }) {
+            // A very short name alone is ambiguous or filtered by the index.
+            // Narrow it with the user's explicit topic, never attachment text.
+            let marker = #"(?i)\b(?:med|with|fra|from)\s+"# + NSRegularExpression.escapedPattern(for: exact) +
+                #"\s+(?=om\b|about\b|regarding\b)"#
+            if exact.count < 3, let span = task.userRequest.range(of: marker, options: .regularExpression),
+               let topic = explicitTopic(in: task.userRequest.replacingCharacters(in: span, with: "")),
+               !task.calls.contains(where: { $0.tool == "mail_find" && $0.input == exact + " " + topic }) {
+                return exact + " " + topic
+            }
             // A narrower search explicitly including the named sender still
             // respects the request (e.g. their address plus an invoice number).
             return proposed.localizedCaseInsensitiveContains(exact) && task.userRequest.localizedCaseInsensitiveContains(proposed) ? proposed : exact
@@ -190,7 +279,27 @@ public struct AgentMailEvidence: Codable, Sendable {
         return term
     }
 
+    /// Only resolve a single, fresh, account-bound search result. This proposes
+    /// a read; the dispatcher still checks access and approvals at execution.
+    static func soleUnreadThread(in task: AgentRecord) -> String? {
+        guard !pairRequested(task), expectsConnectedThread(task), task.contextOnlyTurn != true,
+              let receipt = task.currentReceipts.last, receipt.tool == "mail_find",
+              receipt.verified, !task.deletedResults.contains(receipt.id),
+              !task.calls.contains(where: { $0.tool == "mail_read" }),
+              let found = try? JSONDecoder().decode(Self.self, from: Data(receipt.output.utf8)),
+              !found.messageIDs.isEmpty, let ids = found.threadIDs, Set(ids).count == 1,
+              let id = ids.first, id.range(of: #"^[a-zA-Z0-9._-]{1,160}$"#, options: .regularExpression) != nil,
+              found.messageThreads.map({ mapping in found.messageIDs.allSatisfy { mapping[$0] == id } }) ?? true,
+              (try? boundAccount(in: task)) == found.accountID else { return nil }
+        let input = "thread:" + id
+        guard (try? account(for: input, task: task)) == found.accountID else { return nil }
+        return input
+    }
+
     @MainActor static func nextSource(in task: AgentRecord, model: PhoneAgentLoop.Model) async throws -> AgentCall? {
+        if pairRequested(task) {
+            throw PhoneAgentError.invalid(unfinishedSource(in: task) ?? ambiguousPair)
+        }
         let live = task.receipts.filter { $0.verified && !task.deletedResults.contains($0.id) }
         let searches = live.filter { $0.tool == "mail_find" }
         let found = searches.last.flatMap { try? JSONDecoder().decode(Self.self, from: Data($0.output.utf8)) }

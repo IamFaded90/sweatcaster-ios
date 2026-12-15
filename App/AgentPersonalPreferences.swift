@@ -88,16 +88,13 @@ enum AgentChatPreferences {
         let shared = clean.range(of: #"^(?:til|for) alle (?:mine )?agenter\s*[:,]\s*"#, options: [.regularExpression, .caseInsensitive])
         let wish = shared.map { String(clean[$0.upperBound...]) } ?? clean
         guard !AssistantPreferenceSemantics.temporary(wish) else { return nil }
-        if AssistantPreferenceSemantics.directCorrection(wish) {
-            return .remember(String(wish.prefix(240)), shared: shared != nil)
-        }
         let remember = #"^(?:(?:kan|vil) du (?:lige )?huske|husk)\s*,?\s*at\s+(?=(?:jeg|min|mit|mine|du)\s+)"#
         if let prefix = wish.range(of: remember, options: [.regularExpression, .caseInsensitive]) {
             let value = String(wish[prefix.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "?!., "))
             guard !value.isEmpty else { return nil }
             return .remember(String(value.prefix(240)), shared: shared != nil)
         }
-        if let language = AgentReplyQuality.languageCorrection(wish) {
+        if normalized(wish).hasSuffix(" fremover"), let language = AgentReplyQuality.languageCorrection(wish) {
             return .remember(language, shared: shared != nil)
         }
         let ongoing = #"^(?:(?:svar|skriv|forklar|tal)\s+(?:(?:mig|det)\s+)?(?:altid|fremover)\s+|(?:fremover[, ]+)(?:(?:vil jeg gerne have,? at du|skal du|må du gerne)\s+)?(?:svar|skriv|forklar|tal)\w*\s+|kald mig\s+)"#
@@ -131,11 +128,94 @@ enum AgentChatPreferences {
         write(value, to: bot, previous: values(for: bot, defaults: defaults), defaults: defaults)
     }
 
+    /// Like SelectedMemory.applyReview in SwiftKilde, compare the snapshot at
+    /// review time with the current data. The review and undo never leave RAM.
+    struct Offer {
+        let value: String
+        fileprivate let owner: UUID
+        fileprivate let before: [String]
+    }
+
+    struct Change {
+        let value: String
+        fileprivate let owner: UUID
+        fileprivate let before: [String]
+        fileprivate let after: [String]
+    }
+
+    // Keep these controls on the same per-owner storage and vocabulary as a
+    // reviewed chat correction. Clearing a choice leaves shared wishes intact.
+    enum StyleChoice: String, CaseIterable {
+        case language = "Sprog"
+        case length = "Detaljer"
+        case format = "Præsentation"
+        var choices: [String] {
+            switch self {
+            case .language: ["Svar på dansk", "Svar på engelsk"]
+            case .length: ["Svar kort", "Svar udførligt"]
+            case .format: ["Svar i punktform", "Svar i sammenhængende tekst"]
+            }
+        }
+        func selected(in values: [String]) -> String? {
+            values.last(where: choices.contains)
+        }
+        func set(_ value: String?, owner: UUID, snapshot: [String], defaults: UserDefaults = .standard) -> Bool {
+            guard snapshot == values(for: owner, defaults: defaults) else { return false }
+            if let value {
+                guard choices.contains(value), let proposal = offer(value, for: owner, defaults: defaults) else { return false }
+                return accept(proposal, edited: value, for: owner, defaults: defaults) != nil
+            }
+            guard let existing = selected(in: snapshot) else { return false }
+            remove(Entry(value: existing, bot: owner), defaults: defaults)
+            return true
+        }
+    }
+
+    static func offer(_ message: String, for owner: UUID, defaults: UserDefaults = .standard) -> Offer? {
+        guard let value = AssistantPreferenceSemantics.suggestedStyle(message) else { return nil }
+        let before = values(for: owner, defaults: defaults)
+        guard !before.contains(value) else { return nil }
+        return Offer(value: value, owner: owner, before: before)
+    }
+
+    static func accept(_ offer: Offer, edited: String, for owner: UUID, defaults: UserDefaults = .standard) -> Change? {
+        guard offer.owner == owner, let value = AssistantPreferenceSemantics.suggestedStyle(edited),
+              values(for: owner, defaults: defaults) == offer.before, !offer.before.contains(value) else { return nil }
+        let topic = AssistantPreferenceSemantics.topics(value)
+        // Never evict unrelated rules to make space for a suggestion.
+        let kept = offer.before.flatMap(AssistantPreferenceSemantics.atoms).filter {
+            AssistantPreferenceSemantics.topics($0).isDisjoint(with: topic)
+        }
+        guard kept.count < 8 else { return nil }
+        let after = kept + [value]
+        defaults.set(after, forKey: storageKey(owner))
+        return Change(value: value, owner: owner, before: offer.before, after: after)
+    }
+
+    static func undo(_ change: Change, for owner: UUID, defaults: UserDefaults = .standard) -> Bool {
+        guard change.owner == owner, values(for: owner, defaults: defaults) == change.after else { return false }
+        defaults.set(change.before, forKey: storageKey(owner))
+        return true
+    }
+
+    static func delete(_ change: Change, for owner: UUID, defaults: UserDefaults = .standard) -> Bool {
+        guard change.owner == owner, values(for: owner, defaults: defaults) == change.after else { return false }
+        remove(.init(value: change.value, bot: owner), defaults: defaults)
+        return true
+    }
+
+    static func responseLanguage(for owner: UUID, request: String, defaults: UserDefaults = .standard) -> String? {
+        if let current = AssistantPreferenceSemantics.styleForTurn(request),
+           let language = AgentReplyQuality.preferredLanguage(current) { return language }
+        return entries(for: owner, defaults: defaults).compactMap { AgentReplyQuality.preferredLanguage($0.value) }.first
+    }
+
     @discardableResult
     static func replace(_ entry: Entry, with text: String, defaults: UserDefaults = .standard) -> Bool {
         let value = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         var previous = values(for: entry.bot, defaults: defaults)
-        guard (1...240).contains(value.count), let index = previous.firstIndex(of: entry.value) else { return false }
+        guard (1...240).contains(value.count), !AssistantPreferenceSemantics.sensitive(value),
+              let index = previous.firstIndex(of: entry.value) else { return false }
         previous.remove(at: index)
         write(value, to: entry.bot, previous: previous, defaults: defaults)
         return true
@@ -203,7 +283,8 @@ enum AgentChatPreferences {
         let style = #"\b(?:jeg hedder|mit navn er|korte svar|lange svar|korte sætninger|svar i punktform|(?:svar|skriv|tal|forklar)(?:e|er)? (?:mig |det )?(?:(?:altid|fremover|helst|lidt) )*(?:kort(?:ere)?|enkelt|direkte|udførligt|roligt|uden fagsprog|i punkter|i punktform|på dansk|på engelsk)|du tiltaler mig)\b"#
         var relevant: [String] = []
         var includedName = false
-        var includedTopics = Set<AssistantPreferenceSemantics.Topic>()
+        var includedTopics = AssistantPreferenceSemantics.styleForTurn(question)
+            .map(AssistantPreferenceSemantics.topics) ?? []
         for entry in entries(for: bot, defaults: defaults) {
             let name = isFormOfAddress(entry.value)
             if name && includedName { continue }

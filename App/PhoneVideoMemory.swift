@@ -89,6 +89,84 @@ struct PhoneVideoMemory: Sendable {
     }
 }
 
+/// Check the visible raster both before compression and after decoding the MP4.
+/// One reference frame is enough. Never mistake padding or alpha for motion.
+struct PhoneVideoFrameCheck {
+    enum Problem: LocalizedError, Equatable {
+        case unreadable(Int)
+        case timing(Int)
+        case count(expected: Int, actual: Int)
+        case blank
+        case frozen
+
+        var errorDescription: String? {
+            switch self {
+            case .unreadable(let frame): "Billede \(frame) kunne ikke læses i den forventede størrelse. Prøv at lave klippet igen."
+            case .timing(let frame): "Billede \(frame) har et forkert afspilningstidspunkt. Prøv at lave klippet igen."
+            case .count(let expected, let actual): "Videoen indeholdt \(actual) billeder. Der skulle være \(expected). Prøv at lave klippet igen."
+            case .blank: "Alle videobilleder var ensfarvede. Prøv en beskrivelse med et tydeligt motiv og en baggrund."
+            case .frozen: "Alle videobilleder var identiske. Beskriv en synlig bevægelse, og prøv igen."
+            }
+        }
+    }
+
+    let width: Int
+    let height: Int
+    let frameCount: Int
+    let frameRate: Int32
+    private(set) var count = 0
+    private var reference: [UInt32] = []
+    private var hasDetail = false
+    private var hasChange = false
+
+    init(width: Int, height: Int, frameCount: Int, frameRate: Int32) {
+        self.width = width
+        self.height = height
+        self.frameCount = frameCount
+        self.frameRate = frameRate
+    }
+
+    mutating func append(_ bytes: UnsafeRawBufferPointer, bytesPerRow: Int, presentationTime: TimeInterval) throws {
+        guard count < frameCount else { throw Problem.count(expected: frameCount, actual: count + 1) }
+        guard (1...4_096).contains(width), (1...4_096).contains(height),
+              bytesPerRow >= width * 4, bytesPerRow <= Int.max / height,
+              bytes.count >= bytesPerRow * height else { throw Problem.unreadable(count + 1) }
+        // AVFoundation may round a timestamp to the container's time scale.
+        // Check each expected position to avoid accepting skipped or repeated frames.
+        guard frameRate > 0, presentationTime.isFinite, presentationTime >= 0,
+              abs(presentationTime - Double(count) / Double(frameRate)) <= min(0.002, 0.25 / Double(frameRate))
+        else { throw Problem.timing(count + 1) }
+
+        defer { count += 1 }
+        guard !hasDetail || !hasChange else { return }
+        func color(_ offset: Int) -> UInt32 {
+            UInt32(bytes[offset]) | UInt32(bytes[offset + 1]) << 8 | UInt32(bytes[offset + 2]) << 16
+        }
+        // Compare with the first frame across the entire clip. Even a single
+        // late pixel change counts, and solid fades at either end are valid.
+        let first = color(0)
+        if count == 0 { reference.reserveCapacity(width * height) }
+        for y in 0..<height {
+            for x in 0..<width {
+                let pixel = color(y * bytesPerRow + x * 4)
+                if pixel != first { hasDetail = true }
+                if count == 0 { reference.append(pixel) }
+                else if !hasChange, pixel != reference[y * width + x] {
+                    hasChange = true
+                    reference = []
+                }
+                if hasChange && hasDetail { return }
+            }
+        }
+    }
+
+    func finish() throws {
+        guard count == frameCount else { throw Problem.count(expected: frameCount, actual: count) }
+        guard hasDetail else { throw Problem.blank }
+        guard hasChange else { throw Problem.frozen }
+    }
+}
+
 /// Wan's decoded tensor is RGB, normalized to -1...1. AVAssetWriter consumes BGRA8.
 /// The row writer respects CVPixelBuffer padding and never creates PNGs or CGImages.
 enum PhoneVideoPixels {

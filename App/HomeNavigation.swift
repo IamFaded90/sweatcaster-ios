@@ -29,16 +29,16 @@ extension Home {
 
     var spacesBar: some View {
         VStack(spacing: 6) {
-            if !privateStudioPresented {
+            if !privateStudioPresented && space != .notes {
                 HStack(spacing: 6) {
                     SongActivityLink(api: studioAPI)
                     // Chat and the agent/village views have their own task controls.
-                    if !model.isDemo && space != .notes && space != .tasks && space != .village {
+                    if !model.isDemo && space != .notes && space != .tasks && space != .village && space != .resume {
                         FadedWorkDockEntry()
                     }
                 }
             }
-            if space != .music && !privateStudioPresented { MusicMiniPlayer { selectSpace(.music) } }
+            if space != .music && space != .notes && !privateStudioPresented { MusicMiniPlayer { selectSpace(.music) } }
             tabButtons
         }
         .frame(maxWidth: 570)
@@ -77,8 +77,10 @@ extension Home {
                                     selectedID: dockSelection,
                                     homeID: Space.brain.rawValue,
                                     reduceMotion: reduceMotion || calmMotion,
-                                    surfaceTint: palette.theme == .faded ? v0LookPreset?.cardColor(in: palette) : nil) { id in
+                                    surfaceTint: palette.theme == .faded ? v0LookPreset?.cardColor(in: palette) : nil,
+                                    showsTabs: $chooseDockTabs) { id in
             if id == "more" { showMoreDestinations = true }
+            else if id == "create" { showCreativeStudioShortcut = true; showMoreDestinations = true }
             else if id == "images" { openStudio(.images) }
             else if id == "phone-ai" { showPhoneModels = true }
             else if id == "attention" { showAttentionQueue = true }
@@ -89,7 +91,7 @@ extension Home {
     }
 
     private var dockSelection: String {
-        if showMoreDestinations { return "more" }
+        if showMoreDestinations { return showCreativeStudioShortcut ? "create" : "more" }
         if showOfflineStudio { return "images" }
         if showPhoneModels { return "phone-ai" }
         if showAttentionQueue { return "attention" }
@@ -105,6 +107,9 @@ extension Home {
         case .chat: selectSpace(.notes)
         case .code: selectSpace(.library)
         case .entertainment: selectSpace(.entertainment)
+        case .music: selectSpace(.music)
+        case .allTabs: chooseDockTabs = true
+        case .work: selectSpace(.resume)
         case .village: selectSpace(.village)
         case .video: openVideoClips()
         case .images: openStudio(.images)
@@ -135,7 +140,7 @@ extension Home {
     private func spaceTitle(_ item: Space) -> String {
         switch item {
         case .brain: "Hjem"
-        case .resume: "Fortsæt"
+        case .resume: "Arbejde"
         case .notes: "Chat"
         case .privateChat: "Privat chat"
         case .gallery: "Video"
@@ -152,7 +157,7 @@ extension Home {
     private func spaceIcon(_ item: Space) -> String {
         switch item {
         case .brain: "house.fill"
-        case .resume: "play.circle.fill"
+        case .resume: "tray.full"
         case .notes: "bubble.left.fill"
         case .privateChat: "lock.shield.fill"
         case .gallery: "play.rectangle.fill"
@@ -160,16 +165,45 @@ extension Home {
         case .village: "house.lodge"
         case .library: "chevron.left.forwardslash.chevron.right"
         case .music: "music.note"
-        case .entertainment: "play.tv"
+        case .entertainment: "film"
         case .arcade: "gamecontroller.fill"
         case .clips: "timeline.selection"
         }
     }
 }
 
+@MainActor struct WorkLinks: ViewModifier {
+    enum Sheet: String, Identifiable {
+        case tasks, video
+        var id: String { rawValue }
+    }
+
+    let open: (URL) -> Sheet?
+    @State private var destination: Sheet?
+    @State private var videoPrompt = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onOpenURL { url in
+                if let sheet = open(url) { destination = sheet }
+            }
+            .sheet(item: $destination, onDismiss: { videoPrompt = "" }) { sheet in
+                switch sheet {
+                case .tasks: FadedWorkDockSheet()
+                case .video:
+                    NavigationStack {
+                        ScrollView { PhoneVideoPanel(prompt: $videoPrompt).padding() }
+                            .navigationTitle("Video på iPhone")
+                            .toolbar { Button("Luk") { destination = nil } }
+                    }
+                }
+            }
+    }
+}
+
 /// A read-only view of the same journal as chat. A queued job is never
 /// described as running, and the dock never renders a name or a prompt.
-@MainActor private struct FadedWorkDockEntry: View {
+@MainActor struct FadedWorkDockEntry: View {
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
     @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.scenePhase) private var phase
@@ -183,11 +217,19 @@ extension Home {
     var body: some View {
         ZStack {
             if phase == .active, verticalSize != .compact {
-                let tasks = agent.records.filter { Self.current($0) }
-                if !tasks.isEmpty {
-                    let waiting = tasks.filter { $0.state == .awaitingApproval }.count
-                    let queued = tasks.filter { $0.state == .queued }.count
-                    let running = tasks.count - waiting - queued
+                let totals = agent.records.reduce(into: (waiting: 0, queued: 0, running: 0)) { totals, task in
+                    guard Self.current(task) else { return }
+                    switch task.state {
+                    case .awaitingApproval: totals.waiting += 1
+                    case .queued: totals.queued += 1
+                    default: totals.running += 1
+                    }
+                }
+                let waiting = totals.waiting
+                let queued = totals.queued
+                let running = totals.running
+                let count = waiting + queued + running
+                if count > 0 {
                     let summary = [waiting > 0 ? "\(waiting) afventer dig" : nil,
                                    running > 0 ? "\(running) i gang" : nil,
                                    queued > 0 ? "\(queued) i kø" : nil]
@@ -197,7 +239,7 @@ extension Home {
                             Image(systemName: waiting > 0 ? "hand.raised.fill" : "list.bullet.rectangle")
                             ViewThatFits(in: .horizontal) {
                                 Text(summary).fixedSize()
-                                Text("\(tasks.count)").monospacedDigit()
+                                Text("\(count)").monospacedDigit()
                             }
                             Image(systemName: "chevron.up").font(.caption2.weight(.bold))
                         }
@@ -363,14 +405,16 @@ private struct FadedTabOverflowNavigation: UIViewControllerRepresentable {
             if !overflow.isNavigationBarHidden { overflow.setNavigationBarHidden(true, animated: false) }
             // This outer stack must not swipe back to an invisible More list.
             // Edge-back inside the page's NavigationStack remains available.
-            overflow.interactivePopGestureRecognizer?.isEnabled = false
+            if let gesture = overflow.interactivePopGestureRecognizer, gesture.isEnabled {
+                gesture.isEnabled = false
+            }
         }
     }
 }
 
 
 enum FadedMoreDestination {
-    case chat, code, entertainment, village, codeAddOns
+    case chat, code, entertainment, music, allTabs, work, village, codeAddOns
     case holdchat, activity, pages
     case imageBrief(String)
     case video, images, privateStudio, notes, projects, backup, savedVideos, team, models, settings, connections, pcStatus, search
@@ -414,6 +458,18 @@ private struct FadedMoreScreen: View {
             List {
                 Section {
                     row("Søg i FadedAI", "Find et område, en funktion eller dit indhold", "magnifyingglass", .search)
+                    row("Alle faner", "Fastgør dine favoritter eller vælg fanehjulet", "square.grid.2x2", .allTabs)
+                }
+                Section {
+                    HStack(spacing: 12) {
+                        media("Film", icon: "film", destination: .entertainment)
+                        media("Musik", icon: "music.note", destination: .music)
+                    }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                }
+                Section("Mit arbejde") {
+                    row("Arbejde", "Opgaver og gemte resultater", "tray.full", .work)
+                    row("Chat", "Fortsæt samtalen", "bubble.left", .chat)
+                    row("Landsbyen", "Besøg dine AI’er", "house.lodge", .village)
                 }
                 Section("Overblik og kontrol") {
                     row("Indstillinger", "Tilpas ro, tekst og detaljer", "slider.horizontal.3", .settings)
@@ -430,7 +486,6 @@ private struct FadedMoreScreen: View {
                     row("Noter", "Skriv og genfind noter", "note.text", .notes)
                     row("Projekter", "Find og redigér dine kladder", "folder", .projects)
                     row("Gemte videoer", "Afspil dine færdige videoer", "film.stack", .savedVideos)
-                    row("Film", "Browser, videoer og Chromecast", "play.tv", .entertainment)
                 }
                 Section("Gør det til dit") {
                     link("Fælles Vault", "Gem logins til dig selv og dine agenter", "lock.doc", .vault)
@@ -586,6 +641,14 @@ private struct FadedMoreScreen: View {
 
     private var rowFill: Color {
         contrast == .increased ? palette.card : (lookPreset?.cardColor(in: palette) ?? palette.card)
+    }
+
+    private func media(_ title: String, icon: String, destination: FadedMoreDestination) -> some View {
+        Button { open(destination) } label: {
+            Label(title, systemImage: icon)
+                .font(.headline).frame(maxWidth: .infinity, minHeight: 52)
+                .foregroundStyle(palette.text).fadedGlassSurface(radius: 26, interactive: true)
+        }.buttonStyle(.plain)
     }
 
     private func row(_ title: String, _ detail: String, _ icon: String, _ destination: FadedMoreDestination) -> some View {

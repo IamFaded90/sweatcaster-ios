@@ -1,5 +1,23 @@
 import Foundation
 
+/// One reference per owner. The contents, state and permissions must always
+/// come from the live journal. Pinning never adds content to a model prompt.
+enum PhoneResultPin {
+    static let key = "fadedai.work.focus.v1"
+    static func id(for owner: UUID, in data: String) -> UUID? {
+        let map = try? JSONDecoder().decode([String: UUID].self, from: Data(data.utf8))
+        return map?[owner.uuidString]
+    }
+    static func setting(_ id: UUID?, for owner: UUID, in data: String) -> String {
+        var map = (try? JSONDecoder().decode([String: UUID].self, from: Data(data.utf8))) ?? [:]
+        map[owner.uuidString] = id
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let out = try? encoder.encode(map) else { return data }
+        return String(decoding: out, as: UTF8.self)
+    }
+}
+
 /// Ephemeral, user-visible context. It grants no tool or provider permission.
 struct AssistantWorkingContext: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable { case song, film, image, document, clip, project }

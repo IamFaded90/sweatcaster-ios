@@ -185,6 +185,10 @@ private struct PhoneDirectCloudStore: DirectCloudCredentialStore {
     @Published private var catalogs: [DirectCloudProvider: [String]] = [:]
     private let store: any DirectCloudCredentialStore
     private let send: (URLRequest) async throws -> (Data, HTTPURLResponse)
+    private func log(_ event: ConnectionLedger.Event, _ provider: DirectCloudProvider) {
+        guard store is PhoneDirectCloudStore else { return }
+        ConnectionLedger.shared.record(event, for: provider == .openAI ? .openAI : .anthropic)
+    }
     private var edits: [DirectCloudProvider: UUID] = [:]
 
     init(store: any DirectCloudCredentialStore, send: @escaping (URLRequest) async throws -> (Data, HTTPURLResponse)) {
@@ -205,7 +209,7 @@ private struct PhoneDirectCloudStore: DirectCloudCredentialStore {
 
     func models(for provider: DirectCloudProvider) -> [String] { catalogs[provider] ?? [] }
     func keySuffix(for provider: DirectCloudProvider) -> String? {
-        store.load(provider).map { String($0.key.suffix(4)) }
+        store.load(provider).flatMap { PhoneConnection.visibleSuffix($0.key) }
     }
 
     func install(_ provider: DirectCloudProvider, key value: String) async throws {
@@ -217,14 +221,17 @@ private struct PhoneDirectCloudStore: DirectCloudCredentialStore {
         let choices = try provider.catalog(response)
         try Task.checkCancellation()
         guard edits[provider] == attempt else { throw CancellationError() }
+        let same = store.load(provider)?.key == key
         try store.save(DirectCloudCredential(key: key, models: choices), for: provider)
         catalogs[provider] = choices
+        log(same ? .checked : .installed, provider)
     }
 
     func remove(_ provider: DirectCloudProvider) throws {
         edits[provider] = UUID()
         try store.remove(provider)
         catalogs[provider] = nil
+        log(.forget, provider)
     }
 
     func refresh(_ provider: DirectCloudProvider) async throws {
@@ -241,7 +248,9 @@ private struct PhoneDirectCloudStore: DirectCloudCredentialStore {
         let request = try provider.request(key: credential.key, chat: provider.chatBody(model: model, messages: messages))
         let response = try await perform(request, provider: provider)
         try Task.checkCancellation()
-        return try provider.parseReply(response, requested: model)
+        let reply = try provider.parseReply(response, requested: model)
+        if store.load(provider)?.key == credential.key { log(.used, provider) }
+        return reply
     }
 
     private func perform(_ request: URLRequest, provider: DirectCloudProvider) async throws -> [String: Any] {

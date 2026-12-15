@@ -14,8 +14,8 @@ let package = Package(name: "SongChecks", targets: [
     .testTarget(name: "ReferenceTests", dependencies: ["OfflineSongRuntime"])
 ], swiftLanguageModes: [.v5])
 SWIFT
-cp /src/App/SongStudio.swift /src/App/SongPrompt.swift Sources/SweatCaster/
-cp /src/Tests/SongStudioTests.swift Tests/SongTests/
+cp /src/App/SongStudio.swift /src/App/SongPrompt.swift /src/App/SongRevision.swift Sources/SweatCaster/
+cp /src/Tests/SongStudioTests.swift /src/Tests/SongRevisionTests.swift Tests/SongTests/
 cp /src/App/YouTubeSongLink.swift Sources/SweatCaster/
 cp /src/Tests/YouTubeSongLinkTests.swift Tests/SongTests/
 cp /src/Dependencies/OfflineSongRuntime/Sources/OfflineSongRuntime/ACEReferenceContainer.swift /src/Dependencies/OfflineSongRuntime/Sources/OfflineSongRuntime/ACEReferenceScratch.swift Sources/OfflineSongRuntime/

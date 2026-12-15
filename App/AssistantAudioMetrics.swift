@@ -9,6 +9,58 @@ struct AssistantAudioMetrics: Codable, Equatable, Sendable {
     let nearClipFraction: Double
     let energyByQuarter: [Double]
     let method: String
+    // Positions are relative to the selected music excerpt, not the original file.
+    // Only the montage requests these. Do not retain a waveform in chat history.
+    var attacks: [Double]? = nil
+
+    static func cutPoints(envelope: [Double], hop: Double) -> [Double] {
+        guard (3...18_100).contains(envelope.count), (0.005...0.02).contains(hop),
+              envelope.allSatisfy({ $0.isFinite && $0 >= 0 }), let maximum = envelope.max(), maximum > 0 else { return [] }
+        let threshold = max(0.0001, maximum * 0.12)
+        var points: [Double] = []
+        for i in 1..<(envelope.count - 1) {
+            let rise = envelope[i] - envelope[i - 1]
+            let t = Double(i) * hop
+            guard rise >= threshold, rise >= envelope[i + 1] - envelope[i],
+                  t - (points.last ?? -1) >= 0.16 else { continue }
+            points.append(t)
+        }
+        return points
+    }
+
+    /// Only trim the tail. No invented beat grid, time stretching or padding.
+    static func cutDuration(start: Double, length: Double, musicEnd: Double, points: [Double]) -> Double? {
+        guard start.isFinite, length.isFinite, musicEnd.isFinite, start >= 0, length >= 0.5,
+              start + length <= musicEnd else { return nil }
+        let limit = min(0.35, length * 0.15)
+        for t in points.reversed() where t.isFinite && t <= start + length {
+            let stop = (t * 30).rounded() / 30
+            let adjusted = stop - start
+            if adjusted > 0, (1.0 / 30...limit).contains(length - adjusted) { return adjusted }
+            if t < start + length - limit - 0.02 { break }
+        }
+        return nil
+    }
+    // Keep an intentionally quiet recording. Do not mark an empty render or
+    // a decoder that stopped prematurely as a finished song.
+    func deliveryIssue(expectedSeconds: Double) -> String? {
+        guard expectedSeconds.isFinite, expectedSeconds > 0, seconds.isFinite,
+              seconds + max(0.10, expectedSeconds * 0.005) >= min(180, expectedSeconds) else {
+            return "Lydsporet stoppede før den målte varighed."
+        }
+        guard rmsDBFS.isFinite, peakDBFS.isFinite, peakDBFS > -120, rmsDBFS > -120 else {
+            return "Lydsporet indeholder ingen målbar lyd."
+        }
+        return nil
+    }
+
+    var levelNote: String {
+        let level = String(format: "Peak %.1f dBFS", peakDBFS)
+        if nearClipFraction >= 0.005 {
+            return level + " · Flere lydprøver rammer maksimum. Lyt efter forvrængning."
+        }
+        return level
+    }
     var summary: String {
         let bpm = tempo.map { String(format: "%.0f BPM (estimat; halv/dobbelt takt kan passe)", $0) } ?? "Tempo ikke sikkert målbart"
         return String(format: "Målt %.1f sek.: %@. RMS %.1f dBFS, peak %.1f dBFS; %.2f %% samples tæt på maksimum. Pulsstyrke %.2f. Metode: %@. Lydniveau er ikke en genre- eller kvalitetsvurdering.",

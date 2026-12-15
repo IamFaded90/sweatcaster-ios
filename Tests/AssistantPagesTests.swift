@@ -7,6 +7,16 @@ import PhoneAgentCore
 
 @MainActor
 final class AssistantPagesTests: XCTestCase {
+    func testLocalClockSkipsWeekendsAndDoesNotRunTwiceOnClockChange() throws {
+        let dates = ISO8601DateFormatter()
+        func date(_ string: String) throws -> Date { try XCTUnwrap(dates.date(from: string)) }
+        let weekdays = AssistantPage.Schedule.Clock(hour: 9, minute: 0, weekdaysOnly: true, timeZoneID: "Europe/Copenhagen")
+        XCTAssertEqual(weekdays.next(after: try date("2026-03-27T14:00:00Z")), try date("2026-03-30T07:00:00Z"))
+        let daily = AssistantPage.Schedule.Clock(hour: 2, minute: 30, weekdaysOnly: false, timeZoneID: "Europe/Copenhagen")
+        XCTAssertEqual(daily.next(after: try date("2026-03-28T07:00:00Z")), try date("2026-03-30T00:30:00Z"))
+        XCTAssertEqual(daily.next(after: try date("2026-10-25T00:35:00Z")), try date("2026-10-26T01:30:00Z"))
+    }
+
     func testPoloOfferUsesOneExactListingAndNeverGeneralDealerTerms() async throws {
         typealias Page = AssistantPage
         let file = testFile()

@@ -204,7 +204,9 @@ enum ComposioPhoneKey {
     static func reply(model: String, messages: [[String: String]]) async throws -> String {
         let deepseek = model == "deepseek-chat" || model == "deepseek-reasoner"
         guard deepseek || model == "grok-4.7" else { throw APIError.input }
-        let client = try await client()
+        let original = try ComposioPhoneKey.load()
+        let client = ComposioCloud(key: original)
+        try await client.initialize()
         let slug = deepseek ? "DEEPSEEK_CREATE_CHAT_COMPLETION" : "GROK_CREATE_CHAT_COMPLETION"
         let search = try await client.discover("Use \(slug) for a chat completion through \(deepseek ? "DeepSeek" : "Grok").")
         let tokenKey = deepseek ? "max_tokens" : "max_completion_tokens"
@@ -213,6 +215,7 @@ enum ComposioPhoneKey {
               let text = message["content"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ComposioCloudError.invalidResponse
         }
+        if (try? ComposioPhoneKey.load()) == original { ConnectionLedger.shared.record(.used, for: .composio) }
         return String(text.prefix(20_000))
     }
 }

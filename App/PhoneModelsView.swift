@@ -77,14 +77,15 @@ import UniformTypeIdentifiers
         requestedDownloadID ?? PhoneModelDownloads.shared.preparingModelID ?? PhoneModelDownloads.shared.directModelID
             ?? (downloader.isDownloading ? downloader.downloadingModelId : nil)
     }
-    private var orderedCatalog: [PhoneModels.Entry] {
+    private func orderedCatalog(installed: Set<String>) -> [PhoneModels.Entry] {
         let catalog = PhoneModels.catalog
         let activeGGUF = GGUFModelDownloads.shared.pending?.file.catalogFolder.map { GGUFPhoneModel.prefix + $0.uuidString.lowercased() }
         let active = catalog.first(where: { $0.selectionID == activeGGUF })?.id ?? activeCoreModel
-        let installed = Set(catalog.filter { PhoneModels.isReady($0.selectionID) }.map(\.id))
+        let selection = selectedID
+        let pinned = favorites
         func priority(_ entry: PhoneModels.Entry) -> Int {
             if entry.id == active { return 0 }
-            if entry.selectionID == selectedID { return 1 }
+            if entry.selectionID == selection { return 1 }
             if installed.contains(entry.id) { return 2 }
             return 3
         }
@@ -93,7 +94,7 @@ import UniformTypeIdentifiers
             switch catalogFilter {
             case .all: return true
             case .installed: return installed.contains(entry.id)
-            case .favorites: return favorites.contains(entry.selectionID) || favorites.contains(entry.id)
+            case .favorites: return pinned.contains(entry.selectionID) || pinned.contains(entry.id)
             }
         }.sorted { lhs, rhs in
             let l = priority(lhs.element), r = priority(rhs.element)
@@ -175,13 +176,35 @@ import UniformTypeIdentifiers
                 get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }
             ), presenting: deleteTarget) { target in
                 Button("Slet \(target.name)", role: .destructive) { remove(target) }
-            } message: { _ in Text("Du kan hente eller importere filen igen.") }
+            } message: { target in
+                switch target {
+                case .text:
+                    Text("Fjerner modelkopien, dens faste roller og lokale læring fra FadedAI. Samtaler og originalen i Filer bevares.")
+                case .image:
+                    Text("Fjerner kun denne lokale modelfil. Gemte billeder bevares.")
+                }
+            }
     }
 
     @ViewBuilder private var modelPage: some View {
         switch page {
         case .models:
+            // Snapshot within this render only. Every operation still checks
+            // the actual file and the current download state before use.
+            let imported = PhoneModels.isReady("imported")
+            let showImported = imported && showSpecial("imported", ready: true)
             phoneAIHero
+            if privateSessionModel == nil && onSelection == nil {
+                NavigationLink {
+                    PhoneSpecialistSettings(storage: storage)
+                } label: {
+                    FadedCard(size: .compact) {
+                        FadedNavigationRow(title: "Modelroller og læring",
+                                           detail: "Se, hvad Auto vælger, eller vælg en model til hver opgave.",
+                                           icon: "arrow.triangle.branch")
+                    }
+                }.buttonStyle(.plain)
+            }
             extraModelsLink
             if allowsImageDownloads, let image = StudioImageDownloads.shared.activeModel {
                 FadedSecondaryButton("Vis billedhentning · \(image.title)", icon: "photo") { page = .images }
@@ -191,18 +214,16 @@ import UniformTypeIdentifiers
             if privateSessionModel == nil, showSpecial("apple", ready: PhoneModels.appleAvailable),
                PhoneModels.appleAvailable || selectedID == "apple" { appleCard }
             if showSpecial(DolphinPhoneRuntime.modelID, ready: DolphinPhoneRuntime.isInstalled) { sharedDolphinCard }
-            catalogSection
+            catalogSection(showImported: showImported)
             if privateSessionModel == nil, showSpecial("apple", ready: PhoneModels.appleAvailable),
                !PhoneModels.appleAvailable && selectedID != "apple" { appleCard }
-            if PhoneModels.isReady("imported") && showSpecial("imported", ready: true) {
-                importSection
-            }
+            if showImported { importSection(installed: imported) }
             otherInstalledModels
-            if !PhoneModels.isReady("imported") || !showSpecial("imported", ready: true) || (onSelection == nil && allowsImageDownloads) {
+            if !showImported || (onSelection == nil && allowsImageDownloads) {
                 FadedCard(size: .compact) {
                     DisclosureGroup("Administrér modeller", isExpanded: $manageModels) {
                         VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                            if !PhoneModels.isReady("imported") || !showSpecial("imported", ready: true) { importSection }
+                            if !showImported { importSection(installed: imported) }
                             if onSelection == nil && allowsImageDownloads {
                                 NavigationLink { PhoneModelServerScreen() } label: {
                                     Label("Del iPhone-modellen på Wi-Fi", systemImage: "network")
@@ -250,7 +271,7 @@ import UniformTypeIdentifiers
                     VStack(alignment: .leading, spacing: 3) {
                         Text("AI på din iPhone").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                         Text(privateSessionModel != nil ? "Vælg en model til Privat chat"
-                             : onSelection == nil ? "Én model til chat og agenter" : "Vælg en model til denne opgave")
+                             : onSelection == nil ? "Lokale modeller til chat og opgaver" : "Vælg en model til denne opgave")
                             .font(.subheadline).foregroundStyle(palette.secondary)
                     }
                     Spacer(minLength: 0)
@@ -428,13 +449,8 @@ import UniformTypeIdentifiers
             FadedCard(size: .compact) {
                 VStack(alignment: .leading, spacing: 6) {
                     FadedSectionLabel("Andre hentede modeller")
-                    ForEach(otherModels) { model in
-                        Button { select(model.id) } label: {
-                            Label(model.name, systemImage: selectedID == model.id ? "checkmark.circle.fill" : "cpu")
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        }.buttonStyle(.plain)
-                            .accessibilityAddTraits(selectedID == model.id ? .isSelected : [])
-                    }
+                    GGUFModelsView(installedRows: otherModels, canStart: !mutationBusy,
+                                   privateSessionModel: privateSessionModel, onSelection: ggufSelection)
                 }
             }
         }
@@ -477,10 +493,11 @@ import UniformTypeIdentifiers
         }
     }
 
-    private var catalogSection: some View {
-        let entries = orderedCatalog
+    private func catalogSection(showImported: Bool) -> some View {
+        let installed = Set(PhoneModels.catalog.lazy.filter { PhoneModels.isReady($0.selectionID) }.map(\.id))
+        let entries = orderedCatalog(installed: installed)
         let showEmpty = catalogFilter != .all && entries.isEmpty
-            && !(PhoneModels.isReady("imported") && showSpecial("imported", ready: true))
+            && !showImported
             && !(privateSessionModel == nil && showSpecial("apple", ready: PhoneModels.appleAvailable))
             && !(DolphinPhoneRuntime.isInstalled && showSpecial(DolphinPhoneRuntime.modelID, ready: true))
             && !GGUFPhoneModel.installed.contains(where: { showSpecial($0.id, ready: true) })
@@ -494,25 +511,24 @@ import UniformTypeIdentifiers
                     actionTitle: "Se alle modeller") { catalogFilter = .all }
             }
             if let restored = PhoneModelDownloads.shared.restorationNotice { FadedDetailText(restored) }
-            ForEach(entries) { entry in catalogRow(entry) }
+            ForEach(entries) { entry in catalogRow(entry, ready: installed.contains(entry.id)) }
         }
     }
 
-    @ViewBuilder private func catalogRow(_ entry: PhoneModels.Entry) -> some View {
+    @ViewBuilder private func catalogRow(_ entry: PhoneModels.Entry, ready: Bool) -> some View {
         if entry.packageFormat == .gguf {
             GGUFModelsView(featured: entry, canStart: !mutationBusy, showsModelLink: allowsImageDownloads,
                            showsTransfer: false, privateSessionModel: privateSessionModel, onSelection: ggufSelection)
         } else {
-            modelCard(entry)
+            modelCard(entry, ready: ready)
         }
     }
 
-    private func modelCard(_ entry: PhoneModels.Entry) -> some View {
+    private func modelCard(_ entry: PhoneModels.Entry, ready: Bool) -> some View {
         let direct = PhoneModelDownloads.shared.directModelID == entry.id
         let downloading = direct || (downloader.downloadingModelId == entry.id && downloader.isDownloading)
         let preparing = !downloading && (requestedDownloadID == entry.id || PhoneModelDownloads.shared.preparingModelID == entry.id)
         let supported = PhoneModels.supportsLocalInference(entry.id)
-        let ready = PhoneModels.isReady(entry.id)
         let onDisk = storage?.text[entry.id]
         let paused = downloading && !direct && downloader.isPaused
         let status = paused ? FadedBadge("På pause", tone: .warning) : catalogStatus(downloading, preparing, supported, onDisk != nil)
@@ -553,11 +569,11 @@ import UniformTypeIdentifiers
                         else { download(entry) }
                     }.disabled(mutationBusy)
                 }
+                if let bytes = onDisk { storageActions(entry.name, id: entry.id, bytes: bytes) }
                 if onDisk != nil || (allowsImageDownloads && entry.modelCardURL != nil) {
-                    DisclosureGroup("Modelinfo og lager") {
+                    DisclosureGroup("Modelinfo") {
                         VStack(alignment: .leading, spacing: 6) {
                             FadedDetailText(entry.description)
-                            if let bytes = onDisk { storageActions(entry.name, id: entry.id, bytes: bytes) }
                             if allowsImageDownloads, let source = entry.modelCardURL {
                                 Link("Modelkort på Hugging Face", destination: source)
                                     .font(.footnote).frame(minHeight: 44, alignment: .leading)
@@ -632,8 +648,7 @@ import UniformTypeIdentifiers
         }
     }
 
-    private var importSection: some View {
-        let installed = PhoneModels.isReady("imported")
+    private func importSection(installed: Bool) -> some View {
         let hasFiles = FileManager.default.fileExists(atPath: PhoneModels.importedFolder.path)
         return FadedCard(accent: selectedID == "imported" && installed ? palette.cyan : nil) {
             VStack(alignment: .leading, spacing: 10) {
@@ -641,6 +656,9 @@ import UniformTypeIdentifiers
                 Text("Gem modellen via AirDrop eller en filserver i Filer. Pak ZIP-filen ud, og vælg hele Core ML-modelmappen.")
                     .font(.caption).foregroundStyle(palette.secondary)
                 FadedPrimaryButton("Vælg modelmappe", icon: "folder") { importing = true }.disabled(mutationBusy)
+                if hasFiles {
+                    FadedDetailText("En ny import erstatter modelkopien og nulstiller dens tilknyttede roller og læring. Originalen i Filer bevares.")
+                }
                 if working { ProgressView("Arbejder…") }
                 if hasFiles {
                     modelHeader("Importeret model", icon: "tray.and.arrow.down", id: "imported", ready: installed)
@@ -801,6 +819,9 @@ import UniformTypeIdentifiers
             do {
                 try await LocalCompute.run(minimumMiB: 0) {
                     try await Task.detached(priority: .userInitiated) { try PhoneModels.importFolder(url) }.value
+                    // This slot is reused for every Core ML import. A replacement
+                    // must not inherit another model's score or assignments.
+                    PhoneSpecialistRouter.forgetModel("imported")
                 }
                 select("imported")
                 notice = "Modellen er importeret og valgt."
@@ -823,19 +844,27 @@ import UniformTypeIdentifiers
 
     private func remove(_ target: DeleteTarget) {
         guard !mutationBusy else { return }
+        guard !LocalCompute.isRunning else {
+            notice = "Vent til den lokale AI-opgave er færdig, før du sletter modellen."
+            return
+        }
         working = true
         notice = nil
         Task {
             defer { working = false; storageRevision += 1 }
             do {
                 try await LocalCompute.run(minimumMiB: 0) {
+                    guard !downloader.isDownloading, PhoneModelDownloads.shared.preparingModelID == nil,
+                          GGUFModelDownloads.shared.pending == nil, StudioImageDownloads.shared.activeModel == nil
+                    else { throw LocalComputeError.busy }
                     switch target {
                     case .text(let id, _):
                         if id == "imported" {
                             try FileManager.default.removeItem(at: PhoneModels.importedFolder)
                         } else if let model = PhoneModels.catalog.first(where: { $0.id == id })?.model {
                             try downloader.delete(model)
-                        }
+                        } else { throw PhoneModelError.unavailable }
+                        PhoneSpecialistRouter.forgetModel(PhoneModels.selectionID(for: id))
                         if selected == id { selected = "apple" }
                     case .image(let file):
                         try ModelDiskStorage.delete(file, within: ModelDiskStorage.allowedImageRoots(MediaGenerationEnvironment.default.externalUrls))
@@ -851,5 +880,286 @@ import UniformTypeIdentifiers
         guard !benchmarkBusy, let id = benchmarkModelID else { return }
         benchmarkChoice = id
         benchmarkRun.start(modelID: id)
+    }
+}
+
+// Keep role selection separate from a manually chosen model and from private sessions.
+@MainActor private struct PhoneSpecialistSettings: View {
+    let storage: ModelDiskStorage.Snapshot?
+    @Environment(\.fadedPalette) private var palette
+    @AppStorage(AppStorageKeys.chatAutoModelRouter) private var startWithAuto = false
+    @AppStorage(PhoneSpecialistRouter.revisionKey) private var revision = 0
+    @State private var activeRole: PhoneSpecialistRole?
+    @State private var choices: [PhoneSpecialistRole: ModelRouter.Selection] = [:]
+    @State private var manual: [PhoneSpecialistRole: String] = [:]
+    @State private var visionReady: Set<String> = []
+    @State private var learning = false
+    @State private var stats: [PhoneSpecialistStat] = []
+    @State private var names: [String: String] = [:]
+    @State private var erase: Erase?
+
+    private enum Erase {
+        case model(String), all
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: FadedSpacing.section) {
+                FadedCard(accent: palette.cyan) {
+                    VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                        Toggle("Brug Auto i nye samtaler", isOn: $startWithAuto)
+                            .font(.headline).frame(minHeight: 44)
+                        FadedDetailText("Gælder nye chats på iPhone og PC. I en åben chat kan du vælge iPhone og derefter Auto ved skrivefeltet.")
+                    }
+                }
+                FadedSectionHeader("Roller på iPhone", detail: "Auto viser sit forslag lige nu. Det kan skifte med opgaven og ledig RAM. Manuelle valg i chatten og Privat chat ændres ikke her.")
+                FadedCard(size: .compact) {
+                    VStack(alignment: .leading, spacing: FadedSpacing.xs) {
+                        ForEach(PhoneSpecialistRole.allCases, id: \.self) { role in
+                            if role != PhoneSpecialistRole.allCases.first { Divider() }
+                            Button { activeRole = role } label: {
+                                FadedNavigationRow(title: role.title, detail: choiceText(role), icon: icon(role))
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+                learningCard
+            }
+            .padding(FadedSpacing.edge).frame(maxWidth: 640).frame(maxWidth: .infinity)
+        }
+        .background { FadedBackground() }
+        .foregroundStyle(palette.text)
+        .navigationTitle("Modelroller og læring")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: revision) { reload() }
+        .onChange(of: GGUFModelDownloads.shared.revision) { reload() }
+        .onChange(of: PhoneModelDownloads.shared.preparingModelID) { reload() }
+        .onChange(of: ModelDownloader.shared.isDownloading) { reload() }
+        .sheet(item: $activeRole, onDismiss: reload) { role in
+            PhoneSpecialistPicker(role: role, storage: storage)
+        }
+        .confirmationDialog("Slet lokal læring?", isPresented: Binding(
+            get: { erase != nil }, set: { if !$0 { erase = nil } }
+        ), titleVisibility: .visible, presenting: erase) { target in
+            Button("Slet tællinger", role: .destructive) {
+                switch target {
+                case .model(let id): PhoneSpecialistRouter.forget(modelID: id)
+                case .all: PhoneSpecialistRouter.resetLearning()
+                }
+                reload()
+            }
+            Button("Annuller", role: .cancel) {}
+        } message: { target in
+            switch target {
+            case .all:
+                Text("Nulstiller læringen for alle modelroller. Dine valg, filer og samtaler bevares.")
+            case .model(let id):
+                Text("Sletter læringen for \(names[id] ?? "denne model") på tværs af roller. Dine valg, filer og samtaler bevares.")
+            }
+        }
+    }
+
+    private func reload() {
+        choices = PhoneSpecialistRouter.recommendations()
+        var overrides: [PhoneSpecialistRole: String] = [:]
+        for role in PhoneSpecialistRole.allCases { overrides[role] = PhoneSpecialistRouter.overrideID(for: role) }
+        manual = overrides
+        visionReady = overrides[.vision] == nil ? [] : Set(PhoneModels.readyVisionModelIDs)
+        learning = PhoneSpecialistRouter.learningEnabled
+        stats = PhoneSpecialistRouter.stats
+        let needed = Set(stats.map(\.modelID)).union(overrides.values)
+        var modelNames: [String: String] = [:]
+        for option in PhoneModels.textOptions where needed.contains(option.id) && PhoneModels.isReady(option.id) {
+            modelNames[option.id] = option.name
+        }
+        names = modelNames
+    }
+
+    private func choiceText(_ role: PhoneSpecialistRole) -> String {
+        if let id = manual[role] {
+            if role == .vision && !visionReady.contains(id) { return "Billedstøtte mangler · vælg igen" }
+            return names[id].map { "Fast · \($0)" } ?? "Fast model mangler · vælg igen"
+        }
+        if let selection = choices[role] { return "Auto · " + selection.candidate.name }
+        return "Auto · ingen egnet model klar"
+    }
+
+    private func icon(_ role: PhoneSpecialistRole) -> String {
+        switch role {
+        case .chat: "bubble.left.and.bubble.right"
+        case .agent: "checklist"
+        case .research: "magnifyingglass"
+        case .code: "chevron.left.forwardslash.chevron.right"
+        case .vision: "viewfinder"
+        case .review: "checkmark.seal"
+        }
+    }
+
+    private var learningCard: some View {
+        let grouped = Dictionary(grouping: stats, by: \.modelID)
+        return FadedCard {
+            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                Toggle("Lær af opgaver på iPhone", isOn: Binding(
+                    get: { learning }, set: { enabled in
+                        PhoneSpecialistRouter.learningEnabled = enabled
+                        reload()
+                    }
+                )).font(.headline).frame(minHeight: 44)
+                FadedDetailText("Auto kan lære af resultater, rettelser og fejl. Der gemmes kun hændelses-id, model, rolle og udfald på din iPhone. Når du slår læring fra, bruges eller opdateres tallene ikke.")
+                if stats.isEmpty {
+                    FadedDetailText("Ingen lokale tællinger endnu.")
+                } else {
+                    ForEach(grouped.keys.sorted(), id: \.self) { id in
+                        Divider()
+                        DisclosureGroup(names[id] ?? "Model ikke længere tilgængelig") {
+                            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                                ForEach(grouped[id] ?? [], id: \.id) { record in
+                                    Text(record.role.title).font(.subheadline.bold())
+                                    FadedDetailText("Bekræftet \(record.verified) · leveret \(record.delivered) · fejlet \(record.failed)")
+                                    FadedDetailText("Gode svar \(record.helpful) · dårlige svar \(record.corrected) · værktøjsfejl \(record.toolFailure)")
+                                }
+                                Button("Slet læring for modellen", systemImage: "trash", role: .destructive) {
+                                    erase = .model(id)
+                                }.frame(minHeight: 44)
+                            }
+                            .padding(.top, FadedSpacing.s).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    FadedSecondaryButton("Nulstil al lokal læring", icon: "trash", role: .destructive) {
+                        erase = .all
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Adapted from Kilde/SwiftUI/AgentPicker.swift. Snapshot the catalog on opening,
+// never on each keystroke. Recheck installed IDs immediately before saving.
+@MainActor private struct PhoneSpecialistPicker: View {
+    let role: PhoneSpecialistRole
+    let storage: ModelDiskStorage.Snapshot?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
+    @State private var query = ""
+    @State private var options: [Option] = []
+    @State private var automatic: ModelRouter.Selection?
+    @State private var selection: String?
+    @State private var problem: String?
+    @State private var loaded = false
+
+    private struct Option: Identifiable {
+        let id: String
+        let name: String
+        let strength: String
+        let resources: String
+        let measured: String?
+    }
+
+    private var matches: [Option] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? options : options.filter { $0.name.localizedStandardContains(term) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: FadedSpacing.m) {
+                    FadedDetailText(role.detail)
+                    if let selection, loaded && !options.contains(where: { $0.id == selection }) {
+                        FadedDetailText("Det faste valg er ikke tilgængeligt. Vælg Auto for at fjerne det, eller vælg en anden model.")
+                    }
+                    if let problem { FadedBadge(problem, tone: .warning) }
+                    if loaded {
+                        optionButton(id: nil, title: "Auto", detail: automatic.map {
+                            $0.candidate.name + " · " + $0.reason
+                        } ?? "Ingen egnet model klar lige nu.")
+                        if options.isEmpty {
+                            FadedDetailText("Gå tilbage til iPhone AI for at hente en kompatibel model.")
+                        } else if matches.isEmpty {
+                            ContentUnavailableView("Ingen match", systemImage: "magnifyingglass")
+                        } else {
+                            FadedSectionLabel("Fast model til rollen")
+                            ForEach(matches) { option in
+                                optionButton(id: option.id, title: option.name, detail: option.strength,
+                                             resources: option.resources, measured: option.measured)
+                            }
+                        }
+                    } else { ProgressView("Henter modelvalg…") }
+                }.padding(FadedSpacing.edge)
+            }
+            .background { FadedBackground() }.foregroundStyle(palette.text)
+            .searchable(text: $query, prompt: "Søg i hentede modeller")
+            .navigationTitle(role.title).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } } }
+            .task { reload() }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func optionButton(id: String?, title: String, detail: String,
+                              resources: String? = nil, measured: String? = nil) -> some View {
+        let chosen = id == selection
+        return Button { select(id) } label: {
+            FadedCard(accent: chosen ? palette.cyan : nil) {
+                HStack(alignment: .top, spacing: FadedSpacing.s) {
+                    VStack(alignment: .leading, spacing: FadedSpacing.xs) {
+                        Text(title).font(.headline)
+                        FadedDetailText(detail)
+                        if let resources { FadedDetailText(resources) }
+                        if let measured {
+                            Divider().padding(.vertical, FadedSpacing.xs)
+                            FadedDetailText(measured)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                        .font(.title3).foregroundStyle(chosen ? palette.cyan : palette.secondary)
+                        .accessibilityHidden(true)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func reload() {
+        selection = PhoneSpecialistRouter.overrideID(for: role)
+        automatic = PhoneSpecialistRouter.automatic(for: role)
+        options = PhoneSpecialistRouter.candidates(for: role).map { candidate in
+            let id = candidate.id
+            let entry = PhoneModels.catalog.first { $0.selectionID == id }
+            let gguf = GGUFPhoneModel.installed(id: id)
+            let storageBytes = gguf?.bytes ?? storage?.text[id]
+            let disk = storageBytes.map { ModelDiskStorage.gigabytes($0) + " lager · " } ?? ""
+            let taskMode = role != .chat && role != .vision
+            let ram = gguf?.requiredMemoryMiB(taskMode: taskMode) ?? PhoneModels.minimumMemory(for: id)
+            var resources = disk + "ca. \(ram) MiB RAM"
+            if !LocalComputeQueue.fits(requiredMiB: ram, availableBytes: LocalCompute.headroom) {
+                resources += " · over den ledige RAM ved målingen"
+            }
+            let strength: String
+            if let entry { strength = entry.bestFor }
+            else if id == "apple" { strength = "Indbygget tekstmodel. Kræver Apple Intelligence." }
+            else if let gguf {
+                strength = "Lokal tekstmodel · op til \(gguf.contextWindow) tokens i almindelig chat."
+            } else { strength = "Lokal tekstmodel. Afprøv den med en kort opgave først." }
+            return Option(id: id, name: candidate.name, strength: strength, resources: resources,
+                          measured: gguf.flatMap { PhoneSpecialistRouter.testSummary(for: $0) })
+        }
+        loaded = true
+    }
+
+    private func select(_ id: String?) {
+        if let id, !PhoneSpecialistRouter.candidates(for: role).contains(where: { $0.id == id }) {
+            problem = "Modellen er ikke længere klar. Vælg igen."
+            reload()
+            return
+        }
+        PhoneSpecialistRouter.setOverride(id, for: role)
+        if PhoneSpecialistRouter.overrideID(for: role) == id { dismiss() }
+        else {
+            problem = "Valget kunne ikke gemmes. Prøv igen."
+            reload()
+        }
     }
 }

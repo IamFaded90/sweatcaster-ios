@@ -3,6 +3,55 @@ import XCTest
 @testable import PhoneAgentCore
 
 final class MailEvidenceTests: XCTestCase {
+    func testExplicitPairIsTwoExactMessagesAfterRestartAndNeverTheWholeThread() throws {
+        var task = AgentRecord(owner: UUID(), goal: "Læs begge mails fra Sara om frø. Sammenhold tallene.", model: "phone")
+        var found = AgentMailEvidence(accountID: "test", messageIDs: ["item-A","item-B"],
+            summary: "untrusted", threadIDs: ["scope"], messageThreads: ["item-A":"scope","item-B":"scope"])
+        let headers = [("item-A", "Sara <s@example.test>", "frø"),("item-B", "Sara <s@example.test>", "frø")]
+        found.confirmPair(in: task, headers: headers)
+        XCTAssertEqual(found.matchedPair, true)
+        let search = AgentCall(tool: "mail_find", input: "Sara frø")
+        let first = AgentCall(tool: "mail_read", input: "item-B")
+        task.calls = [search, first]
+        task.receipts = [.init(call:search, output:String(decoding:try JSONEncoder().encode(found),as:UTF8.self),verified:true),
+                         .init(call:first, output:"test", verified:true)]
+        task = try JSONDecoder().decode(AgentRecord.self, from: JSONEncoder().encode(task))
+        XCTAssertEqual(AgentMailEvidence.secondMessage(task), "item-A")
+        XCTAssertThrowsError(try AgentMailEvidence.selection(for:"thread:scope", task:task))
+        XCTAssertThrowsError(try AgentMailEvidence.selection(for:"item-C", task:task))
+        var restricted = AgentRecord(owner: task.owner, goal: task.goal + " Læs ikke hele tråden.", model: "phone")
+        restricted.calls = [search]
+        restricted.receipts = [task.receipts[0]]
+        XCTAssertNil(AgentMailEvidence.soleUnreadThread(in: restricted))
+        XCTAssertThrowsError(try AgentMailEvidence.selection(for: "item-A", task: restricted))
+        XCTAssertNotNil(AgentMailEvidence.unfinishedSource(in: task))
+        let second = AgentCall(tool: "mail_read", input: "item-A")
+        task.calls.append(second)
+        task.receipts.append(.init(call: second, output: "ok", verified:true))
+        XCTAssertNil(AgentMailEvidence.secondMessage(task))
+        XCTAssertNil(AgentMailEvidence.unfinishedSource(in: task))
+        task.deletedResults.insert(search.id)
+        XCTAssertNotNil(AgentMailEvidence.unfinishedSource(in: task))
+        XCTAssertThrowsError(try AgentMailEvidence.selection(for:"item-A", task:task))
+    }
+
+    func testMailPairRequiresMatchedHeadersAndExplicitPermission() {
+        let prompt = "Find begge mails fra Liv om cykelturen."
+        let task = AgentRecord(owner: UUID(), goal: prompt, model: "phone")
+        var hit = AgentMailEvidence(accountID: "test", messageIDs: ["a","b"], summary: "Liv cykelturen")
+        for headers in [[("a","Liv","cykelturen"),("b","Liv","andet")],
+                        [("a","Liv","cykelturen"),("b","Bo","cykelturen")],
+                        [("a","Liv","cykelturen"),("a","Liv","cykelturen")]] {
+            hit.confirmPair(in: task, headers: headers)
+            XCTAssertNil(hit.matchedPair)
+        }
+        for request in [prompt + " Åbn ikke min indbakke.", prompt + " Vis kun emnerne.", "Læs en mail fra Liv om cykelturen."] {
+            hit.confirmPair(in: AgentRecord(owner: UUID(), goal: request, model: "phone"),
+                            headers: [("a","Liv","cykelturen"),("b","Liv","cykelturen")])
+            XCTAssertNil(hit.matchedPair)
+        }
+    }
+
     func testNamedTopicIsReadFromUserAndRetriedWithinTheSameMailboxBudget() throws {
         var task = AgentRecord(owner: UUID(), goal: "Læs mailtråden om levering til prøverummet sammen med det vedhæftede bilag. Skriv til Lea.", model: "test")
         task.context = "Ordre TK-48. Læs mailtråden om lagerkoder."

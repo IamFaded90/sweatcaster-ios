@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 import OfflineSongRuntime
 import SwiftUI
@@ -29,6 +30,7 @@ import MusicWorkbenchRuntime
     static let shared = PhoneSongStudio()
     static let root = URL.applicationSupportDirectory.appending(path: "FadedAI/OfflineSongs", directoryHint: .isDirectory)
     @Published private(set) var installed = PhoneSongEngine.installed(at: root)
+    @Published private(set) var hasModelFolder = FileManager.default.fileExists(atPath: root.path)
     @Published private(set) var busy = false
     @Published private(set) var showingSongStatus = false
     @Published private(set) var progress = ""
@@ -71,6 +73,7 @@ import MusicWorkbenchRuntime
         operation = Task {
             defer {
                 busy = false; installed = PhoneSongEngine.installed(at: Self.root)
+                hasModelFolder = FileManager.default.fileExists(atPath: Self.root.path)
                 downloadID = nil; downloadFraction = nil; downloadSize = ""
                 operation = nil
             }
@@ -173,7 +176,10 @@ import MusicWorkbenchRuntime
         showingSongStatus = false
         busy = true; deletingModel = true
         operation = Task {
-            defer { busy = false; deletingModel = false; operation = nil }
+            defer {
+                hasModelFolder = FileManager.default.fileExists(atPath: Self.root.path)
+                busy = false; deletingModel = false; operation = nil
+            }
             do { try await PhoneSongEngine.shared.removeModel(at: Self.root); installed = false; referenceReady = false }
             catch { notice = "Modellen kunne ikke slettes." }
         }
@@ -233,23 +239,26 @@ import MusicWorkbenchRuntime
                     }
                 }
                 try Task.checkCancellation()
+                var finished = scratch
+                var balanceNote: String?
                 if let originalVocal {
-                    progress = "Lægger originalens vokal over det nye remix…"
+                    progress = "Måler vokal, musik og fælles lydniveau…"
                     let mixed = remixFolder.appendingPathComponent("finished.wav")
-                    try await WorkbenchAudio.mix(files: ["vocals": originalVocal, "backing": scratch],
-                        gains: ["vocals": 1, "backing": 0.7], bass: 0, warmth: 0, reverb: 0,
-                        compress: false, seconds: draft.seconds, to: mixed) { _ in }
+                    balanceNote = try await SongVocalRemix.mix(vocal: originalVocal, backing: scratch,
+                                                               seconds: draft.seconds, to: mixed)
                     try Task.checkCancellation()
-                    _ = try FileManager.default.replaceItemAt(scratch, withItemAt: mixed)
+                    finished = mixed
                 }
                 progress = "Kontrollerer lydfil og længde…"
-                try await AssistantMediaCheck.media(at: scratch, expectedDuration: draft.seconds)
+                let report = try await AssistantMediaCheck.media(at: finished, expectedDuration: draft.seconds)
                 try Task.checkCancellation()
+                let summary = ["Lavet på denne iPhone · \(Int(duration)) sek.", balanceNote,
+                               report.findings.last?.evidence].compactMap { $0 }.joined(separator: "\n")
                 let job = SongJob(id: draft.id, title: draft.title, prompt: style, lyrics: draft.lyrics, favorite: draft.favorite,
                     mode: draft.mode, seconds: duration, instrumental: draft.instrumental, state: "completed",
-                    notice: "Lavet på denne iPhone · \(Int(duration)) sek.", created: Date.now.timeIntervalSince1970)
+                    notice: summary, created: Date.now.timeIntervalSince1970)
                 progress = "Gemmer sangen på iPhone…"
-                var track = try SongLibrary().saveFile(scratch, job: job)
+                var track = try SongLibrary().saveFile(finished, job: job)
                 if draft.mode == .remix, let musicReference {
                     do { try await SongLibrary().preserveRemixOriginal(for: job.id, from: musicReference) }
                     catch { if !Task.isCancelled { AppDiagnostics.record(error) } }
@@ -281,15 +290,19 @@ import MusicWorkbenchRuntime
         }
         return SongAudioFailure.message(error)
     }
-    func remove(_ job: SongJob) {
-        guard !busy else { return }
+    @discardableResult func remove(_ job: SongJob) -> Bool {
+        guard !busy, !referenceBusy, songs.contains(job) else { return false }
         MusicLibrary.shared.deleteDownload(.init(id: SongLibrary.trackID(job.id), title: job.title, artist: "Skabt i FadedAI"))
         guard !SongLibrary().containsStoredFiles(job.id) else {
             notice = "Sangen kunne ikke slettes. Prøv igen."
-            return
+            return false
         }
+        do { try SongVersion.Store().remove(job.id) }
+        catch { notice = "Sangens versionsnote kunne ikke slettes. Prøv igen."; return false }
+        let previous = songs
         songs.removeAll { $0.id == job.id }
-        do { try persist() } catch { notice = "Sanglisten kunne ikke gemmes." }
+        do { try persist(); return true }
+        catch { songs = previous; notice = "Sanglisten kunne ikke gemmes. Prøv igen."; return false }
     }
     func registerLocalEdit(_ job: SongJob) throws {
         guard job.state == "completed", !songs.contains(where: { $0.id == job.id }) else { return }
@@ -320,6 +333,81 @@ import MusicWorkbenchRuntime
 }
 
 @MainActor private enum SongVocalRemix {
+    static func mix(vocal: URL, backing: URL, seconds: Double, to output: URL) async throws -> String {
+        // Demucs runs at 44.1 kHz. Use ACE's bounded, cancellable conversion
+        // to match its 48 kHz timeline. Never rewrite a cached vocal stem.
+        let aligned = try await PhoneSongEngine.importReference(vocal, into: output.deletingLastPathComponent(),
+                                                                 maximumSeconds: seconds)
+        defer { try? FileManager.default.removeItem(at: aligned.url) }
+        try Task.checkCancellation()
+        let worker = Task.detached(priority: .userInitiated) {
+            try render(vocal: aligned.url, backing: backing, seconds: seconds, output: output)
+        }
+        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+    }
+
+    nonisolated private static func render(vocal: URL, backing: URL, seconds: Double, output: URL) throws -> String {
+        try Task.checkCancellation()
+        let voice = try AVAudioFile(forReading: vocal, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let music = try AVAudioFile(forReading: backing, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let block: AVAudioFrameCount = 4_800
+        guard seconds.isFinite, (10...180).contains(seconds), output != vocal, output != backing,
+              [voice, music].allSatisfy({ $0.processingFormat.sampleRate == 48_000 &&
+                  $0.processingFormat.channelCount == 2 && $0.length == AVAudioFramePosition(seconds * 48_000) }),
+              let a = AVAudioPCMBuffer(pcmFormat: voice.processingFormat, frameCapacity: block),
+              let b = AVAudioPCMBuffer(pcmFormat: music.processingFormat, frameCapacity: block),
+              let disk = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 2, interleaved: true)
+        else { throw SongVocalBalance.Failure.invalid }
+
+        // Rewind the same two short local PCM files. Keep only the current
+        // stereo buffers and a pair of energy totals per 100 ms in memory.
+        typealias Channels = UnsafePointer<UnsafeMutablePointer<Float>>
+        func blocks(_ process: (Channels, Channels, Int) throws -> Void) throws {
+            voice.framePosition = 0
+            music.framePosition = 0
+            while music.framePosition < music.length {
+                try Task.checkCancellation()
+                let count = AVAudioFrameCount(min(AVAudioFramePosition(block), music.length - music.framePosition))
+                try voice.read(into: a, frameCount: count)
+                try music.read(into: b, frameCount: count)
+                guard a.frameLength == count, b.frameLength == count,
+                      let v = a.floatChannelData, let m = b.floatChannelData else { throw SongVocalBalance.Failure.invalid }
+                try process(v, m, Int(count))
+            }
+        }
+
+        var windows = [SongVocalBalance.Window]()
+        try blocks { voice, music, count in
+            var window = SongVocalBalance.Window()
+            for channel in 0..<2 {
+                for i in 0..<count { window.add(vocal: voice[channel][i], backing: music[channel][i]) }
+            }
+            windows.append(window)
+        }
+        let balance = try SongVocalBalance(windows: windows)
+        var peak: Float = 0
+        try blocks { voice, music, count in
+            for channel in 0..<2 {
+                for i in 0..<count {
+                    peak = max(peak, abs(balance.sum(vocal: voice[channel][i], backing: music[channel][i])))
+                }
+            }
+        }
+        let gain = try balance.master(peak: peak)
+        let writer = try AVAudioFile(forWriting: output, settings: disk.settings, commonFormat: .pcmFormatFloat32,
+                                     interleaved: false)
+        try blocks { voice, music, count in
+            for channel in 0..<2 {
+                for i in 0..<count {
+                    music[channel][i] = balance.sum(vocal: voice[channel][i], backing: music[channel][i]) * gain
+                }
+            }
+            try writer.write(from: b)
+        }
+        guard writer.framePosition == music.length else { throw SongVocalBalance.Failure.invalid }
+        return balance.note(master: gain)
+    }
+
     static func prepare(_ source: URL, seconds: Double, in folder: URL,
                         progress: @escaping (String) -> Void) async throws -> (vocal: URL, backing: URL) {
         let root = URL.applicationSupportDirectory.appending(path: "FadedAI/MusicWorkbench", directoryHint: .isDirectory)
@@ -342,9 +430,8 @@ import MusicWorkbenchRuntime
             }
             let excerpt = folder.appendingPathComponent("excerpt.wav")
             _ = try await WorkbenchAudio.excerpt(source, start: 0, seconds: seconds, to: excerpt)
-            let separated = try await LocalCompute.run(minimumMiB: StemQuality.high.minimumMiB, label: "Vokal til remix · Demucs", prepare: {
-                await AgentVoiceDownload.releaseSynthesisResources()
-            }) {
+            let separated = try await LocalCompute.run(minimumMiB: StemQuality.high.minimumMiB, label: "Vokal til remix · Demucs",
+                                                       prepare: LocalCompute.prepareForHeavyModel) {
                 progress("Isolerer originalens vokal · høj kvalitet…")
                 return try await StemSeparator.separate(excerpt, into: folder, quality: .high) { _ in }
             }

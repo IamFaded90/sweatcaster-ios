@@ -6,6 +6,7 @@ import SwiftUI
     let zone: VillageZoneID
     let residents: [VillageLifeBot]
     let animated: Bool
+    var artworkAspectRatio: CGFloat? = nil
     @Environment(\.villagePlannerAPI) private var api
     @Environment(\.scenePhase) private var phase
     @Environment(\.fadedPalette) private var palette
@@ -21,7 +22,8 @@ import SwiftUI
                                    speakingID: activeID, onHear: hear, onMoveSpeaker: { id, pan in
                 if activeID == id { player.updatePan(pan) }
             }, ambienceScene: VillageAmbience.zone(zone.rawValue), showNames: true)
-            .frame(height: 300).frame(maxWidth: .infinity)
+            .aspectRatio(artworkAspectRatio, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.card, in: RoundedRectangle(cornerRadius: 18))
             .clipShape(RoundedRectangle(cornerRadius: 18))
             if let message = notice ?? player.notice {
@@ -106,7 +108,10 @@ import SwiftUI
         let ids = Set(residents.compactMap { UUID(uuidString: $0.id) })
         return profiles.filter { ids.contains($0.id) }
     }
-    private var requestID: String { residents.map(\.id).sorted().joined(separator: ",") + String(refresh) }
+    private var requestID: String {
+        let ids = residents.map(\.id).sorted().joined(separator: ",")
+        return "\(phase == .active):\(api?.queueTargetID ?? ""):\(refresh):\(ids)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -132,13 +137,15 @@ import SwiftUI
             if let owner = owners.first, api != nil {
                 FadedSecondaryButton("Bed " + owner.name + " skabe noget til rummet", icon: "sparkles") { creating = owner }
             }
-            if api == nil && !residents.isEmpty {
+            if api == nil && !owners.isEmpty {
                 Text("Forbind din PC for at hente agenternes nye aktiviteter.").font(.caption).foregroundStyle(.secondary)
             }
             if let notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
         }
-        .task(id: requestID) { await load() }
-        .onChange(of: phase) { _, phase in if phase == .active { refresh += 1 } }
+        .task(id: requestID) {
+            guard phase == .active else { return }
+            await load()
+        }
         .sheet(item: $selected, onDismiss: { refresh += 1 }) { job in
             if let api { VillageSurpriseDetails(api: api, job: job) }
         }
@@ -149,15 +156,16 @@ import SwiftUI
 
     private func load() async {
         profiles = (try? MigratedAppData.shared.loadBots().get()) ?? []
+        notice = nil
         guard let api else { items = []; return }
+        let currentOwners = owners
+        items.removeAll { item in !currentOwners.contains { $0.id == item.job.botID } }
         var found: [Item] = []
         do {
-            struct Library: Decodable { let items: [VillageSurprise] }
-            for owner in owners {
-                let result: Library = try await api.moduleJSON("village-surprises",
-                    query: [.init(name: "bot_id", value: owner.id.uuidString)])
+            for owner in currentOwners {
                 try Task.checkCancellation()
-                found.append(contentsOf: result.items.filter { ["ready", "kept"].contains($0.state) }.map {
+                let result = try await VillageSurprise.list(api: api, botID: owner.id)
+                found.append(contentsOf: result.filter { ["ready", "kept"].contains($0.state) }.map {
                     Item(owner: owner.name, job: $0)
                 })
             }
@@ -165,6 +173,7 @@ import SwiftUI
             notice = nil
         } catch is CancellationError { return }
         catch {
+            guard !Task.isCancelled else { return }
             items = []
             notice = (error as? APIError)?.title ?? "Aktiviteterne kunne ikke hentes fra PC’en."
         }

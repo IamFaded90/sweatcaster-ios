@@ -576,3 +576,462 @@ struct VillageChronicle: Equatable, Codable, Sendable {
         if moments.count > 40 { moments.removeLast() }
     }
 }
+
+/// A local simulation. There is no bridge from an imagined resident to an agent or a job.
+struct LivingVillage: Codable, Equatable, Sendable {
+    enum Trait: String, CaseIterable, Codable, Equatable, Sendable {
+        case curious, caring, creative, prankster, bully, quiet
+
+        var title: String {
+            switch self {
+            case .curious: "Nysgerrig"
+            case .caring: "Omsorgsfuld"
+            case .creative: "Kreativ"
+            case .prankster: "Spøgefugl"
+            case .bully: "Bølle"
+            case .quiet: "Stille"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .curious: "magnifyingglass"
+            case .caring: "heart.fill"
+            case .creative: "paintpalette.fill"
+            case .prankster: "theatermasks.fill"
+            case .bully: "cloud.bolt.fill"
+            case .quiet: "leaf.fill"
+            }
+        }
+
+        fileprivate var interest: VillageZoneID {
+            switch self {
+            case .curious, .bully: .research
+            case .caring, .prankster: .cafe
+            case .creative: .video
+            case .quiet: .sleep
+            }
+        }
+    }
+
+    enum Power: String, CaseIterable, Codable, Equatable, Sendable {
+        case encourage, mediate, inspire
+
+        var title: String {
+            switch self {
+            case .encourage: "Giv mod"
+            case .mediate: "Skab fred"
+            case .inspire: "Giv inspiration"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .encourage: "sun.max.fill"
+            case .mediate: "hands.clap.fill"
+            case .inspire: "lightbulb.fill"
+            }
+        }
+    }
+
+    struct Person: Identifiable, Codable, Equatable, Sendable {
+        let id: String
+        var name: String
+        var trait: Trait
+        var sprite: String
+        var spriteID: String { sprite }
+        let isLocal: Bool
+        var isChild: Bool { age < 18 }
+        var age: Int
+        let generation: Int
+        var parents: [String]
+        var partnerID: String?
+        var growth = 0
+        var summary: String
+
+        // Founder numbers are village-local, never profile identifiers. Relatives
+        // still share a lineage after a parent and all links to that person are gone.
+        fileprivate let roots: [Int]
+        fileprivate var agedThrough: Int
+        fileprivate var reconciliations = 0
+        fileprivate var lastMeeting: Date?
+        fileprivate var inspiration: Date?
+    }
+
+    struct Story: Identifiable, Codable, Equatable, Sendable {
+        let id: String
+        let date: Date
+        let text: String
+        let symbol: String
+        let ids: [String]
+    }
+
+    private struct Tie: Codable, Equatable, Sendable {
+        let a: String
+        let b: String
+        var trust = 0
+        var visits = 0
+        var firstDay: Int
+        var clash = false
+        var togetherSince: Int?
+        var children = 0
+        var lastBirth: Int?
+
+        func other(_ id: String) -> String? { a == id ? b : b == id ? a : nil }
+        mutating func gain(_ amount: Int) { trust = max(-100, min(100, trust + amount)) }
+    }
+
+    private(set) var people: [String: Person] = [:]
+    private(set) var stories: [Story] = []
+    private var ties: [Tie] = []
+    private var nextNumber = 0
+    private var nextStory = 0
+    private var lastUpdate: Date?
+    var autoFamilies = true
+    var canAdd: Bool { people.count < 24 }
+
+    init() {}
+
+    private static func day(_ date: Date) -> Int {
+        Calendar(identifier: .gregorian).ordinality(of: .day, in: .era, for: date) ?? 0
+    }
+
+    private mutating func remember(_ ids: [String], _ text: String, _ symbol: String, _ now: Date) {
+        nextStory += 1
+        stories.insert(Story(id: "moment-\(nextStory)", date: now, text: text, symbol: symbol, ids: ids), at: 0)
+        if stories.count > 48 { stories.removeLast(stories.count - 48) }
+    }
+
+    private mutating func founder(id: String?, name: String, trait: Trait, sprite: String, now: Date) -> Person {
+        nextNumber += 1
+        return Person(id: id ?? "local-life-\(nextNumber)", name: name, trait: trait, sprite: sprite,
+                      isLocal: id == nil, age: 20 + nextNumber % 12, generation: 1, parents: [],
+                      summary: "Er ved at finde sin plads i landsbyen.",
+                      roots: [nextNumber], agedThrough: Self.day(now))
+    }
+
+    /// The caller supplies the complete saved profile roster, independent of network presence.
+    mutating func sync(_ bots: [VillageLifeBot], now: Date) {
+        let ids = Set(bots.map(\.id))
+        for person in Array(people.values) where !person.isLocal && !ids.contains(person.id) {
+            remove(person.id)
+        }
+        for bot in bots.sorted(by: { $0.id < $1.id }) where !bot.id.hasPrefix("local-life-") {
+            if people[bot.id] != nil {
+                if people[bot.id]?.name != bot.displayName {
+                    stories.removeAll { $0.ids.contains(bot.id) }
+                    people[bot.id]?.name = bot.displayName
+                }
+                people[bot.id]?.sprite = bot.spriteID
+                continue
+            }
+            let trait: Trait = switch bot.archetype {
+            case .logic: .curious
+            case .creative: .creative
+            case .care: .caring
+            case .playful: .prankster
+            }
+            let resident = founder(id: bot.id, name: bot.displayName, trait: trait, sprite: bot.spriteID, now: now)
+            people[bot.id] = resident
+        }
+    }
+
+    @discardableResult
+    mutating func add(name: String, trait: Trait, sprite: String, now: Date) -> String? {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canAdd, !clean.isEmpty else { return nil }
+        let resident = founder(id: nil, name: String(clean.prefix(40)), trait: trait, sprite: sprite, now: now)
+        people[resident.id] = resident
+        remember([resident.id], "\(resident.name) er flyttet ind.", "house.fill", now)
+        return resident.id
+    }
+
+    mutating func remove(_ id: String) {
+        people[id] = nil
+        stories.removeAll { $0.ids.contains(id) }
+        ties.removeAll { $0.other(id) != nil }
+        for key in Array(people.keys) {
+            if people[key]?.partnerID == id {
+                people[key]?.partnerID = nil
+                people[key]?.summary = "Har fået en ny hverdag i landsbyen."
+            }
+            people[key]?.parents.removeAll { $0 == id }
+        }
+    }
+
+    func bond(_ a: String, _ b: String) -> Int {
+        ties.first { $0.other(a) == b }?.trust ?? 0
+    }
+
+    func reaction(for id: String, now: Date) -> String? {
+        stories.first { $0.ids.contains(id) && (0..<18).contains(now.timeIntervalSince($0.date)) }?.symbol
+    }
+
+    private func closest(_ id: String) -> String? {
+        let friends = ties.filter { $0.other(id) != nil && $0.trust >= 30 && !$0.clash }
+        return friends.max { $0.trust < $1.trust }?.other(id)
+    }
+
+    /// Rotate among personal interests, a shared visit and a change of scene.
+    func preferredZone(for id: String, now: Date) -> VillageZoneID? {
+        guard let person = people[id] else { return nil }
+        if let inspiration = person.inspiration, (0..<120).contains(now.timeIntervalSince(inspiration)) {
+            return person.trait == .creative ? .research : .video
+        }
+        let interval = Int(now.timeIntervalSinceReferenceDate / 75)
+        let offset = person.roots.first ?? 0
+        let phase = (interval.magnitude + UInt(offset)) % 6
+        if let friend = person.partnerID ?? closest(id) ?? person.parents.first,
+           let peer = people[friend], interval.isMultiple(of: 3), bond(id, friend) >= 0 {
+            return interval.isMultiple(of: 2) ? .cafe : (id < friend ? peer : person).trait.interest
+        }
+        if phase < 3 { return person.trait.interest }
+        if phase == 3 && ties.contains(where: { $0.other(id) != nil && $0.clash }) {
+            return person.trait == .bully ? .research : .sleep
+        }
+        if phase == 4 { return .cafe }
+        return VillageZoneID.allCases[(Int(phase) + offset + person.growth / 10) % VillageZoneID.allCases.count]
+    }
+
+    // One arithmetic update per person. Missed time creates no imaginary visits,
+    // new partners or births, and returning twice on the same day is a no-op.
+    private mutating func ageResidents(_ day: Int, now: Date) {
+        for id in people.keys.sorted() {
+            guard var person = people[id], day > person.agedThrough else { continue }
+            let days = min(30, day - person.agedThrough)
+            person.agedThrough = day
+            let young = person.isChild
+            let growing = min(days, max(0, (18 - person.age + 2) / 3))
+            person.age = min(100, person.age + growing * 3 + days - growing)
+            if growing > 0 {
+                person.growth = min(100, person.growth + growing * 8)
+                if !person.isChild {
+                    person.summary = "Er blevet voksen og kan starte sin egen familie."
+                    remember([id], "\(person.name) er blevet voksen.", "birthday.cake.fill", now)
+                } else if young {
+                    person.summary = person.age < 9 ? "Udforsker nabolaget." : "Er ved at finde sine egne interesser."
+                }
+            }
+            people[id] = person
+        }
+    }
+
+    private static func available(_ bot: VillageLifeBot) -> Bool {
+        bot.destinationZoneID == nil && bot.activity != .walk && bot.activity != .sleep &&
+        !bot.pcJobRunning && !bot.pcJobQueued && bot.phoneTaskState != "running"
+    }
+
+    /// Only a shared, occupied room counts. A walk, a reservation and a missed
+    /// tick never produce a meeting. Each resident can have one visitor at a time.
+    mutating func advance(now: Date, bots: [VillageLifeBot]) {
+        guard now.timeIntervalSinceReferenceDate.isFinite else { return }
+        if let lastUpdate, now.timeIntervalSince(lastUpdate) < 8 { return }
+        lastUpdate = now
+        let day = Self.day(now)
+        ageResidents(day, now: now)
+        let ready = bots.filter { bot in
+            guard let person = people[bot.id], Self.available(bot) else { return false }
+            return person.lastMeeting.map { now.timeIntervalSince($0) >= 32 } ?? true
+        }.sorted { $0.id < $1.id }
+        var met = Set<String>()
+        for first in ready where !met.contains(first.id) {
+            let peers = ready.filter { other in
+                other.id != first.id && !met.contains(other.id) && other.zoneID == first.zoneID &&
+                (first.cafePartnerID == nil || first.cafePartnerID == other.id) &&
+                (other.cafePartnerID == nil || other.cafePartnerID == first.id)
+            }
+            guard !peers.isEmpty else { continue }
+            let partner = people[first.id]?.partnerID
+            let reunion = Int(now.timeIntervalSinceReferenceDate / 32).isMultiple(of: 3)
+            let friend = reunion ? (partner ?? closest(first.id)) : nil
+            let second = peers.first { $0.id == friend } ?? peers.min {
+                meetings(first.id, $0.id) < meetings(first.id, $1.id)
+            }
+            guard let second else { continue }
+            met.insert(first.id)
+            met.insert(second.id)
+            meet(first.id, second.id, zone: first.zoneID, day: day, now: now)
+        }
+    }
+
+    private func meetings(_ a: String, _ b: String) -> Int {
+        ties.first { $0.other(a) == b }?.visits ?? 0
+    }
+
+    private mutating func meet(_ left: String, _ right: String, zone: VillageZoneID, day: Int, now: Date) {
+        guard var a = people[left], var b = people[right] else { return }
+        let index = ties.firstIndex { $0.other(left) == right } ?? ties.count
+        var tie = index == ties.count ? Tie(a: left, b: right, firstDay: day) : ties[index]
+        tie.visits += 1
+        a.lastMeeting = now
+        b.lastMeeting = now
+        let pair = [left, right]
+        let oldA = a.trait, oldB = b.trait
+        let names = a.name + " og " + b.name
+        let bully = a.trait == .bully || b.trait == .bully
+        let teasing = (a.trait == .prankster && b.trait == .quiet) ||
+            (b.trait == .prankster && a.trait == .quiet)
+        let makingPeace = tie.clash
+        if tie.clash {
+            settle(&a, &b, tie: &tie, now: now)
+        } else if (bully && tie.visits % 3 == 1) || (teasing && tie.visits % 5 == 2) {
+            tie.clash = true
+            tie.gain(-18)
+            a.summary = "Har en uenighed med en nabo."
+            b.summary = a.summary
+            let reason = bully ? "blev uenige om, hvis tur det var." : "blev uvenner efter en spøg."
+            remember(pair, "\(names) \(reason)", "cloud.bolt.fill", now)
+        } else {
+            let old = tie.trust
+            tie.gain(a.trait == .caring || b.trait == .caring ? 15 : 12)
+            let firstTrait = a.trait
+            learn(&a, from: b.trait, points: 4)
+            learn(&b, from: firstTrait, points: 4)
+            let related = !Set(a.roots).isDisjoint(with: b.roots)
+            let together = a.partnerID == right && b.partnerID == left
+            let adults = !a.isChild && !b.isChild
+            if autoFamilies && adults && !related && a.partnerID == nil && b.partnerID == nil &&
+                day > tie.firstDay && tie.trust >= 65 && tie.visits >= 5 {
+                a.partnerID = right
+                b.partnerID = left
+                tie.togetherSince = day
+                a.summary = "Har fundet en partner efter flere gode besøg."
+                b.summary = a.summary
+                remember(pair, "\(names) er blevet et par.", "heart.circle.fill", now)
+            } else if autoFamilies && adults && !related && together && canAdd &&
+                        tie.trust >= 75 && tie.children < 2,
+                      let since = tie.lastBirth ?? tie.togetherSince, day - since >= 2 {
+                welcomeChild(a, b, day: day, now: now)
+                tie.children += 1
+                tie.lastBirth = day
+                a.summary = "Har fået et barn."
+                b.summary = a.summary
+            } else if old < 30 && tie.trust >= 30 {
+                remember(pair, "\(names) er blevet venner.", "person.2.fill", now)
+            } else if old < 70 && tie.trust >= 70 {
+                remember(pair, "\(names) er blevet nære venner.", "heart.fill", now)
+            } else if tie.visits == 1 || tie.visits.isMultiple(of: 5) {
+                let moment = sharedActivity(a, b, zone: zone, visits: tie.visits, day: day)
+                remember(pair, "\(names) \(moment)", "sparkles", now)
+            }
+        }
+        if !makingPeace && (oldA != a.trait || oldB != b.trait) {
+            let changed = [(a, oldA), (b, oldB)].compactMap { person, old in
+                old == person.trait ? nil : person.name + " er blevet " + person.trait.title.lowercased() + "."
+            }
+            remember(pair, changed.joined(separator: " "), "leaf.fill", now)
+        }
+        people[left] = a
+        people[right] = b
+        if index == ties.count { ties.append(tie) } else { ties[index] = tie }
+    }
+
+    private func sharedActivity(_ first: Person, _ second: Person, zone: VillageZoneID, visits: Int, day: Int) -> String {
+        let options: [String]
+        if first.isChild || second.isChild {
+            switch zone {
+            case .research: options = ["tegnede et kort over landsbyen.", "byggede en bro af ispinde.", "fandt et blad med syv spidser."]
+            case .video: options = ["lavede skyggeteater på væggen.", "optog en lille film om en bortløben sok.", "prøvede at få en tegning til at bevæge sig."]
+            case .cafe: options = ["delte en bolle ved vinduet.", "byggede et tårn af sukkerknalder.", "fandt på en hemmelig hilsen."]
+            case .sleep: options = ["læste en bog om månen.", "byggede en hule af tæpper.", "fandt på en ny slutning til en godnathistorie."]
+            }
+        } else {
+            switch zone {
+            case .research: options = ["prøvede at få en citronkerne til at spire.", "skitserede et fuglehus til haven.", "sammenlignede stjernekort ved vinduet.", "tegnede et vandhjul til åen."]
+            case .video: options = ["optog lyden af springvandet til en kortfilm.", "klippede en film om landsbyens første bus.", "lavede en lille vejrudsigt.", "tog portrætter af hinanden."]
+            case .cafe: options = ["delte det sidste stykke æblekage.", "prøvede at lære hinanden et kortspil.", "planlagde en picnic ved åen.", "fandt på et navn til caféens nye kage."]
+            case .sleep: options = ["holdt en stille pause sammen.", "lyttede til fuglene udenfor.", "byttede yndlingsbøger.", "talte om deres mærkeligste drømme."]
+            }
+        }
+        let offset = (first.roots.first ?? 0) + (second.roots.first ?? 0)
+        return options[(day + visits / 5 + offset) % options.count]
+    }
+
+    private func learn(_ person: inout Person, from influence: Trait, points: Int) {
+        let before = person.growth
+        person.growth = min(100, before + points)
+        if before < 50 && person.growth >= 50 && influence != .bully && influence != person.trait {
+            person.trait = influence
+            person.summary = "Har lært af sine naboer og er nu \(influence.title.lowercased())."
+        } else if before < 100 && person.growth == 100 {
+            person.summary = "Har fået erfaring nok til at lære fra sig."
+        }
+    }
+
+    private mutating func settle(_ a: inout Person, _ b: inout Person, tie: inout Tie, now: Date) {
+        tie.clash = false
+        tie.gain(25)
+        func repair(_ person: inout Person) {
+            person.reconciliations += 1
+            person.growth = min(100, person.growth + 6)
+            person.summary = "Har lært at blive gode venner igen."
+            if person.trait == .bully && person.reconciliations >= 2 {
+                person.trait = .prankster
+                person.summary = "Er gået fra bølle til spøgefugl efter to forsoninger."
+            }
+        }
+        let beforeA = a.trait, beforeB = b.trait
+        repair(&a)
+        repair(&b)
+        var result = "\(a.name) og \(b.name) har sagt undskyld og sluttet fred."
+        if a.trait != beforeA { result += " \(a.name) er nu spøgefugl." }
+        if b.trait != beforeB { result += " \(b.name) er nu spøgefugl." }
+        remember([a.id, b.id], result, Power.mediate.symbol, now)
+    }
+
+    private mutating func welcomeChild(_ a: Person, _ b: Person, day: Int, now: Date) {
+        nextNumber += 1
+        let names = ["Liv", "Otto", "Ida", "Malte", "Alma", "Ebbe", "Lærke", "Aske", "Sif", "Nohr",
+                     "Vilma", "Aksel", "Silje", "Viggo", "Astrid", "Bo", "Maja", "Emil", "Frida", "Elias"]
+        let used = Set(people.values.map(\.name))
+        let name = (0..<names.count).map { names[($0 + nextNumber) % names.count] }
+            .first { !used.contains($0) } ?? "Sol \(nextNumber)"
+        let trait = nextNumber.isMultiple(of: 2) ? a.trait : b.trait
+        let sprite = nextNumber.isMultiple(of: 2) ? b.sprite : a.sprite
+        let roots = Set(a.roots + b.roots).sorted()
+        let child = Person(id: "local-life-\(nextNumber)", name: name, trait: trait, sprite: sprite,
+                           isLocal: true, age: 0, generation: max(a.generation, b.generation) + 1,
+                           parents: [a.id, b.id], summary: "Har arvet personlighedstrækket \(trait.title.lowercased()).",
+                           roots: roots, agedThrough: day)
+        people[child.id] = child
+        remember([a.id, b.id, child.id], "\(a.name) og \(b.name) har fået \(name).",
+                 "figure.2.and.child.holdinghands", now)
+    }
+
+    @discardableResult
+    mutating func use(_ power: Power, on id: String, now: Date) -> Bool {
+        guard var person = people[id] else { return false }
+        switch power {
+        case .encourage:
+            person.growth = min(100, person.growth + 10)
+            person.summary = "Har fået mod på at prøve noget nyt."
+            remember([id], "\(person.name) fik et opmuntrende ord.", power.symbol, now)
+        case .inspire:
+            person.growth = min(100, person.growth + 5)
+            person.inspiration = now
+            person.summary = "Har fået en ny idé."
+            remember([id], "\(person.name) fik lyst til at udforske et nyt sted.", power.symbol, now)
+        case .mediate:
+            let candidates = ties.indices.filter { ties[$0].clash && ties[$0].other(id) != nil }
+            guard let index = candidates.min(by: { ties[$0].trust < ties[$1].trust }),
+                  let otherID = ties[index].other(id), var other = people[otherID] else { return false }
+            var tie = ties[index]
+            settle(&person, &other, tie: &tie, now: now)
+            people[otherID] = other
+            ties[index] = tie
+        }
+        people[id] = person
+        return true
+    }
+}
+
+
+/// A checkpoint contains no remote work, chat texts, or generated game tasks.
+struct VillageHouseholds: Codable, Equatable, Sendable {
+    struct Place: Codable, Equatable, Sendable {
+        let room: VillageZoneID
+        let needs: VillageNeeds
+    }
+    var residents = LivingVillage()
+    var places: [String: Place] = [:]
+}

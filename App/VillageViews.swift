@@ -205,7 +205,7 @@ import UniformTypeIdentifiers
                 get: { draft.language ?? "da-DK" }, set: { draft.language = $0 }
             )) {
                 Text("Dansk").tag("da-DK")
-                Text("Engelsk").tag("en-US")
+                Text("Engelsk (USA)").tag("en-US")
                 Text("Automatisk").tag("auto")
             }
             Toggle("Notifikationer fra botten", isOn: Binding(
@@ -235,7 +235,7 @@ import UniformTypeIdentifiers
                     Text(voice.label).tag(voice.id)
                 }
                 Text("Bedste danske stemme").tag("da-DK")
-                Text("Bedste engelske stemme").tag("en-US")
+                Text("Bedste amerikanske stemme").tag("en-US")
                 ForEach(LocalSpeechVoice.options(language: "da-DK", includePersonalVoices: true) + LocalSpeechVoice.options(language: "en-US"),
                         id: \.identifier) { voice in
                     Text(LocalSpeechVoice.label(voice)).tag(voice.identifier)

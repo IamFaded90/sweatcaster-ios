@@ -19,7 +19,6 @@ enum AgentInteractiveTool: Identifiable {
     case audioJournal
     case scanDocument
     case dayPlan
-    case mystery
     case personality
     case taskJourney
     case creative(CreativeProject?)
@@ -57,7 +56,6 @@ enum AgentInteractiveTool: Identifiable {
         case .audioJournal: return "audio-journal"
         case .scanDocument: return "scan-document"
         case .dayPlan: return "day-plan"
-        case .mystery: return "village-mystery"
         case .personality: return "agent-personality"
         case .taskJourney: return "agent-task-journey"
         case .creative: return "creative-project"

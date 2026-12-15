@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The host dock and the film screens share this exact canvas and theme choice.
 public struct FilmBackground: View {
@@ -23,7 +24,7 @@ private struct FilmCanvas: View {
             if palette == .oled { Color.black }
             else {
                 Rectangle().fill(Style.canvas)
-                BlueGlassSmoke().opacity(palette == .cream ? 0.65 : 1)
+                if palette == .cream { BlueGlassSmoke().opacity(0.65) }
             }
         }
         .environment(\.colorScheme, palette.colorScheme)
@@ -122,22 +123,137 @@ struct FilmSurface: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.filmPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: radius)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         Group {
-            if reduceTransparency || palette == .oled {
+            if reduceTransparency || contrast == .increased || palette == .oled {
                 shape.fill(glass ? Style.raised : Style.card)
             } else if #available(iOS 26, *), glass {
-                Color.clear.glassEffect(.regular, in: shape)
+                Color.clear.glassEffect(.regular.tint(Style.card.color(in: scheme).opacity(0.20)), in: shape)
             } else {
                 shape.fill(.regularMaterial)
                     .overlay { shape.fill((glass ? Style.raised : Style.card).opacity(scheme == .dark ? 0.62 : 0.72)) }
             }
         }
-        .overlay { shape.strokeBorder(.primary.opacity(scheme == .dark ? 0.12 : 0.10)) }
+        .overlay {
+            if contrast == .increased {
+                shape.strokeBorder(Style.muted, lineWidth: 1.5)
+            } else {
+                shape.strokeBorder(LinearGradient(
+                    colors: [.primary.opacity(scheme == .dark ? 0.36 : 0.16), .primary.opacity(0.06),
+                             .primary.opacity(0.17)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+        }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+struct FilmShortcut: View {
+    let title: String
+    let icon: String
+    var compact = true
+    var action: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: icon).font(.title3).accessibilityHidden(true)
+                }
+                Text(title).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: compact, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                    .foregroundStyle(Style.muted).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 4)
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Shared by the two media destinations without touching UIAppearance or
+/// changing selection anywhere else in the application.
+public struct FadedMediaPicker<Value: Hashable>: View {
+    let label: String
+    @Binding var selection: Value
+    let values: [Value]
+    let title: (Value) -> String
+    @Environment(\.dynamicTypeSize) private var size
+
+    public init(_ label: String, selection: Binding<Value>, values: [Value],
+                title: @escaping (Value) -> String) {
+        self.label = label
+        self._selection = selection
+        self.values = values
+        self.title = title
+    }
+
+    public var body: some View {
+        Group {
+            if size.isAccessibilitySize {
+                menu
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        ForEach(values, id: \.self) { value in
+                            let selected = selection == value
+                            if let index = values.firstIndex(of: value), index > 0,
+                               !selected, values[index - 1] != selection {
+                                Divider().frame(height: 22)
+                            }
+                            Button { selection = value } label: {
+                                Text(title(value))
+                                    .font(.subheadline.weight(selected ? .bold : .medium))
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(selected ? Style.actionInk : Style.ink)
+                                    .padding(.horizontal, 8)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background { if selected { FadedMediaActionFill() } }
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                    menu
+                }
+            }
+        }
+        .padding(3)
+        .background { FilmSurface(radius: 26) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+    }
+
+    private var menu: some View {
+        Picker(label, selection: $selection) {
+            ForEach(values, id: \.self) { value in Text(title(value)).tag(value) }
+        }
+        .pickerStyle(.menu)
+        .frame(maxWidth: .infinity, minHeight: 44)
+    }
+}
+
+public struct FadedMediaActionFill: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    public init() {}
+
+    public var body: some View {
+        let tone = Style.accent.color(in: scheme)
+        let colors = scheme == .dark && contrast == .standard
+            ? [Color(red: 0.88, green: 0.81, blue: 1), Color(red: 0.71, green: 0.59, blue: 1), tone]
+            : [tone, tone]
+        Capsule().fill(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
+            .overlay { Capsule().strokeBorder(.white.opacity(0.40)) }
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 

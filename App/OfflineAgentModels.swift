@@ -15,11 +15,39 @@ enum OfflineAgentModels {
 
 extension PhoneModels {
     @MainActor static func readyTextModel(for agentID: UUID) -> String {
+        readyTextModels(for: [agentID])[agentID] ?? ""
+    }
+
+    /// Only share file checks within this synchronous request. A later approval
+    /// must observe a model that was removed, replaced or disabled in between.
+    @MainActor static func readyTextModels(for agentIDs: [UUID]) -> [UUID: String] {
+        guard !agentIDs.isEmpty else { return [:] }
         let defaults = UserDefaults.standard
-        for key in [agentModelKey(agentID), selectionKey] {
-            if let id = defaults.string(forKey: key), !id.isEmpty, isReady(id) { return selectionID(for: id) }
+        var readiness = [String: Bool]()
+        func ready(_ id: String) -> Bool {
+            if let value = readiness[id] { return value }
+            let value = isReady(id)
+            readiness[id] = value
+            return value
         }
-        return textOptions.first { isReady($0.id) }?.id ?? ""
+        let preferred = defaults.string(forKey: selectionKey) ?? ""
+        var fallback: String?
+        var models = [UUID: String]()
+        for owner in agentIDs {
+            if let id = defaults.string(forKey: agentModelKey(owner)), !id.isEmpty, ready(id) {
+                models[owner] = selectionID(for: id)
+                continue
+            }
+            if fallback == nil {
+                if !preferred.isEmpty, ready(preferred) {
+                    fallback = selectionID(for: preferred)
+                } else {
+                    fallback = textOptions.first { ready($0.id) }?.id ?? ""
+                }
+            }
+            if let fallback, !fallback.isEmpty { models[owner] = fallback }
+        }
+        return models
     }
 
     @MainActor static func preferredVisionModel(preferred: String? = nil) -> String? {

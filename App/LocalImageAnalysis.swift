@@ -2,6 +2,7 @@
 
 import Foundation
 import ImageIO
+import PhoneAgentCore
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -305,6 +306,7 @@ struct ChatPhotoPicker: View {
     var addTitle = "Vedhæft foto"
     var replaceTitle = "Skift foto"
     var compact = false
+    var onEditingPhoto: ((StudioEditingPhoto) -> Void)? = nil
     @State private var selection: PhotosPickerItem?
 
     var body: some View {
@@ -350,11 +352,19 @@ struct ChatPhotoPicker: View {
                 }
             }
             do {
-                guard let input = try await item.loadTransferable(type: StudioPhotoInput.self),
-                      !input.data.isEmpty else { throw APIError.input }
-                try Task.checkCancellation()
-                guard selection == item else { return }
-                photo = input.data
+                if let onEditingPhoto {
+                    guard let input = try await item.loadTransferable(type: StudioEditingPhoto.self) else { throw APIError.input }
+                    try Task.checkCancellation()
+                    guard selection == item else { return }
+                    onEditingPhoto(input)
+                    photo = input.preview
+                } else {
+                    guard let input = try await item.loadTransferable(type: StudioPhotoInput.self),
+                          !input.data.isEmpty else { throw APIError.input }
+                    try Task.checkCancellation()
+                    guard selection == item else { return }
+                    photo = input.data
+                }
             } catch {
                 if !Task.isCancelled, selection == item { onError("Fotoet kunne ikke åbnes. Prøv et andet foto.") }
             }
@@ -363,6 +373,13 @@ struct ChatPhotoPicker: View {
 }
 
 @MainActor enum AgentChatPhotoReply {
+    /// Only read the visible text of the selected, edited copy on this phone.
+    /// The caller presents the text for review before any remote model sees it.
+    static func instagramText(_ photo: Data) async throws -> String {
+        let reading = try await LocalImageText.read(photo)
+        return String(reading.text.prefix(750)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     enum Failure: Error { case pcVisionUnavailable }
 
     struct Result {
@@ -372,20 +389,22 @@ struct ChatPhotoPicker: View {
     }
 
     static func answer(_ data: Data, question: String, agent: String, language: String, pc: LiveAPI?,
-                       preferredModel: String? = nil, allowPhoneFallback: Bool = true,
+                       preferredModel: String? = nil, allowPhoneFallback: Bool = true, requirePreferredReader: Bool = false,
                        compose: ((Result) async throws -> Result)? = nil) async throws -> Result {
         guard let compose else {
             return try await observe(data, question: question, agent: agent, language: language, pc: pc,
-                                     preferredModel: preferredModel, allowPhoneFallback: allowPhoneFallback)
+                                     preferredModel: preferredModel, allowPhoneFallback: allowPhoneFallback,
+                                     requirePreferredReader: requirePreferredReader)
         }
         return try await AssistantSpecialistHandoff.run(observe: {
             try await observe(data, question: question, agent: agent, language: language, pc: pc,
-                              preferredModel: preferredModel, allowPhoneFallback: allowPhoneFallback)
+                              preferredModel: preferredModel, allowPhoneFallback: allowPhoneFallback,
+                              requirePreferredReader: requirePreferredReader)
         }, compose: compose)
     }
 
     private static func observe(_ data: Data, question: String, agent: String, language: String, pc: LiveAPI?,
-                                preferredModel: String?, allowPhoneFallback: Bool) async throws -> Result {
+                                preferredModel: String?, allowPhoneFallback: Bool, requirePreferredReader: Bool) async throws -> Result {
         let image = try LocalImageText.checkedImage(data)
         let instruction = language == "en-US"
             ? "You are \(agent). Answer in English and distinguish what is visible from guesses."
@@ -405,7 +424,14 @@ struct ChatPhotoPicker: View {
         }
         await AgentVoiceDownload.releaseSynthesisResources()
         try Task.checkCancellation()
-        if let id = PhoneModels.preferredVisionModel(preferred: preferredModel) {
+        let reader = PhoneModels.preferredVisionModel(preferred: preferredModel)
+        if requirePreferredReader {
+            guard let preferredModel, PhoneModels.readyVisionModelIDs.contains(preferredModel) else {
+                throw PhoneAgentError.invalid("Den valgte billedmodel er ikke længere klar på iPhone.")
+            }
+            guard reader == preferredModel else { throw LocalComputeError.lowMemory }
+        }
+        if let id = reader {
             let text = try await PhoneModels.analyzeImage(modelID: id, image: image, prompt: prompt)
             return try result(text, source: "iPhone", model: PhoneModels.textModelName(id))
         }

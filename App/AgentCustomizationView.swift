@@ -1,4 +1,5 @@
 import SwiftUI
+import PhoneAgentCore
 
 @MainActor struct AgentCustomizationView: View {
     let bot: VillageBot
@@ -15,6 +16,7 @@ import SwiftUI
     @State private var pcModels: [AgentPhoneChat.Model] = []
     @State private var notice: String?
     @State private var showModels = false
+    @State private var showProfileDraft = false
     @State private var loading = false
     private var validation: String? {
         if specialty.count > 120 { return "Forkort rollen til højst 120 tegn." }
@@ -52,6 +54,9 @@ import SwiftUI
                 FadedCard {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("Personlighed og svar").font(.headline)
+                        FadedSecondaryButton("Foreslå profil på iPhone", icon: "sparkles") {
+                            showProfileDraft = true
+                        }
                         TextField("Agentens rolle eller speciale", text: $specialty).textFieldStyle(.fadedTask)
                         TextField("Hvem er agenten?", text: $personality, axis: .vertical).lineLimit(4...8)
                             .textFieldStyle(.fadedTask)
@@ -111,6 +116,9 @@ import SwiftUI
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Stemme, viden og værktøjer").font(.headline)
                         AgentVoiceProfileCard(bot: bot, api: api)
+                        NavigationLink { PhoneToolPermissionsView(owner: bot.id) } label: {
+                            Label("Værktøjer og adgang", systemImage: "slider.horizontal.3")
+                        }
                         NavigationLink { TeamBotNotebook(botID: bot.id) } label: {
                             Label("Hukommelse og skills", systemImage: "books.vertical")
                         }
@@ -129,7 +137,26 @@ import SwiftUI
         .navigationTitle("Tilpas agent").navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
         .sheet(isPresented: $showModels) { PhoneModelsView() }
+        .sheet(isPresented: $showProfileDraft) { profileDraftSheet() }
         .task { await loadPCModels() }
+    }
+
+    private func profileDraftSheet() -> some View {
+        let base = profileText
+        return PhoneProfileDraftSheet(botID: bot.id, model: phoneModel, base: base) { changes in
+            guard profileText == base else {
+                throw PhoneAgentError.invalid("Profilens kladde er ændret. Lav forslaget igen.")
+            }
+            if let role = changes[.role] { specialty = role }
+            if let text = changes[.personality] { personality = text }
+            if let text = changes[.responsibility] { responsibility = text }
+            if let text = changes[.instructions] { behavior.instructions = text }
+        }
+    }
+
+    private var profileText: [AgentProfileDraft.Field: String] {
+        [.role: specialty, .personality: personality, .responsibility: responsibility,
+         .instructions: behavior.instructions]
     }
 
     private func loadPCModels() async {
@@ -162,5 +189,93 @@ import SwiftUI
             AgentChatPreferences.remember(language.hasPrefix("en") ? "Svar på engelsk" : "Svar på dansk", for: bot.id)
             dismiss()
         } catch { notice = "Ændringerne kunne ikke gemmes: " + error.localizedDescription }
+    }
+}
+
+
+@MainActor private struct PhoneProfileDraftSheet: View {
+    let botID: UUID
+    let model: String
+    let base: [AgentProfileDraft.Field: String]
+    let apply: ([AgentProfileDraft.Field: String]) throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var request = ""
+    @State private var fields: Set<AgentProfileDraft.Field> = [.personality]
+    @State private var changes: [AgentProfileDraft.Field: String] = [:]
+    @State private var runID: UUID?
+    @State private var notice: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Dit ønske") {
+                    TextField("Fx Vær rolig og hjælpsom, og stil ét spørgsmål ad gangen", text: $request, axis: .vertical)
+                        .lineLimit(2...5)
+                    ForEach(AgentProfileDraft.Field.allCases, id: \.self) { field in
+                        Toggle(field.title, isOn: Binding(
+                            get: { fields.contains(field) },
+                            set: { enabled in
+                                if enabled { fields.insert(field) }
+                                else { fields.remove(field) }
+                            }
+                        ))
+                    }
+                }
+                .disabled(runID != nil)
+                Section {
+                    Button("Lav forslag lokalt", systemImage: "sparkles") {
+                        changes = [:]
+                        notice = nil
+                        runID = UUID()
+                    }
+                    .disabled(runID != nil || fields.isEmpty || request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if runID != nil { ProgressView("Skriver profilforslag…") }
+                    if let notice { Text(notice).foregroundStyle(.secondary) }
+                }
+                ForEach(AgentProfileDraft.Field.allCases.filter { changes[$0] != nil }, id: \.self) { field in
+                    Section(field.title) {
+                        if let previous = base[field], !previous.isEmpty {
+                            LabeledContent("Før", value: previous)
+                        }
+                        if let next = changes[field] { LabeledContent("Forslag", value: next) }
+                    }
+                }
+                if !changes.isEmpty {
+                    Section {
+                        Button("Brug i redigeringen", systemImage: "checkmark") {
+                            do { try apply(changes); dismiss() }
+                            catch { notice = error.localizedDescription }
+                        }
+                        Text("Du kan rette teksten bagefter. Profilen ændres først, når du trykker Gem ændringer.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Profilforslag på iPhone")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } } }
+        }
+        .onChange(of: request) { _, _ in changes = [:] }
+        .onChange(of: fields) { _, _ in changes = [:] }
+        .task(id: runID) { if let runID { await generate(runID) } }
+    }
+
+    private func generate(_ id: UUID) async {
+        defer { if runID == id { runID = nil } }
+        do {
+            let local = PhoneModels.isReady(model) ? model : PhoneModels.readyTextModel(for: botID)
+            guard !local.isEmpty else { throw PhoneAgentError.invalid("Vælg en lokal tekstmodel først.") }
+            let selected = fields
+            let prompt = try AgentProfileDraft.prompt(request: request, base: base, fields: selected)
+            let raw = try await PhoneAgentCoordinator.infer(model: local, cloud: nil, prompt: prompt,
+                                                            instructions: AgentProfileDraft.rules)
+            try Task.checkCancellation()
+            changes = try AgentProfileDraft.changes(from: raw, fields: selected).filter { base[$0.key] != $0.value }
+            if changes.isEmpty { notice = "Modellen foreslog ingen ændringer." }
+        } catch is CancellationError {
+            return
+        } catch {
+            notice = error.localizedDescription
+        }
     }
 }

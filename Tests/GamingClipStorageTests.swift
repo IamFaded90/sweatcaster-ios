@@ -5,6 +5,53 @@ import XCTest
 @testable import SweatCaster
 
 final class GamingClipStorageTests: XCTestCase {
+    func testStudioTransferReopensEditsAcrossDownloadsAndDeletionPreservesSource() async throws {
+        let temp = FileManager.default.temporaryDirectory
+        let first = temp.appendingPathComponent("Sweat-\(UUID()).mp4")
+        let second = temp.appendingPathComponent("Sweat-\(UUID()).mp4")
+        let root = temp.appendingPathComponent("test-library-\(UUID())", isDirectory: true)
+        defer {
+            for item in [first, second, root] { try? FileManager.default.removeItem(at: item) }
+        }
+        try await makeVideo(at: first)
+        try FileManager.default.copyItem(at: first, to: second)
+        let bytes = try Data(contentsOf: first)
+        let store = GamingClipStorage(root: root)
+        let clip = try await store.studioClip(first, title: "Min første scene")
+        let exported = await ExportedVideo.load(from: first)
+        let saved = SavedVideo(first, originalVideoURL: store.original(clip),
+                               editingConfiguration: .initial, metadata: exported)
+        _ = try await store.save(saved, for: clip.id)
+        try FileManager.default.removeItem(at: first)
+
+        let reopened = GamingClipStorage(root: root)
+        let current = try await reopened.studioClip(second, title: "En ny hentning")
+        XCTAssertEqual(current.id, clip.id)
+        XCTAssertEqual(current.title, "Min første scene")
+        XCTAssertNotNil(current.edited)
+        XCTAssertEqual(try Data(contentsOf: reopened.original(current)), bytes)
+        let savedClips = try await reopened.load()
+        XCTAssertEqual(savedClips.map(\.id), [clip.id])
+        _ = try await reopened.remove(clip.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: reopened.folder(clip).path))
+        let imported = try await reopened.studioClip(second, title: "Ny redigering")
+        XCTAssertEqual(imported.id, clip.id)
+        XCTAssertNil(imported.edited)
+        XCTAssertEqual(try Data(contentsOf: second), bytes)
+    }
+
+    @MainActor func testStudioTransferRejectsPrivateAndUnrelatedVideos() {
+        let temp = FileManager.default.temporaryDirectory
+        let name = UUID().uuidString + ".mp4"
+        XCTAssertNotNil(GamingClipStorage.studioFolder(for: PhoneVideoStudio.publicOutput.appendingPathComponent(name)))
+        XCTAssertNotNil(GamingClipStorage.studioFolder(for: temp.appendingPathComponent("Sweat-" + name)))
+        XCTAssertNil(GamingClipStorage.studioFolder(for: temp.appendingPathComponent(name)))
+        XCTAssertNil(GamingClipStorage.studioFolder(for: temp.appendingPathComponent("PrivateVideoRenders/" + name)))
+        XCTAssertNil(GamingClipStorage.studioFolder(for: temp.appendingPathComponent("PrivateVideoRenders/Sweat-" + name)))
+        XCTAssertNil(GamingClipStorage.studioFolder(for: PhoneVideoStudio.publicOutput.appendingPathComponent("uafsluttet.tmp")))
+    }
+
     func testImportSaveAndReopenPreserveOriginalAndOwnRecordedAudio() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

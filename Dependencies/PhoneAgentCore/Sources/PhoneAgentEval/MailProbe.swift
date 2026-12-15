@@ -17,7 +17,7 @@ struct MailProbe: Decodable {
     let messages: [Message]
     let specs: [AgentToolSpec] = [
         .init("mail_find", "Find mails i den tilsluttede Gmail via telefonens internet. input: søgeord."),
-        .init("mail_read", "Læs én mail med dens id, eller læs en hel mailtråd med thread:<id> fra mail_find. Læs separat vedhæftede filer via source_read.")
+        .init("mail_read", "Læs én mail med dens id, eller læs en hel mailtråd med thread:<id> fra mail_find. Læs separat vedhæftede filer via source_read.", inputSources: ["mail_find"])
     ]
 
     enum CodingKeys: String, CodingKey { case accountID, messages }
@@ -34,10 +34,14 @@ struct MailProbe: Decodable {
                 return terms.contains { haystack.contains($0) }
             }.prefix(8)
             let summary = found.map { "id=\($0.id) thread:\($0.threadID)\n\($0.sender) · \($0.subject) · \($0.date)" }.joined(separator: "\n\n")
-            let result = AgentMailEvidence(accountID: accountID, messageIDs: found.map(\.id),
+            guard Set(found.map(\.id)).count == found.count else {
+                throw PhoneAgentError.invalid("Flere søgeresultater har samme mail-ID. Gentag søgningen.")
+            }
+            var result = AgentMailEvidence(accountID: accountID, messageIDs: found.map(\.id),
                                            summary: found.isEmpty ? "Ingen mails matcher." : summary,
                                            threadIDs: Array(Set(found.map(\.threadID))).sorted(),
                                            messageThreads: Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0.threadID) }))
+            result.confirmPair(in: task, headers: found.map { ($0.id, $0.sender, $0.subject) })
             return .init(call: call, output: String(decoding: try JSONEncoder().encode(result), as: UTF8.self), verified: true, changesData: false)
         case "mail_read":
             let key = try AgentMailEvidence.selection(for: call.input, task: task)

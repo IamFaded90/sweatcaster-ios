@@ -20,16 +20,25 @@ import UIKit
     private let storage = MemoryStorage.Backend<Preview>(config: .init(totalCostLimit: 12 * 1_048_576))
     private var generation = UUID()
 
-    func image(for file: URL, in folder: URL,
-               decode: @escaping @Sendable (URL) -> CGImage? = { StudioGalleryThumbnailCache.decode($0) }) async -> CGImage? {
+    enum Size: Int, CaseIterable, Sendable {
+        case thumbnail = 384, workbench = 1280
+        func key(_ url: URL) -> String { "\(rawValue):" + url.path }
+    }
+
+    func image(for file: URL, in folder: URL, size: Size = .thumbnail,
+               decode: (@Sendable (URL) -> CGImage?)? = nil) async -> CGImage? {
         guard !Task.isCancelled, file.isFileURL, file.pathExtension.lowercased() == "png",
               file.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path,
               let source = try? LocalFileStore.safeWriteURL(file, within: folder),
               let version = Self.version(of: source) else { return nil }
-        let key = source.path
+        let key = size.key(source)
         if let cached = storage.value(forKey: key), cached.version == version { return cached.image }
         let ticket = generation
-        let reader = Task.detached(priority: .utility) { Task.isCancelled ? nil : decode(source) }
+        let reader = Task.detached(priority: .utility) { () -> CGImage? in
+            guard !Task.isCancelled else { return nil }
+            if let decode { return decode(source) }
+            return Self.decode(source, size: size)
+        }
         let image = await withTaskCancellationHandler { await reader.value } onCancel: { reader.cancel() }
         guard !Task.isCancelled, ticket == generation, let image,
               Self.version(of: source) == version else { return nil }
@@ -39,7 +48,7 @@ import UIKit
 
     func remove(_ file: URL) {
         guard let source = try? LocalFileStore.safeWriteURL(file, within: file.deletingLastPathComponent()) else { return }
-        storage.remove(forKey: source.path)
+        for size in Size.allCases { storage.remove(forKey: size.key(source)) }
     }
 
     func clear() {
@@ -56,11 +65,11 @@ import UIKit
         return Version(size: bytes.intValue, modified: date, inode: number.uint64Value)
     }
 
-    nonisolated static func decode(_ file: URL) -> CGImage? {
+    nonisolated static func decode(_ file: URL, size: Size = .thumbnail) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: 384
+            kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: size.rawValue
         ] as CFDictionary)
     }
 }
@@ -160,7 +169,7 @@ extension OfflineStudio {
                 VStack(alignment: .trailing, spacing: 6) {
                     if let photo = sentChatPhotos[turn.id] { ChatPhotoPreview(data: photo) }
                     if privateSession {
-                        Text(turn.prompt).font(.body).foregroundStyle(palette.text).textSelection(.disabled)
+                        Text(turn.prompt).font(.body).foregroundStyle(Color.white).textSelection(.disabled)
                     } else {
                         Text(turn.prompt).font(.body).foregroundStyle(FadedColors.deep).textSelection(.enabled)
                     }
@@ -168,9 +177,7 @@ extension OfflineStudio {
                 .padding(.horizontal, 15).padding(.vertical, 11)
                 .background {
                     if privateSession {
-                        UnevenRoundedRectangle(topLeadingRadius: 19, bottomLeadingRadius: 19,
-                                               bottomTrailingRadius: 7, topTrailingRadius: 19)
-                            .fill(palette.raised)
+                        ChatUserSurface(privateMode: true)
                     } else {
                         RoundedRectangle(cornerRadius: 20).fill(FadedBrand.gradient)
                     }
@@ -179,14 +186,9 @@ extension OfflineStudio {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     if privateSession {
-                        Image(systemName: turn.imageName == nil ? "bubble.fill" : "photo")
-                            .foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
-                            .font(.subheadline)
-                            .frame(width: 32, height: 32)
-                            .background(palette.raised, in: .rect(cornerRadius: 10))
-                            .accessibilityHidden(true)
+                        FadedArtwork(.mark).frame(width: 24, height: 28)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(configuredPrivateBot?.name ?? "Lumi").font(.subheadline.weight(.semibold))
+                            Text(configuredPrivateBot?.name ?? "Lumi").font(.headline)
                             if let source = turn.source {
                                 Text(source).font(.caption).foregroundStyle(palette.secondary)
                             }
@@ -219,15 +221,23 @@ extension OfflineStudio {
                     }
                 }
                 if !turn.reply.isEmpty {
-                    ChatTranscriptView(reply: turn.reply, privatePresentation: privateSession)
+                    ChatTranscriptView(reply: turn.reply, privatePresentation: privateSession, streaming: chatWorkID == turn.id)
+                        .padding(.leading, privateSession ? 13 : 0)
+                        .overlay(alignment: .leading) {
+                            if privateSession { ChatReplyStripe() }
+                        }
                     if turn.imageName == nil && chatWorkID != turn.id && privateReplyIssues[turn.id] == nil {
                         let reading = isStudioReading(.reply(turn.id))
-                        Button(studioReadTitle(turn), systemImage: reading ? "stop.circle" : "speaker.wave.2") {
-                            readReply(turn)
+                        if privateSession {
+                            privateAnswerTools(turn, reading: reading)
+                        } else {
+                            Button(studioReadTitle(turn), systemImage: reading ? "stop.circle" : "speaker.wave.2") {
+                                readReply(turn)
+                            }
+                                .font(.subheadline.weight(.medium))
+                                .frame(minHeight: 44)
+                                .disabled(task != nil)
                         }
-                            .font(.subheadline.weight(.medium))
-                            .frame(minHeight: 44)
-                            .disabled(task != nil)
                     }
                 }
                 if let issue = privateReplyIssues[turn.id] {
@@ -257,8 +267,53 @@ extension OfflineStudio {
             .padding(.horizontal, 15).padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(palette.text)
-            .background { ChatGlassSurface(radius: 22, colors: [FadedBrand.blue, privateSession ? palette.purple : FadedBrand.sky]) }
+            .background {
+                if !privateSession { ChatGlassSurface(radius: 22, colors: [FadedBrand.blue, FadedBrand.sky]) }
+            }
         }.id(turn.id)
+    }
+
+    private func privateAnswerTools(_ turn: PrivateChatTurn, reading: Bool) -> some View {
+        let stack = studioTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return VStack(alignment: .leading, spacing: 6) {
+            stack {
+                Button("Kopiér", systemImage: "doc.on.doc") { copyStudioReply(turn.reply) }
+                    .frame(minHeight: 44)
+                Button("Ret teksten", systemImage: "pencil") {
+                    prompt = turn.reply
+                    promptFocused = true
+                }
+                .disabled(task != nil || hasPrompt || dictation.active)
+                .frame(minHeight: 44)
+                Button(studioReadTitle(turn), systemImage: reading ? "stop.circle" : "speaker.wave.2") {
+                    readReply(turn)
+                }
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+                .disabled(task != nil)
+            }
+            .padding(.horizontal, 12)
+            .fadedGlassSurface(radius: 18, tint: palette.iris.opacity(0.13), border: palette.border)
+            if turn.id == turns.last?.id && !hasPrompt && task == nil && !dictation.active {
+                stack {
+                    Button("Mere personlig") {
+                        prompt = "Gør dit sidste svar mere personligt. Bevar oplysningerne."
+                        promptFocused = true
+                    }
+                    Button("Kortere") {
+                        prompt = "Forkort dit sidste svar. Bevar de vigtige oplysninger."
+                        promptFocused = true
+                    }
+                }
+                .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                .tint(palette.iris).frame(minHeight: 44)
+                .accessibilityHint("Lægger et forslag i skrivefeltet. Du sender selv.")
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.subheadline.weight(.medium))
     }
 
     @ViewBuilder private func privateTurnImageActions(file: URL, name: String) -> some View {
@@ -305,11 +360,20 @@ extension OfflineStudio {
         loadingBaseImage = true
         defer { if basePhoto == item { loadingBaseImage = false } }
         do {
-            let photo = try await item.loadTransferable(type: StudioPhotoInput.self)
-            try Task.checkCancellation()
-            guard basePhoto == item else { return }
-            guard let photo else { throw CocoaError(.fileReadCorruptFile) }
-            setReferenceImage(photo.data)
+            if privateSession {
+                let session = temporaryImagesID
+                let photo = try await item.loadTransferable(type: StudioEditingPhoto.self)
+                try Task.checkCancellation()
+                guard basePhoto == item, isCurrentPrivateSession(session) else { return }
+                guard let photo else { throw CocoaError(.fileReadCorruptFile) }
+                setReferenceImage(photo.preview, editingPhoto: photo)
+            } else {
+                let photo = try await item.loadTransferable(type: StudioPhotoInput.self)
+                try Task.checkCancellation()
+                guard basePhoto == item else { return }
+                guard let photo else { throw CocoaError(.fileReadCorruptFile) }
+                setReferenceImage(photo.data)
+            }
             basePhoto = nil; loadingBaseImage = false
             status = ""
         } catch is CancellationError {
@@ -434,7 +498,7 @@ extension OfflineStudio {
             promptFocused = false
             let description = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             if !description.isEmpty { imagePrompt = String(description.prefix(2_000)) }
-            setReferenceImage(photo)
+            setReferenceImage(photo, editingPhoto: attachedEditingPhoto)
             secondBaseImage = secondChatPhoto
             if secondChatPhoto != nil, sessionPreferences.imageRoute == .pc,
                let model = pcImageCatalog.pairModel(preferred: sessionPreferences.pcImageModel) {

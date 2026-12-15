@@ -21,17 +21,49 @@ extension ChatView {
     }
 
     var sourcePicker: some View {
-        Picker("Hvor skal svaret laves?", selection: Binding(
-            get: { routeChoice.location }, set: { changeLocation($0) }
-        )) {
+        HStack(spacing: 0) {
             ForEach(ChatComputeLocation.allCases, id: \.self) { location in
-                Text(location == .pc ? pcSegmentTitle : location.rawValue).tag(location)
+                locationChoice(location)
             }
         }
-        .pickerStyle(.segmented)
-        .frame(minHeight: 44)
+        .padding(.horizontal, 3)
+        .fadedGlassSurface(radius: 24, border: palette.border)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Hvor skal svaret laves?")
         .accessibilityIdentifier("chat-compute-location")
         .disabled(task != nil)
+    }
+
+    private func locationChoice(_ location: ChatComputeLocation) -> some View {
+        let selected = routeChoice.location == location
+        let title = !chatTypeSize.isAccessibilitySize && location == .pc && (api == nil || pcEngineOffline) ? "PC · offline" : location.rawValue
+        return Button {
+            changeLocation(location)
+        } label: {
+            HStack(spacing: 5) {
+                if chatTypeSize.isAccessibilitySize {
+                    EmptyView()
+                } else if location == .phone {
+                    Image(systemName: "iphone")
+                } else if location == .pc && pcReadyForText {
+                    Image(systemName: "desktopcomputer")
+                } else if location == .cloud {
+                    Image(systemName: "cloud")
+                }
+                Text(title)
+            }
+            .lineLimit(1).minimumScaleFactor(0.75)
+            .font(.subheadline.weight(selected ? .bold : .medium))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .foregroundStyle(selected ? palette.onIris : palette.text)
+            .background {
+                if selected { ChatLocationHighlight() }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(location == .pc ? pcSegmentTitle : location.rawValue)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var pcSegmentTitle: String {
@@ -79,7 +111,12 @@ extension ChatView {
         }
     }
 
-    var effectiveReplySource: ReplySource { resolvedRoute.source }
+    // The destination is fixed before a specialist is selected. Checking it
+    // while typing must not enumerate every installed model on each render.
+    var effectiveReplySource: ReplySource {
+        if usesAutomaticRouting { return routeChoice.location == .pc ? .pc : .phone }
+        return resolvedRoute.source
+    }
 
     var phoneRoutingCandidates: [ModelRouter.Candidate] {
         let favorites = PhoneModels.favoriteIDs(from: phoneFavorites)
@@ -351,6 +388,11 @@ extension ChatView {
     }
 
     var modelRoutingNotice: String? {
+        if usesAutomaticRouting, routeChoice.location == .phone, inFlightAutoRoute == nil {
+            // The input can still be a follow-up, document or image. Do not
+            // name a preliminary text model as if it handled this request.
+            return nil
+        }
         if let automaticSelection {
             return "Auto-valgt: \(automaticSelection.candidate.name) - \(automaticSelection.reason)"
         }

@@ -16,13 +16,16 @@ import SwiftUI
     var villageOnly = false
     @State private var selectedRoom = "research"
     @State private var showOffice = false
+    @State private var officeError: String?
     @State private var showCemetery = false
     @State private var showTasks = false
     @State private var showVillageSettings = false
+    @State private var showVillagePanel = false
+    @State private var showEverydayTools = false
     @State private var showBuilding = false
     @State private var selectedBuilding: VillageZoneID = .research
     @AppStorage(AppStorageKeys.villageLightMode) private var villageLightMode = "auto"
-    @AppStorage(AppStorageKeys.villageMapNames) private var villageShowNames = true
+    @AppStorage(AppStorageKeys.villageMapNames) private var villageShowNames = false
     @AppStorage(AppStorageKeys.villageMapZoom) private var villageZoom = 1.0
     @AppStorage(AppStorageKeys.villageExperimentalEnabled) private var experimentalVillageEnabled = false
     var localBotsData: Data { MigratedAppData.shared.villageBots }
@@ -40,6 +43,11 @@ import SwiftUI
     @State private var creatorVisit: VillageCreatorVisit?
     @State private var requestedVillageRoom: VillageZoneID?
     @State private var villageRosterReady = false
+    // Decode profile photos on roster changes, never on every simulation tick.
+    // Re-read the live roster before a private workspace opens.
+    @State private var renderedBots: [VillageBot] = []
+    @State private var residentsVisit: VillageCreatorVisit?
+    @State private var readVillageHistory = false
     @State private var inspectedLifeBot: VillageLifeBot?
     @State private var showBuilder = false
     @State var offline = false
@@ -82,17 +90,21 @@ import SwiftUI
     private var simulation: SimulationEngine { .shared }
     @State private var visibleVillageSurfaces = Set<String>()
 
-    private var lifeVisible: Bool {
-        villageVisible && !visibleVillageSurfaces.isEmpty && computerBot == nil && localBot == nil && villageChatBot == nil &&
+    private var hubSurfaceActive: Bool {
+        isVisible && hubPhase == .active && !visibleVillageSurfaces.isEmpty &&
+            computerBot == nil && localBot == nil && villageChatBot == nil &&
             !showBuilder && details == nil && !achievements && inspectedLifeBot == nil
+    }
+
+    private var lifeVisible: Bool {
+        villageOnly && hubSurfaceActive && (demoVillage || !simulation.unreadableSnapshot)
     }
 
     private var showingVillageDemo: Bool { villageOnly && demoVillage }
 
     private var botActivityRequest: BotActivityRequest {
-        let visible = !showingVillageDemo && villageVisible && computerBot == nil && localBot == nil && villageChatBot == nil &&
-            !showBuilder && details == nil && !achievements && inspectedLifeBot == nil
-        return BotActivityRequest(targetID: api?.queueTargetID, ids: showingVillageDemo ? [] : localVillageBots.prefix(10).map(\.id),
+        let visible = !showingVillageDemo && lifeVisible
+        return BotActivityRequest(targetID: api?.queueTargetID, ids: visible ? renderedBots.prefix(10).map(\.id) : [],
                                   visible: visible, attempt: attempt)
     }
 
@@ -102,38 +114,63 @@ import SwiftUI
             VStack(spacing: 0) {
                 if !villageOnly {
                     basicAgentWorkspace
-                } else {
-                    ScrollView {
-                        hubContent
+                } else if !demoVillage && simulation.unreadableSnapshot {
+                    ContentUnavailableView {
+                        Label("Landsbyen kunne ikke læses", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text("Dine gemte data er bevaret. Du kan prøve igen eller besøge demoen imens.")
+                    } actions: {
+                        Button("Prøv igen") { simulation.handle(.active) }
+                        Button("Åbn demo") { demoVillage = true }
                     }
-                    .refreshable { attempt += 1 }
+                } else {
+                    villageScene
                 }
             }
             .background { FadedBackground(variant: .village) }
             .foregroundStyle(palette.text)
             .navigationTitle(villageOnly ? "Landsbyen" : "Agenter")
+            .toolbarVisibility(villageOnly ? .hidden : .visible, for: .navigationBar)
             .navigationBarBackButtonHidden(true)
             .onAppear { visibleVillageSurfaces.insert("map") }
             .onDisappear { visibleVillageSurfaces.remove("map") }
             .toolbarBackground(.hidden, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $showOffice) { if !showingVillageDemo { office } }
-            .navigationDestination(isPresented: $showCemetery) { if !showingVillageDemo { VillageCemeteryView() } }
+            .navigationDestination(isPresented: $showCemetery) {
+                if !showingVillageDemo { VillageCemeteryView().toolbarVisibility(.visible, for: .navigationBar) }
+            }
+            .navigationDestination(isPresented: $showEverydayTools) {
+                if !showingVillageDemo {
+                    EverydayToolsView(api: api, showAppleApps: true)
+                        .toolbarVisibility(.visible, for: .navigationBar)
+                }
+            }
             .navigationDestination(isPresented: $showTasks) {
-                if !showingVillageDemo { VillageTaskDeskView(bots: localVillageBots, onOpenComputer: openBotComputer) }
+                if !showingVillageDemo {
+                    VillageTaskDeskView(bots: renderedBots, onOpenComputer: openBotComputer)
+                        .toolbarVisibility(.visible, for: .navigationBar)
+                }
             }
             .navigationDestination(isPresented: $showVillageSettings) {
                 VillageSettingsView(lightMode: $villageLightMode,
                                     showNames: $villageShowNames,
                                     reduceMotion: $calmMotion, zoom: $villageZoom)
+                    .toolbarVisibility(.visible, for: .navigationBar)
             }
             .navigationDestination(isPresented: $showBuilding) {
-                VillageBuildingRoomView(zone: selectedBuilding, life: life, onOpenProfile: openLifeProfile, onOpenComputer: openLifeComputer)
+                VillageBuildingRoomView(zone: $selectedBuilding, life: life, onOpenProfile: openLifeProfile,
+                                        onOpenComputer: openLifeComputer)
                     .onAppear { visibleVillageSurfaces.insert("room") }
                     .onDisappear { visibleVillageSurfaces.remove("room") }
             }
             .sensoryFeedback(.success, trigger: completions) { _, _ in haptics }
             .sheet(isPresented: $showBuilder) { botLibrary }
+            .sheet(item: $residentsVisit, onDismiss: { readVillageHistory = false }) { visit in
+                LivingVillageView(life: life, selectedID: visit.residentID, showHistory: readVillageHistory)
+                    .onAppear { visibleVillageSurfaces.insert("residents") }
+                    .onDisappear { visibleVillageSurfaces.remove("residents") }
+            }
             .sheet(item: $localBot, content: botProfile)
             .sheet(item: $computerBot, content: botComputer)
             .sheet(item: $inspectedLifeBot, content: lifeBotInspector)
@@ -176,10 +213,10 @@ import SwiftUI
                 if hasCurrentRemote { achievementPage }
             }
         }
-        .task(id: "\(attempt):\(isVisible):\(hubPhase == .active):\(showingVillageDemo):\(api?.queueTargetID ?? "offline")") {
+        .task(id: "\(attempt):\(hubSurfaceActive):\(showingVillageDemo):\(api?.queueTargetID ?? "offline")") {
             guard !showingVillageDemo else { return }
             resetRemoteIfNeeded()
-            if isVisible && hubPhase == .active { await followHub() }
+            if hubSurfaceActive { await followHub() }
         }
         .task(id: request) { await followBotActivity(request) }
         .task(id: lifeVisible) {
@@ -191,12 +228,17 @@ import SwiftUI
                 }
                 life.tick(reduceMotion: reduceMotion || calmMotion)
                 if !demoVillage {
-                    life.applyPhoneTasks(phoneAgent.records)
+                    if life.bots.contains(where: { $0.phoneTaskState == "running" && $0.pose != .work }) {
+                        life.applyPhoneTasks(phoneAgent.records)
+                    }
                     if villageRosterReady { simulation.captureSceneNeeds(life.bots, chronicle: life.chronicle) }
                 }
                 do { try await Task.sleep(for: .seconds(1)) }
                 catch { return }
             }
+        }
+        .onChange(of: simulation.unreadableSnapshot) { _, _ in
+            if !demoVillage { loadSavedLife() }
         }
         .onChange(of: localBotsData, initial: true) { _, _ in
             if !demoVillage { loadSavedLife() }
@@ -206,11 +248,14 @@ import SwiftUI
         }
         .onChange(of: lifeVisible, initial: true) { _, visible in
             life.setActive(visible)
+            if visible && !demoVillage { life.applyPhoneTasks(phoneAgent.records) }
             simulation.setVillageVisible(visible && !demoVillage)
         }
         .onChange(of: demoVillage) { _, demo in
             requestedVillageRoom = nil
+            showVillagePanel = false
             creatorVisit = nil
+            residentsVisit = nil
             if demo {
                 life.resetDemo()
                 life.setPaused(false)
@@ -220,14 +265,17 @@ import SwiftUI
             }
             simulation.setVillageVisible(lifeVisible && !demo)
         }
-        .onChange(of: phoneAgent.records) { _, records in if !demoVillage { life.applyPhoneTasks(records) } }
+        .onChange(of: phoneAgent.records) { _, records in
+            if lifeVisible && !demoVillage { life.applyPhoneTasks(records) }
+        }
         .onChange(of: villageOnly) { _, inVillage in
             if !inVillage { demoVillage = false }
             // Both dock entries share this stack. Leaving a village room
             // must reveal the agent list, not leave the room over that tab.
             showOffice = false; showCemetery = false; showTasks = false
+            showVillagePanel = false; showEverydayTools = false
             requestedVillageRoom = nil
-            showVillageSettings = false; showBuilding = false; creatorVisit = nil
+            showVillageSettings = false; showBuilding = false; creatorVisit = nil; residentsVisit = nil
         }
         .onChange(of: villagePause, initial: true) { _, paused in
             if !demoVillage { life.setPaused(paused) }
@@ -239,11 +287,11 @@ import SwiftUI
     }
 
     private var basicAgentWorkspace: some View {
-        let bots = localVillageBots
+        let bots = renderedBots
         let remoteAgents = snapshot?.agents ?? []
-        let selected = bots.first { $0.id == basicBotID } ?? bots.first
+        let selected = basicRemoteAgentID == nil ? VillageDeskIdentity.selection(basicBotID, in: bots) : nil
         let remoteSelection = remoteAgents.first { $0.id == basicRemoteAgentID }
-            ?? (selected == nil ? remoteAgents.first : nil)
+            ?? (basicRemoteAgentID == nil && basicBotID == nil && bots.isEmpty ? remoteAgents.first : nil)
         return ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.edge) {
                 if agentListExpanded {
@@ -255,6 +303,10 @@ import SwiftUI
                     agentCard(agent)
                 } else if let bot = selected {
                     localAgentActions(bot)
+                } else if basicBotID != nil || basicRemoteAgentID != nil {
+                    FadedEmptyState(icon: "person.crop.circle.badge.questionmark", title: "Agenten er ikke tilgængelig",
+                                    detail: "Vælg en anden agent for at åbne dens chat eller computer.",
+                                    actionTitle: "Vælg agent") { agentListExpanded = true }
                 } else {
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
@@ -276,7 +328,7 @@ import SwiftUI
             HStack(alignment: .center, spacing: FadedSpacing.edge) {
                 VillageBotAvatar(bot: bot, size: 74, radius: 20).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(bot.name).font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    Text(VillageDeskIdentity.title(for: bot, in: renderedBots)).font(.title.bold()).accessibilityAddTraits(.isHeader)
                     if let specialty = bot.specialty, !specialty.isEmpty {
                         Text(specialty).font(.subheadline).foregroundStyle(MusicEdition.ink.opacity(0.82))
                     }
@@ -307,7 +359,7 @@ import SwiftUI
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 FadedSectionLabel("Vælg agent")
                 ForEach(bots) { bot in
-                    agentSelectionRow(bot.name, selected: selectedBot == bot.id) {
+                    agentSelectionRow(VillageDeskIdentity.title(for: bot, in: bots), selected: selectedBot == bot.id) {
                         VillageBotAvatar(bot: bot, size: 34, radius: 10)
                     } action: {
                         basicRemoteAgentID = nil
@@ -322,6 +374,7 @@ import SwiftUI
                         agentSelectionRow(agent.name, selected: selectedRemote == agent.id) {
                             Image(systemName: icon(agent.icon)).frame(width: 34, height: 34)
                         } action: {
+                            basicBotID = nil
                             basicRemoteAgentID = agent.id
                             agentListExpanded = false
                         }
@@ -350,44 +403,178 @@ import SwiftUI
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var hubContent: some View {
-        VStack(alignment: .leading, spacing: FadedSpacing.action) {
-            Picker("Landsby", selection: $demoVillage) { Text("Min landsby").tag(false); Text("Demo · simuleret").tag(true) }.pickerStyle(.segmented)
-            if !demoVillage, let botStatusNotice { Text(botStatusNotice).font(.subheadline).foregroundStyle(palette.secondary) }
-            VStack(spacing: 8) {
-                villageMap
-                VillageCreatorBar(life: life) { creatorVisit = VillageCreatorVisit(residentID: nil) }
-                VillageZoomSlider(zoom: $villageZoom)
+    private var villageScene: some View {
+        villageMap
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) { villageControls }
+            .overlay(alignment: .bottom) {
+                if !demoVillage, !life.paused, !showVillagePanel, let story = life.living.stories.first {
+                    VillageMomentButton(story: story) {
+                        readVillageHistory = true
+                        residentsVisit = VillageCreatorVisit(residentID: story.ids.first)
+                    }
+                    .frame(maxWidth: 420)
                     .padding(.horizontal, 12)
-                    .fadedGlassSurface()
-            }
-            if !demoVillage { VillagePhoneWorkPanel(bots: localVillageBots, api: api) }
-            if !cinematic && !demoVillage {
-                if !showOffice && ExperimentalVillageGate.available && experimentalVillageEnabled {
-                    ExperimentalVillageView(bots: localVillageBots, api: api, work: experimentalWork, paused: villagePause,
-                                            isVisible: villageVisible, openProfile: { localBot = $0 },
-                                            openWork: onExperimentalAction)
+                    .padding(.bottom, 62)
                 }
-                if offline {
-                    Label("Forbindelsen til PC’en er afbrudt.", systemImage: "cloud.rain")
-                        .font(.subheadline).foregroundStyle(palette.secondary)
-                }
-                villageActivity
-                hubAgents
             }
+            .accessibilityHidden(showVillagePanel)
+            .overlay {
+                if showVillagePanel {
+                    ZStack(alignment: .bottom) {
+                        Color.black.opacity(0.35)
+                            .ignoresSafeArea()
+                            .onTapGesture { showVillagePanel = false }
+                            .accessibilityHidden(true)
+                        villagePanel
+                            .frame(maxWidth: 640)
+                            .background(palette.card, in: RoundedRectangle(cornerRadius: 22))
+                            .clipShape(RoundedRectangle(cornerRadius: 22))
+                            .padding(.horizontal, 8)
+                            .padding(.top, 56)
+                            .padding(.bottom, 8)
+                            .accessibilityAddTraits(.isModal)
+                            .accessibilityAction(.escape) { showVillagePanel = false }
+                    }
+                    .transition(reduceMotion || calmMotion ? .identity : .opacity)
+                }
+            }
+    }
+
+    private var villageControls: some View {
+        HStack(spacing: 8) {
+            mapControl("Tilbage", icon: "chevron.left", action: onBack)
+            if demoVillage {
+                Text("Demo")
+                    .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                    .padding(.horizontal, 10).frame(height: 32)
+                    .fadedGlassSurface(tint: palette.card)
+                    .accessibilityLabel("Demo med simulerede beboere")
+            }
+            Spacer(minLength: 0)
+            if !demoVillage, let botStatusNotice {
+                mapControl(botStatusNotice, icon: "exclamationmark.triangle.fill") { showVillagePanel = true }
+            } else if !demoVillage && phoneAgent.records.contains(where: { $0.state == .running || $0.state == .awaitingApproval }) {
+                mapControl("Se aktive iPhone-opgaver", icon: "checklist") { showVillagePanel = true }
+            }
+            if !demoVillage && villageRosterReady {
+                mapControl("Den levende landsby", icon: "person.3.fill") {
+                    residentsVisit = VillageCreatorVisit(residentID: nil)
+                }
+            }
+            if life.paused {
+                mapControl("Fortsæt landsbylivet", icon: "play.fill", action: toggleVillagePause)
+            }
+            villageMenu
         }
-        .padding(FadedSpacing.edge).frame(maxWidth: 640).frame(maxWidth: .infinity)
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+    }
+
+    private func toggleVillagePause() {
+        if demoVillage { life.setPaused(!life.paused) }
+        else { simulation.setPaused(!villagePause) }
+    }
+
+    private var villageMenu: some View {
+        Menu {
+            if !demoVillage && villageRosterReady {
+                Button("Den levende landsby", systemImage: "person.3.fill") {
+                    residentsVisit = VillageCreatorVisit(residentID: nil)
+                }
+            }
+            Button("Gaver og landsbybog", systemImage: "gift.fill") {
+                creatorVisit = VillageCreatorVisit(residentID: nil)
+            }
+            Button(life.paused ? "Fortsæt landsbylivet" : "Sæt landsbylivet på pause",
+                   systemImage: life.paused ? "play.fill" : "pause.fill",
+                   action: toggleVillagePause)
+                .accessibilityHint("Ændrer kun landsbylivet. Rigtige opgaver kører videre.")
+            Button("Overblik og zoom", systemImage: "list.bullet") { showVillagePanel = true }
+            if !demoVillage {
+                Button("Kontor", systemImage: "desktopcomputer") { showOffice = true }
+                Button("Kirkegård", systemImage: "leaf") { showCemetery = true }
+                Button("Opgaver", systemImage: "tray.full") { showTasks = true }
+                Button("Hverdagsværktøjer", systemImage: "wrench.and.screwdriver") { showEverydayTools = true }
+            }
+            Section("Visning") {
+                Button("Indstillinger", systemImage: "slider.horizontal.3") { showVillageSettings = true }
+                Toggle("Filmtilstand", isOn: $cinematic)
+                Picker("Landsby", selection: $demoVillage) {
+                    Text("Min landsby").tag(false)
+                    Text("Demo · simuleret").tag(true)
+                }
+                .pickerStyle(.inline)
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.headline)
+                .frame(width: 44, height: 44)
+                .foregroundStyle(palette.text)
+                .fadedGlassSurface(tint: palette.card)
+        }
+        .accessibilityLabel("Landsbymenu")
+    }
+
+    private var villagePanel: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(demoVillage ? "Demo · simuleret" : "Min landsby")
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Luk", systemImage: "xmark") { showVillagePanel = false }
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+            }
+            .padding(.horizontal, FadedSpacing.edge)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: FadedSpacing.action) {
+                    VillageZoomSlider(zoom: $villageZoom)
+                    VillageCreatorBar(life: life) { creatorVisit = VillageCreatorVisit(residentID: nil) }
+                    if !demoVillage {
+                        VillagePhoneWorkPanel(bots: renderedBots, api: api)
+                        if !showOffice && ExperimentalVillageGate.available && experimentalVillageEnabled {
+                            ExperimentalVillageView(bots: renderedBots, api: api, work: experimentalWork,
+                                                    paused: villagePause, isVisible: villageVisible,
+                                                    openProfile: { localBot = $0 }, openWork: onExperimentalAction)
+                        }
+                        if offline {
+                            Label("Forbindelsen til PC’en er afbrudt.", systemImage: "cloud.rain")
+                                .font(.subheadline).foregroundStyle(palette.secondary)
+                        }
+                        villageActivity
+                        hubAgents
+                    }
+                }
+                .padding(FadedSpacing.edge)
+            }
+            .refreshable { if !demoVillage { attempt += 1 } }
+        }
     }
 
     private func loadSavedLife() {
         life.setDemoClock(false)
         guard let roster = try? VillageBot.listRecovering(from: localBotsData) else {
             villageRosterReady = false
+            renderedBots = []
+            residentsVisit = nil
+            life.detachHouseholds()
             life.mergeLocalProfiles([], keepDemoFounders: false)
+            return
+        }
+        renderedBots = roster
+        guard !simulation.unreadableSnapshot else {
+            villageRosterReady = false
+            life.detachHouseholds()
             return
         }
         villageRosterReady = true
         life.mergeLocalProfiles(roster, keepDemoFounders: false)
+        let store = simulation
+        life.loadHouseholds(store.households) { [weak store] updated, immediate in
+            store?.captureHouseholds(updated, immediately: immediate)
+        }
         life.useChronicle(simulation.chronicle, births: VillageHistory.shared.births)
         life.applyPhoneTasks(phoneAgent.records)
     }
@@ -423,6 +610,7 @@ import SwiftUI
     private func openRequestedVillageRoom() {
         defer { requestedVillageRoom = nil }
         guard let requestedVillageRoom, demoVillage == life.isDemoClock else { return }
+        showVillagePanel = false
         selectedBuilding = requestedVillageRoom
         showBuilding = true
     }
@@ -452,23 +640,14 @@ import SwiftUI
                                   else { showOffice = true }
                               },
                               demo: demoVillage, chronicle: life.chronicle,
-                              onBless: { creatorVisit = VillageCreatorVisit(residentID: $0) })
-            .overlay(alignment: .topTrailing) {
-                HStack(spacing: 8) {
-                    if demoVillage {
-                        mapControl("Skaberens gaver", icon: "gift.fill") { creatorVisit = VillageCreatorVisit(residentID: nil) }
-                    } else {
-                        mapControl("Kontor", icon: "desktopcomputer") { showOffice = true }
-                        mapControl("Kirkegård", icon: "leaf") { showCemetery = true }
-                        mapControl("Opgaver", icon: "tray.full") { showTasks = true }
-                        mapControl("Indstillinger", icon: "slider.horizontal.3") { showVillageSettings = true }
-                        mapControl(cinematic ? "Vis menu" : "Filmtilstand", icon: cinematic ? "eye" : "video") {
-                            cinematic.toggle()
-                        }
-                    }
-                }
-                .padding(8)
-            }
+                              onBless: { id in
+                                  if life.living.people[id]?.isLocal == true {
+                                      residentsVisit = VillageCreatorVisit(residentID: id)
+                                  } else {
+                                      creatorVisit = VillageCreatorVisit(residentID: id)
+                                  }
+                              },
+                              walkSeconds: life.walkSeconds)
     }
 
     private func mapControl(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
@@ -477,13 +656,17 @@ import SwiftUI
                 .labelStyle(.iconOnly)
                 .frame(width: 44, height: 44)
                 .foregroundStyle(palette.text)
-                .fadedGlassSurface()
+                .fadedGlassSurface(tint: palette.card)
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(title)
     }
 
     private var office: some View {
-        VillageOfficeView(bots: life.bots, onOpenProfile: openLifeProfile,
+        // Households include simulated people without private computers. Only
+        // saved profiles count towards the office limit and can open a desk.
+        let workers = VillageDeskIdentity.workers(life.bots, in: renderedBots)
+        return VillageOfficeView(bots: workers, onOpenProfile: openLifeProfile,
                           onOpenComputer: openLifeComputer,
                           onCreateBot: { showBuilder = true },
                           onOpenCemetery: { showCemetery = true },
@@ -491,40 +674,54 @@ import SwiftUI
             .background { FadedBackground(variant: .village) }
             .foregroundStyle(palette.text)
             .toolbarVisibility(.visible, for: .navigationBar)
+            .alert("Botten kunne ikke slettes", isPresented: Binding(
+                get: { officeError != nil }, set: { if !$0 { officeError = nil } }
+            )) {
+                Button("OK") { officeError = nil }
+            } message: { Text(officeError ?? "") }
             .onAppear { visibleVillageSurfaces.insert("office") }
             .onDisappear { visibleVillageSurfaces.remove("office") }
     }
 
     private func matchedLocalBot(_ bot: VillageLifeBot) -> VillageBot? {
         guard let id = UUID(uuidString: bot.id) else { return nil }
-        return localVillageBots.first { $0.id == id }
+        return VillageDeskIdentity.profile(id, in: localVillageBots)
     }
 
     private func retireLifeBot(_ bot: VillageLifeBot) {
-        guard let local = matchedLocalBot(bot),
-              let current = try? VillageBot.listRecovering(from: localBotsData),
-              let data = try? JSONEncoder().encode(current.filter { $0.id != local.id }) else {
-            botStatusNotice = "Botten kunne ikke slettes."
+        let dataBefore = localBotsData
+        guard !demoVillage, !life.isDemoClock, let local = matchedLocalBot(bot),
+              let raw = try? JSONDecoder().decode([VillageBot].self, from: dataBefore),
+              raw.filter({ $0.id == local.id }).count == 1,
+              let data = try? JSONEncoder().encode(VillageCharacterCatalog.resolveRoster(raw).filter { $0.id != local.id }) else {
+            officeError = "Profilen eller botlisten kunne ikke læses entydigt. Ingen bots blev slettet."
             return
         }
         do {
             try MigratedAppData.shared.saveVillageBots(data)
             VillageHistory.shared.retired(local)
-            botStatusNotice = nil
+            officeError = nil
         } catch {
             AppDiagnostics.record(error)
-            botStatusNotice = "Botten kunne ikke slettes."
+            officeError = "Ændringen kunne ikke gemmes på telefonen. Prøv igen."
         }
     }
 
     private func openLifeComputer(_ bot: VillageLifeBot) {
-        guard !demoVillage else { botStatusNotice = "Demofiguren har intet privat arbejdsrum. Vælg Min landsby."; return }
+        guard !demoVillage, !life.isDemoClock, !bot.isVillageOnly else {
+            botStatusNotice = "Figuren har intet privat arbejdsrum. Vælg en gemt bot i Min landsby."
+            return
+        }
         if let local = matchedLocalBot(bot) { openBotComputer(local) }
         else { botStatusNotice = "Figuren er ikke knyttet til en gemt bot. Intet andet arbejdsrum blev åbnet." }
     }
 
     private func openLifeProfile(_ bot: VillageLifeBot) {
         if demoVillage { inspectedLifeBot = bot; return }
+        if bot.isVillageOnly {
+            residentsVisit = VillageCreatorVisit(residentID: bot.id)
+            return
+        }
         if let local = matchedLocalBot(bot) { localBot = local }
         else if let agent = snapshot?.agents.first(where: { $0.id == bot.linkedAgentID }) { details = agent }
         else { inspectedLifeBot = bot }
@@ -561,11 +758,11 @@ import SwiftUI
     }
 
     @ViewBuilder private var villageBotRows: some View {
-        if localVillageBots.isEmpty {
+        if renderedBots.isEmpty {
             Text("Opret en bot under Mine bots, så kan du følge dens hverdag her.")
                 .font(.subheadline).foregroundStyle(palette.secondary)
         }
-        ForEach(localVillageBots) { bot in
+        ForEach(renderedBots) { bot in
             let activity = residentActivity(bot.id)
             let state = simulation.states[bot.id]
             Divider().overlay(palette.border)
@@ -573,7 +770,7 @@ import SwiftUI
                 HStack(spacing: 12) {
                     VillageBotAvatar(bot: bot, size: 44, radius: FadedRadius.small)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(bot.name).font(FadedTypography.section)
+                        Text(VillageDeskIdentity.title(for: bot, in: renderedBots)).font(FadedTypography.section)
                         Label(activity.title, systemImage: activity.symbol)
                             .font(.subheadline).foregroundStyle(palette.secondary)
                     }
@@ -722,12 +919,23 @@ import SwiftUI
     }
 
     func openBotComputer(_ bot: VillageBot) {
-        computerBot = bot
+        guard !showingVillageDemo, let saved = VillageDeskIdentity.profile(bot.id, in: localVillageBots) else {
+            botStatusNotice = "Botten er ikke tilgængelig. Intet andet arbejdsrum blev åbnet."
+            return
+        }
+        computerBot = saved
     }
 
     private func botComputer(_ bot: VillageBot) -> some View {
         NavigationStack {
-            BotComputerView(bot: bot, roster: localVillageBots, api: api, onFileShared: recordFileShare)
+            let roster = localVillageBots
+            Group {
+                if !showingVillageDemo, let saved = VillageDeskIdentity.profile(bot.id, in: roster) {
+                    BotComputerView(bot: saved, roster: roster, api: api, onFileShared: recordFileShare)
+                } else {
+                    ContentUnavailableView("Botten er ikke tilgængelig", systemImage: "lock")
+                }
+            }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Tilbage", systemImage: "chevron.left") { computerBot = nil }
@@ -868,7 +1076,7 @@ import SwiftUI
                 failure = nil
                 delay = 2
                 try await api.v2HubEvents(after: initial.revision) { event in
-                    guard let updated = try? await api.v2Hub() else { return }
+                    guard !Task.isCancelled, let updated = try? await api.v2Hub() else { return }
                     await MainActor.run {
                         if !Task.isCancelled, remoteTarget == target,
                            event.type == .resync_required || updated.revision >= (snapshot?.revision ?? 0) {
@@ -877,8 +1085,8 @@ import SwiftUI
                     }
                 }
             } catch {
-                AppDiagnostics.record(error)
                 guard !Task.isCancelled, remoteTarget == target else { return }
+                AppDiagnostics.record(error)
                 if let networkError = error as? URLError {
                     offline = [.notConnectedToInternet, .cannotConnectToHost, .networkConnectionLost,
                                .timedOut, .cannotFindHost].contains(networkError.code)
@@ -990,6 +1198,46 @@ import SwiftUI
         case .running: "I gang"
         case .completed: "Færdig"
         case .failed: "Fejlede"
+        }
+    }
+}
+
+/// A short invitation to the story, leaving the map free of a permanent news panel.
+@MainActor private struct VillageMomentButton: View {
+    let story: LivingVillage.Story
+    let open: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var visible = false
+
+    var body: some View {
+        ZStack {
+            if visible {
+                Button(action: open) {
+                    HStack(spacing: 9) {
+                        Image(systemName: story.symbol).foregroundStyle(.yellow)
+                        Text(story.text).font(.subheadline.weight(.medium))
+                            .multilineTextAlignment(.leading).lineLimit(3)
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 18))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(story.text)
+                .accessibilityHint("Åbn landsbyens historie")
+                .transition(reduceMotion ? .identity : .opacity)
+            }
+        }
+        .task(id: story.id) {
+            let time = (voiceOver ? 18.0 : 7.0) - Date().timeIntervalSince(story.date)
+            guard time > 0, time <= 18 else { visible = false; return }
+            visible = true
+            do { try await Task.sleep(for: .seconds(time)) } catch { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) { visible = false }
         }
     }
 }

@@ -2,8 +2,10 @@ import AVFAudio
 import Foundation
 
 enum AssistantAudioAnalysis {
-    static func read(_ url: URL, maximumSeconds: Double = 180) async throws -> AssistantAudioMetrics {
-        guard maximumSeconds.isFinite, (0.25...180).contains(maximumSeconds) else {
+    static func read(_ url: URL, maximumSeconds: Double = 180, startSeconds: Double = 0,
+                     detectCuts: Bool = false) async throws -> AssistantAudioMetrics {
+        guard maximumSeconds.isFinite, (0.25...180).contains(maximumSeconds),
+              startSeconds.isFinite, startSeconds >= 0 else {
             throw CocoaError(.fileReadCorruptFile)
         }
         let work = Task.detached(priority: .userInitiated) {
@@ -15,7 +17,10 @@ enum AssistantAudioAnalysis {
                   (1...8).contains(format.channelCount) else { throw CocoaError(.fileReadCorruptFile) }
             let hop = AVAudioFrameCount(format.sampleRate / 100)
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: hop) else { throw CocoaError(.fileReadCorruptFile) }
-            let limit = min(file.length, AVAudioFramePosition(format.sampleRate * maximumSeconds))
+            guard startSeconds < Double(file.length) / format.sampleRate else { throw CocoaError(.fileReadCorruptFile) }
+            let start = AVAudioFramePosition(startSeconds * format.sampleRate)
+            if start > 0 { file.framePosition = start }
+            let limit = start + min(file.length - start, AVAudioFramePosition(format.sampleRate * maximumSeconds))
             var envelope: [Double] = [], peak = 0.0, clipped = 0, samples = 0
             while file.framePosition < limit {
                 try Task.checkCancellation()
@@ -32,8 +37,11 @@ enum AssistantAudioAnalysis {
                 }
                 envelope.append(sqrt(squared / Double(Int(buffer.frameLength) * Int(format.channelCount))))
             }
-            return try AssistantAudioMetrics.measure(envelope: envelope, hopSeconds: Double(hop) / format.sampleRate,
-                                                     peak: peak, clipped: clipped, samples: samples)
+            let hopSeconds = Double(hop) / format.sampleRate
+            var metrics = try AssistantAudioMetrics.measure(envelope: envelope, hopSeconds: hopSeconds,
+                                                            peak: peak, clipped: clipped, samples: samples)
+            if detectCuts { metrics.attacks = AssistantAudioMetrics.cutPoints(envelope: envelope, hop: hopSeconds) }
+            return metrics
         }
         return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }

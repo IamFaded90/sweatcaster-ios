@@ -107,6 +107,32 @@ final class AgentDocumentSearchTests: XCTestCase {
         XCTAssertTrue(try AgentDocumentIndex.matches("Vandtemperatur?", document: doc).isEmpty)
     }
 
+    func testTargetedDocumentExcerptKeepsOpeningMiddleEvidenceAndTail() throws {
+        let text = "Varepris 830 kr. " + String(repeating: "Leveringsbetingelser. ", count: 40)
+            + "Fragt 125 kr. " + String(repeating: "Betalingsvilkår. ", count: 40) + "Tilbuddet udløber fredag."
+        let doc = AgentDocument(id: UUID(), name: "Tilbud.txt", model: nil, passages: [
+            .init(page: nil, text: text, vector: nil)
+        ])
+        let matches = try AgentDocumentIndex.matches("Hvad er fragt?", document: doc)
+        let excerpt = try XCTUnwrap(matches.first?.text)
+        XCTAssertLessThanOrEqual(excerpt.count, 480)
+        XCTAssertTrue(excerpt.contains("Varepris 830 kr."))
+        XCTAssertTrue(excerpt.contains("Fragt 125 kr."))
+        XCTAssertTrue(excerpt.contains("Tilbuddet udløber fredag."))
+        XCTAssertTrue(excerpt.contains("[…]"))
+    }
+
+    func testSourceExcerptDoesNotQuoteOnlyHalfOfAGroupedAmount() throws {
+        let opening = String(repeating: "ø", count: 28) + " "
+        let text = opening + "12\u{202F}500 kr. " + String(repeating: "Vilkår ", count: 30) + "Se 🌿"
+        let excerpt = try LocalTextRanking.evidenceExcerpt(text, query: "ukendt emne", limit: 72)
+        XCTAssertLessThanOrEqual(excerpt.count, 72)
+        XCTAssertTrue(excerpt.contains("[…]"))
+        XCTAssertFalse(excerpt.contains("12"))
+        XCTAssertFalse(excerpt.contains("500"))
+        XCTAssertTrue(excerpt.hasSuffix("Se 🌿"))
+    }
+
     func testDocumentCitationsUseWholeExcerptsWithinTheComputerLimit() throws {
         let evidence = String(repeating: "ø", count: 463) + " kode 781"
         let doc = AgentDocument(id: UUID(), name: "Notat.txt", model: nil, passages: [

@@ -108,6 +108,8 @@ enum FadedColors {
 struct FadedPalette {
     var theme: FadedTheme = .faded
     var isDark: Bool { theme != .day }
+    var iris: Color { isDark ? Color(red: 0.82, green: 0.73, blue: 1) : Color(red: 0.29, green: 0.19, blue: 0.64) }
+    var onIris: Color { isDark ? Color(red: 0.07, green: 0.08, blue: 0.19) : .white }
     var background: Color {
         switch theme {
         case .faded: FadedBrand.canvas
@@ -143,12 +145,12 @@ struct FadedPalette {
 }
 
 enum FadedBrand {
-    static let canvas = Color(red: 18 / 255, green: 31 / 255, blue: 58 / 255)
-    static let panel = Color(red: 28 / 255, green: 45 / 255, blue: 76 / 255)
-    static let raised = Color(red: 40 / 255, green: 60 / 255, blue: 94 / 255)
-    static let border = Color(red: 202 / 255, green: 222 / 255, blue: 255 / 255, opacity: 0.14)
+    static let canvas = Color(red: 6 / 255, green: 12 / 255, blue: 23 / 255)
+    static let panel = Color(red: 19 / 255, green: 28 / 255, blue: 42 / 255)
+    static let raised = Color(red: 32 / 255, green: 44 / 255, blue: 61 / 255)
+    static let border = Color(red: 206 / 255, green: 217 / 255, blue: 237 / 255, opacity: 0.15)
     static let text = Color(red: 245 / 255, green: 247 / 255, blue: 247 / 255)
-    static let secondary = Color(red: 189 / 255, green: 207 / 255, blue: 233 / 255)
+    static let secondary = Color(red: 192 / 255, green: 203 / 255, blue: 219 / 255)
     static let actionText = Color(red: 6 / 255, green: 28 / 255, blue: 36 / 255)
     static let sky = Color(red: 157 / 255, green: 205 / 255, blue: 255 / 255)
     // Kept as a source-compatible token for existing controls; the brand is now blue.
@@ -158,7 +160,9 @@ enum FadedBrand {
     static let pc = Color(red: 129 / 255, green: 190 / 255, blue: 255 / 255)
     static let destructive = Color(red: 255 / 255, green: 114 / 255, blue: 98 / 255)
 
-    static let gradient = LinearGradient(colors: [mint, blue], startPoint: .leading, endPoint: .trailing)
+    static let gradient = LinearGradient(colors: [Color(red: 0.87, green: 0.81, blue: 1),
+                                                  Color(red: 0.77, green: 0.66, blue: 0.98)],
+                                         startPoint: .top, endPoint: .bottom)
 }
 
 private struct FadedPaletteKey: EnvironmentKey {
@@ -247,13 +251,10 @@ struct FadedBackground: View {
         case (.day, .terminal): Color(red: 0.91, green: 0.91, blue: 0.92)
         case (.day, .standard): palette.background
         case (.faded, .standard): palette.background
-        case (.faded, .privateChat): Color(red: 0.17, green: 0.16, blue: 0.21)
+        case (.faded, .privateChat): Color(red: 0.052, green: 0.043, blue: 0.095)
         case (.faded, .village): Color(red: 0.12, green: 0.17, blue: 0.25)
-        case (.faded, .terminal): Color(red: 0.09, green: 0.13, blue: 0.19)
-        case (.faded, .arcade): Color(red: 0.10, green: 0.08, blue: 0.20)
-        case (.faded, .clips): Color(red: 0.09, green: 0.10, blue: 0.16)
-        case (.faded, .studio): Color(red: 0.08, green: 0.11, blue: 0.23)
-        case (.faded, .conversation): Color(red: 0.05, green: 0.10, blue: 0.19)
+        case (.faded, .terminal), (.faded, .arcade), (.faded, .clips),
+             (.faded, .studio), (.faded, .conversation): palette.background
         default: palette.background
         }
     }
@@ -278,9 +279,9 @@ struct FadedBackground: View {
             .overlay {
                 // Presets keep their pattern, but must not swallow the motion setting.
                 if palette.theme != .oled && !opaque && surfaceContrast != .increased {
-                    FadedBlueWallpaper()
+                    FadedBlueWallpaper().opacity(palette.isDark ? 0.21 : 1)
                     if variant != .standard {
-                        RadialGradient(colors: [variant.accent.opacity(palette.isDark ? 0.21 : 0.095), .clear],
+                        RadialGradient(colors: [variant.accent.opacity(palette.isDark ? 0.085 : 0.095), .clear],
                                        center: .topLeading, startRadius: 8, endRadius: 410)
                     }
                 }

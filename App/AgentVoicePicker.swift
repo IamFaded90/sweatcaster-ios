@@ -9,6 +9,10 @@ enum AgentPCVoice: String, Codable, CaseIterable, Identifiable {
     case roestLumi = "roest-lumi"
     case roestFreja = "roest-freja"
     case roestStorm = "roest-storm"
+    case buddyDanish = "buddy-da"
+    case buddyQwen = "buddy-qwen"
+    case buddyTurbo = "buddy-turbo"
+    case buddyNano = "buddy-nano"
     case heart = "kokoro-heart"
     case michael = "kokoro-michael"
     case bella = "kokoro-bella"
@@ -25,6 +29,10 @@ enum AgentPCVoice: String, Codable, CaseIterable, Identifiable {
         case .roestLumi: "Lumi"
         case .roestFreja: "Freja"
         case .roestStorm: "Storm"
+        case .buddyDanish: "Spilmakker · Chatterbox"
+        case .buddyQwen: "Spilmakker · Qwen3-TTS"
+        case .buddyTurbo: "Spilmakker · Turbo"
+        case .buddyNano: "Spilmakker · Nano"
         case .heart: "Heart"
         case .michael: "Michael"
         case .bella: "Bella"
@@ -35,11 +43,11 @@ enum AgentPCVoice: String, Codable, CaseIterable, Identifiable {
     }
     var language: String {
         switch self {
-        case .danish, .roestMic, .roestNic, .roestLumi, .roestFreja, .roestStorm: "da-DK"
-        case .heart, .michael, .bella, .nicole, .fenrir, .puck: "en-US"
+        case .danish, .roestMic, .roestNic, .roestLumi, .roestFreja, .roestStorm, .buddyDanish: "da-DK"
+        case .heart, .michael, .bella, .nicole, .fenrir, .puck, .buddyQwen, .buddyTurbo, .buddyNano: "en-US"
         }
     }
-    var label: String { name + " · " + (language == "da-DK" ? "Dansk PC-stemme" : "Engelsk PC-stemme") }
+    var label: String { name + " · " + (language == "da-DK" ? "Dansk PC-stemme" : "Engelsk (USA) · PC-stemme") }
 }
 
 extension LiveAPI {
@@ -228,7 +236,7 @@ struct AgentVoicePicker: View {
                 Section("\(name)s stemme") {
                     if let local = DownloadedAgentVoice.selected(selectedID) {
                         Label(local.label, systemImage: "iphone")
-                        if !offline.installed { Text("Hent stemmepakken for at bruge dit valg.").font(.footnote) }
+                        if !AgentVoiceDownload.available(local) { Text("Hent stemmepakken for at bruge dit valg.").font(.footnote) }
                     } else if let selectedPCVoice {
                         Label(selectedPCVoice.label, systemImage: "desktopcomputer")
                         if !pcVoices.contains(selectedPCVoice) {
@@ -239,21 +247,21 @@ struct AgentVoicePicker: View {
                     } else {
                         Text(AgentVoiceSelection.unavailable)
                     }
-                    Text("Dit valg gemmes for denne agent. En valgt stemme bliver ikke skiftet ud, når svaret skifter sprog.")
+                    Text("Et fast valg gælder kun for denne agent. Vælg Auto i Stemmecenter for automatisk skift mellem hentede pakker.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Button("Vælg automatisk til sproget") { choose(language) }
                     if let saveNotice { Text(saveNotice).foregroundStyle(.red) }
                     Picker("Vis stemmer på", selection: $language) {
                         Text("Dansk").tag("da-DK")
-                        Text("Engelsk").tag("en-US")
+                        Text("Engelsk (USA)").tag("en-US")
                     }
                 }
+                AgentVoicePackSection(selected: selectedID, previewing: pcSpeech.playing || pcSpeech.loading ? previewID : nil,
+                                      choose: choose, preview: previewLocal, stop: stopPreview,
+                                      createVoice: { showVoiceCreation = true }, language: language)
                 if language == "en-US" {
                     englishVoiceSection
                 } else {
-                    AgentVoicePackSection(selected: selectedID, previewing: pcSpeech.playing || pcSpeech.loading ? previewID : nil,
-                                          choose: choose, preview: previewLocal, stop: stopPreview,
-                                          createVoice: { showVoiceCreation = true })
                     if !offlineOnly { pcVoiceSection }
                     Section("Apple-stemmer på din iPhone · \(voices.count)") {
                         ForEach(voices, id: \.identifier) { voice in
@@ -335,7 +343,7 @@ struct AgentVoicePicker: View {
         let choices = englishChoices
         let pageCount = choices.count > 7 ? 2 : 1
         let page = min(englishPage, pageCount - 1)
-        return Section("Engelske stemmer · \(choices.count)") {
+        return Section("Amerikansk engelsk · \(choices.count)") {
             VStack(spacing: 4) {
                 ForEach(Array(choices.dropFirst(page * 7).prefix(7))) { choice in
                     switch choice {
@@ -471,7 +479,7 @@ struct AgentVoicePicker: View {
         if previewID == voice.id, pcSpeech.loading || pcSpeech.playing { stopPreview(); return }
         stopPreview()
         previewID = voice.id
-        pcSpeech.playDownloaded(text: LocalSpeechVoice.previewSentence(language: "da-DK"), voice: voice, agentID: botID, rate: rate)
+        pcSpeech.playDownloaded(text: LocalSpeechVoice.previewSentence(language: language), voice: voice, agentID: botID, language: language, rate: rate)
     }
 
     private func previewPC(_ voice: AgentPCVoice) {

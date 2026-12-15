@@ -2,6 +2,21 @@ import XCTest
 @testable import SweatCaster
 
 final class AssistantWorkingContextTests: XCTestCase {
+    func testPinIsAnOwnerScopedReferenceAndCanBeRemovedWithoutDeletingWork() throws {
+        let a = UUID(), b = UUID(), first = UUID(), second = UUID(), replacement = UUID()
+        let initial = PhoneResultPin.setting(first, for: a, in: "{}")
+        XCTAssertNil(PhoneResultPin.id(for: b, in: initial))
+        let both = PhoneResultPin.setting(second, for: b, in: initial)
+        let restored = try XCTUnwrap(String(data: Data(both.utf8), encoding: .utf8))
+        XCTAssertEqual(PhoneResultPin.id(for: a, in: restored), first)
+        let changed = PhoneResultPin.setting(replacement, for: a, in: restored)
+        XCTAssertEqual(PhoneResultPin.id(for: a, in: changed), replacement)
+        let removed = PhoneResultPin.setting(nil, for: a, in: changed)
+        XCTAssertNil(PhoneResultPin.id(for: a, in: removed))
+        XCTAssertEqual(PhoneResultPin.id(for: b, in: removed), second)
+        XCTAssertNil(PhoneResultPin.id(for: a, in: "not JSON"))
+    }
+
     private let song = AssistantWorkingContext(id: "song-1", kind: .song, title: "Min sang",
         fields: [.init(name: "style", value: "house"), .init(name: "lyrics", value: "Behold denne tekst")])
 

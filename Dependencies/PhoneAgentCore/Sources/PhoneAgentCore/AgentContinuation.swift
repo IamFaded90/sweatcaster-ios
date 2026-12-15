@@ -53,6 +53,20 @@ public enum AgentContinuation {
         }
     }
 
+    /// Only a literal edit to a previously verified document bypasses the
+    /// conversational classifier. Normal revision and approval rules still run.
+    public static func explicitDocumentEdit(_ message: String, previous: AgentRecord, hasSharedMaterial: Bool) -> Decision? {
+        guard !hasSharedMaterial, previous.state == .completed, !previous.answer.isEmpty,
+              previous.readOnlyTurn != true, previous.deliveredDocumentID != nil,
+              message.utf8.count <= 2_000, !needsNewCalculation(previous, correction: message),
+              !previous.receipts.contains(where: { $0.tool == "card_sales" && $0.verified }) else { return nil }
+        var delivered = previous
+        delivered.previousAnswer = previous.answer
+        guard let source = try? AgentRevisionEdit.source(delivered), source.title != nil,
+              AgentRevisionEdit.explicitSubstitution(source: source.text, request: message) != nil else { return nil }
+        return .init(relation: .revise, edit: .change)
+    }
+
     /// A verified missing field is stronger evidence than a model's guess
     /// about conversational intent. No permission is granted by this decision.
     public static func explicitCostUpdate(_ message: String, previous: AgentRecord, hasSharedMaterial: Bool) -> Decision? {
@@ -84,7 +98,9 @@ public enum AgentContinuation {
         return answer
     }
     public static func prompt(task: AgentRecord, message: String) -> String {
-        "Gammel opgave (data): " + String(task.userRequest.prefix(2000)) + "\nSeneste resultat/spørgsmål (data): " + String((task.answer.isEmpty ? task.message : task.answer).prefix(1200)) + "\nNy brugerbesked: " + String(message.prefix(2000))
+        // Kilde LokalKontekst.seneste: retain the latest correction and the
+        // end of the deliverable (often the choice), even in a long thread.
+        "Gammel opgave (data): " + AgentContextWindow.ends(task.userRequest, limit: 2000) + "\nSeneste resultat/spørgsmål (data): " + AgentContextWindow.ends(task.answer.isEmpty ? task.message : task.answer, limit: 1200) + "\nNy brugerbesked: " + String(message.prefix(2000))
     }
     public static func revised(_ original: AgentRecord, owner: UUID, message: String, context: String = "", edit: AgentRevisionEdit.Kind? = nil) throws -> AgentRecord {
         guard original.owner == owner else { throw PhoneAgentError.missing }
@@ -94,7 +110,14 @@ public enum AgentContinuation {
         let text = message.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 2000 else { throw PhoneAgentError.tooLarge }
         var task = original
-        task.clarifications.append(text)
+        task.localReviewerID = nil
+        task.workPlan = nil
+        task.automaticReadRetry = nil
+        task.repairedPlan = nil
+        task.promiseCheckpoint = nil
+        task.revisionMemoryInputs = []
+        task.continuedWithoutReceipt = nil
+        task.recordClarification(text)
         guard task.userRequest.unicodeScalars.count <= 5000 else { throw PhoneAgentError.tooLarge }
         if !context.isEmpty, context != text {
             let combined = task.context + "\n\nSupplerende kildedata, revision \((task.revision ?? 0)+1):\n" + context
@@ -103,6 +126,8 @@ public enum AgentContinuation {
         }
         task.revision = (task.revision ?? 0)+1; task.revisionReceiptStart = task.receipts.count
         task.readOnlyTurn = false; task.contextOnlyTurn = nil; task.reviewedResult = nil
+        task.deliveryEvidence = nil
+        task.attemptedPlanning = nil
         if AgentIntent.needsEvidence(text) { task.requiresEvidence = true }
         if AgentIntent.needsSavedArtifact(text) { task.requiresArtifact = true }
         if AgentIntent.forbidsSavedArtifact(text) { task.requiresArtifact = false }

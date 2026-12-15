@@ -9,7 +9,10 @@ import SwiftUI
     @State private var pages: [AssistantPage] = []
     private var ownPages: [AssistantPage] { pages.filter { $0.owner == owner } }
     @State private var selectedID: String?
-    @State private var loaded = false
+    @State private var loadedOwner: UUID?
+    private var loaded: Bool { loadedOwner == owner }
+    @State private var loadIssue: String?
+    @State private var listRequest: UUID?
     @State private var creating = false
     @State private var notice: String?
     @Environment(\.dismiss) private var dismiss
@@ -35,8 +38,12 @@ import SwiftUI
                             }
                         }
                     }
-                    if !loaded || creating {
+                    if creating || (!loaded && loadIssue == nil) {
                         ProgressView(creating ? "Åbner siden…" : "Henter Pages…")
+                    } else if let loadIssue {
+                        Label(loadIssue, systemImage: "exclamationmark.circle").foregroundStyle(palette.secondary)
+                        Button("Prøv igen", systemImage: "arrow.clockwise") { Task { await load() } }
+                            .frame(minHeight: 44)
                     }
                     if let notice { Label(notice, systemImage: "info.circle").foregroundStyle(palette.secondary) }
                     ForEach(ownPages) { page in pageRow(page) }
@@ -55,7 +62,9 @@ import SwiftUI
             }
             .refreshable { await load() }
             .task(id: owner) {
+                if loadedOwner != owner { selectedID = nil; notice = nil; pages = [] }
                 await load()
+                guard !Task.isCancelled, loaded else { return }
                 if let initialPage, ownPages.contains(where: { $0.id == initialPage }) { selectedID = initialPage }
             }
             .onReceive(NotificationCenter.default.publisher(for: .assistantPagesChanged)) { _ in
@@ -107,19 +116,24 @@ import SwiftUI
     }
 
     private func load() async {
-        defer { if !Task.isCancelled { loaded = true } }
+        guard !Task.isCancelled else { return }
+        let request = UUID()
+        listRequest = request
+        loadIssue = nil
         do {
             let current = try await store.list(owner: owner)
-            try Task.checkCancellation()
+            guard !Task.isCancelled, listRequest == request else { return }
             pages = current
-        } catch is CancellationError {
+            loadedOwner = owner
         } catch {
-            notice = error.localizedDescription
+            guard !Task.isCancelled, listRequest == request else { return }
+            loadedOwner = nil
+            loadIssue = error.localizedDescription
         }
     }
 
     private func createMineBilfund(demo: Bool) {
-        guard !creating else { return }
+        guard loaded, !creating else { return }
         creating = true
         notice = nil
         Task {
@@ -199,6 +213,10 @@ import SwiftUI
                     management(page)
                 } else if let notice {
                     Label(notice, systemImage: "exclamationmark.circle")
+                    Button("Prøv igen", systemImage: "arrow.clockwise") {
+                        notice = nil
+                        Task { await load() }
+                    }.frame(minHeight: 44)
                 } else {
                     ProgressView("Åbner siden…")
                 }
@@ -210,6 +228,7 @@ import SwiftUI
         .background { FadedBackground(variant: .pages) }
         .foregroundStyle(palette.text)
         .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(page?.owner == owner && page?.id == id ? (page?.title ?? "Page") : "Page")
         .task(id: owner.uuidString + id) {
             resetFilters()
@@ -911,6 +930,9 @@ private struct AssistantPageChartView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var enabled: Bool
     @State private var intervalText: String
+    @State private var usesClock: Bool
+    @State private var weekdaysOnly: Bool
+    @State private var timeOfDay: Date
     @State private var prompt: String
     @State private var isSaving = false
     @State private var confirmingRemove = false
@@ -923,16 +945,34 @@ private struct AssistantPageChartView: View {
         _enabled = State(initialValue: page.schedule?.enabled ?? false)
         _intervalText = State(initialValue: String(page.schedule?.intervalMinutes ?? 1_440))
         _prompt = State(initialValue: page.schedule?.updatePrompt ?? page.refreshPrompt ?? "")
+        let clock = page.schedule?.clock
+        _usesClock = State(initialValue: clock != nil)
+        _weekdaysOnly = State(initialValue: clock?.weekdaysOnly ?? false)
+        var calendar = Calendar.current
+        calendar.timeZone = clock.flatMap { TimeZone(identifier: $0.timeZoneID) } ?? .current
+        _timeOfDay = State(initialValue: calendar.date(bySettingHour: clock?.hour ?? 9,
+            minute: clock?.minute ?? 0, second: 0, of: .now) ?? .now)
+    }
+
+    private var scheduleTimeZone: TimeZone {
+        (page.schedule?.clock).flatMap { TimeZone(identifier: $0.timeZoneID) } ?? .current
     }
 
     private var draft: AssistantPage.Schedule? {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.utf8.count <= 4_000 else { return nil }
         let interval = Int(intervalText.trimmingCharacters(in: .whitespacesAndNewlines))
-        let minutes = enabled ? interval : (page.schedule?.intervalMinutes ?? 1_440)
+        let minutes = enabled && !usesClock ? interval : (page.schedule?.intervalMinutes ?? 1_440)
         guard let minutes, AssistantPage.Schedule.allowedMinutes.contains(minutes) else { return nil }
+        var calendar = Calendar.current
+        calendar.timeZone = scheduleTimeZone
+        let clock = usesClock ? AssistantPage.Schedule.Clock(
+            hour: calendar.component(.hour, from: timeOfDay),
+            minute: calendar.component(.minute, from: timeOfDay),
+            weekdaysOnly: weekdaysOnly, timeZoneID: scheduleTimeZone.identifier) : nil
         return AssistantPage.Schedule(enabled: enabled, intervalMinutes: minutes, updatePrompt: text,
-                                      lastRunAt: page.schedule?.lastRunAt)
+                                      lastRunAt: clock == page.schedule?.clock ? page.schedule?.lastRunAt : nil,
+                                      clock: clock)
     }
 
     var body: some View {
@@ -952,30 +992,40 @@ private struct AssistantPageChartView: View {
                 Section {
                     Toggle("Opdatér automatisk", isOn: $enabled)
                     if enabled {
-                        Menu {
-                            ForEach([60, 360, 1_440, 10_080], id: \.self) { value in
-                                Button(AssistantPage.intervalLabel(value)) { intervalText = String(value) }
+                        Picker("Gentagelse", selection: $usesClock) {
+                            Text("Interval").tag(false)
+                            Text("Fast klokkeslæt").tag(true)
+                        }
+                        if usesClock {
+                            DatePicker("Klokkeslæt", selection: $timeOfDay, displayedComponents: .hourAndMinute)
+                                .environment(\.timeZone, scheduleTimeZone)
+                            Toggle("Kun hverdage", isOn: $weekdaysOnly)
+                        } else {
+                            Menu {
+                                ForEach([60, 360, 1_440, 10_080], id: \.self) { value in
+                                    Button(AssistantPage.intervalLabel(value)) { intervalText = String(value) }
+                                }
+                            } label: { Label("Vælg et interval", systemImage: "clock") }
+                            LabeledContent("Antal minutter") {
+                                TextField("15–43200", text: $intervalText).textFieldStyle(.fadedTask)
+                                    .multilineTextAlignment(.trailing)
+                                    .keyboardType(.numberPad)
+                                    .accessibilityLabel("Minutter mellem opdateringer")
                             }
-                        } label: { Label("Vælg et interval", systemImage: "clock") }
-                        LabeledContent("Antal minutter") {
-                            TextField("15–43200", text: $intervalText).textFieldStyle(.fadedTask)
-                                .multilineTextAlignment(.trailing)
-                                .keyboardType(.numberPad)
-                                .accessibilityLabel("Minutter mellem opdateringer")
                         }
                     }
                 } header: {
                     Text("Opdateringsplan")
                 } footer: {
                     Text(enabled
-                         ? "Vælg mellem 15 minutter og 30 dage. FadedAI tjekker, når appen er åben og den lokale model er ledig."
+                         ? "Vælg et fast klokkeslæt eller et interval fra 15 minutter til 30 dage. FadedAI tjekker, når appen er åben og den lokale model er ledig."
                          : "Du kan opdatere manuelt med den gemte instruktion.")
                 }
                 if let draft {
                     Section(draft == page.schedule ? "Gældende plan" : "Når du gemmer") {
                         let anchor = draft == page.schedule ? page.updatedAt : Date.now
                         if let next = draft.nextRunAt(since: anchor) {
-                            Label(AssistantPage.intervalLabel(draft.intervalMinutes), systemImage: "calendar")
+                            Label(draft.clock?.label ?? AssistantPage.intervalLabel(draft.intervalMinutes), systemImage: "calendar")
                             Text(next <= .now
                                  ? "Tjekket kan starte, så snart FadedAI er ledig."
                                  : "Næste tjek tidligst \(next.formatted(date: .abbreviated, time: .shortened))")
@@ -1205,7 +1255,7 @@ private extension AssistantPage {
         let date = nextRunAt.formatted(date: .abbreviated, time: .shortened)
         return nextRunAt <= .now
             ? "Afventer tjek · planlagt til \(date)"
-            : Self.intervalLabel(schedule.intervalMinutes) + " · tidligst " + date
+            : (schedule.clock?.label ?? Self.intervalLabel(schedule.intervalMinutes)) + " · tidligst " + date
     }
 
     static func intervalLabel(_ minutes: Int) -> String {

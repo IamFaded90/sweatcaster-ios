@@ -146,6 +146,17 @@ struct PromptExample: Identifiable {
     ]
 }
 
+// Keep the expensive Keychain lookup, pairing restoration and video-state read
+// tied to the reset identity. SwiftUI can reconstruct the view on every phase
+// transition, but StateObject's autoclosure runs only once for this window.
+@MainActor private struct FadedWindowRoot: View {
+    @MainActor private final class Session: ObservableObject {
+        let model = Model()
+    }
+    @StateObject private var session = Session()
+    var body: some View { Home(model: session.model) }
+}
+
 @main struct SweatCasterApp: App {
     @UIApplicationDelegateAdaptor(FadedAIModelDownloadDelegate.self) private var modelDownloadDelegate
     @AppStorage(AppStorageKeys.appTextScale) private var textScale = 0.0
@@ -156,7 +167,7 @@ struct PromptExample: Identifiable {
     @State private var villageNotice: String?
     var body: some Scene {
         WindowGroup {
-            Home().id(resetGeneration).dynamicTypeSize(FadedTextSize(stored: textScale).resolve(system: systemTextSize))
+            FadedWindowRoot().id(resetGeneration).dynamicTypeSize(FadedTextSize(stored: textScale).resolve(system: systemTextSize))
                 .onChange(of: keepScreenAwake, initial: true) { _, enabled in
                     ChatScreenWake.setUserPreference(enabled && scenePhase == .active)
                 }

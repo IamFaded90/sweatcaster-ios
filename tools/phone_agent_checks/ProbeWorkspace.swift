@@ -70,17 +70,26 @@ struct ProbeWorkspace {
         var deniedTask = false, deniedFile = false
         do { _ = try store.load(last.id, owner: otherOwner) }
         catch PhoneAgentError.missing { deniedTask = true }
-        if let resultID = last.deliveredDocumentID {
-            do { _ = try call(AgentCall(tool: "workspace_read", input: resultID.uuidString), owner: otherOwner) }
-            catch PhoneAgentError.missing { deniedFile = true }
+        // A read-only answer must not create a dummy file just to test isolation.
+        // Probe every owned input and result by ID as the unrelated test owner.
+        deniedFile = !allFiles.isEmpty
+        for file in allFiles {
+            do {
+                _ = try call(AgentCall(tool: "workspace_read", input: file.id.uuidString), owner: otherOwner)
+                deniedFile = false
+            } catch PhoneAgentError.missing {}
         }
         let completed = stages.filter { $0.state == .completed }
         let deliveries = completed.compactMap(\.deliveredDocumentID)
+        let readOnly = !completed.isEmpty && completed.allSatisfy {
+            $0.requiresArtifact != true && $0.deliveredDocumentID == nil &&
+                $0.calls.allSatisfy { !["document_create", "run_javascript"].contains($0.tool) }
+        } && outputs.isEmpty
         return (outputs.map { $0.name + "\n" + $0.text }, [
             "workspaceInputsReadByModel": sourceIDsRead.isSuperset(of: inputs.keys),
             "sourceFilesUnchanged": inputs.allSatisfy { id, text in allFiles.contains { $0.id == id && $0.text == text } },
-            "allDeliveredFilesMatchReceiptAndID": !completed.isEmpty && completed.allSatisfy(delivered)
-                && Set(deliveries).count == completed.count && Set(outputs.map(\.id)) == Set(deliveries),
+            "allDeliveredFilesMatchReceiptAndID": readOnly || (!completed.isEmpty && completed.allSatisfy(delivered)
+                && Set(deliveries).count == completed.count && Set(outputs.map(\.id)) == Set(deliveries)),
             "oneOwnedTaskAcrossAllTurns": try store.tasks(owner: owner).map(\.id) == [last.id] && stages.allSatisfy { $0.id == last.id && $0.owner == owner },
             "otherAgentCannotLoadTaskByID": deniedTask,
             "otherAgentCannotReadResultByID": deniedFile,

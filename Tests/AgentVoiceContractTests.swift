@@ -20,6 +20,48 @@ final class AgentVoiceContractTests: XCTestCase {
         XCTAssertEqual(unicodeParts.map(\.count).reduce(0, +), unicode.count)
     }
 
+    func testSpeechReadsContentWithoutLinksOrSourceNumbers() {
+        XCTAssertEqual(PCSpeechPassages.spokenProse("Pris 128 kr. [1]  Se https://example.org/xyz?q=4."),
+                       "Pris 128 kr. Se.")
+        XCTAssertEqual(PCSpeechPassages.spokenProse("Total [1, 2] er 49.50 GBP."), "Total er 49.50 GBP.")
+        XCTAssertEqual(PCSpeechPassages.spokenProse("Værdi A[2] er 17."), "Værdi A[2] er 17.")
+        XCTAssertEqual(PCSpeechPassages.spokenProse("https://example.org"), "Link")
+    }
+
+    func testQuickPhoneAndPCSpeechHaveBoundedOpeningAndRetainFinalWords() {
+        let text = "Her er svaret. " + String(repeating: "En ekstra sætning med et par ord. ", count: 40) + "Slut."
+        for limit in [180, 500] {
+            let parts = PCSpeechPassages.speech(text, maximumScalars: limit, opening: 120)
+            XCTAssertLessThanOrEqual(parts.first?.unicodeScalars.count ?? 0, 120)
+            XCTAssertTrue(parts.allSatisfy { $0.unicodeScalars.count <= limit })
+            XCTAssertEqual(parts.joined(separator: " "), text)
+            XCTAssertTrue(parts.last?.hasSuffix("Slut.") == true)
+        }
+    }
+
+    func testFirstSoundAndStallsRespectMonotonicDeadlineAndStop() {
+        var timing = SpeechPlaybackTiming()
+        let start = ContinuousClock.now
+        timing.begin(slowerVoice: false, now: start)
+        XCTAssertFalse(timing.expired(at: start.advanced(by: .seconds(11))))
+        XCTAssertTrue(timing.expired(at: start.advanced(by: .seconds(12))))
+        timing.end(.expired)
+        XCTAssertFalse(timing.expired(at: start.advanced(by: .seconds(100))))
+        XCTAssertEqual(timing.timeouts, 1)
+        timing.begin(slowerVoice: true, now: start)
+        XCTAssertFalse(timing.expired(at: start.advanced(by: .seconds(24))))
+        XCTAssertTrue(timing.expired(at: start.advanced(by: .seconds(25))))
+        timing.playing(now: start.advanced(by: .milliseconds(1234)))
+        XCTAssertEqual(timing.firstMilliseconds, 1234)
+        XCTAssertFalse(timing.expired(at: start.advanced(by: .seconds(60))))
+        timing.waitForAudio(now: start.advanced(by: .seconds(60)))
+        XCTAssertTrue(timing.expired(at: start.advanced(by: .seconds(85))))
+        timing.playing(now: start.advanced(by: .seconds(80)))
+        XCTAssertEqual(timing.firstMilliseconds, 1234)
+        timing.end(.interrupted)
+        XCTAssertEqual(timing.interruptions, 1)
+    }
+
     func testLumiTimingKeepsFirstMilestonesForTheSelectedTurn() {
         let start = ContinuousClock.now
         var timing = LumiReplyTiming(turnID: UUID(), submitted: start)

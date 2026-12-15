@@ -105,8 +105,7 @@ import SwiftUI
     }
 
     private func time(_ value: Double) -> String {
-        guard value.isFinite, value >= 0, value < Double(Int.max) else { return "0:00" }
-        return "\(Int(value) / 60):" + String(format: "%02d", Int(value) % 60)
+        MusicEdition.time(value)
     }
 }
 

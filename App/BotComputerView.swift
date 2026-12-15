@@ -9,17 +9,48 @@ import UniformTypeIdentifiers
     let roster: [VillageBot]
     let api: LiveAPI?
     var initialPrompt = ""
+    var demo = false
+    var startsOnPhone = false
+    var offeredDraft = ""
     var onFileShared: (UUID, UUID, UUID) -> Void = { _, _, _ in }
+
+    // The identity boundary must surround the state owner, not its ScrollView.
+    // A changed PC connection preserves the same bot’s unsent iPhone text.
+    var body: some View {
+        if demo {
+            ContentUnavailableView("Demo", systemImage: "lock", description: Text("Gå tilbage til dine egne AI’er for at åbne deres computere."))
+        } else {
+            BotComputerDesk(bot: bot, roster: roster, api: api, initialPrompt: initialPrompt,
+                            startsOnPhone: startsOnPhone, offeredDraft: offeredDraft, onFileShared: onFileShared)
+                .id(bot.id)
+        }
+    }
+}
+
+@MainActor struct BotComputerDesk: View {
+    let bot: VillageBot
+    let roster: [VillageBot]
+    let api: LiveAPI?
+    let initialPrompt: String
+    let startsOnPhone: Bool
+    let offeredDraft: String
+    let onFileShared: (UUID, UUID, UUID) -> Void
     @Environment(\.scenePhase) var scenePhase
     @Environment(\.fadedPalette) var palette
     @State var store = BotComputerStore()
     @State var prompt = ""
     @State var acceptedHandoff = false
+    @State private var showsPC = false
+    @State private var confirmPowerOff = false
+    @State var showArchivedJobs = false
+    @State var jobQuery = ""
     @State var sourceFile: UUID?
     @State var remoteText = ""
     @State var importFile = false
     @State var openedFile: BotComputerFile?
     @State var sharedFile: BotComputerFile?
+    @State var removingItem: BotComputerRemoval?
+    @State private var phoneDraft = ""
     @State var showRecipients = false
     @State var showVaultAccess = false
     @State var showPCServices = false
@@ -27,6 +58,7 @@ import UniformTypeIdentifiers
     @State var showEverydayTools = false
     @State var showMailbox = false
     @State var showPhoneWorkspace = false
+    @State private var workspaceUsesPC = false
     @State var pendingWorkspaceDocument: AgentDocument?
     @State var chatDocument: AgentDocument?
     @State var taskContext: String?
@@ -39,7 +71,11 @@ import UniformTypeIdentifiers
     var client: BotComputerClient? { api.map { BotComputerClient(api: $0, botID: bot.id) } }
     var otherBots: [VillageBot] { roster.filter { $0.id != bot.id } }
     var cleanPrompt: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var monitorID: String { (api?.queueTargetID ?? "") + ":" + String(scenePhase == .active) }
+    private var deskID: String { bot.id.uuidString + ":" + (client?.api.queueTargetID ?? "") }
+    private var phoneHandoff: Bool {
+        startsOnPhone || client == nil || ChatInstagramPolicy.request(initialPrompt) != nil
+    }
+    var monitorID: String { deskID + ":" + String(scenePhase == .active && showsPC) }
     var desktopTint: Color {
         switch bot.color {
         case "Grøn": palette.green
@@ -50,6 +86,35 @@ import UniformTypeIdentifiers
 
     var body: some View {
         pcServiceSheets
+            .confirmationDialog("Slet hos \(bot.name) på PC’en?",
+                isPresented: Binding(get: { removingItem != nil }, set: { if !$0 { removingItem = nil } }),
+                titleVisibility: .visible, presenting: removingItem) { item in
+                    Button(item.kind == .job ? "Slet opgave og resultat" : "Slet PC-kopi", role: .destructive) {
+                        if let client {
+                            Task {
+                                if await store.remove(item, client: client) {
+                                    if sourceFile == item.id { sourceFile = nil; store.forgetDraft() }
+                                    await store.refresh(client)
+                                }
+                            }
+                        }
+                    }
+                } message: { item in
+                    Text(item.title + "\n" + (item.kind == .job ?
+                        "PC-opgaven og dens resultatfil slettes. En evt. kildefil, kopier og handlinger på iPhone bevares." :
+                        "Filen fjernes fra denne bots PC-arbejdsrum og skrivebord. Originaler, delte kopier og tidligere svar bevares."))
+                }
+            .confirmationDialog("Stop \(bot.name)s PC-skrivebord?", isPresented: $confirmPowerOff,
+                                titleVisibility: .visible) {
+                if let client {
+                    Button("Stop skrivebord og PC-opgaver", role: .destructive) {
+                        Task { await store.changePower(start: false, client: client) }
+                    }
+                }
+                Button("Fortryd", role: .cancel) {}
+            } message: {
+                Text("Alle igangværende og ventende PC-opgaver for denne agent annulleres. Arbejdet på din iPhone fortsætter.")
+            }
             .sheet(isPresented: $showEverydayTools) { everydayToolsSheet }
             .sheet(item: $reviewingPhoneJob) { job in
                 if let action = job.phoneAction {
@@ -63,7 +128,7 @@ import UniformTypeIdentifiers
             }
             .confirmationDialog("Del med en anden bot", isPresented: $showRecipients, presenting: sharedFile) { file in
                 ForEach(otherBots) { recipient in
-                    Button("Del med \(recipient.name)") {
+                        Button("Del med \(recipient.name) · \(recipient.id.uuidString.prefix(6))") {
                         if let client {
                             Task {
                                 if let copy = await store.share(file, with: recipient, client: client) {
@@ -90,25 +155,36 @@ import UniformTypeIdentifiers
             }.ignoresSafeArea()
         }
         .foregroundStyle(palette.text)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Computer · \(bot.name)")
         .navigationBarTitleDisplayMode(.inline)
+        .refreshable {
+            if showsPC, let client { await store.refresh(client) }
+        }
     }
 
     private var monitoredComputer: some View {
         computerPage
         .task(id: monitorID) {
             if !acceptedHandoff {
-                prompt = initialPrompt
+                prompt = phoneHandoff ? "" : initialPrompt
+                phoneDraft = phoneHandoff ? initialPrompt : ""
                 acceptedHandoff = true
+                if !prompt.isEmpty, !showsPC { showsPC = true; return }
             }
-            store.selectConnection(api?.queueTargetID)
-            guard let client, scenePhase == .active else {
+            store.selectConnection(client?.api.queueTargetID, owner: bot.id)
+            guard let client, scenePhase == .active, showsPC else {
                 store.leaveDesktop()
                 return
             }
             await store.monitor(client)
         }
-        .onChange(of: api?.queueTargetID) {
+        .onChange(of: deskID) {
+            store.selectConnection(client?.api.queueTargetID, owner: bot.id)
+            confirmPowerOff = false
+            if client == nil { showsPC = false }
+            showArchivedJobs = false
+            jobQuery = ""
             sourceFile = nil
             taskContext = nil
             prompt = ""
@@ -116,15 +192,21 @@ import UniformTypeIdentifiers
             openedFile = nil
             sharedFile = nil
             showRecipients = false
+            removingItem = nil
             showVaultAccess = false
             showPCServices = false
             showWebSearch = false
             showEverydayTools = false
             showMailbox = false
+            importFile = false
+            if workspaceUsesPC { showPhoneWorkspace = false }
             phoneKind = nil
             webSearch = false
             taskModel = nil
             reviewingPhoneJob = nil
+        }
+        .onChange(of: showsPC) { _, visible in
+            if !visible { store.leaveDesktop(); remoteText = "" }
         }
         .onDisappear { store.leaveDesktop() }
         .onChange(of: store.status?.taskModels, initial: true) {
@@ -142,8 +224,9 @@ import UniformTypeIdentifiers
             chatDocument = pendingWorkspaceDocument
             pendingWorkspaceDocument = nil
         }) {
-            AgentWorkspaceView(bot: bot, api: api, model: PhoneModels.readyTextModel(for: bot.id),
-                               initialPrompt: prompt, useFile: openWorkspaceDocument)
+            AgentWorkspaceView(bot: bot, api: workspaceUsesPC ? api : nil, model: PhoneModels.readyTextModel(for: bot.id),
+                               initialKind: workspaceUsesPC ? .computer : nil,
+                               initialPrompt: workspaceUsesPC ? "" : phoneDraft, useFile: openWorkspaceDocument)
         }
         .sheet(item: $chatDocument) { document in
             AgentPhoneChat(bot: bot, api: api, startsOnPhone: true,
@@ -211,18 +294,31 @@ import UniformTypeIdentifiers
         VStack(alignment: .leading, spacing: FadedSpacing.action) {
             VillagePixelImage(name: "room-" + VillageAssets.newArtName(name: bot.name, id: bot.id.uuidString),
                               folder: "new")
-                .frame(height: 180)
+                .frame(height: 112)
                 .frame(maxWidth: .infinity)
                 .background(palette.card, in: .rect(cornerRadius: 18))
                 .clipShape(.rect(cornerRadius: 18))
                 .accessibilityLabel("Personligt rum for \(bot.name)")
             statusCard
-            PhoneAgentComputerPanel(bot: bot, api: api)
-            if let client {
-                if !initialPrompt.isEmpty { jobs(client) }
-                desktop(client)
-                if initialPrompt.isEmpty { jobs(client) }
-                files(client)
+            if showsPC {
+                if let client {
+                    pcPower(client)
+                    desktop(client)
+                    jobBoard(client)
+                    jobs(client)
+                    files(client)
+                } else {
+                    FadedCard {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Label("PC’en er ikke tilsluttet", systemImage: "desktopcomputer").font(.headline)
+                            FadedDetailText("Forbind din PC for at åbne agentens fjernskrivebord. Linux og dit lokale arbejdsrum er tilgængelige på iPhone.")
+                            FadedSecondaryButton("Tilbage til iPhone", icon: "iphone") { showsPC = false }
+                        }
+                    }
+                }
+            } else {
+                PhoneAgentComputerPanel(bot: bot, api: api, request: $phoneDraft)
+                    .id(bot.id)
             }
         }
         .padding(FadedSpacing.edge)
@@ -273,7 +369,8 @@ import UniformTypeIdentifiers
                 HStack(alignment: .top, spacing: FadedSpacing.m) {
                     VillageBotAvatar(bot: bot, size: 52, radius: 14)
                     VStack(alignment: .leading, spacing: FadedSpacing.xs) {
-                        Text(bot.name).font(FadedTypography.section).accessibilityAddTraits(.isHeader)
+                        Text(VillageDeskIdentity.title(for: bot, in: roster))
+                            .font(FadedTypography.section).accessibilityAddTraits(.isHeader)
                         if let specialty = bot.specialty, !specialty.isEmpty {
                             FadedDetailText(specialty)
                         }
@@ -286,40 +383,81 @@ import UniformTypeIdentifiers
                     }
                     .labelStyle(.iconOnly)
                 }
+                Picker("Vælg arbejdsrum", selection: $showsPC) {
+                    Text("iPhone").tag(false)
+                    Text(client == nil ? "PC · offline" : "PC").tag(true)
+                }.pickerStyle(.segmented)
+                if !offeredDraft.isEmpty && (showsPC ? prompt.isEmpty && client != nil : phoneDraft.isEmpty) {
+                    Button("Kopiér kladden fra Chat", systemImage: "doc.on.clipboard") {
+                        if showsPC { prompt = offeredDraft } else { phoneDraft = offeredDraft }
+                    }.frame(minHeight: 44)
+                }
+                if showsPC && client != nil && prompt.isEmpty && !phoneDraft.isEmpty {
+                    Button("Kopiér kladdeteksten fra iPhone", systemImage: "doc.on.doc") {
+                        prompt = phoneDraft
+                    }.frame(minHeight: 44)
+                } else if !showsPC && phoneDraft.isEmpty && !prompt.isEmpty {
+                    Button("Kopiér kladdeteksten fra PC", systemImage: "doc.on.doc") {
+                        phoneDraft = prompt
+                    }.frame(minHeight: 44)
+                }
+                if !showsPC {
+                    FadedSecondaryButton("Åbn arbejdsrum på iPhone", icon: "iphone") {
+                        workspaceUsesPC = false
+                        showPhoneWorkspace = true
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) { quickLinks.fixedSize(horizontal: true, vertical: false) }
+                        VStack(alignment: .leading, spacing: 4) { quickLinks }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var quickLinks: some View {
+        NavigationLink {
+            AgentLocalCodeView(bot: bot, model: PhoneModels.readyTextModel(for: bot.id),
+                               linux: true, embeddedInNavigation: true)
+        } label: {
+            Label("Linux på iPhone", systemImage: "terminal").frame(minHeight: 44)
+        }
+        if bot.id != VillageBot.lumiID && bot.id != ChatView.mainPreferenceOwnerID {
+            NavigationLink {
+                AgentPhoneChat(bot: bot, api: api, startsOnPhone: true,
+                               instagramPrompt: "Lav et Instagram-opslag").id(bot.id)
+            } label: {
+                Label("Instagram", systemImage: "photo.badge.plus").frame(minHeight: 44)
+            }.accessibilityHint("Åbn en kladde til gennemgang og godkendelse.")
+        }
+    }
+
+    private func pcPower(_ client: BotComputerClient) -> some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Label("Agentens skrivebord på PC", systemImage: "desktopcomputer").font(.headline)
+                Button("Kladder og PC-svar fra arbejdsrummet", systemImage: "tray.full") {
+                    workspaceUsesPC = true
+                    showPhoneWorkspace = true
+                }.frame(minHeight: 44)
                 if let status = store.status {
                     Text(status.status.title).font(.subheadline.weight(.semibold))
-                    if let message = status.message { Text(message).foregroundStyle(palette.secondary) }
-                } else if client == nil {
-                    Text("PC’en er ikke tilsluttet. Du kan arbejde videre på din iPhone.").foregroundStyle(palette.secondary)
-                } else if store.connectionError == nil {
-                    ProgressView("Tjekker PC’en…")
-                }
-                if let message = store.connectionError { Text(message).foregroundStyle(palette.secondary) }
-                Button("Åbn arbejdsrum på iPhone", systemImage: "iphone") {
-                    showPhoneWorkspace = true
-                }
-                .frame(minHeight: 44)
-                if client == nil || store.connectionError != nil || store.status?.status == .unavailable {
-                    NavigationLink {
-                        AgentPhoneChat(bot: bot, startsOnPhone: true)
-                    } label: {
-                        Label("Chat på iPhone", systemImage: "iphone").frame(minHeight: 44)
-                    }
-                }
-                if let message = store.feedback { Text(message).foregroundStyle(palette.secondary) }
-                if let client, let status = store.status?.status {
-                    if status == .running {
-                        FadedSecondaryButton("Stop computer", icon: "stop.circle") {
-                            Task { await store.changePower(start: false, client: client) }
-                        }
-                        .disabled(store.busy)
-                    } else if status == .stopped {
-                        FadedSecondaryButton("Start computer", icon: "power") {
+                    if let message = status.message { FadedDetailText(message) }
+                    if status.status == .running {
+                        Button("Stop skrivebord", systemImage: "stop.circle", role: .destructive) { confirmPowerOff = true }
+                            .frame(minHeight: 44).disabled(store.busy)
+                    } else if status.status == .stopped {
+                        FadedSecondaryButton("Start skrivebord", icon: "power") {
                             Task { await store.changePower(start: true, client: client) }
-                        }
-                        .disabled(store.busy)
+                        }.disabled(store.busy)
                     }
-                }
+                } else if let message = store.connectionError {
+                    FadedDetailText(message)
+                    FadedSecondaryButton("Tjek igen", icon: "arrow.clockwise") {
+                        Task { await store.refresh(client) }
+                    }.disabled(store.busy)
+                } else { ProgressView("Tjekker PC’en…") }
+                if let message = store.feedback { FadedDetailText(message) }
             }
         }
     }

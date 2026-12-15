@@ -18,6 +18,47 @@ final class GroundedReplyTests: XCTestCase {
         return t
     }
 
+    func testAutomaticThreadReadRequiresUniqueFreshAuthorizedMatch() throws {
+        func result(_ ids: [String], goal: String? = nil) throws -> AgentRecord {
+            var task = AgentRecord(owner: UUID(), goal: goal ?? ("I min indbakke. " + request), model: "test")
+            let call = AgentCall(tool: "mail_find", input: "Noor")
+            let evidence = AgentMailEvidence(accountID: "test", messageIDs: ["m"], summary: "Noor",
+                                             threadIDs: ids, messageThreads: ["m":"f1"])
+            task.calls = [call]
+            task.receipts = [.init(call: call, output: String(decoding: try JSONEncoder().encode(evidence), as: UTF8.self), verified: true)]
+            return task
+        }
+        var task = try result(["f1"])
+        XCTAssertEqual(AgentMailEvidence.soleUnreadThread(in: task), "thread:f1")
+        XCTAssertNil(AgentMailEvidence.soleUnreadThread(in: try result(["f1","f2"])))
+        XCTAssertNil(AgentMailEvidence.soleUnreadThread(in: try result(["f2"])))
+        XCTAssertNil(AgentMailEvidence.soleUnreadThread(in: try result(["f1"], goal: request)))
+        XCTAssertNil(AgentMailEvidence.soleUnreadThread(in: try result(["f1"], goal: "I min indbakke. " + request + " Brug ikke min indbakke.")))
+        task.calls.append(AgentCall(tool: "mail_read", input: "thread:f1"))
+        XCTAssertNil(AgentMailEvidence.soleUnreadThread(in: task))
+        task = try result(["f1"])
+        task.deletedResults.insert(task.receipts[0].id)
+        XCTAssertNil(AgentMailEvidence.soleUnreadThread(in: task))
+    }
+
+    func testOfferedDetailIsStillMissingAndVerifiedDraftMustMatchEveryByte() throws {
+        let mail = thread.replacingOccurrences(of: "Hilsen Noor", with: "Det skal jeg lige finde til dig. Hilsen Noor")
+        var t = try task(goal: "Brug mailtråden og den vedhæftede fil. Skriv et svar til Noor om aftalen og den oplysning der mangler. Gem svaret.", mail: mail)
+        let find = AgentCall(tool: "mail_find", input: "Noor")
+        let selection = AgentMailEvidence(accountID: "test", messageIDs: ["m"], summary: "Noor", threadIDs: ["f1"], messageThreads: ["m":"f1"])
+        let output = String(decoding: try JSONEncoder().encode(selection), as: UTF8.self)
+        t.calls.insert(find, at: 0)
+        t.receipts.insert(.init(call: find, output: output, verified: true), at: 0)
+        let candidate = try XCTUnwrap(AgentGroundedReply.render(for: t))
+        XCTAssertEqual(candidate.filter { $0 == "?" }.count, 1)
+        XCTAssertTrue(candidate.contains("serienummeret"))
+        XCTAssertTrue(AgentResultReview.matchesVerifiedDraft(candidate, task: t))
+        XCTAssertFalse(AgentResultReview.matchesVerifiedDraft(candidate + " Svar straks.", task: t))
+        XCTAssertFalse(AgentResultReview.matchesVerifiedDraft(candidate.replacingOccurrences(of: "F7", with: "F8"), task: t))
+        t.deletedResults.insert(find.id)
+        XCTAssertFalse(AgentResultReview.matchesVerifiedDraft(candidate, task: t))
+    }
+
     @MainActor func testEarlyFinishSavesOnlyVerifiedDraftOnce() async throws {
         let store = try AgentTaskStore()
         var t = try task(goal: "Brug mailtråden og den vedhæftede fil. Skriv et svar til Noor om aftalen og den oplysning der mangler. Gem svaret.")

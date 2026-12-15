@@ -3,14 +3,66 @@ import Logging
 import MCP
 import PhoneAgentCore
 
+/// One schema for discovery, encoding and decoding. The original, validated
+/// argument stays in the journal. MCP cannot replace it by an equivalent-looking
+/// string (for example changing a calendar destination or a document ID).
+private struct PhoneToolArguments {
+    let field: String
+    let days: Int?
+    let requiresURL: Bool
+    let empty: Bool
+    init(_ spec: AgentToolSpec) {
+        days = spec.name == "calendar_list" ? 365 : spec.name == "date" ? 3650 : nil
+        requiresURL = spec.name == "web_read"
+        empty = spec.allowsEmptyQuery || ["reminder_list","workspace_list","list_pages"].contains(spec.name)
+        switch spec.name {
+        case "date", "calendar_list": field = "days"
+        case "calculator": field = "expression"
+        case "web_read": field = "url"
+        case "contacts_find": field = "name"
+        case "mail_read": field = "messageOrThreadID"
+        case "memory_remember": field = "statement"
+        case "web_search", "memory_search", "task_recall", "mail_find", "reminder_list": field = "query"
+        case "calendar_create": field = "eventJSON"
+        case "reminder_create": field = "reminderJSON"
+        case "document_create": field = "document"
+        case "workspace_read": field = "fileID"
+        default: field = "input"
+        }
+    }
+    var schema: [String: Any] {
+        var prop: [String: Any] = ["type": "string", "minLength": empty || field == "input" ? 0 : 1]
+        if let days { prop = ["type": "integer", "minimum": -days, "maximum": days] }
+        if requiresURL { prop["format"] = "uri"; prop["pattern"] = "^https://" }
+        return ["type": "object", "properties": [field: prop], "required": [field], "additionalProperties": false]
+    }
+    func encode(_ input: String) throws -> [String: MCP.Value] {
+        let invalid = PhoneAgentError.invalid("Ugyldigt felt i værktøjskaldet: " + field)
+        if let days {
+            guard let n = Int(input), (-days...days).contains(n) else { throw invalid }
+            return [field: .int(n)]
+        }
+        if requiresURL {
+            guard let url = URL(string: input), url.scheme?.lowercased() == "https",
+                  url.host?.isEmpty == false, url.user == nil, url.password == nil else { throw invalid }
+        }
+        if !empty && field != "input" && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw invalid }
+        return [field: .string(input)]
+    }
+}
+
 /// Same MCP client as PC tools, with an in-process transport. No server, port or PC is needed.
 @MainActor enum PhoneAgentMCP {
     static func call(_ call: AgentCall, task: AgentRecord, specs: [AgentToolSpec],
                      execute: @escaping @MainActor (AgentCall, AgentRecord) async throws -> AgentReceipt) async throws -> AgentReceipt {
         let client = MCP.Client(name: "FadedAI-iPhone", version: "1")
+        guard let spec = specs.first(where: { $0.name == call.tool }) else { throw PhoneAgentError.missing }
+        let args = try PhoneToolArguments(spec).encode(call.input)
         let transport = PhoneAgentTransport(specs: specs) { name, input in
-            guard name == call.tool, input == call.input else { throw PhoneAgentError.invalid("MCP-kaldet matcher ikke det gemte trin.") }
+            guard name == call.tool, input == args else { throw PhoneAgentError.invalid("MCP-kaldet matcher ikke det gemte trin.") }
+            try Task.checkCancellation()
             let result = try await execute(call, task)
+            guard result.id == call.id, result.tool == call.tool else { throw PhoneAgentError.invalid("Kvitteringen tilhører et andet trin.") }
             return String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
         }
         return try await withTaskCancellationHandler {
@@ -18,7 +70,7 @@ import PhoneAgentCore
                 try await client.connect(transport: transport)
                 let available = try await client.listTools()
                 guard available.tools.contains(where: { $0.name == call.tool }) else { throw PhoneAgentError.missing }
-                let context = try await client.send(MCP.CallTool.request(.init(name: call.tool, arguments: ["input": .string(call.input)])))
+                let context = try await client.send(MCP.CallTool.request(.init(name: call.tool, arguments: args)))
                 let result = try await context.value
                 guard let text = result.content.compactMap({ item -> String? in
                           if case let .text(value, _, _) = item { return value }; return nil
@@ -37,9 +89,9 @@ private actor PhoneAgentTransport: MCP.Transport {
     private let stream: AsyncThrowingStream<Data, any Error>
     private let continuation: AsyncThrowingStream<Data, any Error>.Continuation
     private let specs: [AgentToolSpec]
-    private let execute: @MainActor @Sendable (String, String) async throws -> String
+    private let execute: @MainActor @Sendable (String, [String: MCP.Value]) async throws -> String
     private var connected = false
-    init(specs: [AgentToolSpec], execute: @escaping @MainActor @Sendable (String, String) async throws -> String) {
+    init(specs: [AgentToolSpec], execute: @escaping @MainActor @Sendable (String, [String: MCP.Value]) async throws -> String) {
         self.specs = specs; self.execute = execute
         let pair = AsyncThrowingStream<Data, any Error>.makeStream(bufferingPolicy: .bufferingOldest(8))
         stream = pair.stream; continuation = pair.continuation
@@ -63,13 +115,14 @@ private actor PhoneAgentTransport: MCP.Transport {
             case "tools/list":
                 response["result"] = ["tools": specs.map { spec in
                     ["name": spec.name, "description": spec.summary,
-                     "inputSchema": ["type": "object", "properties": ["input": ["type": "string"]], "required": ["input"], "additionalProperties": false],
+                     "inputSchema": PhoneToolArguments(spec).schema,
                      "annotations": ["readOnlyHint": !spec.changesData, "idempotentHint": spec.replaySafe]] as [String: Any]
                 }]
             case "tools/call":
                 guard let name = params["name"] as? String, specs.contains(where: { $0.name == name }),
                       let arguments = params["arguments"] as? [String: Any], arguments.count == 1,
-                      let input = arguments["input"] as? String else { throw PhoneAgentError.invalid("Ugyldige værktøjsargumenter.") }
+                      let input = try? JSONDecoder().decode([String: MCP.Value].self, from: JSONSerialization.data(withJSONObject: arguments))
+                else { throw PhoneAgentError.invalid("Ugyldige værktøjsargumenter.") }
                 do {
                     let text = try await execute(name, input)
                     response["result"] = ["content": [["type": "text", "text": text]], "isError": false] as [String: Any]

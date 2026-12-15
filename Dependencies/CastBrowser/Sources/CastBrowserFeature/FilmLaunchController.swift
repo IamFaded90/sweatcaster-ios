@@ -176,8 +176,15 @@ import WebKit
                       model.attemptID != previousCastAttempt, model.resumePromptVideo == nil,
                       model.pendingAutoCast == nil, model.currentAttemptIsPlaying {
                 phase = .playing; status = "Filmen spiller på \(model.deviceName ?? "Chromecast")."
+            } else if model.resumePromptVideo == nil, model.attemptID != previousCastAttempt,
+                      model.retryTarget?.video.url != selectedVideo {
+                phase = .needsHelp
+                status = "Denne film er ikke længere valgt på TV’et."
+            } else if model.needsStatusCheck {
+                status = model.playbackMessage
             } else if model.canRetryCast, model.attemptID != previousCastAttempt {
-                phase = .needsHelp; status = "TV’et kunne ikke starte filmen. Prøv igen eller vælg iPhone."
+                phase = .needsHelp
+                status = model.playbackMessage
             } else {
                 status = model.resumePromptVideo != nil ? "Vælg om filmen skal fortsætte eller starte forfra." :
                     model.pendingAutoCast != nil ? "Vælg din Chromecast i enhedslisten." : model.castFeedback ?? "Venter på bekræftelse fra TV’et…"

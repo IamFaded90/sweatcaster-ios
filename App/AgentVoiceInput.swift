@@ -125,10 +125,14 @@ enum AgentWhisper {
     }
 
     static func transcribeSegments(_ url: URL, language: String, model: Model = .base,
-                                   cancellation: LocalWhisperEngine.Cancellation? = nil) throws -> [LocalWhisperEngine.Segment] {
+                                   cancellation: LocalWhisperEngine.Cancellation? = nil,
+                                   skipLead: TimeInterval = 0) throws -> [LocalWhisperEngine.Segment] {
         try cancellation?.checkCancellation()
         let file = try AVAudioFile(forReading: url)
-        let frameCount = AVAudioFrameCount(min(Int64(sampleRate * 45), file.length))
+        let offset = AVAudioFramePosition((skipLead.isFinite ? min(45, max(0, skipLead)) : 0) * Double(sampleRate))
+        guard offset < file.length else { return [] }
+        if offset > 0 { file.framePosition = offset }
+        let frameCount = AVAudioFrameCount(min(Int64(sampleRate * 45), file.length - offset))
         guard frameCount > 0 else { return [] }
         guard file.processingFormat.sampleRate == Double(sampleRate),
               let pcm = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frameCount) else {
@@ -161,11 +165,44 @@ enum AgentWhisper {
     func cancel()
 }
 
+/// Opt-in local interruption while a downloaded voice speaks. Never use the
+/// loudspeaker as the monitor source: a reply must not send itself back as input.
+@MainActor struct AgentHeadsetInterruption {
+    let capture: AgentWhisperCapture
+    let pause: TimeInterval
+    let interrupt: @MainActor () -> Void
+    let whenFull: @MainActor () -> Void
+    let disconnected: @MainActor () -> Void
+
+    static var privateOutput: Bool {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        return !outputs.isEmpty && outputs.allSatisfy {
+            [.headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType)
+        }
+    }
+
+    var mayListen: Bool {
+        capture.headsetEnabled && Self.privateOutput && AVAudioApplication.shared.recordPermission == .granted
+    }
+
+    func begin() throws {
+        try capture.startMonitoring(self)
+    }
+
+    func endPlayback() -> Bool {
+        capture.endMonitoring()
+    }
+}
+
 @MainActor @Observable final class AgentWhisperCapture: ChatWhisperRecording {
     private static var modelTransferActive = false
     @ObservationIgnored private var installation: Task<Void, Error>?
     @ObservationIgnored private var cancelDecode: (@Sendable () -> Void)?
     private var modelRevision = 0
+    var headsetEnabled = false
+    private(set) var monitoringHeadset = false
+    private var handedOff = false
+    private var skipLead: TimeInterval = 0
     private var recorder: AVAudioRecorder?
     private var recordingURL: URL?
     private var revision = UUID()
@@ -227,32 +264,82 @@ enum AgentWhisper {
         let audio = AVAudioSession.sharedInstance()
         try audio.setCategory(.record, mode: .measurement)
         try audio.setActive(true)
+        try beginRecording(file: file, id: id, silenceAfter: silenceAfter, whenFull: whenFull)
+    }
+
+    fileprivate func startMonitoring(_ headset: AgentHeadsetInterruption) throws {
+        guard headset.mayListen, !starting, !active, !processing else { throw APIError.input }
+        let id = UUID()
+        revision = id
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".wav")
+        try beginRecording(file: file, id: id, silenceAfter: headset.pause,
+                           headset: headset, whenFull: headset.whenFull)
+    }
+
+    fileprivate func endMonitoring() -> Bool {
+        if handedOff && active { return true }
+        if monitoringHeadset { discardRecording(deactivate: false) }
+        return false
+    }
+
+    private func beginRecording(file: URL, id: UUID, silenceAfter: TimeInterval?,
+                                headset: AgentHeadsetInterruption? = nil,
+                                whenFull: @escaping @MainActor () -> Void) throws {
+        skipLead = 0
+        handedOff = false
+        monitoringHeadset = headset != nil
         recordingURL = file
         do {
             recorder = try AVAudioRecorder(url: file, settings: [
                 AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
                 AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16
             ])
-            guard recorder?.record(forDuration: 45) == true else { throw APIError.storage }
-            active = true
             if silenceAfter != nil { recorder?.isMeteringEnabled = true }
+            guard recorder?.record(forDuration: headset == nil ? 45 : 90) == true else { throw APIError.storage }
+            active = true
         } catch {
-            cancel()
-            try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+            discardRecording(deactivate: headset == nil)
+            if headset == nil { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
             throw error
         }
         maxDuration = Task {
-            try? await Task.sleep(for: .seconds(45))
-            if !Task.isCancelled, active { whenFull() }
+            do { try await Task.sleep(for: .seconds(45)) } catch { return }
+            guard !Task.isCancelled, active, revision == id else { return }
+            if monitoringHeadset {
+                // A long monologue must not submit silence or bleed from headphones.
+                discardRecording(deactivate: false)
+            } else {
+                whenFull()
+            }
         }
         if let silenceAfter {
             silenceMonitor = Task {
-                var detector = AgentVoiceSilence(pause: silenceAfter)
+                var detector = AgentVoiceSilence(pause: silenceAfter, duringPlayback: headset != nil)
                 while !Task.isCancelled, active, revision == id {
                     do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
                     guard !Task.isCancelled, active, revision == id, let recorder else { return }
+                    if let headset, !headset.mayListen {
+                        discardRecording(deactivate: true)
+                        headset.disconnected()
+                        return
+                    }
                     recorder.updateMeters()
-                    if detector.ended(at: ProcessInfo.processInfo.systemUptime, level: recorder.averagePower(forChannel: 0)) {
+                    let ended = detector.ended(at: ProcessInfo.processInfo.systemUptime,
+                                               level: recorder.averagePower(forChannel: 0))
+                    if monitoringHeadset, detector.heardSpeech, let headset {
+                        // Only decode the interruption, including a short lead-in for the first syllable.
+                        skipLead = max(0, recorder.currentTime - 0.9)
+                        handedOff = true
+                        monitoringHeadset = false
+                        maxDuration?.cancel()
+                        maxDuration = Task {
+                            do { try await Task.sleep(for: .seconds(44)) } catch { return }
+                            guard !Task.isCancelled, active, revision == id else { return }
+                            whenFull()
+                        }
+                        headset.interrupt()
+                    }
+                    if ended {
                         whenFull()
                         return
                     }
@@ -262,7 +349,7 @@ enum AgentWhisper {
     }
 
     func finish(language: String) async throws -> String {
-        guard active, let file = recordingURL else { throw APIError.input }
+        guard active, !monitoringHeadset, let file = recordingURL else { throw APIError.input }
         let id = revision
         releaseMic()
         processing = true
@@ -288,6 +375,7 @@ enum AgentWhisper {
                            cancellation: LocalWhisperEngine.Cancellation) async throws -> [LocalWhisperEngine.Segment] {
         await AgentVoiceDownload.releaseSynthesisResources()
         try cancellation.checkCancellation()
+        let offset = skipLead
         let models = AgentWhisper.availableModels(for: language)
         guard !models.isEmpty else { throw APIError.storage }
         for (index, model) in models.enumerated() {
@@ -298,7 +386,7 @@ enum AgentWhisper {
                     try await withTaskCancellationHandler {
                         try await Task.detached(priority: .userInitiated) {
                             try AgentWhisper.transcribeSegments(file, language: language, model: model,
-                                                               cancellation: cancellation)
+                                                               cancellation: cancellation, skipLead: offset)
                         }.value
                     } onCancel: { cancellation.cancel() }
                 }
@@ -313,21 +401,27 @@ enum AgentWhisper {
 
     func cancel() {
         cancelDecode?()
-        revision = UUID()
         segments = []
-        releaseMic()
+        discardRecording(deactivate: true)
+    }
+
+    private func discardRecording(deactivate: Bool) {
+        revision = UUID()
+        releaseMic(deactivate: deactivate)
         if let recordingURL { try? FileManager.default.removeItem(at: recordingURL) }
         recordingURL = nil
     }
 
-    private func releaseMic() {
+    private func releaseMic(deactivate: Bool = true) {
+        monitoringHeadset = false
+        handedOff = false
         silenceMonitor?.cancel()
         silenceMonitor = nil
         maxDuration?.cancel()
         maxDuration = nil
         if let recorder {
             recorder.stop()
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            if deactivate { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         }
         recorder = nil
         active = false

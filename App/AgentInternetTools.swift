@@ -78,7 +78,7 @@ private enum ExaPublicSearch {
     }
     static let paidSearchKey = "fadedai.composio.phone.paid-search.v1"
 
-    static func research(query: String, api: LiveAPI?, rankWithNvidia: Bool = false) async throws -> AgentWebSources {
+    static func research(query: String, api: LiveAPI?, rankWithNvidia: Bool = false, phoneOwner: UUID? = nil) async throws -> AgentWebSources {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, query.count <= 2_000 else { throw APIError.input }
         let pc: (() async throws -> AgentWebSources)? = api.map { api in
@@ -91,6 +91,10 @@ private enum ExaPublicSearch {
             guard available else { throw AgentInternetPayload.WebFailure.disabled }
             let url = URL(string: query)
             let isLink = url?.host != nil && ["https", "http"].contains(url?.scheme?.lowercased() ?? "")
+            // Check the actual route, including an unavailable PC falling back to
+            // phone search. Standalone manual lookups do not belong to an agent.
+            let phoneTool = isLink ? "web_read" : "web_search"
+            if let phoneOwner { try PhoneAgentToolAccess.require(phoneTool, owner: phoneOwner) }
             var pages: [AgentInternetPayload.Page]
             if provider == .exa {
                 if isLink {
@@ -104,6 +108,7 @@ private enum ExaPublicSearch {
             } else {
                 pages = try await composioPages(query, isLink: isLink)
             }
+            if let phoneOwner { try PhoneAgentToolAccess.require(phoneTool, owner: phoneOwner) }
             if rankWithNvidia, !isLink, pages.count > 1 {
                 do {
                     let order = try await NvidiaCloud.rerank(query: query, excerpts: pages.map { $0.title + "\n" + $0.text })
@@ -114,6 +119,7 @@ private enum ExaPublicSearch {
                     try Task.checkCancellation()
                 }
             }
+            if let phoneOwner { try PhoneAgentToolAccess.require(phoneTool, owner: phoneOwner) }
             return AgentWebSources(context: pages.map { "\($0.title)\n\($0.url.absoluteString)\n\($0.text)" }.joined(separator: "\n\n"),
                 sources: pages.map { .init(title: $0.title, url: $0.url, readPage: $0.readPage) },
                 indexedExcerpts: provider == .exa && !isLink)
@@ -250,9 +256,10 @@ private enum ExaPublicSearch {
         return try await parcelEvidence(trackingID: trackingID, client: client)
     }
 
-    static func parcelEvidence(reference: AssistantParcelWatch.Reference) async throws
+    static func parcelEvidence(reference: AssistantParcelWatch.Reference, onAccount: String? = nil) async throws
         -> (trackingID: String?, accountID: String, observation: AssistantParcelWatch.Observation?) {
         let client = try await AgentPhoneMailClient.connect()
+        if let onAccount, onAccount != client.accountID { throw AgentPhoneMail.Failure.changed }
         let trackingID: String
         switch reference {
         case .tracking(let id): trackingID = id

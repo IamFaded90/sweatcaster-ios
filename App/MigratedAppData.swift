@@ -171,7 +171,11 @@ import Observation
     }
 
     func saveRegularStudioTurns(_ turns: [PrivateChatTurn]) throws {
-        let retained = Array(turns.suffix(100))
+        // A scheduled publication or open photo draft must survive messages
+        // from the other bots. Explicit deletion still removes the turn.
+        let overflow = turns.dropLast(min(100, turns.count))
+        let pending = overflow.filter { $0.agentAction?.instagramDraft != nil && $0.agentAction?.receipt == nil }
+        let retained = pending + turns.suffix(100)
         try persist(JSONEncoder().encode(retained), for: .turns)
         pruneInstagramPhotos(keeping: Set(retained.filter { $0.agentAction?.instagramDraft?.hasPhoto == true }.map(\.id)))
     }

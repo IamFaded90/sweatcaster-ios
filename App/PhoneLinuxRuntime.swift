@@ -124,8 +124,9 @@ extension LocalCodeRunner {
         guard ready, recipe.code.utf8.count <= 8_000, files.count <= 5,
               files.reduce(input.utf8.count, { $0 + $1.text.utf8.count }) <= 160_000 else { throw LocalCode.Failure.invalid }
         let runID = beginScreen(title: recipe.name, code: recipe.code, phase: .starting)
+        let session = UUID()
         do {
-            let assets = try await PhoneLinuxAssets.shared.payload()
+            let assets = try await PhoneLinuxAssets.shared.payload(for: session)
             try Task.checkCancellation()
             let result = try await withTaskCancellationHandler {
                 let value = try await web.callAsyncJavaScript(PhoneLinux.bridge,
@@ -141,9 +142,15 @@ extension LocalCodeRunner {
                 }
                 guard let text = outcome["text"] as? String, text.utf8.count <= 80_000 else { throw LocalCode.Failure.invalid }
                 return text
-            } onCancel: { Task { @MainActor in self.stop() } }
+            } onCancel: { Task { @MainActor in if self.screen.id == runID { self.stop() } } }
+            await PhoneLinuxAssets.shared.release(session)
+            try Task.checkCancellation()
             finishScreen(id: runID, result: result)
             return result
-        } catch { finishScreen(id: runID, error: error); throw error }
+        } catch {
+            await PhoneLinuxAssets.shared.release(session)
+            finishScreen(id: runID, error: error)
+            throw error
+        }
     }
 }

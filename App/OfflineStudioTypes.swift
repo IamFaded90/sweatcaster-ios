@@ -77,6 +77,77 @@ enum StudioImagePhase: String {
     }
 }
 
+/// Geometry adapted from KIlde/SwiftKilde/SelectedResources.swift (AgentImage).
+/// Chat keeps its existing thumbnail resolution and JPEG output contract.
+enum StudioPhotoGeometry {
+    static let maxEdge = 768
+    static let maxSourcePixels = 120_000_000
+
+    struct Size: Equatable {
+        let width: Int
+        let height: Int
+    }
+
+    static func fit(width: Int, height: Int, orientation: Int) -> Size? {
+        guard width > 0, height > 0, width <= maxSourcePixels / height else { return nil }
+        let rotated = (5...8).contains(orientation)
+        let scale = min(1, Double(maxEdge) / Double(max(width, height)))
+        return Size(width: max(1, Int((Double(rotated ? height : width) * scale).rounded())),
+                     height: max(1, Int((Double(rotated ? width : height) * scale).rounded())))
+    }
+}
+
+/// All dimensions after import are upright, with the origin at top left.
+/// Only the model copy is scaled. The final canvas is never silently reduced.
+struct StudioMaskGeometry: Equatable, Sendable {
+    static let maximumEncodedBytes = 48_000_000
+    let width: Int
+    let height: Int
+
+    init?(width: Int, height: Int, orientation: Int) {
+        guard (1...8).contains(orientation), (16...8_192).contains(width),
+              (16...8_192).contains(height), width <= 16_000_000 / height else { return nil }
+        self.width = orientation >= 5 ? height : width
+        self.height = orientation >= 5 ? width : height
+    }
+
+    // Decoder, original and edit bitmaps, mask, PNG encoder and temporary copies.
+    // Checked again after inference while holding the existing compute lease.
+    var requiredBytes: UInt64 { UInt64(width * height) * 32 + 128 * 1_048_576 }
+
+    /// Fit instead of cropping a long photo. The model and the mask share
+    /// exactly the same integer frame, even when the padding is odd.
+    func frame(inWidth w: Int, height h: Int) -> CGRect? {
+        guard (64...1_024).contains(w), (64...1_024).contains(h),
+              w.isMultiple(of: 64), h.isMultiple(of: 64) else { return nil }
+        let scale = min(Double(w) / Double(width), Double(h) / Double(height))
+        let x = Int((Double(width) * scale).rounded())
+        let y = Int((Double(height) * scale).rounded())
+        guard x >= 16, y >= 16 else { return nil }
+        return CGRect(x: (w - x) / 2, y: (h - y) / 2, width: x, height: y)
+    }
+
+    /// BGRA in memory, ARGB words. Both buffers are tightly packed at the
+    /// original resolution. Unselected pixels are never written to.
+    func compose(original: UnsafeMutableBufferPointer<UInt32>, edit: UnsafeBufferPointer<UInt32>,
+                 mask: [UInt8]) throws -> Bool {
+        guard original.count == width * height, edit.count == original.count,
+              mask.count == original.count else { return false }
+        var changed = false
+        for row in 0..<height {
+            if row.isMultiple(of: 64) { try Task.checkCancellation() }
+            let start = row * width
+            for i in start..<(start + width) where mask[i] > 127 {
+                let value = edit[i]
+                guard value >> 24 == 255 else { return false }
+                if value != original[i] { changed = true }
+                original[i] = value
+            }
+        }
+        return changed
+    }
+}
+
 struct StudioPhotoInput: Transferable {
     let data: Data
 
@@ -85,15 +156,8 @@ struct StudioPhotoInput: Transferable {
             let bytes = try LocalFileStore.checkedFileSize(received.file, maximumBytes: 24_000_000)
             guard (1...24_000_000).contains(bytes) else { throw CocoaError(.fileReadTooLarge) }
             let data = try autoreleasepool {
-                guard let source = CGImageSourceCreateWithURL(received.file as CFURL, nil),
-                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 768
-                      ] as CFDictionary),
-                      let data = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.90) else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
+                guard let source = CGImageSourceCreateWithURL(received.file as CFURL, sourceOptions),
+                      let data = thumbnailJPEG(source) else { throw CocoaError(.fileReadCorruptFile) }
                 return data
             }
             return StudioPhotoInput(data: data)
@@ -104,17 +168,70 @@ struct StudioPhotoInput: Transferable {
         }
     }
 
+    private static var sourceOptions: CFDictionary {
+        [kCGImageSourceShouldCache: false] as CFDictionary
+    }
+
     static func downsample(_ bytes: Data) -> Data? {
-        guard bytes.count <= 24_000_000 else { return nil }
+        guard (1...24_000_000).contains(bytes.count) else { return nil }
         return autoreleasepool {
-            guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                      kCGImageSourceCreateThumbnailFromImageAlways: true,
-                      kCGImageSourceCreateThumbnailWithTransform: true,
-                      kCGImageSourceThumbnailMaxPixelSize: 768
-                  ] as CFDictionary) else { return nil }
-            return UIImage(cgImage: image).jpegData(compressionQuality: 0.9)
+            guard let source = CGImageSourceCreateWithData(bytes as CFData, sourceOptions) else { return nil }
+            return thumbnailJPEG(source)
         }
+    }
+
+    private static func thumbnailJPEG(_ source: CGImageSource) -> Data? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              let target = StudioPhotoGeometry.fit(width: width, height: height,
+                                                   orientation: properties[kCGImagePropertyOrientation] as? Int ?? 1),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(target.width, target.height)
+              ] as CFDictionary)
+        else { return nil }
+
+        // Re-encode our small image without forwarding the original photo's metadata.
+        return UIImage(cgImage: image).jpegData(compressionQuality: 0.9)
+    }
+}
+
+/// Private image editing only. The small, upright JPEG remains the only
+/// reference handed to chat or PC. Original bytes never leave the session.
+struct StudioEditingPhoto: Transferable, Sendable {
+    let preview: Data
+    let original: Data?
+    let geometry: StudioMaskGeometry?
+
+    init(bytes: Data, preview: Data) {
+        self.preview = preview
+        let dimensions = Self.dimensions(of: bytes)
+        geometry = dimensions
+        original = dimensions == nil ? nil : bytes
+    }
+
+    private static func dimensions(of bytes: Data) -> StudioMaskGeometry? {
+        guard (1...StudioMaskGeometry.maximumEncodedBytes).contains(bytes.count),
+              let image = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(image) == 1, CGImageSourceGetStatus(image) == .statusComplete,
+              let info = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any],
+              let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int
+        else { return nil }
+        return StudioMaskGeometry(width: w, height: h, orientation: info[kCGImagePropertyOrientation] as? Int ?? 1)
+    }
+
+    private static func load(_ bytes: Data) throws -> Self {
+        guard let preview = StudioPhotoInput.downsample(bytes) else { throw CocoaError(.fileReadCorruptFile) }
+        return Self(bytes: bytes, preview: preview)
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { received in
+            try load(LocalFileStore.readBytes(from: received.file, maximumBytes: 24_000_000))
+        }
+        DataRepresentation(importedContentType: .image) { bytes in try load(bytes) }
     }
 }
 
@@ -273,7 +390,7 @@ enum StudioReferenceMode: String, CaseIterable, Identifiable {
     }
 }
 
-struct StudioReferenceMask {
+struct StudioReferenceMask: Sendable {
     var strokes: [[CGPoint]] = []
     static let brushWidth: CGFloat = 0.09
     var isEmpty: Bool { strokes.isEmpty }
@@ -289,12 +406,10 @@ struct StudioReferenceMask {
         return CGRect(x: x, y: y, width: scaledWidth, height: scaledHeight)
     }
 
-    /// Draw Things uses low-bit class 2 to repaint pixels, and class 0 to preserve them.
-    func encoded(source: CGSize, width: Int, height: Int, repaintValue: UInt8 = 2) throws -> Data {
-        guard !isEmpty, source.width > 0, source.height > 0, width > 0, height > 0 else {
+    func raster(frame: CGRect, width: Int, height: Int) throws -> [UInt8] {
+        guard !isEmpty, !frame.isEmpty, width > 0, height > 0 else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let frame = Self.cropFrame(source: source, width: width, height: height)
         let lineWidth = Self.brushWidth * min(frame.width, frame.height)
         var gray = [UInt8](repeating: 0, count: width * height)
         try gray.withUnsafeMutableBytes { pixels in
@@ -325,6 +440,17 @@ struct StudioReferenceMask {
             }
         }
         guard gray.contains(where: { $0 > 127 }) else { throw CocoaError(.fileReadCorruptFile) }
+        return gray
+    }
+
+    /// Draw Things uses low-bit class 2 to repaint pixels, and class 0 to preserve them.
+    func encoded(source: CGSize, width: Int, height: Int, repaintValue: UInt8 = 2,
+                 fittedFrame: CGRect? = nil) throws -> Data {
+        guard source.width > 0, source.height > 0, width > 0, height > 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let frame = fittedFrame ?? Self.cropFrame(source: source, width: width, height: height)
+        let gray = try raster(frame: frame, width: width, height: height)
         let codes = Data(gray.map { $0 > 127 ? repaintValue : 0 })
         guard let provider = CGDataProvider(data: codes as CFData),
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8,
@@ -358,6 +484,7 @@ struct StudioImageRequest {
     var imageParentName: String? = nil
     let referenceMode: StudioReferenceMode?
     let referenceMask: StudioReferenceMask?
+    var maskPhoto: StudioEditingPhoto? = nil
     let isPrivate: Bool
     let autoSave: Bool
     let botID: UUID?
@@ -562,6 +689,20 @@ private struct StudioImageComparisonCanvas: View {
     }
 }
 
+enum SpeechRegion {
+    // Migrate old language preferences without rewriting saved voice identifiers.
+    static func preferred(_ locale: String) -> String {
+        let base = locale.replacingOccurrences(of: "_", with: "-").split(separator: "-").first
+        return base?.lowercased() == "en" ? "en-US" : locale
+    }
+
+    static func matches(_ candidate: String, language: String) -> Bool {
+        let locale = candidate.replacingOccurrences(of: "_", with: "-").lowercased()
+        if preferred(language) == "en-US" { return locale == "en-us" }
+        return locale.split(separator: "-").first == language.lowercased().split(separator: "-").first
+    }
+}
+
 enum LocalSpeechVoice {
     static let downloadHint = "Hent en Forbedret- eller Premium-stemme under Indstillinger → Tilgængelighed → Læs og tal (Oplæst indhold) → Stemmer."
 
@@ -572,9 +713,9 @@ enum LocalSpeechVoice {
     }
 
     static func options(language: String, includePersonalVoices: Bool = false) -> [AVSpeechSynthesisVoice] {
-        let base = language.split(separator: "-").first
+        let language = SpeechRegion.preferred(language)
         let systemVoices = AVSpeechSynthesisVoice.speechVoices().filter {
-            !$0.voiceTraits.contains(.isPersonalVoice) && $0.language.split(separator: "-").first == base
+            !$0.voiceTraits.contains(.isPersonalVoice) && SpeechRegion.matches($0.language, language: language)
         }
             .sorted { lhs, rhs in
                 let leftMatch = lhs.language == language
@@ -583,12 +724,17 @@ enum LocalSpeechVoice {
                 if lhs.quality != rhs.quality { return lhs.quality.rawValue > rhs.quality.rawValue }
                 return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
             }
-        return includePersonalVoices ? personalVoices + systemVoices : systemVoices
+        let personal = includePersonalVoices ? personalVoices.filter {
+            language != "en-US" || SpeechRegion.matches($0.language, language: language)
+        } : []
+        return personal + systemVoices
     }
 
     static func preferred(language: String) -> AVSpeechSynthesisVoice? {
         if let voice = options(language: language).first { return voice }
-        guard let voice = AVSpeechSynthesisVoice(language: language), !voice.voiceTraits.contains(.isPersonalVoice) else { return nil }
+        guard let voice = AVSpeechSynthesisVoice(language: SpeechRegion.preferred(language)),
+              SpeechRegion.matches(voice.language, language: language),
+              !voice.voiceTraits.contains(.isPersonalVoice) else { return nil }
         return voice
     }
 
@@ -602,7 +748,7 @@ enum LocalSpeechVoice {
 
     static func forReply(_ voice: AVSpeechSynthesisVoice?, language: String?) -> AVSpeechSynthesisVoice? {
         guard let language else { return voice }
-        if let voice, voice.language.split(separator: "-").first == language.split(separator: "-").first {
+        if let voice, SpeechRegion.matches(voice.language, language: language) {
             return voice
         }
         return preferred(language: language)
@@ -634,7 +780,8 @@ enum LocalSpeechVoice {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !spoken.isEmpty else { return text }
         let markdown = try? AttributedString(markdown: spoken, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-        return markdown.map { String($0.characters) } ?? spoken
+        let readable = markdown.map { String($0.characters) } ?? spoken
+        return PCSpeechPassages.spokenProse(readable)
     }
 
     static func label(_ voice: AVSpeechSynthesisVoice) -> String {

@@ -1,4 +1,5 @@
 import CastBrowserFeature
+import FadedAISpeakerRuntime
 import SwiftUI
 
 @MainActor struct PhoneFilmCompanionView: View {
@@ -390,9 +391,16 @@ import SwiftUI
     }
     private func read() {
         if speech.playing || speech.loading { speech.stop(); return }
-        guard let voice = DownloadedAgentVoice.selected(voiceID).flatMap({ AgentVoiceDownload.available($0) ? $0 : nil }) ?? DownloadedAgentVoice.playable.first else { showVoices = true; return }
+        let pinned = DownloadedAgentVoice.selected(voiceID)
+        let language = LocalSpeechVoice.detectedReplyLanguage(answer) ?? pinned?.fixedLanguage ?? "da-DK"
+        let fallback = language == "en-US" ? DownloadedAgentVoice(code: "voice.auto") : DownloadedAgentVoice.playable.first
+        guard let voice = pinned ?? fallback,
+              AgentVoiceDownload.available(voice), voice.engine?.supports(language) != false else {
+            showVoices = true
+            return
+        }
         MusicPlayer.shared.pause()
-        speech.playDownloaded(text: answer, voice: voice, agentID: nil, language: LocalSpeechVoice.detectedReplyLanguage(answer) ?? "da-DK", rate: 1)
+        speech.playDownloaded(text: answer, voice: voice, agentID: nil, language: language, rate: 1)
     }
     private func stop() {
         limit?.cancel(); operation?.cancel(); operation = nil

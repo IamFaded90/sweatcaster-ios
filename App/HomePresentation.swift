@@ -1,5 +1,6 @@
 // Håndterer login, præsentation og appens fælles PC-opdateringer.
 
+import CastBrowserFeature
 import SwiftUI
 import UIKit
 
@@ -73,30 +74,45 @@ extension Home {
             refreshQueueBadge()
             openShortcut()
         }
-        .onOpenURL { url in
-            guard url.scheme == "fadedai" else { return }
-            if url.host == "agent-shortcut" {
-                do { try AgentShortcutBridge.receive(url) } catch { AppDiagnostics.record(error) }
-                return
-            }
-            switch url.host {
-            case "video": openVideoJobs()
-            case "code": selectSpace(.library)
-            default: break
-            }
-        }
+        .modifier(WorkLinks(open: openWorkLink))
         .onChange(of: shortcut) { openShortcut() }
         .onReceive(NotificationCenter.default.publisher(for: PCChatOutbox.didChange)) { _ in refreshQueueBadge() }
         .onChange(of: phase, initial: true) { _, value in
             if value == .background { LocalCompute.suspend() }
             if value == .active { LocalCompute.resume() }
         }
-        .task(id: renderActivityKey) {
-            await RenderLiveActivity.shared.sync(jobs: model.jobs, codeJobs: model.observedCodeJobs,
-                                                 videoWindow: model.jobsObservationWindow,
-                                                 codeWindow: model.codeJobsObservationWindow, pairing: renderActivityPairing,
-                                                 connected: model.connected, enabled: liveActivityEnabled)
+        .background {
+            RenderActivityMonitor(model: model, pcRevision: renderActivityKey, pairing: renderActivityPairing,
+                                  enabled: liveActivityEnabled && !privateStudioPresented && !model.isDemo)
         }
+    }
+
+    private func openWorkLink(_ url: URL) -> WorkLinks.Sheet? {
+        guard url.scheme == "fadedai" else { return nil }
+        if url.host == "agent-shortcut" {
+            do { try AgentShortcutBridge.receive(url) } catch { AppDiagnostics.record(error) }
+            return nil
+        }
+        // Navigation only. A URL can never approve a request or control a receiver.
+        guard !privateStudioPresented, url.user == nil, url.password == nil, url.port == nil,
+              let host = url.host, url.path.isEmpty, url.query == nil, url.fragment == nil else { return nil }
+        switch host {
+        case "video": openVideoJobs()
+        case "code": selectSpace(.library)
+        case "cast", "assistant-work", "song", "image", "local-video", "download":
+            guard !model.isDemo else { return nil }
+            if model.needsPairing { enteredWithoutPC = true }
+            switch host {
+            case "cast": CastLibraryBridge.showControls(); selectSpace(.entertainment)
+            case "assistant-work": return .tasks
+            case "song": selectSpace(.music)
+            case "image": if !showOfflineStudio { openStudio(.images) }
+            case "local-video": return .video
+            default: showPhoneModels = true
+            }
+        default: break
+        }
+        return nil
     }
 
     private func teamRoster(close: (() -> Void)?) -> some View {
@@ -239,7 +255,7 @@ extension Home {
                 .toolbar { Button("Luk") { showAttentionQueue = false } }
             }
         }
-        .sheet(isPresented: $showPhoneModels) { PhoneModelsView() }
+        .sheet(isPresented: $showPhoneModels) { PhoneModelsView(initialImages: StudioImageDownloads.shared.activeModel != nil) }
         .sheet(isPresented: $showFadedCamera) { NavigationStack { FadedCaptureView(modal: true) } }
     }
 
@@ -380,6 +396,7 @@ extension Home {
                                 showChat = false
                             }
                         }, preferPhone: preferPhoneInChat, embedded: embedded,
+                        focusRequest: embedded && selectedHomeTab == Space.notes.rawValue ? $homeChatFocus : .constant(false),
                         newConversationRequest: newChatRequest,
                         onConsumeNewConversation: { newChatRequest = nil },
                         openBots: {

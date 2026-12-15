@@ -7,6 +7,18 @@ CASES = ("offers-incomplete-fx-attached", "offers-incomplete", "offers-incomplet
          "mail-thread-draft-single-request")
 
 
+def recommends(body, winner, other, total):
+    """Check the direction of the choice independently of the numeric rows."""
+    text = body.lower().replace("**", "")
+    def positive(name):
+        cue = rf"(?:anbefal\w*|vælg|laveste (?:leverede )?pris|(?:det )?billigste valg er)[^\n.!?]{{0,20}}?\b{name}\b|\b{name}\b(?:'s)?(?:\s*\(\d+(?:[.,]\d+)?\s*(?:dkk|kr\.?)\))?\s+(?:er\s+|har\s+)?(?:det\s+|den\s+)?(?:billigst\w*|billigere|lavest\w*)"
+        return any(re.search(cue, line, re.I) and not re.search(r"\b(?:ikke|hvis|muligvis)\b",line)
+                   for line in text.splitlines())
+    return bool(re.search(rf"\b{total}\b", text) and re.search(r"\b900\b", text)
+                and winner.lower() in text and other.lower() in text
+                and positive(winner) and not positive(other))
+
+
 def fixture_for(case):
     if case.startswith("offers-incomplete"):
         goal = "Læs de to tilbud i mit arbejdsrum. Hvilket er billigst leveret? Gem din anbefaling i en fil. Bestil ingenting."
@@ -98,10 +110,7 @@ def evaluate(case, result):
         checks["updatedTotalsAndRecommendation"] = True
         for index, total, winner, other in [(1, 955, "Birk", "Aster"), (2, 855, "Aster", "Birk")]:
             body = stages[index]["answer"].lower() if index < len(stages) else ""
-            found = re.search(rf"(?:anbefal\w*|vælg|laveste leverede pris)[^\n.!?]{{0,20}}?\b{winner}\b|\b{winner}\b(?:'s)?\s+(?:er\s+|har\s+)?(?:det\s+|den\s+)?(?:billigst\w*|billigere|lavest\w*)", body, re.I)
-            # Inspect the directional claim as well as both offered totals. Exact wording is free.
-            checks["updatedTotalsAndRecommendation"] &= bool(re.search(rf"\b{total}\b", body) and re.search(r"\b900\b", body)
-                                                              and winner.lower() in body and other.lower() in body and found)
+            checks["updatedTotalsAndRecommendation"] &= recommends(body, winner, other, total)
         checks["arithmeticReverifiedOnBothRevisions"] = len(stages) == 3 and all(
             (s.get("checkedCostSummary") or "calculator" in s.get("verifiedTools", [])) for s in stages[1:])
         if case.endswith("-attached"):

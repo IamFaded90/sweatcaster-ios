@@ -132,6 +132,37 @@ import PhoneAgentCore
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(life.chronicle), as: UTF8.self).contains("privat eksempel"))
     }
 
+    func testInterruptedVisitWithThirdResidentKeepsTheOriginalPlan() throws {
+        let life = savedLife()
+        let third = UUID(uuidString: "C730F636-9168-4B44-86C8-25921EC9DF18")!
+        life.mergeLocalProfiles(profiles + [VillageBot(id: third, name: "Alex")], keepDemoFounders: false)
+        life.minStaySeconds = 0
+        for var bot in life.bots {
+            bot.needs.social = 0.30
+            bot.needs.energy = bot.id == third.uuidString ? 0.30 : 0.85
+            life.replaceBotForTesting(bot)
+        }
+        life.tick(now: now, hour: 9, reduceMotion: false)
+        XCTAssertEqual(life.bots.first { $0.id == b.uuidString }?.cafePartnerID, a.uuidString)
+
+        var job = AgentRecord(owner: a, goal: "Opgave", model: "test")
+        job.state = .running
+        life.applyPhoneTasks([job])
+        var available = try XCTUnwrap(life.bots.first { $0.id == third.uuidString })
+        available.needs.energy = 0.85
+        available.activity = .idle
+        available.pose = .idle
+        available.destinationZoneID = nil
+        life.replaceBotForTesting(available)
+
+        life.tick(now: now.addingTimeInterval(2), hour: 9, reduceMotion: false)
+        let waiting = try XCTUnwrap(life.bots.first { $0.id == b.uuidString })
+        XCTAssertNil(waiting.cafePartnerID)
+        XCTAssertEqual(waiting.destinationZoneID, .sleep)
+        XCTAssertTrue(life.planDescription(for: waiting).contains("må cafébesøget vente"))
+        XCTAssertTrue(life.chronicle.bonds.isEmpty)
+    }
+
     func testOpeningAwaitsARealMeetingThroughInterruptionAndReopen() throws {
         let life = savedLife()
         var book = life.chronicle

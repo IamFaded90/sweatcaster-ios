@@ -5,6 +5,7 @@ import PhoneAgentCore
 /// Updates are scoped to one owner and one Page revision. The normal agent loop chooses the steps.
 @MainActor enum AssistantPageUpdates {
     static func checkDue() async {
+        guard !Task.isCancelled, !LocalCompute.isRunning, LocalCompute.queuedCount == 0 else { return }
         do {
             for page in try await AssistantPageStore.shared.due().prefix(2) {
                 try Task.checkCancellation()
@@ -27,9 +28,12 @@ import PhoneAgentCore
         }
         let content: AssistantPage.Content
         do {
+            guard PhoneAgentToolAccess.allowed(scheduled ? "set_page_schedule" : "update_page", owner: owner) else {
+                throw PhoneAgentError.invalid("AI’en har ikke lov til at læse og opdatere Pages. Din gemte side er bevaret.")
+            }
             content = try await proposedContent(for: claim.page)
             try Task.checkCancellation()
-            guard PhoneAgentToolAccess.enabled("Pages", owner: owner) else { throw PhoneAgentError.missing }
+            guard PhoneAgentToolAccess.allowed(scheduled ? "set_page_schedule" : "update_page", owner: owner) else { throw PhoneAgentError.missing }
         } catch {
             let reason = error is CancellationError ? "Opdateringen blev afbrudt. Sidste resultat er bevaret." : error.localizedDescription
             try await pages.finish(claim, content: nil, message: reason)
@@ -45,7 +49,7 @@ import PhoneAgentCore
         let owner = page.owner
         let knownBot = owner == ChatView.mainPreferenceOwnerID ||
             ((try? MigratedAppData.shared.loadBots().get()) ?? []).contains(where: { $0.id == owner })
-        guard knownBot, owner != VillageBot.lumiID, PhoneAgentToolAccess.enabled("Pages", owner: owner) else {
+        guard knownBot, owner != VillageBot.lumiID, PhoneAgentToolAccess.allowed("update_page", owner: owner) else {
             throw PhoneAgentError.invalid("Denne AI har ikke længere adgang til Pages.")
         }
         guard let request = page.schedule?.updatePrompt ?? page.refreshPrompt, !request.isEmpty else {
@@ -83,6 +87,7 @@ import PhoneAgentCore
             return proposal ?? raw
         }, execute: { call, task in
             try await PhoneAgentMCP.call(call, task: task, specs: catalog) { call, task in
+                guard PhoneAgentToolAccess.allowed(call.tool, owner: owner) else { throw PhoneAgentError.missing }
                 switch call.tool {
                 case "get_page":
                     return .init(call: call, output: try AssistantPageTools.pageState(page), verified: true)

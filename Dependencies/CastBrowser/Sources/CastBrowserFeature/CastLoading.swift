@@ -5,8 +5,17 @@ extension CastAppModel {
     func startCast(_ video: VideoCandidate, initialPosition: Double, preferences: CastLoadPreferences = .init()) {
         currentAttemptIsPlaying = false
         guard let mediaURL = URL(string: video.url), ["http", "https"].contains(mediaURL.scheme?.lowercased() ?? "") else { return }
+        castBackground.stop()
+        resetReceiverProbes()
+        endPhoneRelay()
         let id = UUID()
         attemptID = id
+        checkingReceiver = nil
+        needsStatusCheck = false
+        sentAttempt = nil
+        pendingAutoCast = nil
+        pendingAutoCastDate = nil
+        pendingAutoCastPosition = 0
         castLoadPreferences = preferences
         retryTarget = (video, initialPosition)
         canRetryCast = false
@@ -50,7 +59,14 @@ extension CastAppModel {
                 }
                 return
             }
-            PhoneStreamProxy.shared.prepare(cookies: cookies, userAgent: userAgent, referer: video.pageURL, capturedHeadersByURL: capturedHeaders) { result in
+            self.transferMeter = CastTransferMeter(source: mediaURL)
+            PhoneStreamProxy.shared.prepare(cookies: cookies, userAgent: userAgent, referer: video.pageURL,
+                                            capturedHeadersByURL: capturedHeaders, onTransfer: { [weak self] event in
+                Task { @MainActor in
+                    guard let self, self.attemptID == id else { return }
+                    self.noteTransfer(event)
+                }
+            }) { result in
                 DispatchQueue.main.async {
                     guard self.attemptID == id else { return }
                     switch result {
@@ -127,6 +143,14 @@ extension CastAppModel {
 
     func load(_ video: VideoCandidate, from mediaURL: URL, on session: GCKCastSession, hlsFormats: HLSFormats?,
               initialPosition: Double = 0) {
+        guard !castInBackground,
+              GCKCastContext.sharedInstance().sessionManager.currentCastSession === session else {
+            loadStarted = nil
+            castFeedback = nil
+            canRetryCast = true
+            status = "TV-forbindelsen skiftede. Vælg TV og prøv igen."
+            return
+        }
         if !castLoadPreferences.keepVolume, session.currentDeviceVolume < 0.01 {
             _ = session.setDeviceVolume(0.5)
             receiverVolume = 0.5
@@ -160,7 +184,7 @@ extension CastAppModel {
         builder.metadata = metadata
         let tracks = video.subtitles.enumerated().compactMap { index, item -> GCKMediaTrack? in
             guard let source = URL(string: item.url), ["http", "https"].contains(source.scheme?.lowercased() ?? ""),
-                  let url = mediaRoute == .phone ? PhoneStreamProxy.shared.proxiedURL(for: source) : source else { return nil }
+                  let url = mediaRoute == .phone ? PhoneStreamProxy.shared.proxiedURL(for: source, video: false) : source else { return nil }
             return GCKMediaTrack(identifier: Int(index + 1), contentIdentifier: url.absoluteString,
                                  contentType: item.mime, type: .text, textSubtype: .subtitles,
                                  name: item.name, languageCode: item.language, customData: nil)
@@ -179,6 +203,7 @@ extension CastAppModel {
         addDiagnostic(initialPosition > 0 ? "Genoptager fra \(initialPosition.clockString)." : "Starter fra begyndelsen.")
         let id = attemptID
         loadStarted = Date()
+        sentAttempt = id
         let request = client.loadMedia(mediaInformation, autoplay: castLoadPreferences.autoplay, playPosition: initialPosition)
         let delegate = CastRequestStatus()
         loadDelegate = delegate
@@ -192,7 +217,13 @@ extension CastAppModel {
             DispatchQueue.main.async {
                 guard let self, self.attemptID == id else { return }
                 self.addDiagnostic("Cast-kommando fejlede: \(error.localizedDescription)")
-                self.recoverCast(id)
+                if self.loadStarted != nil { self.checkReceiver(for: id) }
+            }
+        }
+        delegate.onAbort = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.attemptID == id, self.loadStarted != nil else { return }
+                self.checkReceiver(for: id)
             }
         }
         request.delegate = delegate

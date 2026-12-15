@@ -150,7 +150,16 @@ struct VillageLifeBot: Identifiable, Equatable, Sendable {
     var sleepBonusReadyAt: Date = .distantPast
     var cafeCooldownUntil: Date = .distantPast
 
+    // These are game characters. Their IDs must never be treated as agent accounts.
+    var isVillageOnly: Bool { id.hasPrefix("local-life-") }
+    var residentAge: Int?
+    var residentTrait: String?
+    var residentReaction: String?
+
     var poseLabel: String {
+        if let age = residentAge, age < 18, localPractice {
+            return zoneID == .video ? "Leger med film" : "Udforsker værkstedet"
+        }
         if let phoneTaskLabel { return phoneTaskLabel }
         return VillageCopy.activityLabel(
             activity,
@@ -238,8 +247,15 @@ enum VillageCamera {
         value.isFinite ? min(zoomRange.upperBound, max(zoomRange.lowerBound, value)) : 1
     }
 
+    /// The complete drawing surface, including the part behind the edge of the phone.
+    static func worldSize(for frame: CGSize) -> CGSize {
+        guard frame.width > 0, frame.height > 0 else { return .zero }
+        let width = max(frame.width, frame.height * VillageMapLayout.aspect)
+        return CGSize(width: width, height: width / VillageMapLayout.aspect)
+    }
+
     static func clampOffset(_ proposed: CGSize, zoom: CGFloat, frame: CGSize, content: CGSize? = nil) -> CGSize {
-        guard zoom.isFinite, zoom > 1.001, frame.width > 0, frame.height > 0 else { return .zero }
+        guard zoom.isFinite, zoom >= 1, frame.width > 0, frame.height > 0 else { return .zero }
         let artwork = content ?? frame
         let maxX = max(0, (artwork.width * zoom - frame.width) / 2)
         let maxY = max(0, (artwork.height * zoom - frame.height) / 2)
@@ -251,7 +267,7 @@ enum VillageCamera {
 
     /// The point on the artwork at the middle of the viewport, independent of display size.
     struct Focus: RawRepresentable, Equatable {
-        static let storageKey = "village.map.focus.v1"
+        static let storageKey = "village.map.focus.v2"
         static let center = Focus(x: 0.5, y: 0.5)
         let x: CGFloat
         let y: CGFloat
@@ -271,8 +287,8 @@ enum VillageCamera {
         }
 
         init(offset: CGSize, zoom: CGFloat, frame: CGSize) {
-            let artwork = VillageMapLayout.imageRect(in: frame).size
-            guard zoom.isFinite, zoom > 1.001, artwork.width > 0, artwork.height > 0 else {
+            let artwork = VillageCamera.worldSize(for: frame)
+            guard zoom.isFinite, zoom >= 1, artwork.width > 0, artwork.height > 0 else {
                 self = .center
                 return
             }
@@ -282,7 +298,7 @@ enum VillageCamera {
         }
 
         func offset(zoom: CGFloat, frame: CGSize, adding translation: CGSize = .zero) -> CGSize {
-            let artwork = VillageMapLayout.imageRect(in: frame).size
+            let artwork = VillageCamera.worldSize(for: frame)
             let initial = CGSize(width: (0.5 - x) * artwork.width * zoom,
                                  height: (0.5 - y) * artwork.height * zoom)
             let visible = VillageCamera.clampOffset(initial, zoom: zoom, frame: frame, content: artwork)

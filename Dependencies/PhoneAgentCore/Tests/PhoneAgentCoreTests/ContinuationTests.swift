@@ -65,7 +65,11 @@ import XCTest
             if turns == 1 { return "{\"tool\":\"document_create\",\"input\":{\"text\":\"Prisen er 300 DKK\"}}" }
             return "{\"finish\":\"Gemt\",\"evidence\":[\"\(try db.load(task.id).receipts[0].id)\"]}"
         },review:{ prompt,_ in
-            XCTAssertFalse(prompt.contains("Køb ikke noget"))
+            // The prohibition must reach the reviewer as an instruction only.
+            let sections = prompt.components(separatedBy:"SOURCE DATA (excerpt; absence is not evidence):")
+            XCTAssertEqual(sections.count,2)
+            XCTAssertTrue(sections.first?.contains("Køb ikke noget") == true)
+            XCTAssertFalse(sections.last?.contains("Køb ikke noget") == true)
             XCTAssertTrue(prompt.contains("Prisen er 300 DKK"))
             return "{\"issue\":\"\",\"pass\":true}"
         },execute:{call,_ in .init(call:call,output:"Gemt og genlæst",verified:true,changesData:true) })
@@ -115,6 +119,118 @@ import XCTest
         XCTAssertNotEqual(result.state,.completed); XCTAssertFalse(result.resultsChecked)
         XCTAssertEqual(result.describedTools,["calculator"])
     }
+    func testToolDiscoveryRanksOnlyAvailableToolsByMeaningfulKeywords() throws {
+        let catalog = [
+            AgentToolDiscovery.spec,
+            AgentToolSpec("web_search", "Søg på offentlige hjemmesider."),
+            AgentToolSpec("workspace_read", "Læs en fil i privat arbejdsrum."),
+            AgentToolSpec("calendar_list", "Vis kalender og aftaler.")
+        ]
+        XCTAssertEqual(
+            try AgentToolDiscovery.names(#"{"query":"læs fil i arbejdsrum"}"#, allowed: catalog).first,
+            "workspace_read"
+        )
+        XCTAssertFalse(
+            try AgentToolDiscovery.names(#"{"query":"kalender aftaler"}"#, allowed: catalog).contains("mail_send")
+        )
+        XCTAssertThrowsError(try AgentToolDiscovery.names(#"{"query":"mail_send"}"#, allowed: catalog))
+    }
+
+    func testShortPromiseContinuesWithinTheSameTaskAndNeverCountsAsDone() async throws {
+        let db = try AgentTaskStore()
+        let loop = PhoneAgentLoop(store: db)
+        let task = AgentRecord(owner: UUID(), goal: "Beregn beløbet fra de to linjer", model: "local")
+        try db.save(task)
+        XCTAssertFalse(AgentResultReview.promisesUnfinishedWork("Jeg vil tjekke det, når du har givet tilladelse."))
+        XCTAssertFalse(AgentResultReview.promisesUnfinishedWork("Vil du have, at jeg tjekker det?"))
+        var passes = 0
+        var performed = 0
+        let result = try await loop.run(task.id, tools: [.init("calculator", "Regn")], model: { _, _ in
+            passes += 1
+            if passes == 1 { return #"{"finish":"Jeg vil beregne beløbet."}"# }
+            if passes == 2 { return #"{"tool":"calculator","input":"20+30"}"# }
+            let receipt = try XCTUnwrap(db.load(task.id).receipts.last)
+            return "{\"finish\":\"Beløbet er 50.\",\"evidence\":[\"\(receipt.id)\"]}"
+        }, execute: { call, _ in
+            performed += 1
+            return .init(call: call, output: "50", verified: true)
+        })
+        XCTAssertEqual(performed, 1)
+        XCTAssertEqual(result.state, .completed)
+        XCTAssertEqual(result.answer, "Beløbet er 50.")
+    }
+
+    func testVerifiedReadIsNotRepeatedAfterAnInterveningTool() async throws {
+        let db = try AgentTaskStore()
+        let loop = PhoneAgentLoop(store: db)
+        let task = AgentRecord(owner: UUID(), goal: "Læs filen og beregn beløbet", model: "local")
+        try db.save(task)
+        let read = #"{"tool":"workspace_read","input":"a"}"#
+        var pass = 0
+        var executed: [String] = []
+        let result = try await loop.run(task.id, tools: [.init("workspace_read", "Læs"), .init("calculator", "Beregn")],
+                                       model: { _, _ in
+            pass += 1
+            switch pass {
+            case 1, 3: return read
+            case 2: return #"{"tool":"calculator","input":"20+30"}"#
+            default:
+                let receipt = try XCTUnwrap(db.load(task.id).receipts.last)
+                return "{\"finish\":\"Beløbet er 50.\",\"evidence\":[\"\(receipt.id)\"]}"
+            }
+        }, execute: { call, _ in
+            executed.append(call.tool)
+            return .init(call: call, output: "50", verified: true)
+        })
+        XCTAssertEqual(executed, ["workspace_read", "calculator"])
+        XCTAssertEqual(result.state, .completed)
+    }
+
+    func testApprovedHandoffRetryReusesOnlyTheSameRecipientTicketAndExcerpt() throws {
+        let db = try AgentTaskStore()
+        var source = AgentRecord(owner: UUID(), goal: "Vælg en bog", model: "phone")
+        source.answer = "Første bog er lang. Anden bog er kort."
+        source.state = .completed
+        try db.save(source)
+        let target = AgentTaskStore.ReviewTarget(owner: UUID(), model: "phone")
+        let permitted: Set<UUID> = [target.owner]
+        let sent = try db.forkReviews(from: source, excerpt: "Første bog er lang.", mode: .challenge,
+                                      recipients: [target], permittedOwners: permitted)
+        let retried = try db.forkReviews(from: source, excerpt: "Første bog er lang.", mode: .challenge,
+                                         recipients: [target], permittedOwners: permitted)
+        XCTAssertEqual(sent, retried)
+        XCTAssertEqual(retried.first?.context, "Første bog er lang.")
+        XCTAssertThrowsError(try db.forkReviews(from: source, excerpt: "Anden bog er kort.", mode: .challenge,
+                                               recipients: [target], permittedOwners: permitted))
+    }
+
+    func testReadBackAfterWriteIsNotSuppressedAsADuplicate() async throws {
+        let db = try AgentTaskStore()
+        let loop = PhoneAgentLoop(store: db)
+        let task = AgentRecord(owner: UUID(), goal: "Læs filen, ret værdien og kontrollér ændringen", model: "local")
+        try db.save(task)
+        let read = #"{"tool":"workspace_read","input":"a"}"#
+        var pass = 0
+        var executed: [String] = []
+        let result = try await loop.run(task.id, tools: [.init("workspace_read", "Læs"),
+                                                       .init("write_value", "Ret", changesData: true)],
+                                       model: { _, _ in
+            pass += 1
+            switch pass {
+            case 1, 3: return read
+            case 2: return #"{"tool":"write_value","input":"50"}"#
+            default:
+                let receipt = try XCTUnwrap(db.load(task.id).receipts.last)
+                return "{\"finish\":\"Beløbet er 50.\",\"evidence\":[\"\(receipt.id)\"]}"
+            }
+        }, execute: { call, _ in
+            executed.append(call.tool)
+            return .init(call: call, output: "50", verified: true, changesData: call.tool == "write_value")
+        })
+        XCTAssertEqual(executed, ["workspace_read", "write_value", "workspace_read"])
+        XCTAssertEqual(result.state, .completed)
+    }
+
     func testCompactCatalogKeepsShortArgumentContractsAndDefersOnlyLongSchemas() async throws {
         let db = try AgentTaskStore(), loop = PhoneAgentLoop(store: db)
         let task = AgentRecord(owner: UUID(), goal: "Undersøg materialet", model: "local"); try db.save(task)
@@ -171,12 +287,44 @@ import XCTest
         XCTAssertThrowsError(try store.load(owned.id, owner: b))
     }
 
+    func testPinnedLocalReviewerIsBoundToOneRevisionAndCanOnlyReview() throws {
+        let db = try AgentTaskStore()
+        var original = AgentRecord(owner: UUID(), goal: "Tjek kilderne", model: "arbejde")
+        original.state = .paused
+        original.localReviewerID = "kontrol"
+        try db.save(original)
+        var current = try db.load(original.id, owner: original.owner)
+        XCTAssertEqual(current.localReviewer(for: AgentResultReview.rules), "kontrol")
+        XCTAssertEqual(current.localReviewer(for: AgentDelivery.secondOpinion), "kontrol")
+        XCTAssertNil(current.localReviewer(for: AgentWorkPlan.rules))
+        XCTAssertNil(current.localReviewer(for: AgentMessageDraft.rules))
+        XCTAssertNil(current.localReviewer(for: "Brug værktøjer"))
+        current.cloudProvider = "cloud"
+        XCTAssertNil(current.localReviewer(for: AgentResultReview.rules))
+        current.cloudProvider = nil
+        current.isSharedExcerpt = true
+        XCTAssertNil(current.localReviewer(for: AgentDelivery.secondOpinion))
+        current.isSharedExcerpt = nil
+        current.photoInput = "foto"
+        XCTAssertNil(current.localReviewer(for: AgentResultReview.rules))
+        let revised = try db.revise(original.id, owner: original.owner, message: "Tilføj en konklusion", expected: original)
+        XCTAssertNil(revised.localReviewerID)
+    }
+
     func testSupplementaryPhotoKeepsOriginalAndCanResumeExactlyOnceForTheSameOwner() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
         let owner = UUID(), extra = UUID()
         var first = AgentRecord(owner: owner, goal: "Identificer kortet", model: "lokal")
         first.photoInput = first.id.uuidString + ".image"
+        first.imageReaderID = "første-læser"
+        do {
+            let db = try AgentTaskStore(path: url.path)
+            try db.save(first)
+        }
+        first = try AgentTaskStore(path: url.path).load(first.id, owner: owner)
+        XCTAssertEqual(first.imageReaderID, "første-læser")
+        XCTAssertEqual(first.model, "lokal")
         try first.recordPhotoReading("Bagsiden. Kortnummer ulæseligt.", extra: nil)
         first.state = .needsHelp; first.message = "Vis et foto af nummeret."
         let original = first.context
@@ -184,7 +332,8 @@ import XCTest
             let db = try AgentTaskStore(path: url.path)
             try db.save(first)
             XCTAssertThrowsError(try db.revise(first.id, owner: UUID(), message: "Forsiden", expected: first, addingPhoto: extra))
-            let selected = try db.revise(first.id, owner: owner, message: "Her er forsiden", expected: first, addingPhoto: extra)
+            let selected = try db.revise(first.id, owner: owner, message: "Her er forsiden", expected: first,
+                                         addingPhoto: extra, imageReaderID: "læser")
             XCTAssertEqual(selected.id, first.id); XCTAssertEqual(selected.owner, owner)
             XCTAssertEqual(selected.photoNames, [first.id.uuidString + ".image", first.extraPhotoName(extra)])
             XCTAssertEqual(selected.context, original); XCTAssertEqual(selected.unreadPhotoID, extra)
@@ -192,6 +341,8 @@ import XCTest
         }
         let reopened = try AgentTaskStore(path: url.path)
         var task = try reopened.load(first.id, owner: owner)
+        XCTAssertEqual(task.model, "lokal")
+        XCTAssertEqual(task.imageReaderID, "læser")
         XCTAssertThrowsError(try task.recordPhotoReading("Forkert billedesvar", extra: UUID()))
         try task.recordPhotoReading("Forside. Nummer 018/100.", extra: extra)
         try reopened.save(task)

@@ -4,15 +4,18 @@ import UniformTypeIdentifiers
 
 @MainActor struct GGUFModelsView: View {
     private let featured: PhoneModels.Entry?
+    private let installedRows: [GGUFPhoneModel]?
     private let canStart: Bool
     private let showsModelLink: Bool
     private let showsTransfer: Bool
     private let privateSessionModel: String?
     private let onSelection: (@MainActor (String) -> Void)?
-    init(featured: PhoneModels.Entry? = nil, canStart: Bool = true, showsModelLink: Bool = true,
+    init(featured: PhoneModels.Entry? = nil, installedRows: [GGUFPhoneModel]? = nil,
+         canStart: Bool = true, showsModelLink: Bool = true,
          showsTransfer: Bool = true, privateSessionModel: String? = nil,
          onSelection: (@MainActor (String) -> Void)? = nil) {
         self.featured = featured
+        self.installedRows = installedRows
         self.canStart = canStart
         self.showsModelLink = showsModelLink
         self.showsTransfer = showsTransfer
@@ -56,7 +59,15 @@ import UniformTypeIdentifiers
     var body: some View {
         Group {
             if let featured { catalogCard(featured) }
-            else { browser }
+            else if let installedRows {
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    if let notice { FadedDetailText(notice) }
+                    ForEach(installedRows) { model in
+                        if model.id != installedRows.first?.id { Divider() }
+                        installedRow(model)
+                    }
+                }
+            } else { browser }
         }
         .onAppear { reload(); downloads.activate() }
         .onChange(of: downloads.revision) { reload() }
@@ -158,7 +169,7 @@ import UniformTypeIdentifiers
             Button("Hent modellen") { startTransfer(file) }
                 .disabled(!canStartTransfer || !PhoneModels.hasDownloadSpace(bytes: file.requiredStorage))
         } message: { file in
-            Text("\(file.name) fylder \(ModelDiskStorage.gigabytes(file.bytes)). Beregnet RAM-behov ved start: ca. \(ModelDiskStorage.gigabytes(Int64(PhoneMemoryBudget.ggufRequiredMiB(bytes: file.bytes)) * 1_048_576)).")
+            Text("\(file.name) fylder \(ModelDiskStorage.gigabytes(file.bytes)). Beregnet RAM-behov ved start: ca. \(ModelDiskStorage.gigabytes(Int64(PhoneMemoryBudget.ggufRequiredMiB(bytes: file.bytes, filename: file.name)) * 1_048_576)).")
         }
         .onAppear { keySaved = GGUFHubKey.load() != nil }
         .sheet(isPresented: $showKey, onDismiss: { keyDraft = "" }) { keySheet }
@@ -207,12 +218,6 @@ import UniformTypeIdentifiers
                        systemImage: favorites.contains(model.id) ? "star.fill" : "star") { toggleFavorite(model.id) }
                     .labelStyle(.iconOnly)
                     .frame(minWidth: 44, minHeight: 44)
-                Menu {
-                    Button("Slet \(model.name)", systemImage: "trash", role: .destructive) { deletionChoice = model }
-                } label: {
-                    Label("Administrér \(model.name)", systemImage: "ellipsis.circle")
-                        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                }.disabled(working)
             }
             TimelineView(.periodic(from: .now, by: 4)) { _ in
                 let fit = PhoneMemoryBudget.assess(model).fit
@@ -226,6 +231,9 @@ import UniformTypeIdentifiers
             if let entry = PhoneModels.catalog.first(where: { $0.selectionID == model.id }) {
                 Text(entry.bestFor).font(.subheadline)
             }
+            if privateSessionModel == nil, let summary = PhoneSpecialistRouter.testSummary(for: model) {
+                FadedDetailText(summary)
+            }
             FadedDetailText("\(ModelDiskStorage.gigabytes(model.bytes)) lager · ca. \(ModelDiskStorage.gigabytes(estimated)) RAM")
             if !isSelected || onSelection != nil {
                 FadedSecondaryButton(onSelection == nil ? "Sæt som standard" : "Brug her", icon: "checkmark") {
@@ -233,6 +241,9 @@ import UniformTypeIdentifiers
                     else { selected = model.id }
                 }
             }
+            FadedSecondaryButton("Slet model", icon: "trash", role: .destructive) { deletionChoice = model }
+                .disabled(!canStartTransfer)
+                .accessibilityLabel("Slet \(model.name)")
         }.padding(.vertical, 8)
     }
 
@@ -369,7 +380,7 @@ import UniformTypeIdentifiers
 
     private func fileChoice(_ file: GGUFHub.File, ramAvailable: UInt64, ramPhysical: UInt64,
                             storageAvailable: Int64?) -> some View {
-        let memory = PhoneMemoryBudget.ggufRequiredMiB(bytes: file.bytes) * 1_048_576
+        let memory = PhoneMemoryBudget.ggufRequiredMiB(bytes: file.bytes, filename: file.name) * 1_048_576
         let fit = PhoneMemoryBudget.assess(required: memory, physical: ramPhysical, available: ramAvailable)
         let hasSpace = (storageAvailable ?? 0) >= file.requiredStorage
         let installed = file.catalogFolder.map { folder in models.contains(where: { $0.uuid == folder }) } ?? false
@@ -424,6 +435,7 @@ import UniformTypeIdentifiers
     }
 
     private func reload() {
+        guard installedRows == nil else { return }
         models = GGUFPhoneModel.installed
         if let featured, featured.id != featured.selectionID, favorites.contains(featured.id) {
             savedFavorites = favorites.subtracting([featured.id]).union([featured.selectionID]).sorted().joined(separator: "|")
@@ -529,18 +541,28 @@ import UniformTypeIdentifiers
 
     private func deletionMessage(_ model: GGUFPhoneModel) -> Text {
         let names = agents(using: model.id).map(\.name).joined(separator: ", ")
-        return Text(names.isEmpty ? model.name : "Disse agenter bruger modellen: \(names).")
+        let affected = names.isEmpty ? "" : " Bruges også af \(names)."
+        return Text("Fjerner \(model.name), dens faste roller og lokale læring fra FadedAI. Samtaler og originalen i Filer bevares.\(affected)")
     }
 
     private func remove(_ model: GGUFPhoneModel, replacement: String?) {
+        guard canStartTransfer else { return }
+        guard !LocalCompute.isRunning else {
+            notice = "Vent til den lokale AI-opgave er færdig, før du sletter modellen."
+            return
+        }
         working = true
         notice = nil
         Task {
             defer { working = false }
             do {
                 try await LocalCompute.run(minimumMiB: 0) {
-                    guard let current = GGUFPhoneModel.installed(id: model.id) else { return }
+                    guard downloads.pending == nil, !otherTransferActive,
+                          let current = GGUFPhoneModel.installed(id: model.id),
+                          current.url == model.url, current.bytes == model.bytes else { throw LocalComputeError.busy }
+                    GGUFPhoneRuntime.releaseIdleWeights()
                     try FileManager.default.removeItem(at: current.url.deletingLastPathComponent())
+                    PhoneSpecialistRouter.forgetModel(model.id)
                     if PhoneModels.selectionID(for: selected) == model.id { selected = replacement ?? "apple" }
                     for bot in agents(using: model.id) {
                         UserDefaults.standard.set(replacement, forKey: PhoneModels.agentModelKey(bot.id))

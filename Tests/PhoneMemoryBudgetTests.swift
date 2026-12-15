@@ -62,6 +62,22 @@ final class MiniCPMCatalogTests: XCTestCase {
 }
 
 final class PhoneConversationHistoryTests: XCTestCase {
+    func testNativePressureKeepsEarlierLimitsAndImmediateAntecedent() {
+        typealias Exchange = PhoneModels.ChatExchange
+        XCTAssertEqual(Exchange.turnToRemove(["Højst 2000 kroner", "Hej", "Rettelse, 1900", "Den blå"]), 1)
+        XCTAssertEqual(Exchange.turnToRemove(["Maks 24", "Maks 22", "Den sidste"]), 0)
+        XCTAssertEqual(Exchange.turnToRemove(["Eneste par"]), 0)
+        XCTAssertNil(Exchange.turnToRemove([]))
+        var guardrail = Exchange.ContextPressure()
+        XCTAssertTrue(guardrail.tryShorterReply(measured: -1, capacity: 3072))
+        XCTAssertTrue(guardrail.tryShorterReply(measured: -1, capacity: 3072))
+        XCTAssertFalse(guardrail.tryShorterReply(measured: -1, capacity: 3072))
+        var another = Exchange.ContextPressure()
+        XCTAssertTrue(another.tryShorterReply(measured: 2600, capacity: 3072))
+        XCTAssertTrue(another.tryShorterReply(measured: 2600, capacity: 3072))
+        XCTAssertTrue(another.tryShorterReply(measured: 2590, capacity: 3072))
+        XCTAssertFalse(another.tryShorterReply(measured: 2580, capacity: 3072))
+    }
     func testStudioKeepsLatestCorrectionWithinItsOwnTokenBudget() {
         let turn = PhoneModels.ChatExchange(prompt: "Farven er rød. " + String(repeating: "💙", count: 3_000)
             + "Rettelse: turkis.", reply: "Jeg har læst rettelsen.")

@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-extension BotComputerView {
+extension BotComputerDesk {
     private func localTaskModel(_ id: String) -> Bool {
         id == Qwen35HauhauCS.pcID || id == Dolphin8B.pcID
     }
@@ -15,10 +15,52 @@ extension BotComputerView {
         return OpenRouterCloud.title(id)
     }
 
+    private func needsAttention(_ job: BotComputerJob) -> Bool {
+        job.status.canCancel || (job.status == .completed && job.phoneKind != nil &&
+            !appliedPhoneJobs.split(separator: ",").contains(Substring(job.id.uuidString)))
+    }
+
+    @ViewBuilder func jobBoard(_ client: BotComputerClient) -> some View {
+        if !store.jobs.isEmpty || store.catalogError != nil {
+            let query = jobQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let matching = store.jobs.filter {
+                query.isEmpty || $0.prompt.localizedStandardContains(query) ||
+                    jobLabel($0).localizedStandardContains(query) ||
+                    $0.result?.localizedStandardContains(query) == true
+            }
+            let active = matching.filter { needsAttention($0) }
+            let rows = active + matching.filter { !needsAttention($0) }
+            let limit = max(3, active.count)
+            FadedCard(accent: desktopTint) {
+                VStack(alignment: .leading, spacing: 10) {
+                    FadedSectionLabel("PC-opgaver")
+                    if let message = store.catalogError { FadedDetailText(message) }
+                    if let date = store.catalogAt {
+                        Text("Senest bekræftet " + date.formatted(date: .abbreviated, time: .standard))
+                            .font(.caption).foregroundStyle(palette.secondary)
+                    }
+                    if store.jobs.count > 3 || !jobQuery.isEmpty {
+                        TextField("Søg i hentede opgaver og svar", text: $jobQuery)
+                            .textFieldStyle(.plain).padding(12).fadedGlassSurface(radius: 14)
+                    }
+                    if rows.isEmpty && !query.isEmpty { FadedDetailText("Ingen fund i de hentede opgaver.") }
+                    ForEach(Array(rows.prefix(showArchivedJobs ? rows.count : limit))) { job in
+                        jobRow(job, client: client)
+                    }
+                    if rows.count > limit {
+                        Button(showArchivedJobs ? "Vis færre" : "Vis \(rows.count - limit) mere") {
+                            showArchivedJobs.toggle()
+                        }.frame(minHeight: 44)
+                    }
+                }
+            }
+        }
+    }
+
     func jobs(_ client: BotComputerClient) -> some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 12) {
-                FadedSectionLabel("Opgaver")
+                FadedSectionLabel("Ny PC-opgave")
                 if phoneKind == nil, let available = store.status?.taskModels, !available.isEmpty {
                     Picker("Model til opgaven", selection: $taskModel) {
                         Text("Lokal PC-model").tag(nil as String?)
@@ -97,13 +139,8 @@ extension BotComputerView {
                 }
                 FadedPrimaryButton(phoneKind != nil ? "Bed om forslag" : webSearch ? "Send opgave med websøgning" : "Send opgave",
                                    icon: "arrow.up") { submit(client) }
-                    .disabled(!store.canSend || store.busy || cleanPrompt.isEmpty || cleanPrompt.unicodeScalars.count > 2_000)
-                if let message = store.catalogError {
-                    Text(message).foregroundStyle(palette.secondary)
-                } else if store.jobs.isEmpty && store.loadedCatalog {
-                    Text("Botten har endnu ingen opgaver.").foregroundStyle(palette.secondary)
-                }
-                ForEach(store.jobs) { job in jobRow(job, client: client) }
+                    .disabled(!store.canSend || store.busy || !store.loadedCatalog || store.catalogError != nil ||
+                              cleanPrompt.isEmpty || cleanPrompt.unicodeScalars.count > 2_000)
             }
         }
     }
@@ -167,12 +204,15 @@ extension BotComputerView {
                 Label(taskModelTitle(model), systemImage: localTaskModel(model) ? "desktopcomputer" : "cloud").font(.caption)
             }
             if let error = job.error { Text(error).font(.subheadline).foregroundStyle(palette.secondary) }
-            if let result = job.result, !result.isEmpty {
+            if let result = job.report {
                 if job.phoneKind != nil {
                     Text(result).foregroundStyle(palette.secondary)
                 } else {
                     DisclosureGroup("Læs resultat") {
                         Text(result).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        Button("Kopiér resultat", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = result
+                        }.frame(minHeight: 44)
                     }
                 }
             }
@@ -192,13 +232,13 @@ extension BotComputerView {
                     }
                 }
             }
-            if let action = job.phoneAction, action.kind == job.phoneKind {
+            if job.status == .completed, let action = job.phoneAction, action.kind == job.phoneKind {
                 if appliedPhoneJobs.split(separator: ",").contains(Substring(job.id.uuidString)) {
                     Label("Oprettet på iPhone", systemImage: "checkmark.circle")
                 } else {
                     FadedSecondaryButton("Gennemgå \(action.kind.title.lowercased())", icon: "checkmark.circle") {
                         reviewingPhoneJob = job
-                    }
+                    }.disabled(!store.canSend || store.catalogError != nil)
                 }
             } else if job.phoneKind != nil && job.status == .completed {
                 FadedSecondaryButton("Ret opgaven", icon: "pencil") { reuse(job) }
@@ -212,17 +252,34 @@ extension BotComputerView {
                 FadedSecondaryButton("Brug opgaven igen", icon: "arrow.counterclockwise") { reuse(job) }
                 if job.hasTaskContext == true { FadedDetailText("Hent opslaget igen, hvis du vil bruge det i den nye opgave.") }
             }
+            if !job.status.canCancel && store.status?.removeItems == true {
+                removalButton(.job, id: job.id, title: job.prompt, client: client)
+            }
         }
     }
 
+    private func removalButton(_ kind: BotComputerRemoval.Kind, id: UUID, title: String,
+                               client: BotComputerClient) -> some View {
+        Button(kind == .job ? "Slet opgave og resultat" : "Slet PC-kopi", systemImage: "trash", role: .destructive) {
+            removingItem = .init(id: id, owner: client.botID, pc: client.api.queueTargetID, kind: kind, title: title)
+        }.frame(minHeight: 44).disabled(store.busy || !store.canSend || store.catalogError != nil)
+    }
+
     func jobLabel(_ job: BotComputerJob) -> String {
+        if job.status.canCancel && (!store.canSend || store.catalogError != nil) {
+            return "Sidst set · \(job.status.title)"
+        }
+        if job.phoneKind == nil && job.status == .completed && job.report == nil {
+            return "PC’en afsluttede opgaven uden et læsbart svar"
+        }
         guard job.phoneKind != nil, job.status == .completed else { return job.status.title }
         return job.phoneAction == nil ? "Afventer et svar fra dig" : "Forslag klar"
     }
 
     func reuse(_ job: BotComputerJob) {
         prompt = job.prompt
-        sourceFile = job.fileID
+        sourceFile = store.files.first { $0.id == job.fileID }?.id
+        if job.fileID != nil && sourceFile == nil { store.feedback = "Vælg en kildefil igen, før du sender opgaven." }
         taskContext = nil
         phoneKind = job.phoneKind
         taskModel = job.taskModel
@@ -234,6 +291,9 @@ extension BotComputerView {
         FadedCard {
             VStack(alignment: .leading, spacing: 12) {
                 FadedSectionLabel("Filer")
+                if let status = store.status, status.removeItems != true {
+                    FadedDetailText("Opdatér FadedAI på din PC for at slette opgaver og filer herfra.")
+                }
                 FadedSecondaryButton("Importér tekstfil", icon: "square.and.arrow.down") { importFile = true }
                     .disabled(store.busy || !store.canSend)
                 if store.files.isEmpty && store.loadedCatalog {
@@ -265,6 +325,11 @@ extension BotComputerView {
                 }
                 .accessibilityLabel("Del en kopi af \(file.name)")
                 .disabled(store.busy || !store.canSend)
+            }
+            if store.status?.removeItems == true, let client {
+                let jobTitle = store.jobs.first { $0.id == file.id }?.prompt
+                removalButton(file.report == true ? .job : .file, id: file.id,
+                              title: jobTitle ?? (file.name + " · " + String(file.id.uuidString.prefix(8))), client: client)
             }
         }
     }

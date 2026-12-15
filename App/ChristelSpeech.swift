@@ -1,4 +1,5 @@
 import AVFAudio
+import FadedAISpeakerRuntime
 import Security
 import SwiftUI
 
@@ -105,6 +106,33 @@ enum ChristelSpeech {
 }
 
 enum PCSpeechPassages {
+    // Only the spoken copy changes. Keep source links and references intact
+    // in the transcript. Do not remove ordinary numbers, prices or subscripts.
+    static func spokenProse(_ text: String) -> String {
+        let result = text
+            .replacingOccurrences(of: #"(?i)\b(?:https?://|www\.)[^\s<>]*[^\s<>.,!?:;)]"#,
+                                  with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<![\p{L}\d])\[\d{1,3}(?:\s*[,–-]\s*\d{1,3})*\]"#,
+                                  with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[ \t]+([.,!?;])"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"[ \t]{2,}"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard result.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains) else {
+            // Keep symbol-only answers working. A bare source URL needs a short cue.
+            if text.range(of: #"(?i)\b(?:https?://|www\.)"#, options: .regularExpression) != nil {
+                return "Link"
+            }
+            return text
+        }
+        return result
+    }
+
+    static func speech(_ text: String, maximumScalars: Int, opening: Int) -> [String] {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return pieces(clean, maximumScalars: maximumScalars, firstMaximumScalars: opening)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
     // The paired Python service counts Unicode code points in each request.
     static func split(_ text: String) -> [String] {
         pieces(text, maximumScalars: 500).compactMap {
@@ -148,12 +176,62 @@ enum PCSpeechPassages {
     }
 }
 
+/// Time from the user's tap through synthesis to the first playback request. Never keeps text, audio, account identifiers or agent names.
+struct SpeechPlaybackTiming {
+    private(set) var startedAt = ContinuousClock.now
+    private(set) var firstAudio: Duration?
+    private(set) var interruptions = 0
+    private(set) var timeouts = 0
+    private(set) var failures = 0
+    private(set) var deadline: ContinuousClock.Instant?
+    private var budget = Duration.seconds(12)
+
+    mutating func begin(slowerVoice: Bool, now: ContinuousClock.Instant = .now) {
+        startedAt = now
+        firstAudio = nil
+        budget = .seconds(slowerVoice ? 25 : 12)
+        waitForAudio(now: now)
+    }
+
+    mutating func waitForAudio(now: ContinuousClock.Instant = .now) {
+        deadline = now.advanced(by: budget)
+    }
+
+    func expired(at time: ContinuousClock.Instant = .now) -> Bool {
+        deadline.map { time >= $0 } ?? false
+    }
+
+    mutating func playing(now: ContinuousClock.Instant = .now) {
+        deadline = nil
+        if firstAudio == nil { firstAudio = startedAt.duration(to: now) }
+    }
+
+    enum End { case completed, interrupted, expired, failed }
+    mutating func end(_ reason: End) {
+        deadline = nil
+        switch reason {
+        case .completed: break
+        case .interrupted: interruptions += 1
+        case .expired: timeouts += 1
+        case .failed: failures += 1
+        }
+    }
+
+    var firstMilliseconds: Int? {
+        guard let time = firstAudio?.components else { return nil }
+        return Int(time.seconds * 1_000 + time.attoseconds / 1_000_000_000_000_000)
+    }
+}
+
 @MainActor final class ChristelPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var loading = false
     @Published private(set) var playing = false
     @Published private(set) var notice: String?
     private var player: AVAudioPlayer?
     private var pending: Task<Void, Never>?
+    private var stallMonitor: Task<Void, Never>?
+    private var headset: AgentHeadsetInterruption?
+    private(set) var timing = SpeechPlaybackTiming()
     private var endOfPassage: CheckedContinuation<Void, Never>?
     private var run = UUID()
     private var sessionActive = false
@@ -183,30 +261,57 @@ enum PCSpeechPassages {
 
     func playKokoro(text: String, voice: String, agentID: UUID, pc: LiveAPI) {
         stop()
-        start(parts: PCSpeechPassages.split(text), agentID: agentID, failure: "Kokoro kunne ikke læse op på den parrede PC.") { part in
+        start(parts: PCSpeechPassages.speech(text, maximumScalars: 500, opening: 120), agentID: agentID, failure: "Kokoro kunne ikke læse op på den parrede PC.") { part in
             try await pc.kokoroAudio(part, voice: voice)
         }
     }
 
     func playAgentVoice(text: String, voice: AgentPCVoice, agentID: UUID, pc: LiveAPI, pan: Float = 0) {
         stop()
-        startClips(parts: PCSpeechPassages.split(text), agentID: agentID, pan: pan, failure: "\(voice.name) kunne ikke læse op på den parrede PC.") { part in
+        startClips(parts: PCSpeechPassages.speech(text, maximumScalars: 500, opening: 120), agentID: agentID, pan: pan, failure: "\(voice.name) kunne ikke læse op på den parrede PC.") { part in
             try await pc.agentPCVoiceClip(part, voice: voice)
         }
     }
 
     func playDownloaded(text: String, voice: DownloadedAgentVoice, agentID: UUID?, language: String = "da-DK",
-                        rate: Double = 1, pan: Float = 0, quickStart: Bool = false, pausesMusic: Bool = true) {
+                        rate: Double = 1, pan: Float = 0, quickStart: Bool = false, pausesMusic: Bool = true,
+                        headset: AgentHeadsetInterruption? = nil) {
         stop()
         guard AgentVoiceDownload.available(voice) else {
             notice = "Hent stemmepakken under Vælg og hør stemmer."
             return
         }
-        let parts = PCSpeechPassages.pieces(text, maximumScalars: 180, firstMaximumScalars: quickStart ? 90 : nil)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        requestedRate = voice.cloneID == nil ? 1 : Float(min(1.8, max(0.6, rate.isFinite ? rate : 1)))
-        start(parts: parts, agentID: agentID, pan: pan, pausesMusic: pausesMusic, failure: "Telefonen kunne ikke læse op med " + voice.name + ".") { part in
-            try await AgentVoiceDownload.audio(part, voice: voice, language: language, rate: rate)
+        let locale = language == "auto" ? LocalSpeechVoice.detectedReplyLanguage(text) ?? "da-DK" : language
+        // Choose once for the whole answer, not once per sentence: holding the
+        // current model in RAM must never make the next passage switch voices.
+        let selected: DownloadedAgentVoice
+        if voice.isAutomatic {
+            let downloads = AgentVoiceDownload.shared
+            do {
+                selected = try PhoneVoiceRoute.choose(voice, language: locale,
+                    available: Set(NativeVoicePack.allCases.filter { $0.installed && downloads.installing != $0 }),
+                    original: downloads.installed, freeMiB: LocalCompute.headroom / 1_048_576)
+            } catch {
+                notice = Self.voiceIssue(error, fallback: "Der er ingen klar stemme til dette sprog.")
+                return
+            }
+        } else {
+            selected = voice
+        }
+        let parts = PCSpeechPassages.speech(text, maximumScalars: 180, opening: quickStart ? 90 : 120)
+        let slow = selected.cloneID != nil || selected.engine != nil
+        let usePlayerRate = slow || voice.isAutomatic
+        requestedRate = usePlayerRate ? Float(min(1.8, max(0.6, rate.isFinite ? rate : 1))) : 1
+        playPipeline(parts: parts, agentID: agentID, pan: pan, pausesMusic: pausesMusic,
+                     slowerVoice: slow, headset: headset, failure: "Telefonen kunne ikke læse op med " + selected.name + ".") { part, play in
+            var received = false
+            let stream = AgentVoiceDownload.stream(part, voice: selected, language: locale, rate: usePlayerRate ? 1 : rate)
+            for try await data in stream {
+                try Task.checkCancellation()
+                try await play(AgentSpeechClip(audio: data))
+                received = true
+            }
+            guard received else { throw APIError.malformed }
         }
     }
 
@@ -234,41 +339,82 @@ enum PCSpeechPassages {
 
     private func startClips<Part>(parts: [Part], agentID: UUID?, pan: Float = 0, pausesMusic: Bool = true, failure: String,
                                  audio: @escaping @MainActor (Part) async throws -> AgentSpeechClip) {
+        playPipeline(parts: parts, agentID: agentID, pan: pan, pausesMusic: pausesMusic, failure: failure) { part, play in
+            let clip = try await audio(part)
+            try await play(clip)
+        }
+    }
+
+    private func playPipeline<Part>(
+        parts: [Part], agentID: UUID?, pan: Float, pausesMusic: Bool,
+        slowerVoice: Bool = false, headset: AgentHeadsetInterruption? = nil, failure: String,
+        render: @escaping @MainActor (Part, @MainActor (AgentSpeechClip) async throws -> Void) async throws -> Void
+    ) {
         guard !parts.isEmpty else { notice = "Der er ingen tekst at læse op."; return }
         self.pausesMusic = pausesMusic
+        self.headset = headset
         let current = run
         updatePan(pan)
         loading = true
+        timing.begin(slowerVoice: slowerVoice)
+        armTimeout()
         pending = Task {
             do {
                 for part in parts {
                     try Task.checkCancellation()
-                    let clip: AgentSpeechClip
-                    do { clip = try await audio(part) }
-                    catch {
-                        if !Task.isCancelled, current == run { await waitForPassage() }
-                        throw error
+                    try await render(part) { clip in
+                        try Task.checkCancellation()
+                        guard current == self.run else { throw CancellationError() }
+                        // Pull only one next clip while the current one is playing.
+                        await self.waitForPassage()
+                        try Task.checkCancellation()
+                        guard current == self.run else { throw CancellationError() }
+                        // This second gate also covers a delayed wake from suspension.
+                        if self.timing.expired() {
+                            self.expire()
+                            throw CancellationError()
+                        }
+                        try self.playPassage(clip, agentID: agentID)
                     }
-                    try Task.checkCancellation()
-                    guard current == run else { return }
-                    // Prepare only the next passage while the previous one plays.
-                    await waitForPassage()
-                    try Task.checkCancellation()
-                    guard current == run else { return }
-                    try playPassage(clip, agentID: agentID)
                 }
                 await waitForPassage()
-                if current == run { stop() }
+                if current == run { stop(reason: .completed) }
             } catch {
+                if !Task.isCancelled, current == run { await waitForPassage() }
                 guard !Task.isCancelled, current == run else { return }
-                stop()
+                stop(reason: .failed)
                 if case APIError.http(_, let problem) = error, let message = problem?.message {
                     notice = message
                 } else {
-                    notice = failure
+                    notice = Self.voiceIssue(error, fallback: failure)
                 }
             }
         }
+    }
+
+    private static func voiceIssue(_ error: Error, fallback: String) -> String {
+        if let voice = error as? NativeSpeech.Failure { return voice.errorDescription ?? fallback }
+        if case LocalComputeError.lowMemory = error {
+            return "Der er for lidt ledig hukommelse til denne stemme. Stop en anden lokal opgave og prøv igen."
+        }
+        return fallback
+    }
+
+    private func armTimeout() {
+        stallMonitor?.cancel()
+        let current = run
+        guard let deadline = timing.deadline else { return }
+        stallMonitor = Task { [weak self] in
+            do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+            guard let self, !Task.isCancelled, self.run == current,
+                  self.player == nil, self.timing.expired() else { return }
+            self.expire()
+        }
+    }
+
+    private func expire() {
+        stop(reason: .expired)
+        notice = "Oplæsningen tog for lang tid og blev stoppet. Tryk på oplæsning for at prøve igen."
     }
 
     private func waitForPassage() async {
@@ -283,16 +429,30 @@ enum PCSpeechPassages {
             if pausesMusic { MusicPlayer.shared.pause() }
             motionOwner = VillageSpeechMotion.shared.begin(agentID: agentID) { [weak self] in self?.stop() }
             let session = AVAudioSession.sharedInstance()
-            if pausesMusic { try session.setCategory(.playback, mode: .spokenAudio) }
+            if pausesMusic {
+                if let headset, headset.mayListen {
+                    try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth])
+                } else {
+                    headset = nil
+                    try session.setCategory(.playback, mode: .spokenAudio)
+                }
+            }
             try session.setActive(true)
             sessionActive = true
+            if let headset {
+                guard headset.mayListen else { throw APIError.input }
+                try headset.begin()
+            }
         }
         audioPlayer.delegate = self
         audioPlayer.isMeteringEnabled = true
         audioPlayer.pan = requestedPan
         audioPlayer.enableRate = true; audioPlayer.rate = requestedRate
+        guard !timing.expired() else { expire(); throw CancellationError() }
         player = audioPlayer
-        guard audioPlayer.play() else { throw APIError.malformed }
+        guard audioPlayer.play() else { player = nil; throw APIError.malformed }
+        stallMonitor?.cancel()
+        timing.playing()
         playing = true
         loading = false
         metering = Task { [weak self] in
@@ -314,7 +474,14 @@ enum PCSpeechPassages {
         completion?.resume()
     }
 
-    func stop() {
+    func stop() { stop(reason: .interrupted) }
+
+    private func stop(reason: SpeechPlaybackTiming.End) {
+        if playing || loading { timing.end(reason) }
+        stallMonitor?.cancel()
+        stallMonitor = nil
+        let keepListening = headset?.endPlayback() == true
+        headset = nil
         requestedRate = 1
         pausesMusic = true
         metering?.cancel()
@@ -332,7 +499,7 @@ enum PCSpeechPassages {
         resumeAfterPassage()
         if sessionActive {
             sessionActive = false
-            if !MusicPlayer.shared.playing && !MusicPlayer.shared.loading {
+            if !keepListening && !MusicPlayer.shared.playing && !MusicPlayer.shared.loading {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             }
         }
@@ -342,12 +509,16 @@ enum PCSpeechPassages {
         let identity = ObjectIdentifier(player)
         Task { @MainActor [weak self] in
             guard let self, let current = self.player, ObjectIdentifier(current) == identity else { return }
-            guard flag else { self.stop(); self.notice = "Lyden kunne ikke afspilles færdig."; return }
+            guard flag else { self.stop(reason: .failed); self.notice = "Lyden kunne ikke afspilles færdig."; return }
             self.metering?.cancel()
             self.metering = nil
             self.player = nil
             if let owner = self.motionOwner { VillageSpeechMotion.shared.setSpeaking(false, owner: owner) }
             self.loading = self.endOfPassage == nil
+            if self.loading {
+                self.timing.waitForAudio()
+                self.armTimeout()
+            }
             self.resumeAfterPassage()
         }
     }

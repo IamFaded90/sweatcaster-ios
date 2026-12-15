@@ -1,4 +1,5 @@
 import ActivityKit
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -6,7 +7,7 @@ private struct RenderingWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RenderActivityAttributes.self) { context in
             VStack(alignment: .leading, spacing: 8) {
-                Label(context.attributes.kind == .code ? "FadedAI · Code Bot" : "FadedAI · Video", systemImage: icon(context))
+                Label(title(context), systemImage: icon(context))
                     .font(.headline)
                 status(context)
             }
@@ -33,24 +34,46 @@ private struct RenderingWidget: Widget {
         }
     }
 
+    private func title(_ context: ActivityViewContext<RenderActivityAttributes>) -> String {
+        if let local = context.state.surface { return "FadedAI · " + local.label }
+        return context.attributes.kind == .code ? "FadedAI · Code Bot" : "FadedAI · Video"
+    }
+
     private func icon(_ context: ActivityViewContext<RenderActivityAttributes>) -> String {
-        context.attributes.kind == .code ? "terminal" : "film"
+        context.state.surface?.symbol ?? (context.attributes.kind == .code ? "terminal" : "film")
     }
 
     private func link(_ context: ActivityViewContext<RenderActivityAttributes>) -> URL? {
-        URL(string: context.attributes.kind == .code ? "fadedai://code" : "fadedai://video")
+        if let local = context.state.surface { return URL(string: "fadedai://" + local.destination) }
+        return URL(string: context.attributes.kind == .code ? "fadedai://code" : "fadedai://video")
     }
 
     @ViewBuilder private func status(_ context: ActivityViewContext<RenderActivityAttributes>) -> some View {
-        Text(context.state.phase).font(.subheadline)
-        progress(context)
+        if let film = context.state.filmTitle, context.state.surface == .cast, !context.isStale {
+            Text(film).lineLimit(1).font(.headline).privacySensitive()
+        }
+        if !context.isStale { Text(context.state.phase).font(.subheadline) }
+        if let detail = context.state.detail, !context.isStale {
+            Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+        }
+        if !context.isStale { progress(context) }
+        if context.state.surface == .cast, !context.isStale, let token = context.state.castToken,
+           let playing = context.state.playing {
+            HStack {
+                Button(intent: FadedCastControl(token: token, play: !playing)) {
+                    Label(playing ? "Pause" : "Fortsæt", systemImage: playing ? "pause.fill" : "play.fill")
+                }.buttonStyle(.bordered)
+                Spacer()
+                Label("Tryk for TV", systemImage: "tv").font(.caption)
+            }
+        }
         if let updated = context.state.lastUpdatedAt {
             Text("Senest opdateret \(updated, format: .dateTime.day().month().hour().minute())")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
         if context.isStale {
-            Text("Afventer ny status fra PC’en").font(.caption2).foregroundStyle(.secondary)
+            Text(context.state.surface == nil ? "Afventer ny status fra PC’en" : "Åbn FadedAI for ny status").font(.caption2).foregroundStyle(.secondary)
         }
     }
 

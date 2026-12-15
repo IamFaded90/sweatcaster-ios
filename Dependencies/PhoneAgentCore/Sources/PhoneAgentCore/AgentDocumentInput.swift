@@ -18,6 +18,94 @@ public struct AgentDocumentInput: Decodable, Sendable {
         _=try decode(value)
         return value
     }
+    /// Keep receipt metadata in the task journal. Remove only a standalone
+    /// footer with a task receipt ID or an explicit placeholder about a future
+    /// save ID. Preserve actual source references. Run before preview and write.
+    static func canonicalDraft(_ input: String, title: String, task: AgentRecord) throws -> String {
+        // Never use a truncated copy of the user's brief as the filename of
+        // a price comparison. A title supplied by the author takes priority.
+        let fallback = title == task.goal && AgentCostEvidence.comparison(in: task) != nil
+            ? "Sammenligning af tilbud" : title
+        let raw = try canonical(input, fallbackTitle: fallback)
+        let draft = try decode(raw)
+        if let value = AgentDelivery.singleValue(draft.text,task:task), value != draft.text {
+            return String(decoding:try JSONSerialization.data(withJSONObject:["title":draft.title,"text":value],
+                options:[.sortedKeys,.withoutEscapingSlashes]),as:UTF8.self)
+        }
+        if AgentSourceAccess.wholeTextExport(task) {
+            guard let source = AgentSourceAccess.verifiedWholeText(task),
+                  draft.text.range(of: source, options: .literal) != nil else { return raw }
+            // Only strip framing prose from an already complete copy. Keep
+            // receipt-shaped text in the source itself intact.
+            // A generated summary in the filename becomes stale after an
+            // edit. Keep a stable file identity unless the user requested a title.
+            let wantsTitle = task.goal.range(of: #"(?i)\b(?:hedde|kald\w*|tit(?:el|len)|overskrift\w*|navn\w*|navngiv\w*|title\w*|name\w*|filnavn\w*)\b|\.txt\b"#, options: .regularExpression) != nil
+            let name = task.readSharedFiles.first?.name ?? ""
+            let stem = String(name.dropLast(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let safe = !stem.isEmpty && stem.count <= 140 && stem.rangeOfCharacter(from: CharacterSet.controlCharacters.union(CharacterSet(charactersIn:"/\\"))) == nil
+            let stableTitle = safe ? stem + " · kopi" : "Tekstkopi"
+            let data = try JSONEncoder().encode(["title":wantsTitle ? draft.title : stableTitle, "text":source])
+            return try canonical(String(decoding: data, as: UTF8.self), fallbackTitle: title)
+        }
+        guard !task.receipts.isEmpty,
+              task.userRequest.range(of: #"(?i)\b(?:kvitterings?(?:nummer|id|erne|er)?|receipts?|uuid)\b"#, options: .regularExpression) == nil
+        else { return raw }
+        var body = draft.text
+        let pendingID = #"(?i)(?:\r?\n)+[ \t]*(?:(?:fil(?:en)?|dokument(?:et)?) (?:er )?gemt med|(?:file|document) saved with) (?:uuid|id)[ \t]*:[ \t]*\[(?=[^\]\r\n]{1,100}\])[^\]\r\n]*(?:uuid|generer|generated|placeholder)[^\]\r\n]*\][. \t\r\n]*\z"#
+        if let range = body.range(of:pendingID, options:.regularExpression),
+           !task.context.contains(String(body[range]).trimmingCharacters(in:.whitespacesAndNewlines)),
+           !task.receipts.contains(where: { $0.output.contains(String(body[range]).trimmingCharacters(in:.whitespacesAndNewlines)) }) {
+            body.removeSubrange(range)
+        }
+        let footer = #"(?i)(?:\r?\n)+[ \t]*(?:(?:kvittering(?: for beregning(?:en)?|s[- ]?id)?|receipt(?: id)?)[ \t]*:|(?:(?:fil(?:en)?|dokument(?:et)?) (?:er )?gemt|(?:file|document) saved)(?: med| with)?[ \t]*:?[ \t]+(?:uuid|id)[ \t]*:?)[ \t]*[a-f0-9-]{36}[. \t\r\n]*\z"#
+        while let range = body.range(of: footer, options: .regularExpression),
+              let id = UUID(uuidString: String(body[range].trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "."))).suffix(36))),
+              task.receipts.contains(where: { $0.id == id }) {
+            body.removeSubrange(range)
+        }
+        guard !body.isEmpty, body != draft.text else { return raw }
+        let data = try JSONEncoder().encode(["title":draft.title, "text":body])
+        return try canonical(String(decoding: data, as: UTF8.self), fallbackTitle: title)
+    }
+    /// Reconcile a precise answer that cites an input instead of the resulting
+    /// file. Never infer a save from text, an old revision or another owner.
+    static func matchingSavedAnswer(_ text: String, references: Set<UUID>, task: AgentRecord) -> UUID? {
+        let current = task.currentReceipts
+        guard task.cloudProvider == nil, task.requiresArtifact == true, task.readOnlyTurn != true,
+              task.isSharedExcerpt != true, task.contextOnlyTurn != true,
+              !task.hasUncertainChange, task.pending == nil, !task.executing, task.rejectedCalls?.isEmpty != false,
+              current.filter(\.changesData).count == 1, let saved = current.last, saved.verified,
+              saved.tool == "document_create", saved.changesData, !task.deletedResults.contains(saved.id),
+              task.reviewedArtifacts?.contains(saved.id) == true, !references.isEmpty,
+              references.isSubset(of: Set(current.filter {
+                  !$0.changesData && $0.verified && !task.deletedResults.contains($0.id)
+              }.map(\.id))),
+              let call = task.calls.last(where: { $0.id == saved.id && $0.tool == saved.tool }),
+              let document = try? decode(call.input), document.text.utf8.elementsEqual(text.utf8) else { return nil }
+        return saved.id
+    }
+
+    /// On a malformed final citation discard ALL model prose. The one current,
+    /// reviewed, read-back document can prove its own delivery. No write, lookup,
+    /// fuzzy ID matching, previous revision, or other side effect is eligible.
+    static func reviewedDelivery(_ response: String, task: AgentRecord) -> (id: UUID, text: String)? {
+        guard response.utf8.count <= 16_000,
+              let object = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String:Any],
+              Set(object.keys) == ["finish","evidence"], object["finish"] is String,
+              let refs = object["evidence"] as? [String], refs.count == 1,
+              UUID(uuidString:refs[0]) == nil,
+              task.requiresArtifact == true, task.readOnlyTurn != true, task.contextOnlyTurn != true,
+              task.isSharedExcerpt != true, task.cloudProvider == nil, !task.hasUncertainChange,
+              task.pending == nil, !task.executing, task.rejectedCalls?.isEmpty != false,
+              task.currentReceipts.filter(\.changesData).count == 1,
+              let saved = task.currentReceipts.last, saved.changesData, saved.verified,
+              saved.tool == "document_create", !task.deletedResults.contains(saved.id),
+              task.reviewedArtifacts?.contains(saved.id) == true,
+              let call = task.calls.last(where:{ $0.id == saved.id && $0.tool == saved.tool }),
+              let document = try? decode(call.input) else { return nil }
+        return (saved.id, document.text)
+    }
+
     public static func decode(_ input: String) throws -> Self {
         guard let fields = try? JSONDecoder().decode([String:String].self,from:Data(input.utf8)),
               Set(fields.keys) == ["title","text"], let title = fields["title"], let text = fields["text"],

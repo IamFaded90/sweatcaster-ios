@@ -21,6 +21,7 @@ struct BotComputerStatus: Decodable, Sendable {
     let agentProfile: Bool?
     let webSearch: Bool?
     let taskModels: [String]?
+    var removeItems: Bool? = nil
 }
 
 enum BotPhoneActionKind: String, Codable, CaseIterable, Sendable {
@@ -90,12 +91,33 @@ struct BotComputerJob: Decodable, Identifiable, Sendable {
     let webSearch: Bool?
     let webSources: [WebSource]?
     let taskModel: String?
+
+    // fileID is the INPUT file. Only a completion receipt can supply the report.
+    func belongs(to id: UUID, prompt: String) -> Bool {
+        self.id == id && self.prompt == prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var report: String? {
+        guard status == .completed, let result,
+              !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return result
+    }
 }
 
 struct BotComputerFile: Decodable, Identifiable, Sendable {
     let id: UUID
     let name: String
     let bytes: Int
+    var report: Bool? = nil
+}
+
+struct BotComputerRemoval: Sendable, Identifiable {
+    enum Kind: String, Codable, Sendable { case job, file }
+    let id: UUID
+    let owner: UUID
+    let pc: String
+    let kind: Kind
+    let title: String
 }
 
 struct BotComputerFrame: Sendable {
@@ -105,8 +127,8 @@ struct BotComputerFrame: Sendable {
 }
 
 enum BotComputerRoute: Sendable {
-    case status, start, stop, screen, input, jobs, submitJob, cancelJob(UUID)
-    case files, uploadFile, file(UUID), share
+    case status, start, stop, screen, input, jobs, job(UUID), submitJob, cancelJob(UUID)
+    case files, uploadFile, file(UUID), share, remove
 
     var suffix: String {
         switch self {
@@ -116,16 +138,18 @@ enum BotComputerRoute: Sendable {
         case .screen: "/screen"
         case .input: "/input"
         case .jobs, .submitJob: "/jobs"
+        case .job(let id): "/jobs/\(id.uuidString.lowercased())"
         case .cancelJob(let id): "/jobs/\(id.uuidString.lowercased())/cancel"
         case .files, .uploadFile: "/files"
         case .file(let id): "/files/\(id.uuidString.lowercased())"
         case .share: "/share"
+        case .remove: "/remove"
         }
     }
 
     var method: String {
         switch self {
-        case .status, .screen, .jobs, .files, .file: "GET"
+        case .status, .screen, .jobs, .job, .files, .file: "GET"
         default: "POST"
         }
     }
@@ -178,6 +202,16 @@ struct BotComputerClient: Sendable {
     private struct FileList: Decodable { let files: [BotComputerFile] }
     private struct FileContents: Decodable { let content: String }
     private struct Receipt: Decodable { let ok: Bool }
+    private struct Removal: Encodable {
+        let id: String
+        let kind: BotComputerRemoval.Kind
+        let confirmed: Bool
+    }
+    private struct Removed: Decodable {
+        let id: UUID
+        let kind: BotComputerRemoval.Kind
+        let ok: Bool
+    }
     private struct Draft: Encodable {
         let requestID: String
         let prompt: String
@@ -196,9 +230,24 @@ struct BotComputerClient: Sendable {
     func start() async throws -> BotComputerStatus { try await json(.start) }
     func stop() async throws -> BotComputerStatus { try await json(.stop) }
     func jobs() async throws -> [BotComputerJob] { try await json(.jobs, as: JobList.self).jobs }
+    func receipt(_ id: UUID) async throws -> BotComputerJob? {
+        do {
+            let job: BotComputerJob = try await json(.job(id))
+            guard job.id == id else { throw APIError.malformed }
+            return job
+        } catch APIError.http(404, _) {
+            // Older paired PCs expose the recent list only. A miss is unknown,
+            // never grounds for automatically resubmitting a write.
+            return try await jobs().first(where: { $0.id == id })
+        }
+    }
     func files() async throws -> [BotComputerFile] { try await json(.files, as: FileList.self).files }
     func file(_ id: UUID) async throws -> String { try await json(.file(id), as: FileContents.self).content }
-    func cancel(_ id: UUID) async throws -> BotComputerJob { try await json(.cancelJob(id)) }
+    func cancel(_ id: UUID) async throws -> BotComputerJob {
+        let job: BotComputerJob = try await json(.cancelJob(id))
+        guard job.id == id else { throw APIError.malformed }
+        return job
+    }
 
     func screenshot() async throws -> BotComputerFrame {
         let (data, response) = try await api.botComputerResponse(botID: botID, route: .screen, body: nil)
@@ -218,11 +267,20 @@ struct BotComputerClient: Sendable {
                           fileID: fileID?.uuidString.lowercased(), phoneKind: phoneKind, phoneTime: phoneTime,
                           taskContext: taskContext, agentProfile: agentProfile, webSearch: webSearch ? true : nil,
                           taskModel: taskModel)
-        return try await json(.submitJob, body: JSONEncoder().encode(draft))
+        let job: BotComputerJob = try await json(.submitJob, body: JSONEncoder().encode(draft))
+        guard job.belongs(to: requestID, prompt: prompt) else { throw APIError.malformed }
+        return job
     }
 
     func upload(name: String, content: String) async throws -> BotComputerFile {
         try await json(.uploadFile, body: JSONEncoder().encode(Import(name: name, content: content)))
+    }
+
+    func remove(_ item: BotComputerRemoval) async throws {
+        guard item.owner == botID, item.pc == api.queueTargetID else { throw APIError.malformed }
+        let payload = Removal(id: item.id.uuidString.lowercased(), kind: item.kind, confirmed: true)
+        let result: Removed = try await json(.remove, body: JSONEncoder().encode(payload))
+        guard result.ok, result.id == item.id, result.kind == item.kind else { throw APIError.malformed }
     }
 
     func share(fileID: UUID, with recipient: UUID) async throws -> BotComputerFile {

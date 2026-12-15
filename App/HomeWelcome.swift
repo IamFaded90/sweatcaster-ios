@@ -1,49 +1,70 @@
 import SwiftUI
 
-struct FadedDashboardHero: View {
-    let openAssistant: () -> Void
-    let openVillage: () -> Void
-    let openEvening: () -> Void
-    let openContinue: () -> Void
+@MainActor struct FadedDashboardHero: View {
+    let openPlan: () -> Void
+    let openReview: () -> Void
+    let waiting: Int
+    let planSummary: String?
     @Environment(\.fadedPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage("fadedai.home.nickname") private var nickname = ""
+    @State private var draft = ""
+    @State private var editing = false
+    private var hour: Int { Calendar.current.component(.hour, from: .now) }
     private var greeting: String {
-        switch Calendar.current.component(.hour, from: .now) {
+        switch hour {
         case 5..<11: "Godmorgen"
-        case 11..<17: "Hej igen"
+        case 11..<17: "God eftermiddag"
         case 17..<23: "God aften"
-        default: "Din stille stund"
+        default: "Hej"
         }
     }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text(Date.now.formatted(.dateTime.weekday(.wide).day().month()))
-                .font(.subheadline.weight(.medium)).foregroundStyle(palette.secondary)
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(greeting).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    Text("Dit lille univers").font(.title2.weight(.medium)).foregroundStyle(palette.secondary)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                if !typeSize.isAccessibilitySize { FadedWorldArtwork().frame(width: 132, height: 150).accessibilityHidden(true) }
-            }
-            FadedPrimaryButton("Assistent og opgaver", icon: "sparkles", action: openAssistant)
-            FadedSecondaryButton("Planlæg min aften", icon: "moon.stars", action: openEvening)
-            ViewThatFits(in: .horizontal) {
-                HStack { small("Fortsæt", icon: "play.circle", action: openContinue); small("Besøg landsbyen", icon: "house.lodge", action: openVillage) }
-                VStack { small("Fortsæt", icon: "play.circle", action: openContinue); small("Besøg landsbyen", icon: "house.lodge", action: openVillage) }
-            }
-        }.padding(22).foregroundStyle(palette.text)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: FadedRadius.hero)
-                    .fill(LinearGradient(colors: [FadedBrand.mint.opacity(palette.isDark ? 0.16 : 0.08), FadedBrand.blue.opacity(0.10), FadedColors.purple.opacity(0.09)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            }
-            .fadedGlassSurface(radius: FadedRadius.hero)
-            .shadow(color: FadedBrand.mint.opacity(0.07), radius: 22, y: 7)
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(Date.now.formatted(.dateTime.locale(Locale(identifier: "da_DK")).weekday(.wide).day().month(.wide)))
+                    .font(.subheadline.weight(.medium)).foregroundStyle(palette.secondary)
+                Button { draft = nickname; editing = true } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(nickname.isEmpty ? greeting : "\(greeting), \(nickname)")
+                            .font(.largeTitle.bold()).multilineTextAlignment(.leading)
+                        Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(palette.secondary)
+                    }.frame(minHeight: 44)
+                }.buttonStyle(.plain)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityHint("Tilpas dit navn på Hjem")
+            }.foregroundStyle(palette.text)
+                .alert("Navn på Hjem", isPresented: $editing) {
+                    TextField("Kaldenavn", text: $draft)
+                    Button("Gem") { nickname = String(draft.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32)) }
+                    if !nickname.isEmpty { Button("Fjern navn", role: .destructive) { nickname = "" } }
+                    Button("Annuller", role: .cancel) {}
+                } message: { Text("Bruges kun i din hilsen på denne enhed.") }
+
+            Button(action: waiting > 0 ? openReview : openPlan) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(waiting > 0 ? "Afventer dig" : "Din dag",
+                          systemImage: waiting > 0 ? "checkmark.circle" : "calendar")
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(summary).font(.body).foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Text(waiting > 0 ? "Gennemgå" : (planSummary == nil ? "Planlæg dagen" : "Åbn planen"))
+                        Image(systemName: "arrow.right")
+                    }.font(.subheadline.bold()).padding(.horizontal, 17).frame(minHeight: 44)
+                        .foregroundStyle(palette.onIris).background(palette.iris, in: Capsule())
+                }
+                .multilineTextAlignment(.leading).foregroundStyle(palette.text)
+                .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                .fadedGlassSurface(radius: 24, interactive: true)
+            }.buttonStyle(.plain)
+        }
     }
-    private func small(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label(title, systemImage: icon).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 48) }
-            .buttonStyle(.bordered)
+
+    private var summary: String {
+        if waiting == 1 { return "Én opgave kræver din godkendelse." }
+        if waiting > 1 { return "\(waiting) opgaver kræver din godkendelse." }
+        return planSummary ?? "Find plads til dine opgaver mellem dagens aftaler."
     }
 }
 

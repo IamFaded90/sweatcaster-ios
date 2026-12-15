@@ -2,6 +2,80 @@ import XCTest
 @testable import SweatCaster
 
 final class PhoneVideoMemoryTests: XCTestCase {
+    private func append(_ bytes: [UInt8], to check: inout PhoneVideoFrameCheck,
+                        stride: Int = 8, time: TimeInterval? = nil) throws {
+        let timestamp = time ?? Double(check.count) / 16
+        try bytes.withUnsafeBytes { try check.append($0, bytesPerRow: stride, presentationTime: timestamp) }
+    }
+
+    func testBlankAndFrozenExportsIgnoreAlphaAndRowPadding() throws {
+        var blank = PhoneVideoFrameCheck(width: 2, height: 1, frameCount: 3, frameRate: 16)
+        var still = PhoneVideoFrameCheck(width: 1, height: 2, frameCount: 3, frameRate: 16)
+        for value: UInt8 in [0, 127, 255] {
+            try append([value, 0, 0, 255, value, 0, 0, 255], to: &blank)
+            try append([10, 20, 30, value, value, 0, 0, 0,
+                        40, 50, 60, value, 0, 0, value, 0], to: &still)
+        }
+        XCTAssertThrowsError(try blank.finish()) { XCTAssertEqual($0 as? PhoneVideoFrameCheck.Problem, .blank) }
+        XCTAssertThrowsError(try still.finish()) { XCTAssertEqual($0 as? PhoneVideoFrameCheck.Problem, .frozen) }
+    }
+
+    func testOneLateVisibleChangeAndValidContainerRoundingAreEnough() throws {
+        for length in PhoneVideoLength.allCases {
+            var check = PhoneVideoFrameCheck(width: 2, height: 1, frameCount: length.rawValue, frameRate: 16)
+            for index in 0..<length.rawValue {
+                let rounded = (Double(index) / 16 * 600).rounded() / 600
+                let last: UInt8 = index == length.rawValue - 1 ? 51 : 50
+                try append([8, 8, 8, 255, 10, 20, last, 255], to: &check, time: rounded)
+            }
+            try check.finish()
+        }
+    }
+
+    func testFadeToBlackCanStartAndEndOnTheSameFrame() throws {
+        var check = PhoneVideoFrameCheck(width: 2, height: 1, frameCount: 5, frameRate: 16)
+        let black: [UInt8] = [0, 0, 0, 255, 0, 0, 0, 255]
+        try append(black, to: &check)
+        try append([1, 1, 1, 255, 1, 1, 1, 255], to: &check)
+        try append([2, 1, 1, 255, 8, 8, 8, 255], to: &check)
+        try append(black, to: &check)
+        try append(black, to: &check)
+        try check.finish()
+    }
+
+    func testEveryFrameMustStillDecodeOnTimeAfterMotionIsProven() throws {
+        var check = PhoneVideoFrameCheck(width: 2, height: 1, frameCount: 3, frameRate: 16)
+        let frame: [UInt8] = [0, 1, 2, 255, 3, 4, 5, 255]
+        try append(frame, to: &check)
+        try append([3, 4, 5, 255, 0, 1, 2, 255], to: &check)
+        for time in [Double.nan, .infinity, -1, 1.0 / 16, 3.0 / 16] {
+            XCTAssertThrowsError(try append(frame, to: &check, time: time)) {
+                XCTAssertEqual($0 as? PhoneVideoFrameCheck.Problem, .timing(3))
+            }
+        }
+        XCTAssertThrowsError(try append([1, 2, 3], to: &check)) {
+            XCTAssertEqual($0 as? PhoneVideoFrameCheck.Problem, .unreadable(3))
+        }
+        XCTAssertThrowsError(try append(frame, to: &check, stride: 7))
+        XCTAssertThrowsError(try check.finish()) {
+            XCTAssertEqual($0 as? PhoneVideoFrameCheck.Problem, .count(expected: 3, actual: 2))
+        }
+        try append(frame, to: &check)
+        try check.finish()
+        XCTAssertThrowsError(try append(frame, to: &check)) {
+            XCTAssertEqual($0 as? PhoneVideoFrameCheck.Problem, .count(expected: 3, actual: 4))
+        }
+    }
+
+    func testInvalidVideoLayoutCannotOverflowOrIndexOutsideTheFrame() {
+        var padded = PhoneVideoFrameCheck(width: 1, height: 2, frameCount: 5, frameRate: 16)
+        XCTAssertThrowsError(try append([], to: &padded, stride: .max))
+        var oversized = PhoneVideoFrameCheck(width: .max, height: 2, frameCount: 5, frameRate: 16)
+        XCTAssertThrowsError(try append([], to: &oversized))
+        var invalidRate = PhoneVideoFrameCheck(width: 1, height: 1, frameCount: 5, frameRate: 0)
+        XCTAssertThrowsError(try append([1, 2, 3, 4], to: &invalidRate, stride: 4))
+    }
+
     func testClipLengthsAcceptNormalContainerRoundingButRejectPartialAndOverlongExports() {
         for length in PhoneVideoLength.allCases {
             let frame = TimeInterval(1) / Double(PhoneVideoLength.framesPerSecond)

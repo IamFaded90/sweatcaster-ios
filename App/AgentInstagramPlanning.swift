@@ -85,6 +85,8 @@ struct AgentInstagramJob: Codable, Equatable, Identifiable {
         case "published": return "Udgivet" + account + " · " + Self.date(publishedAt)
         case "cancelled": return "Udgivelsen er annulleret."
         case "failed": return note ?? "Udgivelsen mislykkedes."
+        case "needs_review": return (note ?? "Den oprindelige godkendelse mangler.") + " Åbn kladden i agentchatten for at redigere eller slette den."
+        case "check_receipt": return note ?? "Udgivelsen kan være startet. Kontrollér kontoen, før du laver et nyt opslag."
         case "unconfirmed": return note ?? "Instagram har endnu ikke bekræftet udgivelsen. Tjek kontoen."
         default: return "Kladde"
         }
@@ -110,6 +112,7 @@ struct AgentInstagramJob: Codable, Equatable, Identifiable {
         switch emailState {
         case "sent": lines.append("Rapporten er sendt til din mail.")
         case "failed": lines.append("Rapporten kunne ikke sendes til din mail.")
+        case "skipped": lines.append("Mailen blev sprunget over. Den godkendte Gmail-konto kunne ikke bekræftes. Rapporten er her i chatten.")
         case "unconfirmed": lines.append("Gmail har ikke bekræftet afsendelsen af rapporten.")
         default: break
         }

@@ -1,6 +1,46 @@
 import SwiftUI
 import UIKit
 
+/// Only decode visible results. Keep full-size files for editing and sharing.
+@MainActor private struct AgentResultPreview: View {
+    let file: URL
+    @State private var preview: UIImage?
+    @State private var missing = false
+
+    var body: some View {
+        Group {
+            if let preview { Image(uiImage: preview).resizable().scaledToFit() }
+            else if missing { Label("Billedet kunne ikke vises", systemImage: "photo") }
+            else { ProgressView().frame(maxWidth: .infinity, minHeight: 180) }
+        }
+        .task(id: file) {
+            missing = false
+            let bitmap = await StudioGalleryThumbnailCache.shared.image(for: file, in: StudioImageFiles.library, size: .workbench)
+            guard !Task.isCancelled else { return }
+            preview = bitmap.map { UIImage(cgImage: $0) }
+            missing = bitmap == nil
+        }
+        .onDisappear { preview = nil }
+    }
+}
+
+@MainActor private struct AgentResultDeletion: View {
+    let title: String
+    let remove: () -> Void
+    @State private var confirming = false
+    var body: some View {
+        Button("Slet", systemImage: "trash", role: .destructive) { confirming = true }
+            .frame(minHeight: 44)
+            .accessibilityLabel("Slet billede")
+            .confirmationDialog("Slet dette billede?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Slet billede", role: .destructive, action: remove)
+                Button("Annuller", role: .cancel) {}
+            } message: {
+                Text("»\(String(title.prefix(90)))« fjernes fra chat og galleri med tilhørende billeddata. Dine andre versioner, kildefotos og eksporter bevares.")
+            }
+    }
+}
+
 @MainActor struct AgentImageWorkbench: View {
     let bot: VillageBot
     let api: LiveAPI?
@@ -36,7 +76,7 @@ import UIKit
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Billeder med \(bot.name)").font(.title2.bold())
@@ -68,11 +108,10 @@ import UIKit
                     }
                     if !results.isEmpty { Text("Resultater · vælg et billede som udgangspunkt").font(.headline) }
                     ForEach(results.reversed()) { result in
-                        if let name = result.imageName, let file = StudioImageFiles.savedImage(name),
-                           let image = UIImage(contentsOfFile: file.path) {
+                        if let name = result.imageName, let file = StudioImageFiles.savedImage(name) {
                             FadedCard {
                                 VStack(alignment: .leading, spacing: 10) {
-                                    Image(uiImage: image).resizable().scaledToFit().clipShape(.rect(cornerRadius: 18))
+                                    AgentResultPreview(file: file).clipShape(.rect(cornerRadius: 18))
                                         .accessibilityLabel(result.prompt)
                                     Text(result.prompt).font(.caption).lineLimit(3)
                                     HStack {
@@ -82,7 +121,10 @@ import UIKit
                                             notice = "Billedet er valgt som reference. Beskriv ændringen ovenfor. Den tidligere version bliver bevaret."
                                         }
                                         ShareLink(item: file) { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Del billede")
-                                        Button("Slet", systemImage: "trash", role: .destructive) { delete(result, file: file) }
+                                        AgentResultDeletion(title: result.prompt) {
+                                            guard task == nil, results.contains(where: { $0.id == result.id && $0.imageName == name }) else { return }
+                                            delete(result, file: file)
+                                        }.id(result.id)
                                     }.buttonStyle(.bordered).disabled(task != nil)
                                 }
                             }
@@ -170,14 +212,15 @@ extension AgentPhoneChat {
                     selectImageForRevision(name)
                 }.disabled(!keepHistory)
                 ShareLink(item: file) { Label("Del", systemImage: "square.and.arrow.up") }
-                Button("Slet", systemImage: "trash", role: .destructive) {
+                AgentResultDeletion(title: turn.prompt) {
+                    guard running == nil, turns.contains(where: { $0.id == turn.id && $0.imageName == name }) else { return }
                     do {
                         try StudioImageFiles.deleteSavedImage(file)
                         try MigratedAppData.shared.saveRegularStudioTurns(MigratedAppData.shared.regularStudioTurns().filter { $0.id != turn.id })
                         try PersonalMediaLink.Store().remove(turn.id)
                         turns.removeAll { $0.id == turn.id }
                     } catch { notice = "Billedet kunne ikke slettes helt. Prøv igen." }
-                }
+                }.id(turn.id)
             }.buttonStyle(.bordered).disabled(running != nil)
         }
     }

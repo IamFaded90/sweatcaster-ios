@@ -36,20 +36,26 @@ import UniformTypeIdentifiers
     var catalogError: String?
     var screenError: String?
     var feedback: String?
+    private(set) var catalogAt: Date?
     private var target: String?
+    private var owner: UUID?
     private var revision = 0
+    private var refreshTicket = 0
+    private var frameTicket = 0
     private var draft: Draft?
 
     var canSend: Bool { status != nil && connectionError == nil }
 
-    func selectConnection(_ id: String?) {
-        guard id != target else { return }
+    func selectConnection(_ id: String?, owner: UUID) {
+        guard id != target || self.owner != owner else { return }
+        self.owner = owner
         target = id
         revision += 1
         status = nil
         jobs = []
         files = []
         loadedCatalog = false
+        catalogAt = nil
         busy = false
         draft = nil
         feedback = nil
@@ -59,6 +65,7 @@ import UniformTypeIdentifiers
     }
 
     func leaveDesktop() {
+        frameTicket += 1
         watching = false
         controlling = false
         frame = nil
@@ -83,55 +90,64 @@ import UniformTypeIdentifiers
     }
 
     private func isCurrent(_ client: BotComputerClient, _ revision: Int) -> Bool {
-        !Task.isCancelled && target == client.api.queueTargetID && self.revision == revision
+        !Task.isCancelled && owner == client.botID && target == client.api.queueTargetID && self.revision == revision
     }
 
-    private func refresh(_ client: BotComputerClient) async {
+    // Kilde SelectedSessions.takeFrame, scoped to this bot and connection.
+    // A delayed poll must never roll back a newer pull-to-refresh or receipt.
+    func refresh(_ client: BotComputerClient) async {
+        guard isCurrent(client, revision), !busy else { return }
+        refreshTicket += 1
+        let ticket = refreshTicket
         let current = revision
         do {
             let value = try await client.status()
-            guard isCurrent(client, current) else { return }
+            guard isCurrent(client, current), ticket == refreshTicket else { return }
             status = value
             connectionError = nil
             if value.status != .running { leaveDesktop() }
         } catch {
-            guard isCurrent(client, current) else { return }
+            guard isCurrent(client, current), ticket == refreshTicket else { return }
             status = nil
             leaveDesktop()
             connectionError = Self.message(for: error)
             return
         }
-        await refreshCatalog(client, revision: current)
+        await refreshCatalog(client, revision: current, ticket: ticket)
     }
 
-    private func refreshCatalog(_ client: BotComputerClient, revision: Int) async {
+    private func refreshCatalog(_ client: BotComputerClient, revision: Int, ticket: Int) async {
         do {
             async let nextJobs = client.jobs()
             async let nextFiles = client.files()
             let snapshot = try await (nextJobs, nextFiles)
-            guard isCurrent(client, revision) else { return }
+            guard isCurrent(client, revision), ticket == refreshTicket else { return }
+            guard Set(snapshot.0.map(\.id)).count == snapshot.0.count,
+                  Set(snapshot.1.map(\.id)).count == snapshot.1.count else { throw APIError.malformed }
             jobs = snapshot.0
             files = snapshot.1
             SimulationEngine.shared.ingestJobs(jobs.map { .init(id: $0.id, status: $0.status) },
                                                for: client.botID, targetID: client.api.queueTargetID)
             loadedCatalog = true
+            catalogAt = .now
             catalogError = nil
         } catch {
-            guard isCurrent(client, revision) else { return }
+            guard isCurrent(client, revision), ticket == refreshTicket else { return }
             catalogError = Self.message(for: error)
         }
     }
 
     private func refreshScreen(_ client: BotComputerClient) async {
         let current = revision
+        let ticket = frameTicket
         do {
             let data = try await client.screenshot()
-            guard isCurrent(client, current), watching else { return }
+            guard isCurrent(client, current), watching, ticket == frameTicket else { return }
             guard let image = BotDesktopImage(data) else { throw APIError.malformed }
             frame = image
             screenError = nil
         } catch {
-            guard isCurrent(client, current), watching else { return }
+            guard isCurrent(client, current), watching, ticket == frameTicket else { return }
             frame = nil
             controlling = false
             screenError = Self.message(for: error)
@@ -142,7 +158,7 @@ import UniformTypeIdentifiers
         _ client: BotComputerClient, operation: () async throws -> T,
         apply: (T) -> Void
     ) async -> Bool {
-        guard target == client.api.queueTargetID, !busy else { return false }
+        guard isCurrent(client, revision), !busy else { return false }
         revision += 1
         let current = revision
         busy = true
@@ -162,9 +178,11 @@ import UniformTypeIdentifiers
 
     func changePower(start: Bool, client: BotComputerClient) async {
         if !start { leaveDesktop() }
-        await perform(client) {
+        if await perform(client, operation: {
             if start { try await client.start() } else { try await client.stop() }
-        } apply: { status = $0 }
+        }, apply: { status = $0 }) {
+            await refresh(client)
+        }
     }
 
     @discardableResult func send(_ input: BotComputerClient.Input, client: BotComputerClient) async -> Bool {
@@ -175,7 +193,7 @@ import UniformTypeIdentifiers
     func submit(prompt: String, fileID: UUID?, phoneKind: BotPhoneActionKind?, context: String?,
                 agentProfile: String?, webSearch: Bool, client: BotComputerClient, taskModel: String? = nil) async -> Bool {
         guard canSend, !busy else { return false }
-        guard loadedCatalog else {
+        guard loadedCatalog, catalogError == nil else {
             feedback = "Vent, til bottens opgaver er hentet, og prøv igen."
             return false
         }
@@ -215,7 +233,29 @@ import UniformTypeIdentifiers
     }
 
     func cancel(_ id: UUID, client: BotComputerClient) async {
-        await perform(client) { try await client.cancel(id) } apply: { applyJob($0) }
+        guard canSend, jobs.contains(where: { $0.id == id && $0.status.canCancel }) else { return }
+        await perform(client) { try await client.cancel(id) } apply: { job in
+            applyJob(job)
+            feedback = job.status == .cancelled ? "PC’en har bekræftet stoppet." : "PC’en svarede med status »\(job.status.title)«."
+        }
+    }
+
+    func remove(_ item: BotComputerRemoval, client: BotComputerClient) async -> Bool {
+        guard canSend, status?.removeItems == true, loadedCatalog, catalogError == nil,
+              item.owner == owner, item.pc == target else { return false }
+        let job = jobs.first { $0.id == item.id }
+        let file = files.first { $0.id == item.id }
+        switch item.kind {
+        case .job:
+            guard job?.status.canCancel != true, job != nil || file?.report == true else { return false }
+        case .file:
+            guard let file, file.report != true else { return false }
+        }
+        return await perform(client) { try await client.remove(item) } apply: { _ in
+            if item.kind == .job { jobs.removeAll { $0.id == item.id } }
+            files.removeAll { $0.id == item.id && (item.kind == .file || $0.report == true) }
+            feedback = "PC’en har bekræftet sletningen."
+        }
     }
 
     func upload(name: String, content: String, client: BotComputerClient) async -> BotComputerFile? {
@@ -231,6 +271,8 @@ import UniformTypeIdentifiers
     }
 
     func share(_ file: BotComputerFile, with recipient: VillageBot, client: BotComputerClient) async -> BotComputerFile? {
+        guard owner == client.botID, recipient.id != client.botID, canSend,
+              catalogError == nil, files.contains(where: { $0.id == file.id }) else { return nil }
         var copy: BotComputerFile?
         await perform(client) {
             try await client.share(fileID: file.id, with: recipient.id)

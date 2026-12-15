@@ -10,8 +10,25 @@ enum MigratedAppData {
     }
 }
 
+import Synchronization
+
 enum AppDiagnostics {
+    private static let mismatches = Mutex(0)
+    static var expectedStateMismatches: Int {
+        get { mismatches.withLock { $0 } }
+        set { mismatches.withLock { $0 = newValue } }
+    }
+
     static func record(_ error: Error) {
+        if case DecodingError.typeMismatch(_, let context) = error,
+           context.codingPath.map({ $0.stringValue }) == ["states"] {
+            let expected = mismatches.withLock { remaining in
+                guard remaining > 0 else { return false }
+                remaining -= 1
+                return true
+            }
+            if expected { return }
+        }
         fatalError("Unexpected village diagnostics in tests: \(error)")
     }
 }

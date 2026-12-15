@@ -580,7 +580,10 @@ private enum PhoneVideoExport {
     static func write(_ frames: [MediaGenerationPipeline.Result], length: PhoneVideoLength, root: URL) async throws -> URL {
         guard frames.count == length.rawValue, let first = frames.first,
               first.width == 512, first.height == 320,
-              frames.allSatisfy({ $0.width == first.width && $0.height == first.height && $0.tensor.shape.count == 4 && $0.tensor.shape[0] == 1 && $0.tensor.shape[3] == 3 }) else { throw PhoneVideoError.frames }
+              frames.allSatisfy({ $0.width == first.width && $0.height == first.height &&
+                  $0.tensor.shape.count == 4 && $0.tensor.shape[0] == 1 &&
+                  $0.tensor.shape[1] == first.height && $0.tensor.shape[2] == first.width &&
+                  $0.tensor.shape[3] == 3 }) else { throw PhoneVideoError.frames }
         return try await write(width: first.width, height: first.height, frameCount: length.rawValue, root: root,
                                acceptsDuration: length.acceptsExportDuration) { index, output, stride in
             let frame = frames[index]
@@ -597,16 +600,13 @@ private enum PhoneVideoExport {
 
     static func writeProbe(_ clip: PhoneVideoClip, length: WanReferenceVideoProbe.Length, root: URL) async throws -> URL {
         guard length.matches(clip) else { throw PhoneVideoError.frames }
-        return try await writeRGB(clip, root: root, verifyDecodedFrames: true,
-                                  acceptsDuration: length.acceptsDuration)
+        return try await writeRGB(clip, root: root, acceptsDuration: length.acceptsDuration)
     }
 
     private static func writeRGB(_ clip: PhoneVideoClip, root: URL,
-                                 verifyDecodedFrames: Bool = false,
                                  acceptsDuration: (Double) -> Bool) async throws -> URL {
         try await write(width: clip.width, height: clip.height, frameCount: clip.frames.count,
                         frameRate: Int32(clip.fps), root: root,
-                        verifyDecodedFrames: verifyDecodedFrames,
                         acceptsDuration: acceptsDuration) { index, output, stride in
             clip.frames[index].withUnsafeBytes { bytes in
                 PhoneVideoPixels.copyRGB8(bytes.bindMemory(to: UInt8.self), width: clip.width, height: clip.height,
@@ -616,7 +616,7 @@ private enum PhoneVideoExport {
     }
     private static func write(width: Int, height: Int, frameCount: Int,
                               frameRate: Int32 = PhoneVideoLength.framesPerSecond,
-                              root: URL, verifyDecodedFrames: Bool = false,
+                              root: URL,
                               acceptsDuration: (Double) -> Bool,
                               fill: (Int, UnsafeMutableRawBufferPointer, Int) throws -> Bool) async throws -> URL {
         try Task.checkCancellation()
@@ -635,6 +635,9 @@ private enum PhoneVideoExport {
             AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 3_000_000,
                                                AVVideoExpectedSourceFrameRateKey: Int(frameRate)]
         ])
+        // One frame is an exact number of ticks on both MP4 timelines.
+        input.mediaTimeScale = frameRate * 100
+        writer.movieTimeScale = input.mediaTimeScale
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
@@ -645,6 +648,7 @@ private enum PhoneVideoExport {
         writer.add(input)
         guard writer.startWriting() else { throw writer.error ?? PhoneVideoError.export }
         writer.startSession(atSourceTime: .zero)
+        var source = PhoneVideoFrameCheck(width: width, height: height, frameCount: frameCount, frameRate: frameRate)
         for index in 0..<frameCount {
             try Task.checkCancellation()
             let deadline = ContinuousClock.now.advanced(by: .seconds(30))
@@ -656,17 +660,24 @@ private enum PhoneVideoExport {
                 guard let pool = adaptor.pixelBufferPool else { throw PhoneVideoError.export }
                 var buffer: CVPixelBuffer?
                 guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else { throw PhoneVideoError.export }
-                guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { throw PhoneVideoError.export }
-                defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-                let output = UnsafeMutableRawBufferPointer(start: CVPixelBufferGetBaseAddress(buffer), count: CVPixelBufferGetDataSize(buffer))
-                let copied = try fill(index, output, CVPixelBufferGetBytesPerRow(buffer))
-                guard copied else { throw PhoneVideoError.frames }
-                guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(index), timescale: frameRate)) else { throw writer.error ?? PhoneVideoError.export }
+                let time = CMTime(value: Int64(index), timescale: frameRate)
+                do {
+                    guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { throw PhoneVideoError.export }
+                    defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+                    guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw PhoneVideoError.export }
+                    let output = UnsafeMutableRawBufferPointer(start: base, count: CVPixelBufferGetDataSize(buffer))
+                    let stride = CVPixelBufferGetBytesPerRow(buffer)
+                    guard try fill(index, output, stride) else { throw PhoneVideoError.frames }
+                    try source.append(UnsafeRawBufferPointer(output), bytesPerRow: stride, presentationTime: time.seconds)
+                }
+                guard adaptor.append(buffer, withPresentationTime: time) else { throw writer.error ?? PhoneVideoError.export }
             }
         }
+        try source.finish()
         writer.endSession(atSourceTime: CMTime(value: Int64(frameCount), timescale: frameRate))
         input.markAsFinished()
         await writer.finishWriting()
+        try Task.checkCancellation()
         guard writer.status == .completed else { throw writer.error ?? PhoneVideoError.export }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let duration = try await asset.load(.duration)
@@ -675,15 +686,15 @@ private enum PhoneVideoExport {
               let track = try await asset.loadTracks(withMediaType: .video).first else { throw PhoneVideoError.invalidVideo }
         let size = try await track.load(.naturalSize)
         guard size.width == CGFloat(width), size.height == CGFloat(height) else { throw PhoneVideoError.invalidVideo }
-        if verifyDecodedFrames {
-            try checkDecodedFrameCount(of: asset, track: track, expected: frameCount)
-        }
+        try checkDecodedFrames(of: asset, track: track, width: width, height: height,
+                               expected: frameCount, frameRate: frameRate)
         try Task.checkCancellation()
         completed = true
         return url
     }
 
-    private static func checkDecodedFrameCount(of asset: AVAsset, track: AVAssetTrack, expected: Int) throws {
+    private static func checkDecodedFrames(of asset: AVAsset, track: AVAssetTrack, width: Int, height: Int,
+                                           expected: Int, frameRate: Int32) throws {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
@@ -694,19 +705,28 @@ private enum PhoneVideoExport {
         guard reader.startReading() else { throw reader.error ?? PhoneVideoError.invalidVideo }
         defer { if reader.status == .reading { reader.cancelReading() } }
 
-        var frames = 0
+        var decoded = PhoneVideoFrameCheck(width: width, height: height, frameCount: expected, frameRate: frameRate)
         while true {
             try Task.checkCancellation()
-            let decodable = autoreleasepool {
-                output.copyNextSampleBuffer().map { CMSampleBufferGetImageBuffer($0) != nil }
+            let read = try autoreleasepool { () throws -> Bool in
+                guard let sample = output.copyNextSampleBuffer() else { return false }
+                let invalid = PhoneVideoFrameCheck.Problem.unreadable(decoded.count + 1)
+                guard CMSampleBufferGetNumSamples(sample) == 1,
+                      let buffer = CMSampleBufferGetImageBuffer(sample),
+                      CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+                      CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height,
+                      CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { throw invalid }
+                defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+                guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw invalid }
+                let pixels = UnsafeRawBufferPointer(start: base, count: CVPixelBufferGetDataSize(buffer))
+                try decoded.append(pixels, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                   presentationTime: CMSampleBufferGetPresentationTimeStamp(sample).seconds)
+                return true
             }
-            guard let decodable else { break }
-            guard decodable, frames < expected else { throw PhoneVideoError.invalidVideo }
-            frames += 1
+            if !read { break }
         }
-        guard reader.status == .completed, frames == expected else {
-            throw reader.error ?? PhoneVideoError.invalidVideo
-        }
+        guard reader.status == .completed else { throw reader.error ?? PhoneVideoError.invalidVideo }
+        try decoded.finish()
     }
 }
 
@@ -721,6 +741,7 @@ private enum PhoneVideoExport {
     @State private var modelToDelete: PhoneVideoStudio.Engine?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.fadedPalette) private var palette
+    @State private var deletionTarget: URL?
     @State private var player: AVPlayer?
     @State private var previewRatio: CGFloat = 16.0 / 10.0
     @State private var previewIssue: String?
@@ -746,6 +767,9 @@ private enum PhoneVideoExport {
                     StudioVideoCameraButton(source: result, aspectRatio: previewRatio, beforeOpen: { player.pause() })
                         .id(result)
                         .disabled(studio.busy)
+                    StudioClipTransferButton(url: result, title: "Video fra iPhone", onPause: { player.pause() })
+                        .id(result.absoluteString)
+                        .disabled(studio.busy)
                 }
                 VideoVisualQualityReview(url: result, prompt: studio.resultPrompt,
                                          onSeek: seekToReviewFrame, onApplyPrompt: { prompt = $0 })
@@ -767,7 +791,10 @@ private enum PhoneVideoExport {
         .task(id: studio.result) { await updatePreview(studio.result) }
         .onChange(of: studio.busy, initial: true) { ChatScreenWake.hold(wakeID, whileReplying: studio.busy && scenePhase == .active) }
         .onDisappear {
-            player?.pause(); ChatScreenWake.hold(wakeID, whileReplying: false)
+            // The result URL lives in the studio. Its .task recreates the
+            // preview on return, so GPU/decoder buffers can be released now.
+            releasePreview()
+            ChatScreenWake.hold(wakeID, whileReplying: false)
             if privateSession { studio.discard() }
         }
         .onChange(of: scenePhase) {
@@ -777,10 +804,15 @@ private enum PhoneVideoExport {
         }
     }
 
+    private func releasePreview() {
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+    }
+
     private func updatePreview(_ file: URL?) async {
         guard !Task.isCancelled, studio.result == file else { return }
-        player?.pause()
-        player = nil
+        releasePreview()
         previewIssue = nil
         guard let file else { return }
         do {
@@ -867,8 +899,19 @@ private enum PhoneVideoExport {
                     else { ProgressView("Åbner videoen…") }
                     ShareLink(item: result) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }
                         .frame(minHeight: 44)
-                    Button("Slet video på iPhone", systemImage: "trash", role: .destructive, action: studio.deleteResult)
+                    Button("Slet video på iPhone", systemImage: "trash", role: .destructive) { deletionTarget = result }
                         .frame(minHeight: 44).disabled(studio.busy)
+                        .confirmationDialog("Slet video på iPhone?", isPresented: Binding(
+                            get: { deletionTarget != nil }, set: { if !$0 { deletionTarget = nil } }),
+                            titleVisibility: .visible, presenting: deletionTarget) { url in
+                            Button("Slet video", role: .destructive) {
+                                guard !studio.busy, studio.result == url else { return }
+                                player?.pause()
+                                studio.deleteResult()
+                            }
+                        } message: { _ in
+                            Text("Kun den viste video i FadedAI slettes. Modeller og kopier gemt i Fotos, Filer eller Klip bevares.")
+                        }
                 }
             }
         }
@@ -1046,6 +1089,8 @@ private enum PhoneReferencePhoto {
         .onDisappear {
             setupTask?.cancel()
             player?.pause()
+            player?.replaceCurrentItem(with: nil)
+            player = nil
             studio.discard()
             ChatScreenWake.hold(wakeID, whileReplying: false)
         }

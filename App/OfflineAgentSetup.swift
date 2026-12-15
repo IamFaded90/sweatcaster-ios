@@ -128,7 +128,7 @@ import SwiftUI
                 }
                 if let local = DownloadedAgentVoice.selected(identifier) { Text("Valgt: " + local.name) }
                 else if AgentPCVoice(rawValue: identifier) != nil { FadedDetailText("Din valgte stemme kræver PC’en. Vælg en anden her for at tale offline.") }
-                FadedDetailText(pack.installed ? "10 stemmer er hentet. Du bestemmer, hvem der får hvilken." : "Fem kvinde- og fem mandestemmer kan hentes og bruges uden PC.")
+                FadedDetailText(pack.installedVoiceCount > 0 ? "Hentede stemmevalg på iPhone · \(pack.installedVoiceCount). Vælg en stemme til denne agent." : "Hent og sammenlign danske og engelske stemmer uden PC.")
                 FadedSecondaryButton("Vælg og hør offline-stemmer", icon: "speaker.wave.2") { voiceLanguage = language; showVoices = true }
             }
         }

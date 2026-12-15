@@ -8,8 +8,8 @@ struct CardProbe: Decodable {
     let now: Date
 
     var specs: [AgentToolSpec] {
-        [.init("web_search", "Find offentlige kilder. input: søgeord om det aflæste kort."),
-         .init("web_read", "Læs én offentlig side. input: præcis HTTPS-URL fra web_search."),
+        [.init("web_search", "Find offentlige kilder. input: søgeord om det aflæste kort.", textFields: ["query","search"]),
+         .init("web_read", "Læs én offentlig side. input: præcis HTTPS-URL fra web_search.", inputSources: ["web_search"], textFields: ["url"]),
          CardSaleEvidence.identitySpec, CardSaleEvidence.salesSpec]
     }
 

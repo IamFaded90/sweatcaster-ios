@@ -4,9 +4,43 @@ import CoreMLLLM
 import Foundation
 import FoundationModels
 import Observation
+import PhoneAgentCore
 import OfflineSongRuntime
 
 extension PhoneModels.ChatExchange {
+    // Adapted from SwiftKilde/LokalKontekst.maal and gentagetUdenVaekst.
+    // Count the rendered prompt again after each edit. A byte reduction is
+    // not proof of token savings. State lives only for this native decode.
+    struct ContextPressure {
+        private var previous: Int?
+        private var ineffective = 0
+        private var attempts = 0
+
+        mutating func tryShorterReply(measured: Int, capacity: Int) -> Bool {
+            guard attempts < 3, capacity > 0 else { return false }
+            if let previous {
+                if measured <= 0 || (previous > 0 && measured >= previous) { ineffective += 1 }
+                else { ineffective = 0 }
+            }
+            guard ineffective < 2 else { return false }
+            previous = measured
+            attempts += 1
+            return true
+        }
+    }
+
+    /// Only rank the user's side, never a request embedded in model output.
+    /// Preserve the immediate antecedent of “ret kun det” and the latest
+    /// earlier constraint where possible. Age breaks ties deterministically.
+    static func turnToRemove(_ prompts: [String]) -> Int? {
+        guard !prompts.isEmpty else { return nil }
+        let earlier = prompts.indices.dropLast()
+        return earlier.first { index in
+            prompts[index].range(of: #"\b(?:kun|uden|aldrig|skal|maks(?:imum)?|mindst|budget|højst|rettelse|i stedet|ændr|behold|ikke|only|must|instead|never|keep|without)\b"#,
+                                  options: [.regularExpression, .caseInsensitive]) == nil
+        } ?? prompts.startIndex
+    }
+
     /// Keep both the introduction and late corrections when shortening a previous message.
     func excerpt(promptLimit: Int, replyLimit: Int) -> Self {
         func shorten(_ text: String, to limit: Int) -> String {
@@ -21,21 +55,64 @@ extension PhoneModels.ChatExchange {
         return .init(prompt: shorten(prompt, to: promptLimit), reply: shorten(reply, to: replyLimit))
     }
 
+    /// One earlier, clearly related user constraint can displace the oldest
+    /// of six recent replies. Never mine assistant prose for user instructions.
+    /// Only on-device chat supplies more than six owner-filtered exchanges.
+    static func candidates(_ exchanges: [Self], for message: String) -> [Self] {
+        var recent = Array(exchanges.suffix(6))
+        guard exchanges.count > 6 else { return recent }
+        let ignore: Set<String> = ["hvad", "hvilken", "hvordan", "hvorfor", "skal", "eller", "ændre", "samme",
+                                   "gerne", "ikke", "uden", "bliver", "mere", "find", "svar", "lige", "dette"]
+        func terms(_ text: String) -> Set<String> {
+            Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }
+                .filter { $0.count >= 4 && $0.contains(where: \.isLetter) }.map(String.init)).subtracting(ignore)
+        }
+        let subject = terms(message)
+        guard !subject.isEmpty else { return recent }
+        // Keep the latest matching constraint, including a newer correction.
+        // An older rule does not override a newer one already inside the window.
+        for (index, turn) in exchanges.suffix(20).reversed().enumerated() {
+            guard turn.prompt.range(of: #"\b(?:kun|uden|aldrig|skal|maks(?:imum)?|mindst|budget|højst|rettelse|i stedet|ændr|behold|only|must|instead)\b"#,
+                                    options: [.regularExpression, .caseInsensitive]) != nil,
+                  !terms(turn.prompt).isDisjoint(with: subject) else { continue }
+            if index >= 6 { recent[0] = turn }
+            break
+        }
+        return recent
+    }
+
+    /// Keep a fair share of context for earlier turns. The native tokenizer
+    /// still has final say, as in SwiftKilde/LokalKontekst.indenForGraensen.
     static func recent(_ exchanges: [Self], for message: String) -> [Self] {
-        let candidates = exchanges.suffix(6)
+        let candidates = Self.candidates(exchanges, for: message)
         var remaining = 3_000 - message.unicodeScalars.count
         let cost = candidates.reduce(0) { $0 + $1.prompt.unicodeScalars.count + $1.reply.unicodeScalars.count + 24 }
         if cost <= remaining { return Array(candidates) }
         var recent: [Self] = []
-        for turn in candidates.reversed() {
+        for (index, turn) in candidates.reversed().enumerated() {
             let available = remaining - 24
             guard available >= 32 else { break }
-            let promptLimit = min(480, turn.prompt.unicodeScalars.count, available / 2)
-            let clipped = turn.excerpt(promptLimit: promptLimit, replyLimit: min(960, available - promptLimit))
+            let earlier = candidates.count - index - 1
+            let reserve = min(available / 2, earlier * 280)
+            let share = available - reserve
+            let promptLimit = min(480, turn.prompt.unicodeScalars.count,
+                                  max(share / 2, share - turn.reply.unicodeScalars.count))
+            let clipped = turn.excerpt(promptLimit: promptLimit, replyLimit: min(960, share - promptLimit))
             recent.append(clipped)
             remaining -= clipped.prompt.unicodeScalars.count + clipped.reply.unicodeScalars.count + 24
         }
         return Array(recent.reversed())
+    }
+
+    /// On token overflow shrink a long assistant turn before losing an
+    /// entire exchange. The system prompt and current question are never cut.
+    static func compactedAnswer(_ answers: [String]) -> (index: Int, text: String)? {
+        guard let index = answers.indices.max(by: { answers[$0].utf8.count < answers[$1].utf8.count }) else { return nil }
+        let answer = answers[index]
+        let count = answer.unicodeScalars.count
+        guard count > 180 else { return nil }
+        let compact = Self(prompt: "", reply: answer).excerpt(promptLimit: 0, replyLimit: max(90, count / 2))
+        return (index, compact.reply)
     }
 
     static func studioHistory(_ exchanges: [Self], tokenBudget: Int) -> [Self] {
@@ -63,6 +140,9 @@ extension PhoneModels.ChatExchange {
 extension PhoneModels {
     @MainActor static func replyFailureMessage(_ error: Error, modelID: String, hasPartial: Bool = false) -> String {
         if hasPartial { return "Telefonsvaret blev afbrudt. Dit modelvalg er bevaret." }
+        if case .memoryPressure? = error as? GGUFPhoneRuntime.Failure {
+            return "Telefonen løb tør for ledig RAM under modelkørslen. Prøv en kortere samtale eller en mindre model. Din model er stadig hentet."
+        }
         if case .busy? = error as? LocalComputeError { return "Telefonen arbejder allerede. Prøv igen om lidt." }
         if case .lowMemory? = error as? LocalComputeError {
             let name = textOptions.first(where: { $0.id == modelID })?.name ?? "Telefonmodellen"
@@ -89,22 +169,23 @@ extension PhoneModels {
 
     @MainActor static func reply(modelID: String, prompt: String, instructions: String = "",
                                  history: [ChatExchange] = [], prefixCache: PhonePromptCache.Scope? = nil, taskMode: Bool = false,
-                                 update: @escaping (String) -> Void) async throws {
+                                 objectReply: Bool = false, reuseChatWeights: Bool = false, update: @escaping (String) -> Void) async throws {
         let modelID = selectionID(for: modelID)
-        // Agent JSON/deliverables need more space than ordinary short chat. Reserve RAM before loading.
-        let reserve: UInt64 = taskMode && GGUFPhoneModel.installed(id: modelID) != nil ? 1_024 : 0
-        try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID) + reserve, label: "Chat · " + textModelName(modelID), prepare: {
-            await AgentVoiceDownload.releaseSynthesisResources()
-            try await PhoneSongEngine.shared.prepareMemory()
-        }) {
+        let gguf = GGUFPhoneModel.installed(id: modelID)
+        let minimumMiB = gguf?.requiredMemoryMiB(taskMode: taskMode) ?? minimumMemory(for: modelID)
+        let reuse = PhoneMemoryBudget.allowsWeightReuse(taskMode: taskMode, chatScope: prefixCache != nil,
+                                                        chatDriver: reuseChatWeights)
+        try await LocalCompute.run(minimumMiB: minimumMiB, label: "Chat · " + textModelName(modelID),
+                                   reuseGGUF: reuse ? gguf : nil, prepare: LocalCompute.prepareForHeavyModel) {
             try await streamReply(modelID: modelID, prompt: prompt, instructions: instructions, history: history,
-                                  prefixCache: prefixCache, taskMode: taskMode, update: update)
+                                  prefixCache: prefixCache, taskMode: taskMode, objectReply: objectReply,
+                                  reuseWeights: reuse, update: update)
         }
     }
 
     @MainActor private static func streamReply(modelID: String, prompt: String, instructions: String,
                                               history: [ChatExchange], prefixCache: PhonePromptCache.Scope?, taskMode: Bool,
-                                              update: @escaping (String) -> Void) async throws {
+                                              objectReply: Bool, reuseWeights: Bool, update: @escaping (String) -> Void) async throws {
         var answer = ""
         let replyLimit = taskMode ? 1_280 : 384
         if modelID == DolphinPhoneRuntime.modelID {
@@ -112,9 +193,11 @@ extension PhoneModels {
                                                               history: history, update: update)
             return
         } else if let model = GGUFPhoneModel.installed(id: modelID) {
-            _ = try await GGUFPhoneRuntime.generate(model, prompt: prompt, instructions: instructions,
+            let report = try await GGUFPhoneRuntime.generate(model, prompt: prompt, instructions: instructions,
                                                     history: history, maximumTokens: Int32(replyLimit), prefixCache: prefixCache,
-                                                    taskContext: taskMode, update: update)
+                                                    taskContext: taskMode, objectReply: objectReply,
+                                                    reuseWeights: reuseWeights, update: update)
+            if objectReply && report.reachedLimit { throw PhoneAgentGenerationError.truncated }
             return
         } else if modelID == "apple" {
             guard #available(iOS 26.0, *), appleAvailable else { throw PhoneModelError.unavailable }
@@ -189,15 +272,15 @@ extension PhoneModels {
         let modelID = selectionID(for: modelID)
         let prompt = "In one short English sentence, explain this message: I wud lik to boock a tabel for too on Fryday."
         let limit = 64
-        await AgentVoiceDownload.releaseSynthesisResources()
-        try Task.checkCancellation()
-        return try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID), label: "Modelprøve · " + textModelName(modelID)) {
+        return try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID), label: "Modelprøve · " + textModelName(modelID),
+                                          prepare: LocalCompute.prepareForHeavyModel) {
             progress("Indlæser modellen og venter på første tekst…")
             let start = ContinuousClock.now
             var firstText: ContinuousClock.Instant?
             var reply = ""
             var rate: Double?
             var memory: UInt64?
+            var tokenUsage: PhoneInferenceTokenUsage?
             var rateSuffix = ""
             let update: (String) -> Void = { snapshot in
                 reply = snapshot
@@ -214,6 +297,7 @@ extension PhoneModels {
                     history: [], maximumTokens: Int32(limit), update: update)
                 rate = result.tokensPerSecond
                 memory = result.footprint
+                tokenUsage = result.tokenUsage
             } else if modelID == "apple" {
                 guard #available(iOS 26.0, *), appleAvailable else { throw PhoneModelError.unavailable }
                 let session = LanguageModelSession()
@@ -244,6 +328,9 @@ extension PhoneModels {
             var lines = [textModelName(modelID), "Første tekst: \(elapsed(to: firstText)) sek. · Hele svaret: \(elapsed(to: .now)) sek."]
             if let rate, rate.isFinite, rate > 0 {
                 lines.append("\(rate.formatted(.number.precision(.fractionLength(1)))) tokens/sek.\(rateSuffix)")
+            }
+            if let tokenUsage {
+                lines.append("Tokens · nyt input: \(tokenUsage.newInput) · læst fra cache: \(tokenUsage.cachedInput) · gemt i cache: \(tokenUsage.cacheWrites) · genereret: \(tokenUsage.output)")
             }
             if let memory { lines.append("RAM målt under testen: " + ModelDiskStorage.gigabytes(Int64(memory))) }
             return lines.joined(separator: "\n") + "\n\nPrøvesvar: " + reply

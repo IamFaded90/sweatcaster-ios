@@ -1,4 +1,5 @@
 import AVFoundation
+import CastBrowserFeature
 import FadedAIWhisperRuntime
 import SwiftUI
 import UIKit
@@ -81,6 +82,7 @@ enum GamingClipComposition {
     @Published private(set) var status = ""
     @Published private(set) var visualReview = ""
     @Published private(set) var fraction: Double?
+    @Published private(set) var backgroundHint = ""
     @Published private(set) var preview: URL?
     @Published private(set) var saved: GamingClip?
     @Published private(set) var highlightScan: HighlightScan?
@@ -90,6 +92,8 @@ enum GamingClipComposition {
     @Published private(set) var highlightItem: AVPlayerItem?
     private var task: Task<Void, Never>?
     private var export: AVAssetExportSession?
+    private var work: GamingExportWork?
+    private var reviewPending = false
     private var frameGenerator: AVAssetImageGenerator?
     private var scannedDuration: Double?
     private var files: [URL] = []
@@ -286,53 +290,109 @@ enum GamingClipComposition {
         }
     }
 
+    private func startClipWork() -> GamingExportWork {
+        let operation = GamingExportWork(.clip)
+        work = operation
+        operation.begin(hint: { [weak self] in self?.backgroundHint = $0 }, stop: { [weak self] in self?.cancel() })
+        return operation
+    }
+
+    private func finishClipWork(_ operation: GamingExportWork, success: Bool) {
+        operation.finish(success: success)
+        busy = false; fraction = nil; export = nil; task = nil; work = nil; backgroundHint = ""
+    }
+
     func render(clip: GamingClip, mix: GamingAudioMix) {
         guard !busy, let plan else { return }
         if plan.useMusic && mix.music == nil { status = "Vælg en sang først."; return }
         discardPreview(); busy = true; fraction = 0; status = "Laver din forhåndsvisning …"
         var selected = mix
         if !plan.useMusic { selected.music = nil }
+        let operation = startClipWork()
         task = Task {
-            defer { busy = false; fraction = nil; export = nil; task = nil }
             let output = FileManager.default.temporaryDirectory.appendingPathComponent("clip-preview-\(UUID().uuidString).mp4")
-            files.append(output)
+            defer {
+                if preview != output { try? FileManager.default.removeItem(at: output) }
+                finishClipWork(operation, success: preview == output)
+                reviewWhenActive()
+            }
             do {
+                try Task.checkCancellation()
                 let (composition, audio) = try await GamingClipComposition.make(source: GamingClipStorage.shared.playback(clip), plan: plan, mix: selected)
                 try Task.checkCancellation()
                 guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else { throw GamingClipError.exportFailed }
                 session.audioMix = audio; export = session
-                let progress = Task { @MainActor in
-                    while !Task.isCancelled { fraction = Double(session.progress); try? await Task.sleep(for: .milliseconds(250)) }
-                }
-                defer { progress.cancel() }
-                try await session.export(to: output, as: .mp4)
-                try Task.checkCancellation()
+                try await operation.export(session, to: output) { self.fraction = $0 }
+                export = nil; fraction = nil
                 status = "Kontrollerer den eksporterede video…"
                 try await AssistantMediaCheck.media(at: output, video: true, expectedDuration: composition.duration.seconds)
-                status = "Ser tre billedprøver fra resultatet igennem…"
-                let review = await AssistantVisualReview.video(output, instruction: history.suffix(2).joined(separator: "\n"), api: nil)
                 try Task.checkCancellation()
-                visualReview = review
-                preview = output; status = "Forhåndsvisningen er klar. Gem den som en ny version, eller ret forslaget."
-            } catch { try? FileManager.default.removeItem(at: output); status = Task.isCancelled ? "Stoppet. Dit klip er bevaret." : error.localizedDescription }
+                files.append(output)
+                preview = output; reviewPending = true
+                status = "Forhåndsvisningen er klar. Billedkontrollen fortsætter, når appen er aktiv."
+            } catch {
+                if operation.interrupted {
+                    status = "Baggrundsarbejdet stoppede. Dit klip er bevaret. Prøv igen med appen åben."
+                } else {
+                    status = Task.isCancelled ? "Stoppet. Dit klip er bevaret." : error.localizedDescription
+                }
+            }
         }
     }
-    func save(clip: GamingClip) {
-        guard !busy, let preview, saved == nil else { return }
-        busy = true; status = "Gemmer en ny version …"
+
+    // The local vision model is not part of the background export. A pause here
+    // must not delete an already checked preview or repeat the export.
+    func reviewWhenActive() {
+        guard reviewPending, !busy, let preview, UIApplication.shared.applicationState == .active else { return }
+        reviewPending = false
+        busy = true
+        status = "Ser tre billedprøver fra resultatet igennem…"
         task = Task {
             defer { busy = false; task = nil }
+            guard !Task.isCancelled else { return }
+            guard UIApplication.shared.applicationState == .active else {
+                reviewPending = true
+                status = "Forhåndsvisningen er klar. Billedkontrollen fortsætter, når appen er aktiv."
+                return
+            }
+            let review = await AssistantVisualReview.video(preview, instruction: history.suffix(2).joined(separator: "\n"), api: nil)
+            guard !Task.isCancelled, self.preview == preview else { return }
+            visualReview = review
+            status = "Forhåndsvisningen er klar. Gem den som en ny version, eller ret forslaget."
+        }
+    }
+
+    func save(clip: GamingClip) {
+        guard !busy, let preview, saved == nil else { return }
+        busy = true; fraction = 0; status = "Kontrollerer klippet før gemning …"
+        let operation = startClipWork()
+        task = Task {
+            defer { finishClipWork(operation, success: saved != nil) }
             do {
-                let id = UUID()
-                let clips = try await GamingClipStorage.shared.importClip(preview, title: clip.title + " · ny version", parentID: clip.id, id: id)
-                saved = clips.first { $0.id == id }
+                try Task.checkCancellation()
+                try await AssistantMediaCheck.media(at: preview, video: true)
+                // Two verified steps: inspect the preview, then commit a distinct library copy.
+                status = "Gemmer en ny version …"; fraction = 0.5; operation.report(0.5)
+                let clips = try await GamingClipStorage.shared.importClip(preview, title: clip.title + " · ny version", parentID: clip.id, id: operation.id)
+                guard let stored = clips.first(where: { $0.id == operation.id }) else { throw GamingClipError.invalidLibrary }
+                saved = stored; fraction = 1
                 await GamingClipLibrary.shared.refresh()
                 status = "Ny version gemt i Klip og Fortsæt. Den tidligere version er bevaret."
-            } catch { status = error.localizedDescription }
+            } catch {
+                if operation.interrupted {
+                    status = "Baggrundsarbejdet stoppede. Åbn forhåndsvisningen her, og prøv at gemme igen."
+                } else {
+                    status = Task.isCancelled ? "Gemningen blev stoppet. Forhåndsvisningen er bevaret." : error.localizedDescription
+                }
+            }
         }
     }
     func discardPreview() {
-        preview = nil; saved = nil; visualReview = ""
+        if let preview, files.contains(preview) {
+            try? FileManager.default.removeItem(at: preview)
+            files.removeAll { $0 == preview }
+        }
+        preview = nil; saved = nil; visualReview = ""; reviewPending = false
     }
     func useMusic(_ enabled: Bool) { guard !busy else { return }; plan?.useMusic = enabled; discardPreview() }
     func updateAudio(_ mix: GamingAudioMix) {
@@ -340,7 +400,17 @@ enum GamingClipComposition {
         plan?.gameVolume = Double(mix.gameVolume); plan?.musicVolume = Double(mix.musicVolume)
         discardPreview()
     }
-    func cancel() { task?.cancel(); export?.cancelExport(); frameGenerator?.cancelAllCGImageGeneration() }
+    func enteredBackground() {
+        guard busy, work?.canContinueInBackground() != true else { return }
+        cancel()
+    }
+
+    func cancel() {
+        if busy, preview != nil, work == nil, !highlighting {
+            status = "Billedkontrollen er stoppet. Forhåndsvisningen er bevaret."
+        }
+        task?.cancel(); export?.cancelExport(); frameGenerator?.cancelAllCGImageGeneration()
+    }
 }
 
 /// Bounded, local-only pipeline. A model selects from observed frames; it cannot supply a path or a raw timestamp.

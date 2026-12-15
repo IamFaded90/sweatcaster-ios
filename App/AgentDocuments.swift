@@ -478,7 +478,7 @@ enum AgentDocumentIndex {
         if requestsOverview(question) {
             let count = document.passages.count
             let positions = count <= 3 ? Array(0..<count) : [0, count / 2, count - 1]
-            return excerpts(at: positions, in: document)
+            return try excerpts(at: positions, in: document, query: "")
         }
         let lexical = try LocalTextRanking.lexicalOrder(query: question, texts: document.passages.map {
             [$0.location, $0.text].compactMap { $0 }.joined(separator: "\n")
@@ -498,7 +498,7 @@ enum AgentDocumentIndex {
             }
         }
         let order = LocalTextRanking.fusedOrder([Array(lexical.prefix(8)), Array(semantic.prefix(8))], limit: 2)
-        return excerpts(at: order, in: document)
+        return try excerpts(at: order, in: document, query: question)
     }
 
     /// Library search is lexical and local; the selected document keeps its existing optional semantic index.
@@ -506,9 +506,9 @@ enum AgentDocumentIndex {
         let entries = documents.flatMap { document in document.passages.indices.map { (document, $0) } }
         let texts = entries.map { document, index in document.name + "\n" + (document.passages[index].location ?? "") + "\n" + document.passages[index].text }
         let order = try LocalTextRanking.lexicalOrder(query: String(query.prefix(400)), texts: texts)
-        return order.prefix(8).enumerated().map { rank, index in
+        return try order.prefix(8).enumerated().map { rank, index in
             let (document, passageIndex) = entries[index]
-            var hit = excerpts(at: [passageIndex], in: document)[0]
+            var hit = try excerpts(at: [passageIndex], in: document, query: query)[0]
             hit = AgentDocumentMatch(source: .init(id: rank + 1, name: document.name, page: hit.source.page, location: hit.source.location), text: hit.text)
             return (document, hit)
         }
@@ -525,11 +525,12 @@ enum AgentDocumentIndex {
                           options: .regularExpression) != nil
     }
 
-    private static func excerpts(at indices: [Int], in document: AgentDocument) -> [AgentDocumentMatch] {
-        indices.enumerated().map { rank, index in
+    private static func excerpts(at indices: [Int], in document: AgentDocument, query: String) throws -> [AgentDocumentMatch] {
+        try indices.enumerated().map { rank, index in
             let passage = document.passages[index]
+            let excerpt = try LocalTextRanking.evidenceExcerpt(passage.text, query: query, limit: 480)
             return AgentDocumentMatch(source: .init(id: rank + 1, name: document.name, page: passage.page, location: passage.location),
-                                      text: String(passage.text.unicodeScalars.prefix(480)))
+                                      text: excerpt)
         }
     }
 }

@@ -10,11 +10,15 @@ import UIKit
     let local: () -> Void
     let remote: () -> Void
     @State private var confirming = false
+    @State private var confirmingLocal = false
 
     var body: some View {
         if hasLocal {
-            Button("Slet kopi på iPhone", systemImage: "trash", role: .destructive, action: local)
+            Button("Slet kopi på iPhone", systemImage: "trash", role: .destructive) { confirmingLocal = true }
                 .frame(minHeight: 44)
+                .confirmationDialog("Slet kopien af \(name)?", isPresented: $confirmingLocal, titleVisibility: .visible) {
+                    Button("Slet kun på iPhone", role: .destructive, action: local)
+                } message: { Text("Kun den lokale kopi i FadedAI fjernes. Resultatet på PC’en og dine eksporter bevares.") }
         }
         Button("Slet fra PC og iPhone", systemImage: "trash", role: .destructive) { confirming = true }
             .frame(minHeight: 44)
@@ -60,6 +64,8 @@ import UIKit
     @State private var photos: [PhotosPickerItem] = []
     @State private var preparedPhotos: [PhotosPickerItem] = []
     @State private var prepared: [Data] = []
+    @State private var continuationFrame: Data?
+    @State private var frameTime: Double?
     @State private var loadingPhotos = false
     @State private var refresh = 0
     @State private var reloadID: UUID?
@@ -101,8 +107,13 @@ import UIKit
         if idea.isEmpty { return "Skriv, hvad der skal ske i videoen." }
         if idea.count > 1_000 { return "Forkort beskrivelsen til højst 1.000 tegn." }
         if loadingPhotos || preparedPhotos != photos { return "Klargør billederne." }
-        if prepared.count != mode.photos { return mode.photos == 2 ? "Vælg et start- og et slutbillede." : "Vælg et billede." }
+        if activeImages.count != mode.photos { return mode.photos == 2 ? "Vælg et start- og et slutbillede." : "Vælg et billede." }
         return nil
+    }
+
+    private var activeImages: [Data] {
+        if let continuationFrame, mode?.photos == 1, photos.isEmpty { return [continuationFrame] }
+        return prepared
     }
 
     var body: some View {
@@ -168,6 +179,7 @@ import UIKit
             if phase != .active { player?.pause() }
         }
         .onChange(of: mode?.photos) {
+            if mode?.photos != 1 { continuationFrame = nil; frameTime = nil }
             photos = []
             preparedPhotos = []
             prepared = []
@@ -272,6 +284,22 @@ import UIKit
                 FadedDetailText("Beskriv motivet, én handling og hvad kameraet skal gøre. Du kan se og godkende et forslag inden afsendelse.")
                 StudioVideoPromptCoach(prompt: $prompt, photoCount: mode?.photos ?? 0, rendering: submitting != nil)
                 if let mode, mode.photos > 0 {
+                    if let continuationFrame, mode.photos == 1, photos.isEmpty {
+                        HStack {
+                            if let image = UIImage(data: continuationFrame) {
+                                Image(uiImage: image).resizable().scaledToFit()
+                                    .frame(maxWidth: 112, maxHeight: 85).accessibilityHidden(true)
+                            }
+                            VStack(alignment: .leading) {
+                                Text("Næste scene").font(.headline)
+                                Text(String(format: "Fra %.2f sek.", frameTime ?? 0)).font(.caption)
+                                Button("Fjern billede") {
+                                    self.continuationFrame = nil; frameTime = nil
+                                }.disabled(locked)
+                            }
+                        }
+                        FadedDetailText("Kun dette billede og din beskrivelse sendes til PC’en, når du starter en ny video.")
+                    }
                     PhotosPicker(selection: $photos, maxSelectionCount: mode.photos, selectionBehavior: .ordered,
                                  matching: .images) {
                         Label(mode.photos == 2 ? "Vælg start- og slutbillede" : "Vælg billede", systemImage: "photo")
@@ -355,7 +383,18 @@ import UIKit
                         }
                         if let player, let file {
                             VideoPlayer(player: player).aspectRatio(previewRatio, contentMode: .fit).frame(maxHeight: 420)
+                            if let target = catalog?.modes.first(where: { $0.ready && $0.photos == 1 }) {
+                                Button("Brug dette øjeblik til næste scene", systemImage: "photo.on.rectangle") {
+                                    player.pause()
+                                    prepareContinuation(from: file, at: player.currentTime().seconds, target: target.id)
+                                }
+                                .disabled(locked || loadingPhotos || loading || pendingReceipt != nil)
+                                .frame(minHeight: 44)
+                                FadedDetailText("Sæt videoen på pause ved det billede, du vil bygge videre på. Den nye scene starter først, når du selv vælger det.")
+                            }
                             ShareLink(item: file) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }.frame(minHeight: 44)
+                            StudioClipTransferButton(url: file, title: "Video fra PC", onPause: { player.pause() })
+                                .id(file.absoluteString).disabled(locked)
                             StudioVideoCameraButton(source: file, aspectRatio: previewRatio, beforeOpen: { player.pause() })
                                 .id(file)
                             VideoVisualQualityReview(url: file, prompt: submittedPrompt(job), onSeek: { seconds in
@@ -381,6 +420,7 @@ import UIKit
                     }
                     if job.state != .working {
                         PCStudioDeleteControls(name: "videoen", hasLocal: file != nil, local: { clearFile() }, remote: { remove(job.id) })
+                            .id("delete-\(job.id)")
                             .disabled(submitting != nil || loading)
                     }
                 }
@@ -477,6 +517,8 @@ import UIKit
             try Task.checkCancellation()
             guard items == photos else { return }
             prepared = images
+            continuationFrame = nil
+            frameTime = nil
             notice = nil
         } catch is CancellationError {
         } catch { if items == photos { notice = "Ét af de valgte billeder kunne ikke læses. Vælg billederne igen." } }
@@ -486,7 +528,7 @@ import UIKit
         guard canSubmit, let api, let mode else { return }
         editing = false
         let next = PCStudioVideoReceipt(id: UUID(), prompt: idea, started: .now, preview: usesQuickPreview ? true : nil)
-        let input = PCStudioVideoInput(id: next.wireID, mode: mode.id, prompt: next.prompt, photos: prepared, preview: next.preview)
+        let input = PCStudioVideoInput(id: next.wireID, mode: mode.id, prompt: next.prompt, photos: activeImages, preview: next.preview)
         do {
             try receipts.begin(next, for: api.queueTargetID)
         } catch {
@@ -609,6 +651,36 @@ import UIKit
         jobStatusNotice = nil
     }
 
+    private func prepareContinuation(from url: URL, at seconds: Double, target: String) {
+        guard !locked, url == file, url.isFileURL, seconds.isFinite else { return }
+        submitting = Task {
+            defer { submitting = nil }
+            do {
+                let asset = AVURLAsset(url: url)
+                let duration = try await asset.load(.duration).seconds
+                guard let point = AssistantResultCheck.frameTime(seconds, duration: duration) else { throw APIError.unsafeVideo }
+                let reader = AVAssetImageGenerator(asset: asset)
+                reader.appliesPreferredTrackTransform = true
+                reader.maximumSize = CGSize(width: 768, height: 768)
+                reader.requestedTimeToleranceBefore = CMTime(seconds: 0.15, preferredTimescale: 600)
+                reader.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+                defer { reader.cancelAllCGImageGeneration() }
+                let sample = try await reader.image(at: CMTime(seconds: point, preferredTimescale: 600))
+                try Task.checkCancellation()
+                guard file == url, videoSource == "PC", sample.actualTime.seconds.isFinite,
+                      catalog?.modes.contains(where: { $0.id == target && $0.ready && $0.photos == 1 }) == true,
+                      let data = UIImage(cgImage: sample.image).jpegData(compressionQuality: 0.88),
+                      data.count <= 1_000_000 else { throw APIError.input }
+                try AssistantMediaCheck.image(bytes: data)
+                requestedPhotos = 1; selected = target
+                prepared = []; photos = []; preparedPhotos = []
+                continuationFrame = data; frameTime = sample.actualTime.seconds
+                notice = "Billedet ligger i Ny video på PC. Beskriv næste scene, og start den, når du er klar."
+            } catch is CancellationError {
+            } catch { notice = "Det valgte billede kunne ikke læses. Prøv et andet tidspunkt i klippet." }
+        }
+    }
+
     private func loadVideo(_ id: String) {
         guard let api, submitting == nil else { return }
         notice = nil
@@ -648,6 +720,8 @@ import UIKit
     }
 
     private func clearFile() {
+        continuationFrame = nil
+        frameTime = nil
         player?.pause()
         player = nil
         if let file { try? FileManager.default.removeItem(at: file) }
@@ -911,6 +985,7 @@ private struct PCStudioMeshInput: Encodable {
             }
             if job.state != .working {
                 PCStudioDeleteControls(name: "3D-modellen", hasLocal: file != nil, local: { clearFile() }, remote: { remove(job.id) })
+                    .id(job.id)
                     .disabled(action != nil || loadingCatalog)
             }
         }

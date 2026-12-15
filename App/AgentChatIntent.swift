@@ -23,6 +23,15 @@ enum AgentActionIntent {
     case clearPreferences
     case clearSharedPreferences
 
+    static func preference(_ command: AgentChatPreferences.Command) -> Self {
+        switch command {
+        case .remember(let value, let shared): return shared ? .rememberForAll(value) : .remember(value)
+        case .show: return .showPreferences
+        case .clearPersonal: return .clearPreferences
+        case .clearShared: return .clearSharedPreferences
+        }
+    }
+
     @MainActor static func match(_ input: String) -> Self? {
         let text = normalize(input)
         guard !text.isEmpty, text.count <= 1_200 else { return nil }
@@ -50,14 +59,7 @@ enum AgentActionIntent {
         if ["fortsæt opgaven", "fortsæt hvor vi slap", "vis min seneste opgave"].contains(text) {
             return .resume("")
         }
-        if let command = AgentChatPreferences.command(input) {
-            switch command {
-            case .remember(let value, let shared): return shared ? .rememberForAll(value) : .remember(value)
-            case .show: return .showPreferences
-            case .clearPersonal: return .clearPreferences
-            case .clearShared: return .clearSharedPreferences
-            }
-        }
+        if let command = AgentChatPreferences.command(input) { return preference(command) }
         if text.range(of: #"^(?:hvad (?:skal jeg (?:nå |lave )?|har jeg )i dag|(?:vis(?: mig)?|giv mig) (?:mit |et )?(?:overblik over dagen|dagsoversigt|dagsplan)|dagens overblik)$"#,
                       options: .regularExpression) != nil || matchesTodayOverview(text) {
             return .action(.today)

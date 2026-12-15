@@ -2,7 +2,163 @@ import SwiftUI
 import PhoneAgentCore
 import UIKit
 
+// Use exactly the agent chat's intent grammar. A mention, a question or a
+// quotation is not permission to move content between two conversations.
+enum ChatInstagramPolicy {
+    static func request(_ prompt: String) -> AgentChatAction.Kind? {
+        guard prompt.localizedCaseInsensitiveContains("instagram") else { return nil }
+        return AgentInstagramIntent.match(AgentActionIntent.normalize(prompt))
+    }
+
+    static func refusal(_ kind: AgentChatAction.Kind, prompt: String, demo: Bool, privateChat: Bool,
+                        photo: Bool, otherAttachment: Bool) -> String? {
+        guard !demo, !privateChat else { return "Brug en almindelig chat uden for demoen til Instagram." }
+        guard !AssistantPreferenceSemantics.sensitive(prompt) else {
+            return "Fjern koder og private loginoplysninger, før du deler med en AI."
+        }
+        guard prompt.count <= 1_200 else { return "Forkort beskeden til højst 1.200 tegn. Kladden er bevaret." }
+        guard !otherAttachment else { return "Brug kun din besked og eventuelt ét foto til Instagram. Kladden er bevaret." }
+        if photo, case .instagramPost = kind { return nil }
+        return photo ? "Fjern fotoet først. Det kan kun bruges til et opslag." : nil
+    }
+
+    static func eligible(_ roster: [VillageBot], main: UUID) -> [VillageBot] {
+        let groups = Dictionary(grouping: roster, by: \.id)
+        return roster.filter { $0.id != VillageBot.lumiID && $0.id != main && groups[$0.id]?.count == 1 }
+    }
+}
+
+struct ChatInstagramHandoff: Identifiable {
+    let id = UUID()
+    let session: UUID
+    let owner: UUID
+    let prompt: String
+    let photo: ChatView.DroppedPhoto?
+}
+
+@MainActor private struct ChatInstagramChooser: View {
+    let request: ChatInstagramHandoff
+    let api: LiveAPI?
+    let stillCurrent: () -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var choices: [VillageBot] = []
+    @State private var selected: VillageBot?
+    @State private var confirmed: VillageBot?
+    @State private var problem: String?
+
+    var body: some View {
+        if let confirmed {
+            AgentPhoneChat(bot: confirmed, api: api, startsOnPhone: true,
+                           instagramPrompt: request.prompt, instagramPhoto: request.photo?.data)
+                .id(confirmed.id)
+        } else {
+            NavigationStack {
+                List {
+                    Section("Din besked") {
+                        Text(request.prompt)
+                        if let photo = request.photo {
+                            Image(uiImage: photo.preview).resizable().scaledToFit()
+                                .frame(maxHeight: 180).accessibilityLabel("Foto til opslaget")
+                        }
+                        FadedDetailText("Kun det viste indhold kopieres til den valgte AI på iPhone. Din samtale bliver her. Udgivelse og planlægning kræver en separat godkendelse.")
+                    }
+                    Section("Vælg en AI") {
+                        if choices.isEmpty, problem == nil {
+                            FadedDetailText("Opret en AI under Agenter først. Din kladde bliver her.")
+                        }
+                        ForEach(choices) { bot in
+                            Button {
+                                selected = bot
+                                problem = nil
+                            } label: {
+                                HStack {
+                                    Image(systemName: selected?.id == bot.id ? "checkmark.circle.fill" : "circle")
+                                    Text(bot.name)
+                                    Spacer()
+                                    Text(String(bot.id.uuidString.prefix(8))).font(.caption.monospaced())
+                                }.frame(minHeight: 44)
+                            }
+                            .accessibilityAddTraits(selected?.id == bot.id ? .isSelected : [])
+                        }
+                        if let problem { Text(problem) }
+                    }
+                    if let selected {
+                        Button {
+                            confirm(selected)
+                        } label: {
+                            Label(request.photo == nil ? "Kopiér besked til \(selected.name)" :
+                                    "Kopiér besked og foto til \(selected.name)", systemImage: "iphone")
+                                .frame(minHeight: 44)
+                        }
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .background { FadedBackground() }
+                .navigationTitle("Instagram")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } } }
+            }
+            .onAppear { reload() }
+        }
+    }
+
+    private func reload() {
+        do {
+            choices = ChatInstagramPolicy.eligible(try MigratedAppData.shared.loadBots().get(), main: ChatView.mainPreferenceOwnerID)
+            problem = nil
+        } catch {
+            choices = []
+            problem = "AI’erne kunne ikke hentes. Luk og prøv igen. Kladden er bevaret."
+        }
+    }
+
+    private func confirm(_ candidate: VillageBot) {
+        guard stillCurrent() else {
+            selected = nil
+            choices = []
+            problem = "Samtalen eller kladden er ændret. Luk og prøv igen."
+            return
+        }
+        reload()
+        guard let bot = choices.first(where: { $0.id == candidate.id && $0.name == candidate.name }) else {
+            selected = nil
+            if problem == nil { problem = "AI’en er ændret eller fjernet. Vælg igen." }
+            return
+        }
+        confirmed = bot
+    }
+}
+
 extension ChatView {
+    private var hasOtherInstagramInput: Bool {
+        attachedDocument != nil || imageRevision != nil || attachedNote != nil || attachedQuote != nil
+    }
+
+    func presentInstagramHandoffIfNeeded(_ message: String) -> Bool {
+        guard let kind = ChatInstagramPolicy.request(message) else { return false }
+        guard task == nil, !photoImportBusy, !dictation.active else {
+            chatNotice = "Vent til den aktuelle opgave er klar."
+            return true
+        }
+        if let warning = ChatInstagramPolicy.refusal(kind, prompt: message, demo: demo,
+                                                    privateChat: preferenceOwnerID == VillageBot.lumiID,
+                                                    photo: stagedPhoto != nil, otherAttachment: hasOtherInstagramInput) {
+            chatNotice = warning
+            return true
+        }
+        composerFocused = false
+        instagramRequest = .init(session: sessionID, owner: preferenceOwnerID, prompt: message, photo: stagedPhoto)
+        return true
+    }
+
+    func instagramHandoff(_ request: ChatInstagramHandoff) -> some View {
+        ChatInstagramChooser(request: request, api: api as? LiveAPI) {
+            !demo && !ownerNeedsSelection && !hasOtherInstagramInput && !photoImportBusy &&
+            task == nil && documentImportTask == nil && instagramRequest?.id == request.id &&
+            sessionID == request.session && preferenceOwnerID == request.owner &&
+            stagedPhoto?.id == request.photo?.id && draft.trimmingCharacters(in: .whitespacesAndNewlines) == request.prompt
+        }
+    }
+
     func importChatDocument(_ result: Result<URL, any Error>) {
         guard task == nil, documentImportTask == nil else { return }
         let destination = effectiveReplySource, owner = preferenceOwnerID, session = sessionID
@@ -45,22 +201,49 @@ extension ChatView {
         }
     }
 
-    func agentHandoff(_ text: String) -> some View {
+    func agentHandoff(_ input: AgentTaskDraft) -> some View {
         let bots = VillageBot.list(from: MigratedAppData.shared.villageBots)
+        let excerpt = String(input.text.unicodeScalars.prefix(2_000))
         return NavigationStack {
             List {
-                Section {
-                    FadedDetailText("Vælg, hvem der får teksten som en kladde, og ret den før du sender.")
-                    if text.unicodeScalars.count > 2_000 {
+                Section("Teksten der kan deles") {
+                    Text(verbatim: excerpt).textSelection(.enabled)
+                    if input.text.unicodeScalars.count > 2_000 {
                         FadedDetailText("De første 2.000 tegn følger med. Hele svaret er stadig i Chat.")
                     }
+                    FadedDetailText("Kun denne tekst følger med. Ingen filer, tilladelser, tidligere beskeder eller opgaver deles.")
+                }
+                Section("Vælg modtager") {
                     if bots.isEmpty { FadedDetailText("Opret en agent under fanen Agenter først.") }
                     ForEach(bots) { bot in
+                        let label = bots.contains(where: { $0.id != bot.id && $0.name == bot.name }) ?
+                            bot.name + " · " + String(bot.id.uuidString.prefix(6)) : bot.name
                         NavigationLink {
-                            BotComputerView(bot: bot, roster: bots, api: api as? LiveAPI,
-                                            initialPrompt: String(text.unicodeScalars.prefix(2_000)))
+                            List {
+                                Section("Kladde til \(label)") {
+                                    Text(verbatim: excerpt).textSelection(.enabled)
+                                    FadedDetailText("Du kan rette kladden i arbejdsrummet, før du selv sender den.")
+                                }
+                                Section {
+                                    NavigationLink {
+                                        let current = VillageBot.list(from: MigratedAppData.shared.villageBots)
+                                        if !demo, sessionID == input.session, preferenceOwnerID == input.owner,
+                                           !ownerNeedsSelection, agentScopedTurns.contains(where: { $0.id == input.turn }),
+                                           let target = current.first(where: { $0.id == bot.id && $0.name == bot.name }) {
+                                            BotComputerView(bot: target, roster: current, api: api as? LiveAPI,
+                                                            initialPrompt: excerpt, demo: false, startsOnPhone: true)
+                                        } else {
+                                            FadedDetailText("Samtalen eller modtageren er ændret. Vælg svaret og modtageren igen.")
+                                        }
+                                    } label: {
+                                        Label("Del som kladde med \(label)", systemImage: "checkmark.circle")
+                                            .frame(minHeight: 44)
+                                    }
+                                }
+                            }
+                            .navigationTitle("Bekræft deling")
                         } label: {
-                            Label(bot.name, systemImage: "person.crop.circle")
+                            Label(label, systemImage: "person.crop.circle")
                         }.frame(minHeight: 44)
                     }
                 }
@@ -85,10 +268,50 @@ extension ChatView {
         showChatSettings = true
     }
 
+    // Kilde/SwiftUI/ContextMeter.swift. Reuse the real, destination-scoped history
+    // builder only while this sheet is open, never on a keystroke in the composer.
+    var historyBudgetSheet: some View {
+        let prompt = transportMessage(for: .phone)
+        let scoped = permittedHistory(for: .phone)
+        let history = phoneHistory(for: prompt, from: scoped, local: true)
+        let cost = history.reduce(0) { $0 + $1.prompt.unicodeScalars.count + $1.reply.unicodeScalars.count + 24 }
+        let usage = ChatHistoryBudget(message: prompt.unicodeScalars.count, history: cost, capacity: 3_000)
+        return NavigationStack {
+            List {
+                Section("Tekst til den lokale model") {
+                    LabeledContent("Anslået andel", value: usage.share.formatted(.percent.precision(.fractionLength(0))))
+                    ProgressView(value: usage.share).tint(usage.warning ? palette.coralText : palette.iris)
+                    LabeledContent("Besked og citater", value: usage.message.formatted())
+                    LabeledContent("Historik med adskillelser", value: usage.history.formatted())
+                    LabeledContent("Ledig plads", value: max(0, usage.capacity - usage.history - usage.message).formatted())
+                    Text("Estimat i tegn før afsendelse. Rammen på 3.000 tegn gælder tidligere chat og din besked. Filer, opgaver og modelinstruktioner behandles særskilt.")
+                        .font(.footnote).foregroundStyle(palette.secondary)
+                }
+                Section("Historik · \(history.count) tidligere svar med") {
+                    Toggle("Kun de to seneste svar", isOn: $compactLocalHistory)
+                        .disabled(task != nil)
+                    Text("Telefonen forkorter lange svar automatisk. Dit valg gælder her, til du skifter samtale eller AI. Beskeder og gemte opgaver bevares.")
+                        .font(.footnote).foregroundStyle(palette.secondary)
+                }
+            }
+            .scrollContentBackground(.hidden).background { FadedBackground() }
+            .navigationTitle("Samtalens kontekst").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { showContextBudget = false } } }
+        }
+        .presentationDetents([.medium, .large])
+        .onChange(of: compactLocalHistory) { phonePromptCache = PhonePromptCache() }
+    }
+
     var chatSettingsSheet: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                    if !demo {
+                        chatModelSelectionButton
+                        AssistantJobsView(owner: preferenceOwnerID, api: api as? LiveAPI,
+                                          taskID: activePhoneTaskID ?? agentScopedTurns.last?.phoneTaskID)
+                        AssistantContextBadge(context: workingContext(for: effectiveReplySource))
+                    }
                     StatsBar(turns: turns.count, streaming: task != nil)
                     if effectiveReplySource == .pc { modelControls }
                     if !demo {
@@ -145,7 +368,8 @@ extension ChatView {
         self.stagedPhoto = nil
     }
 
-    func sendStagedPhoto(via route: ResolvedRoute) {
+    func sendStagedPhoto(via dispatch: PhoneDispatch) {
+        let route = dispatch.route
         guard route.source.location != .cloud else {
             chatNotice = "Vælg iPhone eller PC til fotoanalyse."; return
         }
@@ -161,19 +385,29 @@ extension ChatView {
         let compose = photoComposer(question: question, route: route)
         let id = UUID(), session = sessionID, owner = preferenceOwnerID
         let previous = agentScopedTurns.last?.phoneTaskID
-        turns.append(ChatTurn(id: id, prompt: question, createdAt: .now, agentOwnerID: owner))
+        var turn = ChatTurn(id: id, prompt: question, createdAt: .now, agentOwnerID: owner)
+        if route.source == .phone, owner != VillageBot.lumiID {
+            turn.source = "Telefon"
+            turn.replyModelID = route.modelID ?? phoneModel
+        }
+        turns.append(turn)
         sentPhotos[id] = photo.data
         stagedPhoto = nil; draft = ""; savedDraft = ""; composerFocused = false
         status = "Undersøger foto og spørgsmål…"; chatNotice = nil
+        inFlightAutoRoute = route.automatic
         save(pending: true)
         task = Task {
-            defer { status = nil; task = nil; activePhoneTaskID = nil; save() }
+            defer { status = nil; task = nil; activePhoneTaskID = nil; inFlightAutoRoute = nil; save() }
             do {
                 let result: AgentChatPhotoReply.Result
                 if route.source == .phone, owner != VillageBot.lumiID {
                     let model = route.modelID ?? phoneModel
                     let text = try await PhoneAgentCoordinator.shared.respondPhoto(owner: owner, goal: question, data: photo.data,
-                        model: model, previousTaskID: previous, hasUserCaption: !outgoing.isEmpty, registered: { taskID in
+                        model: model, previousTaskID: previous, hasUserCaption: !outgoing.isEmpty,
+                        imageReaderID: dispatch.imageReaderID, observedBy: { name in
+                            guard sessionID == session, let index = turnIndex(id) else { return }
+                            turns[index].imageReader = name
+                        }, registered: { taskID in
                         registerPhoneTask(taskID, in: id)
                     })
                     result = .init(text: text, source: "iPhone", model: model)
@@ -188,6 +422,7 @@ extension ChatView {
                 turns[index].reply = result.text
                 turns[index].source = result.source == "PC" ? "PC" : result.source == "Cloud" ? route.source.rawValue : "Telefon"
                 turns[index].replyModelID = result.model
+                recordPhoneOutcome(dispatch, index: index)
                 attachedNote = nil; attachedQuote = nil
                 completedReplies += 1
             } catch {

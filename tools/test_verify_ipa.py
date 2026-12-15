@@ -51,6 +51,27 @@ def fixture(dependency, rpaths=("/usr/lib/swift",), minimum_os="18.0", native_in
     return buffer
 
 
+class VillageResourceTests(unittest.TestCase):
+    def test_map_is_required_even_when_the_rest_of_the_bundle_exists(self):
+        path = verify_ipa.ROOT + "Village/layout/village.tmj"
+        for contents in (None, b"", b'{"layers":[]}'):
+            with self.subTest(contents=contents), zipfile.ZipFile(io.BytesIO(), "w") as archive:
+                if contents is not None:
+                    archive.writestr(path, contents)
+                for other in verify_ipa.VILLAGE_REQUIRED:
+                    name = verify_ipa.ROOT + "Village/" + other
+                    if name != path:
+                        archive.writestr(name, b"fixture")
+                archive.writestr(verify_ipa.ROOT + "CastBrowserFeature.bundle/AdBlockingRules.json",
+                                 b'[{"action":{},"trigger":{}}]')
+                with patch.object(verify_ipa, "VILLAGE_FOLDERS", ()):
+                    if contents:
+                        verify_ipa.verify_resources(archive, set(archive.namelist()))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "layout/village.tmj"):
+                            verify_ipa.verify_resources(archive, set(archive.namelist()))
+
+
 class VerifyIPADependencyTests(unittest.TestCase):
     def verify(self, **kwargs):
         with zipfile.ZipFile(fixture(**kwargs)) as archive, patch.object(verify_ipa, "verify_resources"), redirect_stdout(io.StringIO()):

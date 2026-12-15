@@ -170,7 +170,10 @@ enum ChatReplyBlock: Equatable {
 struct ChatTranscriptView: View {
     let reply: String
     var privatePresentation = false
-    var body: some View { FadedRichText(reply, privatePresentation: privatePresentation) }
+    var streaming = false
+    var body: some View {
+        FadedRichText(reply, privatePresentation: privatePresentation, streaming: streaming).equatable()
+    }
 
     static func inlineText(_ text: String, allowsLinks: Bool = true) -> AttributedString {
         var formatted = (try? AttributedString(markdown: text,

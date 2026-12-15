@@ -15,4 +15,38 @@ final class AgentVoiceSilenceTests: XCTestCase {
         XCTAssertFalse(detector.ended(at: 1, level: -80)); XCTAssertFalse(detector.ended(at: 30, level: -80))
     }
     func testPauseSettingsStayBounded() { XCTAssertEqual(AgentVoiceSilence(pause: 0).pause, 1.4); XCTAssertEqual(AgentVoiceSilence(pause: 100).pause, 4); XCTAssertEqual(AgentVoiceSilence(pause: .nan).pause, 2.5) }
+
+    func testDanishAndEnglishContinuationsAddTimeWithoutShorteningThePreferredPause() {
+        let gate = AgentVoiceSilence(pause: 2)
+        XCTAssertEqual(gate.delay(after: "Vil du kigge efter…"), 2.8)
+        XCTAssertEqual(gate.delay(after: "Tuesday is good but"), 2.8)
+        XCTAssertEqual(gate.delay(after: "Tirsdag er bedst."), 2)
+        XCTAssertEqual(AgentVoiceSilence(pause: 4).delay(after: "vent og"), 4)
+    }
+
+    func testQuietRoomAndHeadsetHaveDifferentTriggerLevels() {
+        var local = AgentVoiceSilence(pause: 1.4)
+        var headset = AgentVoiceSilence(pause: 1.4, duringPlayback: true)
+        for test in 0..<12 {
+            let time = Double(test) * 0.12
+            let level: Float = test < 6 ? -72 : -45
+            XCTAssertFalse(local.ended(at: time, level: level))
+            XCTAssertFalse(headset.ended(at: time, level: level))
+        }
+        XCTAssertTrue(local.heardSpeech)
+        XCTAssertFalse(headset.heardSpeech)
+        for t in [1.5, 1.62, 1.74] { XCTAssertFalse(headset.ended(at: t, level: -20)) }
+        XCTAssertFalse(headset.heardSpeech)
+        XCTAssertFalse(headset.ended(at: 1.86, level: -20))
+        XCTAssertTrue(headset.heardSpeech)
+        XCTAssertFalse(headset.ended(at: 2.5, level: -70))
+        XCTAssertTrue(headset.ended(at: 3.3, level: -70))
+    }
+
+    func testMeterDoesNotJoinIsolatedSamplesSeparatedByLongGaps() {
+        var gate = AgentVoiceSilence(pause: 2)
+        for t in [0.0, 0.9, 3.5] { XCTAssertFalse(gate.ended(at: t, level: -20)) }
+        XCTAssertFalse(gate.ended(at: 9, level: -80))
+        XCTAssertFalse(gate.heardSpeech)
+    }
 }

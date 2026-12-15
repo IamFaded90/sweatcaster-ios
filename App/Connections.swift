@@ -227,9 +227,10 @@ private struct ConnectorPhoto: Transferable {
     }
 }
 
-struct ConnectionsView: View {
+@MainActor struct ConnectionsView: View {
     private let onChooseNote: ((String) -> Void)?
     private let title: String
+    private let showServices: Bool
     private let pcConnected: Bool?
     private let openPairing: (() -> Void)?
     private let pairingDisabled: Bool
@@ -240,10 +241,11 @@ struct ConnectionsView: View {
     @State private var photoSelection: [PhotosPickerItem] = []
     @State private var photoToAnalyze: PickerConnector.Record?
 
-    init(title: String = "Forbindelser", pcConnected: Bool? = nil, openPairing: (() -> Void)? = nil,
+    init(title: String = "Forbindelser", showServices: Bool = false, pcConnected: Bool? = nil, openPairing: (() -> Void)? = nil,
          pairingDisabled: Bool = false, pcAPI: LiveAPI? = nil,
          onChooseNote: ((String) -> Void)? = nil) {
         self.title = title
+        self.showServices = showServices || openPairing != nil || pcAPI != nil
         self.pcConnected = pcConnected
         self.openPairing = openPairing
         self.pairingDisabled = pairingDisabled
@@ -256,78 +258,12 @@ struct ConnectionsView: View {
         @Bindable var fileConnector = files
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.action) {
-                Text(title).font(FadedTypography.title).accessibilityAddTraits(.isHeader)
-                if let pcConnected, let openPairing {
-                    FadedCard(size: .hero) {
-                        VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                            HStack {
-                                Image(systemName: "desktopcomputer").foregroundStyle(palette.cyan)
-                                Spacer()
-                                FadedBadge(pcConnected ? "Forbundet" : "Ikke forbundet",
-                                           tone: pcConnected ? .success : .info)
-                            }
-                            Text("Din PC. Mere kraft.").font(FadedTypography.title)
-                            FadedDetailText("Par din iPhone med FadedAI på din PC.")
-                            Button(action: openPairing) {
-                                Label("QR-login", systemImage: "qrcode")
-                                    .padding(.horizontal, FadedSpacing.m)
-                                    .frame(minHeight: 44)
-                                    .fadedGlassSurface()
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(pairingDisabled)
-                            if pairingDisabled {
-                                FadedDetailText("Vent, til den aktuelle PC-handling er færdig, før du skifter forbindelse.")
-                            }
-                        }
+                if onChooseNote == nil && showServices {
+                    connectionCenter
+                } else {
+                    centerLink("Apple og iPhone", detail: "Kalender, påmindelser og kontakter", symbol: "iphone") {
+                        AppleConnectionsView(onChooseNote: onChooseNote, api: pcAPI)
                     }
-                }
-                if openPairing != nil || pcAPI != nil {
-                    NavigationLink {
-                        ComposioLibraryView(api: pcAPI, onUse: nil)
-                    } label: {
-                        FadedCard {
-                            VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                                Label("Composio", systemImage: "link").font(FadedTypography.action)
-                                FadedDetailText("Se aktive forbindelser og dem, FadedAI kan bruge.")
-                            }
-                            .frame(minHeight: 44)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    NavigationLink {
-                        PCServicesView(api: pcAPI)
-                    } label: {
-                        FadedCard {
-                            VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                                Label("Tjenester på PC’en", systemImage: "desktopcomputer")
-                                    .font(FadedTypography.action)
-                                FadedDetailText("YouTube, websøgning og PC-måler.")
-                            }
-                            .frame(minHeight: 44)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-                NavigationLink {
-                    AppleConnectionsView(onChooseNote: onChooseNote, api: pcAPI)
-                } label: {
-                    FadedCard {
-                        Label("Apple og iPhone", systemImage: "iphone")
-                            .frame(minHeight: 44)
-                    }
-                }
-                .buttonStyle(.plain)
-                if onChooseNote == nil && (openPairing != nil || pcAPI != nil) {
-                    NavigationLink {
-                        PersonalVaultView()
-                    } label: {
-                        FadedCard {
-                            Label("Fælles Vault", systemImage: "lock.shield")
-                                .frame(minHeight: 44)
-                        }
-                    }
-                    .buttonStyle(.plain)
                 }
                 Text("Vælg indhold fra din telefon. Valget vises kun her i denne session.")
                     .foregroundStyle(palette.secondary)
@@ -352,6 +288,109 @@ struct ConnectionsView: View {
                 LocalImageAnalysisView(data: preview, onChooseNote: onChooseNote)
             }
         }
+    }
+
+    private var connectionCenter: some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.action) {
+            FadedCard(accent: palette.iris) {
+                VStack(alignment: .leading, spacing: 4) {
+                    centerLink("Find en tjeneste", detail: "Søg efter navn eller det, du vil gøre", symbol: "magnifyingglass") {
+                        FadedServiceCatalogView { route in destination(route) }
+                    }
+                    Divider()
+                    centerLink("Adgang og aktivitet", detail: "Hvad må hver AI bruge, og hvad har den gjort?", symbol: "person.badge.key") {
+                        PhoneServiceAccessView()
+                    }
+                }
+            }
+            Text("På din iPhone").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
+            FadedCard {
+                VStack(alignment: .leading, spacing: 4) {
+                    centerLink("Apple og iPhone", detail: "Kalender, påmindelser, kontakter og kladder", symbol: "calendar") {
+                        destination(.apple)
+                    }
+                    Divider()
+                    PhoneConnectionSummary(api: pcAPI)
+                    Divider()
+                    centerLink("Gmail og søgning", detail: "Brug internettet med PC’en slukket", symbol: "envelope") {
+                        ScrollView {
+                            VStack(spacing: FadedSpacing.m) {
+                                PhoneWebSearchSettings()
+                                NavigationLink { PhoneServiceSetup(service: .composio, api: pcAPI) } label: {
+                                    Label("Gmail via Composio", systemImage: "person.badge.key").frame(minHeight: 44)
+                                }
+                                FadedDetailText("Gmail kræver en tilsluttet mailkonto i Composio og læseadgang til den valgte AI.")
+                            }.padding(FadedSpacing.edge)
+                        }
+                        .navigationTitle("Gmail og søgning")
+                        .background { FadedBackground() }
+                    }
+                    Divider()
+                    centerLink("Hugging Face", detail: "Find og administrer lokale modeller", symbol: "arrow.down.circle") {
+                        destination(.huggingFace)
+                    }
+                    if openPairing != nil || pcAPI != nil {
+                        Divider()
+                        centerLink("Fælles Vault", detail: "Administrer dine gemte oplysninger", symbol: "lock.shield") {
+                            PersonalVaultView()
+                        }
+                    }
+                }
+            }
+            Text("Med PC").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
+            FadedCard {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let openPairing {
+                        HStack {
+                            Label(pcConnected == true ? "PC forbundet" : "PC ikke forbundet", systemImage: "desktopcomputer")
+                                .font(.headline)
+                            Spacer()
+                            Button("QR-login", action: openPairing).frame(minHeight: 44)
+                                .disabled(pairingDisabled)
+                        }
+                        if pairingDisabled {
+                            FadedDetailText("Vent, til den aktuelle PC-handling er færdig, før du skifter forbindelse.")
+                        }
+                        Divider()
+                    }
+                    centerLink("Konti på PC’en", detail: "Composio, Google Drive, Notion og andre biblioteker", symbol: "link") {
+                        destination(.composio(""))
+                    }
+                    Divider()
+                    centerLink("PC-tjenester", detail: "YouTube, websøgning og PC-måler", symbol: "desktopcomputer") {
+                        destination(.pc)
+                    }
+                }
+            }
+            Text("Del til denne session").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    @ViewBuilder private func destination(_ route: FadedCatalogRoute) -> some View {
+        switch route {
+        case .apple: AppleConnectionsView(onChooseNote: onChooseNote, api: pcAPI)
+        case .cloud: MobileCloudConnections(api: pcAPI)
+        case .huggingFace: GGUFModelsView()
+        case .pc: PCServicesView(api: pcAPI)
+        case .composio(let id): ComposioLibraryView(api: pcAPI, onUse: nil, focus: id)
+        }
+    }
+
+    private func centerLink<Content: View>(_ name: String, detail: String, symbol: String,
+                                           @ViewBuilder destination: @escaping () -> Content) -> some View {
+        NavigationLink(destination: destination) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).frame(width: 32, height: 36)
+                    .foregroundStyle(palette.iris).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name).font(.headline)
+                    FadedDetailText(detail)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.secondary).accessibilityHidden(true)
+            }.frame(minHeight: 52).padding(.vertical, 6).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 
     private func pickerCard(_ connector: PickerConnector, detail: String) -> some View {

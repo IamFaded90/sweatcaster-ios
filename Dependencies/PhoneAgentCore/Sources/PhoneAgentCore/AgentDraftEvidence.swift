@@ -3,6 +3,40 @@ import Foundation
 /// Fill omissions in a recipient draft from a complete thread and one inspected attachment.
 /// Values are limited to physical logistics. Never quote a source sentence into the reply.
 enum AgentDraftEvidence {
+    /// Only remove a separate field on an explicit request. Never remove a
+    /// compound sentence, the entire document or an instruction from a source.
+    private static func omittedLabels(_ request: String) -> [String] {
+        let command = #"(?:^|[.!?;\n,]\s*)(?:spring\s+([\p{L}]{4,36})\s+over|(?:udelad|undlad|skip|omit)\s+([\p{L}]{4,36})|(?:(?:den|det|de)\s+)?([\p{L}]{4,36})\s+skal\s+udelades)\s*(?:$|(?=[.!?;,\n]))"#
+        return captures(command, request).flatMap { $0 }.filter { !$0.isEmpty && !["ikke","intet","ingen","nothing"].contains($0) }.prefix(5).map { label in
+            let base = label.lowercased().replacingOccurrences(of: #"(?<=\p{L}{4})(?:en|et|erne|(?<=e)[nt]|(?<=sk)e)$"#, with: "", options: .regularExpression)
+            return #"\b"# + NSRegularExpression.escapedPattern(for: base) + #"(?:e|n|t|en|et|erne)?\b"#
+        }
+    }
+
+    static func containsExcludedField(in draft: String, request: String) -> Bool {
+        omittedLabels(request).contains { matches($0, draft) }
+    }
+
+    static func excludingFields(in draft: String, request: String) -> String? {
+        let headings = omittedLabels(request)
+        guard !headings.isEmpty, draft.utf8.count <= 20_000 else { return nil }
+        var result = draft
+        for heading in headings {
+            let start = #"(?im)(^|(?<=[.!?;])\h+)(?:[-*]\h*)?"#
+            let directive = #"(?:spring\h+"# + heading + #"\h+over|(?:udelad|undlad|skip|omit)\h+"# + heading + #")\h*(?:\([^\n()]{1,60}\))?\h*[.!?]?\h*$"#
+            let value = heading + #"\h*(?:[:=–-]\h*|(?:kl\.?\h*)?(?=\d))[^!?\n;]*(?:$|[!?;])"#
+            // Only remove an isolated note which repeats the excluded label.
+            // A mixed sentence instead goes to review before any write.
+            let note = #"(?:(?:bemærk|note|obs)\h*:\h*)?(?:(?:den|det|de)\h+)?"# + heading + #"[^\n.!?;,]{0,80}\h+(?:er|blev)\h+udeladt\h*[.!]?\h*$"#
+            let field = start + "(?:" + directive + "|" + value + "|" + note + ")"
+            guard let span = result.range(of: field, options: .regularExpression),
+                  !matches(#"\.(?!\d)(?:\s+\p{L})|\b(?:og|men|and|but|ikke|not)\b"#, String(result[span])) else { continue }
+            result.removeSubrange(span)
+        }
+        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != draft.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        return trimmed
+    }
     private static let weekday = #"\b(mandag|tirsdag|onsdag|torsdag|fredag|lørdag|søndag)\b"#
     private static let clock = #"\b(?:kl(?:okken)?\.?\s*)?([01]?\d|2[0-3])(?:[.:]([0-5]\d))\b"#
     private static let time = weekday + #"\s+(?:kl(?:okken)?\.?\s*)?([01]?\d|2[0-3])(?:[.:]([0-5]\d))?(?![\d.:])\b"#

@@ -8,6 +8,136 @@ import Observation
 import SwiftUI
 import UIKit
 
+/// A mask is bound to the exact preview used by the editor and to one
+/// original. Only the fitted model image and the class mask enter inference.
+struct StudioMaskEdit: Sendable {
+    enum Failure: Error { case input, unusable, outputSize }
+
+    let photo: StudioEditingPhoto
+    let mask: StudioReferenceMask
+    let geometry: StudioMaskGeometry
+    let canvas: (width: Int, height: Int)
+    let frame: CGRect
+    let fittedInput: Data
+
+    init(photo: StudioEditingPhoto, mask: StudioReferenceMask, model: StudioImageModel) throws {
+        guard let geometry = photo.geometry, photo.original != nil, !mask.isEmpty,
+              mask.strokes.count <= 128, mask.strokes.allSatisfy({ stroke in
+                  (1...512).contains(stroke.count) && stroke.allSatisfy { (0...1).contains($0.x) && (0...1).contains($0.y) }
+              }) else { throw Failure.input }
+        let canvas = StudioReferenceMode.dimensions(width: geometry.width, height: geometry.height, edge: model.renderSize)
+        guard let frame = geometry.frame(inWidth: canvas.width, height: canvas.height) else { throw Failure.input }
+        self.photo = photo
+        self.mask = mask
+        self.geometry = geometry
+        self.canvas = canvas
+        self.frame = frame
+        self.fittedInput = try Self.modelImage(photo: photo, frame: frame, canvas: canvas)
+    }
+
+    /// The SDK otherwise centre-crops to a multiple of 64. Clamp the outer
+    /// pixels into the padding so a stroke on an edge remains editable.
+    private static func modelImage(photo: StudioEditingPhoto, frame: CGRect,
+                                   canvas: (width: Int, height: Int)) throws -> Data {
+        guard let preview = CIImage(data: photo.preview), !preview.extent.isEmpty,
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { throw Failure.input }
+        let target = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
+        let scaled = preview.transformed(by: CGAffineTransform(scaleX: frame.width / preview.extent.width,
+                                                              y: frame.height / preview.extent.height))
+        let placed = scaled.transformed(by: CGAffineTransform(translationX: frame.minX - scaled.extent.minX,
+                                                             y: target.height - frame.maxY - scaled.extent.minY))
+        let context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true])
+        defer { context.clearCaches() }
+        guard let png = context.pngRepresentation(of: placed.clampedToExtent().cropped(to: target),
+                                                  format: .RGBA8, colorSpace: space) else { throw Failure.input }
+        return png
+    }
+
+    func finish(_ bytes: Data) async throws -> Data {
+        let worker = Task.detached(priority: .userInitiated) {
+            try autoreleasepool { try compose(bytes) }
+        }
+        return try await withTaskCancellationHandler {
+            let result = try await worker.value
+            try Task.checkCancellation()
+            return result
+        } onCancel: { worker.cancel() }
+    }
+
+    private func compose(_ bytes: Data) throws -> Data {
+        try Task.checkCancellation()
+        guard LocalCompute.headroom >= geometry.requiredBytes else { throw LocalComputeError.lowMemory }
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let output = CGImageSourceCreateWithData(bytes as CFData, options),
+              CGImageSourceGetCount(output) == 1, CGImageSourceGetStatus(output) == .statusComplete,
+              let result = CGImageSourceCreateImageAtIndex(output, 0, nil),
+              result.width == canvas.width, result.height == canvas.height,
+              let crop = result.cropping(to: frame), crop.width == Int(frame.width), crop.height == Int(frame.height)
+        else { throw Failure.unusable }
+        // Compare in model coordinates first. Comparing a scaled copy with
+        // the full-resolution photo alone would count resampling as an edit.
+        try autoreleasepool {
+            guard let input = CGImageSourceCreateWithData(fittedInput as CFData, options),
+                  let preview = CGImageSourceCreateImageAtIndex(input, 0, nil),
+                  let modelSize = StudioMaskGeometry(width: canvas.width, height: canvas.height, orientation: 1)
+            else { throw Failure.input }
+            _ = try replacingPixels(in: preview, with: result, size: modelSize, selection: frame, checkBlank: true)
+        }
+        let w = geometry.width, h = geometry.height
+        guard let data = photo.original, let source = CGImageSourceCreateWithData(data as CFData, options),
+              let original = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(w, h),
+                kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete, original.width == w, original.height == h
+        else { throw Failure.input }
+        try Task.checkCancellation()
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        let base = try replacingPixels(in: original, with: crop, size: geometry, selection: bounds, checkBlank: false)
+        try Task.checkCancellation()
+        guard let image = base.makeImage(), let png = UIImage(cgImage: image).pngData() else { throw Failure.unusable }
+        guard (1...StudioMaskGeometry.maximumEncodedBytes).contains(png.count) else { throw Failure.outputSize }
+        guard let verified = CGImageSourceCreateWithData(png as CFData, options),
+              let properties = CGImageSourceCopyPropertiesAtIndex(verified, 0, nil) as? [CFString: Any],
+              properties[kCGImagePropertyPixelWidth] as? Int == w, properties[kCGImagePropertyPixelHeight] as? Int == h
+        else { throw Failure.unusable }
+        try AssistantMediaCheck.image(bytes: png)
+        return png
+    }
+
+    private func replacingPixels(in original: CGImage, with generated: CGImage, size: StudioMaskGeometry,
+                                 selection: CGRect, checkBlank: Bool) throws -> CGContext {
+        let w = size.width, h = size.height
+        guard let space = original.colorSpace?.model == .rgb ? original.colorSpace : CGColorSpace(name: CGColorSpace.sRGB)
+        else { throw Failure.input }
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        let pixels = try mask.raster(frame: selection, width: w, height: h)
+        func bitmap(_ image: CGImage) throws -> CGContext {
+            guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                          space: space, bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue |
+                                            CGImageAlphaInfo.premultipliedFirst.rawValue) else { throw LocalComputeError.lowMemory }
+            context.interpolationQuality = .high
+            context.setBlendMode(.copy)
+            context.draw(image, in: bounds)
+            context.flush()
+            return context
+        }
+        let base = try bitmap(original), edit = try bitmap(generated)
+        guard let destination = base.data, let replacement = edit.data else { throw Failure.unusable }
+        let changed = try withExtendedLifetime(edit) { () throws -> Bool in
+            let words = UnsafeBufferPointer(start: replacement.assumingMemoryBound(to: UInt32.self), count: w * h)
+            if checkBlank, (words[0] == 0xFF00_0000 || words[0] == 0xFFFF_FFFF),
+               words.allSatisfy({ $0 == words[0] }) { return false }
+            return try size.compose(original: .init(start: destination.assumingMemoryBound(to: UInt32.self), count: w * h),
+                                    edit: words, mask: pixels)
+        }
+        guard changed else { throw Failure.unusable }
+        return base
+    }
+}
+
 @MainActor enum StudioImageGeneration {
     static var isHot: Bool {
         let state = ProcessInfo.processInfo.thermalState
@@ -26,9 +156,8 @@ import UIKit
 
     static func whileDeviceReady(model: StudioImageModel, protectBattery: Bool,
                                  generate: @escaping @MainActor @Sendable () async throws -> Data?) async throws -> Data? {
-        await AgentVoiceDownload.releaseSynthesisResources()
-        try Task.checkCancellation()
-        return try await LocalCompute.run(minimumMiB: model.minimumWorkingMemoryMiB, label: "Billede · " + model.title) {
+        return try await LocalCompute.run(minimumMiB: model.minimumWorkingMemoryMiB, label: "Billede · " + model.title,
+                                          prepare: LocalCompute.prepareForHeavyModel) {
             try checkBattery(protect: protectBattery)
             guard !isHot else { throw StudioImageInterruption.heat }
             return try await withThrowingTaskGroup(of: Optional<Data>.self) { group in
@@ -51,13 +180,17 @@ import UIKit
 
     static func render(model: StudioImageModel, prompt: String, negative: String = "", lora: String = "",
                        seed: UInt32, source: Data? = nil, variation: Bool = false, destination: URL? = nil,
-                       referenceMode: StudioReferenceMode? = nil, referenceMask: StudioReferenceMask? = nil,
+                       referenceMode: StudioReferenceMode? = nil, maskEdit: StudioMaskEdit? = nil,
                        secondReference: Data? = nil,
                        onLoaded: () throws -> Void = {}) async throws -> Data? {
         try Task.checkCancellation()
         guard model.isInstalled else { throw PhoneModelError.unavailable }
-        if secondReference != nil && (model != .fluxKlein || source == nil || referenceMask != nil) {
+        if secondReference != nil && (model != .fluxKlein || source == nil || maskEdit != nil) {
             throw V2Failure.invalidInput
+        }
+        if let maskEdit {
+            guard referenceMode != nil, source == maskEdit.photo.preview, !variation, destination == nil,
+                  max(maskEdit.canvas.width, maskEdit.canvas.height) == model.renderSize else { throw StudioMaskEdit.Failure.input }
         }
         LocalCompute.beginModelLoad()
         // An explicit directory creates a new SDK environment per run, rather
@@ -81,20 +214,21 @@ import UIKit
         pipeline.configuration.loras = lora.isEmpty ? [] : [.init(file: lora, weight: 1, mode: .base)]
         var inputs: [MediaGenerationPipeline.Input] = []
         if let source {
-            inputs = [MediaGenerationPipeline.data(source)]
+            let prepared = maskEdit?.fittedInput ?? source
+            inputs = [MediaGenerationPipeline.data(prepared)]
             pipeline.configuration.strength = model.referenceStrength(mode: referenceMode, masked: false, variation: variation)
             let photo = referenceSize(source)
             if !variation {
-                let frame = StudioReferenceMode.dimensions(width: Int(photo.width), height: Int(photo.height), edge: model.renderSize)
+                let frame = maskEdit?.canvas ?? StudioReferenceMode.dimensions(width: Int(photo.width), height: Int(photo.height), edge: model.renderSize)
                 pipeline.configuration.width = frame.width
                 pipeline.configuration.height = frame.height
             }
             if referenceMode != nil {
-                pipeline.configuration.steps = model.referenceRenderSteps(masked: referenceMask != nil)
+                pipeline.configuration.steps = model.referenceRenderSteps(masked: maskEdit != nil)
             }
-            if let referenceMask {
-                let mask = try referenceMask.encoded(source: photo, width: pipeline.configuration.width,
-                                                     height: pipeline.configuration.height)
+            if let maskEdit {
+                let mask = try maskEdit.mask.encoded(source: photo, width: pipeline.configuration.width,
+                                                   height: pipeline.configuration.height, fittedFrame: maskEdit.frame)
                 inputs.append(MediaGenerationPipeline.data(mask).mask())
                 pipeline.configuration.strength = model.referenceStrength(mode: referenceMode, masked: true, variation: variation)
                 pipeline.configuration.preserveOriginalAfterInpaint = true
@@ -111,6 +245,9 @@ import UIKit
         let results = try await pipeline.generate(prompt: prompt, negativePrompt: negative, inputs: inputs)
         try Task.checkCancellation()
         guard let result = results.first else { throw PhoneModelError.emptyResponse }
+        if let maskEdit, result.width != maskEdit.canvas.width || result.height != maskEdit.canvas.height {
+            throw StudioMaskEdit.Failure.unusable
+        }
         return try autoreleasepool { () -> Data? in
             if let destination {
                 try result.write(to: destination, type: .png, options: [.atomic, .completeFileProtection])
@@ -247,6 +384,12 @@ extension OfflineStudio {
             return "Der er ikke plads til billedet. Frigør plads på telefonen, og prøv igen."
         }
         switch error {
+        case StudioMaskEdit.Failure.input:
+            return "Markeringen og originalen passer ikke sammen. Vælg fotoet igen, og markér området."
+        case StudioMaskEdit.Failure.unusable:
+            return "Modellen gav ingen brugbar ændring i markeringen. Prøv en tydeligere beskrivelse eller en større markering."
+        case StudioMaskEdit.Failure.outputSize:
+            return "Det færdige billede fylder over 48 MB. Prøv en mindre original."
         case LocalComputeError.busy:
             return "Telefonen kører allerede en lokal AI-opgave. Vent på den, og prøv igen."
         case PhoneModelError.unavailable:
@@ -339,6 +482,21 @@ extension OfflineStudio {
                 }
             }
             try Task.checkCancellation()
+            // A private generation never has a backing file. Check the bytes
+            // in memory and publish only after decoding the actual result.
+            if request.isPrivate {
+                guard isCurrentPrivateSession(sessionID), let data = privateImages[destination] else { throw CancellationError() }
+                do { try AssistantMediaCheck.image(bytes: data) }
+                catch { privateImages[destination] = nil; throw error }
+            } else {
+                do { try AssistantMediaCheck.image(at: destination) }
+                catch {
+                    if destination.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL {
+                        try? FileManager.default.removeItem(at: destination)
+                    }
+                    throw error
+                }
+            }
             storeImageDetails(metadata, for: destination)
             imagePhase = .saving
             created.append(destination)
@@ -370,7 +528,10 @@ extension OfflineStudio {
             attachedChatPhoto = nil
             secondChatPhoto = nil
         }
-        if request.count == 1 { status = "Billede klar." }
+        if let size = request.maskPhoto?.geometry, request.count == 1 {
+            status = "Redigering klar · \(size.width) × \(size.height) px. Området uden for markeringen er bevaret."
+        }
+        else if request.count == 1 { status = "Billede klar." }
         else if created.count == request.count { status = "4 forslag klar. Vælg dit bedste billede." }
         else { status = "\(created.count) af \(request.count) forslag tilbage i den private session." }
         if photosDenied { status += " Billedet er gemt i studiet. Tjek tilladelsen til Fotos." }
@@ -390,7 +551,8 @@ extension OfflineStudio {
                                                destination: request.isPrivate ? nil : destination, within: folder,
                                                label: label, negativePrompt: request.negative,
                                                privateOutput: request.isPrivate, referenceMode: request.referenceMode,
-                                               referenceMask: request.referenceMask, secondReference: request.secondReference)
+                                               referenceMask: request.referenceMask, secondReference: request.secondReference,
+                                               maskPhoto: request.maskPhoto)
         try Task.checkCancellation()
         if request.isPrivate {
             guard privateSession, sessionUnlocked, !sessionExpired, sessionID == temporaryImagesID else { throw CancellationError() }
@@ -455,7 +617,8 @@ extension OfflineStudio {
                                    sourceImage: Data?, variation: URL?, destination: URL?, within outputDirectory: URL,
                                    label: String, negativePrompt: String = "",
                                    privateOutput: Bool = false, referenceMode: StudioReferenceMode? = nil,
-                                   referenceMask: StudioReferenceMask? = nil, secondReference: Data? = nil) async throws -> Data? {
+                                   referenceMask: StudioReferenceMask? = nil, secondReference: Data? = nil,
+                                   maskPhoto: StudioEditingPhoto? = nil) async throws -> Data? {
         if privateOutput, destination != nil { throw CocoaError(.fileWriteUnsupportedScheme) }
         let destination = try destination.map { try LocalFileStore.safeWriteURL($0, within: outputDirectory) }
         defer { imageCooling = false }
@@ -475,6 +638,15 @@ extension OfflineStudio {
             do {
                 let data = try await StudioImageGeneration.whileDeviceReady(model: model, protectBattery: imageBatteryProtection) {
                     try Task.checkCancellation()
+                    let edit: StudioMaskEdit?
+                    if let referenceMask {
+                        guard privateOutput, secondReference == nil, variation == nil, let maskPhoto,
+                              sourceImage == maskPhoto.preview, referenceMode != nil else { throw StudioMaskEdit.Failure.input }
+                        edit = try StudioMaskEdit(photo: maskPhoto, mask: referenceMask, model: model)
+                    } else {
+                        guard maskPhoto == nil else { throw StudioMaskEdit.Failure.input }
+                        edit = nil
+                    }
                     status = "Indlæser \(model.title) på telefonen…"
                     imagePhase = .preparing; imageActualRoute = "iPhone"
                     let input: Data?
@@ -489,14 +661,20 @@ extension OfflineStudio {
                         input = sourceImage
                         isVariation = false
                     }
-                    return try await StudioImageGeneration.render(model: model, prompt: prompt, negative: negativePrompt,
+                    let generated = try await StudioImageGeneration.render(model: model, prompt: prompt, negative: negativePrompt,
                                                                   lora: lora, seed: seed, source: input,
                                                                   variation: isVariation, destination: destination,
-                                                                  referenceMode: referenceMode, referenceMask: referenceMask,
+                                                                  referenceMode: referenceMode, maskEdit: edit,
                                                                   secondReference: secondReference) {
                         status = label
                         imagePhase = .creating
                     }
+                    guard let edit else { return generated }
+                    try Task.checkCancellation()
+                    guard let generated else { throw StudioMaskEdit.Failure.unusable }
+                    status = "Lægger ændringen ind i originalen…"
+                    imagePhase = .saving
+                    return try await edit.finish(generated)
                 }
                 try Task.checkCancellation()
                 return data

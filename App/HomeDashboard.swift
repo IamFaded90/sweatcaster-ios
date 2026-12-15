@@ -93,6 +93,113 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
     }
 }
 
+@MainActor private struct FadedTodayPanel: View {
+    let demo: Bool
+    let openWork: () -> Void
+    let openChat: () -> Void
+    let openVillage: () -> Void
+    let openPlan: () -> Void
+    let openCamera: () -> Void
+    @ObservedObject private var journal = PhoneAgentCoordinator.shared
+    @State private var showPlan = false
+    @State private var planSummary: String?
+    @AppStorage(PhoneResultPin.key) private var pinnedResults = "{}"
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.fadedPalette) private var palette
+    private var visible: [AgentRecord] {
+        guard !demo && phase == .active else { return [] }
+        return journal.records.filter { $0.owner == ChatView.mainPreferenceOwnerID && $0.isSharedExcerpt != true }
+            .sorted { $0.updated > $1.updated }
+    }
+
+    var body: some View {
+        let all = visible
+        let pin = PhoneResultPin.id(for: ChatView.mainPreferenceOwnerID, in: pinnedResults)
+        let rows = all.filter { $0.id != pin }
+        let pending = all.filter { $0.state == .awaitingApproval }
+        FadedDashboardHero(openPlan: { if demo { openPlan() } else { showPlan = true } },
+                           openReview: openWork, waiting: pending.count,
+                           planSummary: demo || phase != .active ? nil : planSummary)
+            .task(id: !showPlan && !demo && phase == .active) {
+                guard !showPlan, !demo, phase == .active else { planSummary = nil; return }
+                let owner = ChatView.mainPreferenceOwnerID
+                let summary = await Task.detached(priority: .utility) { () -> String? in
+                    guard let saved = try? DayPlan.Store(botID: owner).load(),
+                          let day = saved.first(where: { Calendar.current.isDateInToday($0.day) }) else { return nil }
+                    let open = day.tasks.filter { !$0.skip && $0.receipt == nil }
+                    let minutes = open.reduce(0) { $0 + min(240, max(0, $1.minutes)) }
+                    guard minutes > 0 else { return "Du har en gemt dagsplan." }
+                    let count = open.count == 1 ? "1 opgave" : "\(open.count) opgaver"
+                    return "\(count) i din kladde · \(minutes) min. uden pauser"
+                }.value
+                if !Task.isCancelled { planSummary = summary }
+            }
+            .sheet(isPresented: $showPlan) { DayPlanDestination(owner: ChatView.mainPreferenceOwnerID) }
+        if !demo { PinnedPhoneResult(owner: ChatView.mainPreferenceOwnerID) }
+        VStack(spacing: 8) {
+            HStack {
+                Text(rows.isEmpty ? "Kom i gang" : "Fortsæt").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Vis alle", action: openWork).foregroundStyle(palette.iris).frame(minHeight: 44)
+            }
+            VStack(spacing: 0) {
+                if rows.isEmpty {
+                    Button { if demo { openPlan() } else { showPlan = true } } label: { label("Min dag", "Overblik og planlægning", "calendar") }
+                    Divider().padding(.leading, 60)
+                    Button(action: openVillage) { label("Landsbyen", "Besøg dine AI’er", "house.lodge") }
+                } else {
+                    ForEach(Array(rows.prefix(2))) { item in
+                        if item.id != rows.first?.id { Divider().padding(.leading, 60) }
+                        NavigationLink { PhoneAgentTaskDetail(id: item.id, owner: ChatView.mainPreferenceOwnerID) } label: {
+                            label(String(item.goal.prefix(110)), status(item), item.state == .completed ? "checkmark.circle" : "tray.full")
+                        }
+                    }
+                }
+            }.buttonStyle(.plain).padding(.horizontal, 15).fadedGlassSurface(radius: 24)
+        }.foregroundStyle(palette.text)
+        HStack(spacing: 4) {
+            if !demo {
+                Button(action: openCamera) { Image(systemName: "camera").frame(width: 44, height: 48) }
+                    .accessibilityLabel("Åbn kamera")
+            }
+            Button(action: openChat) {
+                HStack {
+                    Text("Spørg FadedAI …").foregroundStyle(palette.secondary)
+                    Spacer()
+                    Image(systemName: "arrow.up").font(.headline).frame(width: 38, height: 38)
+                        .foregroundStyle(palette.onIris).background(palette.iris, in: Circle())
+                }.frame(minHeight: 48).contentShape(Rectangle())
+            }
+        }.padding(.horizontal, 10).padding(.vertical, 4)
+            .foregroundStyle(palette.text).buttonStyle(.plain).fadedGlassSurface(radius: 28)
+    }
+
+    private func label(_ title: String, _ detail: String, _ icon: String) -> some View {
+        HStack(spacing: 13) {
+            Image(systemName: icon).foregroundStyle(palette.iris).frame(width: 42, height: 42)
+                .background(palette.iris.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline).lineLimit(2)
+                Text(detail).font(.footnote).foregroundStyle(palette.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(palette.secondary)
+        }.multilineTextAlignment(.leading).padding(.vertical, 14).contentShape(Rectangle())
+    }
+
+    private func status(_ item: AgentRecord) -> String {
+        let name: String = switch item.state {
+        case .completed: "Færdig"
+        case .awaitingApproval: "Afventer dig"
+        case .needsHelp: "Kræver hjælp"
+        case .paused: "På pause"
+        case .queued: "I kø"
+        case .running: "I gang"
+        }
+        return name + " · " + item.updated.formatted(.relative(presentation: .named))
+    }
+}
+
 private struct HeadquartersCounts {
     private(set) var waiting = 0
     private(set) var running = 0
@@ -240,36 +347,37 @@ private struct HeadquartersCounts {
 
 extension Home {
     @ViewBuilder var header: some View {
-        FadedDashboardHero(openAssistant: { showAgentAssistant = true }, openVillage: openDashboardVillage,
-                           openEvening: { showEvening = true }, openContinue: { selectSpace(.resume) })
-        if !model.isDemo && !privateStudioPresented {
-            PhoneHeadquarters(api: studioAPI) { card in
-                switch card {
-                case .journal: break // Presented in the card's own navigation stack.
-                case .pages: showPages = true
-                case .overview: showMorningOverview = true
-                case .projects: showProjects = true
-                case .camera: showFadedCamera = true
-                case .search: openSearch()
-                case .models: showPhoneModels = true
-                case .code: selectSpace(.library)
-                case .clips: selectSpace(.clips)
-                case .activity: openDashboardActivity()
+        FadedTodayPanel(demo: model.isDemo, openWork: { selectSpace(.resume) },
+                        openChat: { homeChatFocus = true; selectSpace(.notes) }, openVillage: openDashboardVillage,
+                        openPlan: { showMorningOverview = true }, openCamera: { showFadedCamera = true })
+        DisclosureGroup("Mine kort") {
+            FadedSecondaryButton("Assistent og opgaver", icon: "sparkles") { showAgentAssistant = true }
+            FadedSecondaryButton("Planlæg min aften", icon: "moon.stars") { showEvening = true }
+            if !model.isDemo && !privateStudioPresented {
+                PhoneHeadquarters(api: studioAPI) { card in
+                    switch card {
+                    case .journal: break // Presented in the card's own navigation stack.
+                    case .pages: showPages = true
+                    case .overview: showMorningOverview = true
+                    case .projects: showProjects = true
+                    case .camera: showFadedCamera = true
+                    case .search: openSearch()
+                    case .models: showPhoneModels = true
+                    case .code: selectSpace(.library)
+                    case .clips: selectSpace(.clips)
+                    case .activity: openDashboardActivity()
+                    }
                 }
             }
+            if !model.isDemo {
+                PhoneAIHomeCard(openChat: openPhoneChat, openModels: { showPhoneModels = true },
+                                openPrivate: { openStudio(.chat) })
+            }
+            FadedSecondaryButton("Skab noget med dit kreative hold", icon: "paintbrush.pointed") { showCreativeHub = true }
         }
-        if !model.isDemo {
-            PhoneAIHomeCard(openChat: openPhoneChat, openModels: { showPhoneModels = true },
-                            openPrivate: { openStudio(.chat) })
-        }
-        FadedSecondaryButton("Spil et mysterium i landsbyen", icon: "moon.stars") { showMystery = true }
-        FadedSecondaryButton("Skab noget med dit kreative hold", icon: "paintbrush.pointed") { showCreativeHub = true }
-        DisclosureGroup("Værktøjer og genveje") {
+        DisclosureGroup("Flere værktøjer") {
             dashboardMainActions
             quickActions
-        }
-        if !model.isDemo {
-            FadedSecondaryButton("Afventer dig", icon: "tray.full") { showAttentionQueue = true }
         }
         if model.isDemo {
             FadedBadge("Demo · Kun testdata", tone: .info)
@@ -283,7 +391,7 @@ extension Home {
                     heading("Kom godt i gang")
                     Label("1. Vælg en agent eller en oplevelse", systemImage: "sparkles")
                     Label("2. Hent en model til brug uden internet", systemImage: "iphone")
-                    Label("3. Fortsæt igen fra Fortsæt-fanen", systemImage: "play.circle")
+                    Label("3. Fortsæt under Arbejde", systemImage: "tray.full")
                     FadedSecondaryButton("Klar") { onboarded = true }
                 }
             }

@@ -2,48 +2,31 @@ import Foundation
 import Security
 import SwiftUI
 
-enum OpenRouterKey {
-    private static let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "FadedAI OpenRouter", kSecAttrAccount as String: "phone"
-    ]
-    static func load() -> String? {
-        var request = query
-        request[kSecReturnData as String] = true
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-    static func save(_ key: String) throws {
-        let value = Data(key.utf8)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: value] as CFDictionary)
-        if status == errSecSuccess { return }
-        guard status == errSecItemNotFound else { throw APIError.storage }
-        var item = query
-        item[kSecValueData as String] = value
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw APIError.storage }
-    }
-    static func remove() { SecItemDelete(query as CFDictionary) }
-}
-
 @MainActor final class OpenRouterCloudAccount: ObservableObject {
     static let shared = OpenRouterCloudAccount()
-    @Published private(set) var enabled = OpenRouterKey.load() != nil
+    @Published private(set) var enabled = PhoneProviderKey.openRouter.load() != nil
     @Published private(set) var models = UserDefaults.standard.stringArray(forKey: "fadedai.openrouter.models.v1") ?? []
 
     private init() {
+        let generation = ConnectionLedger.shared.generation(.openRouter)
         Task {
-            guard let key = OpenRouterKey.load(),
+            guard let key = PhoneProviderKey.openRouter.load(),
                   let catalog = try? await OpenRouterCloud.request(path: "models", key: key) else { return }
+            guard generation == ConnectionLedger.shared.generation(.openRouter),
+                  PhoneProviderKey.openRouter.load() == key, !Task.isCancelled else { return }
             let available = OpenRouterCloud.freeChoices(in: catalog)
             models = available
             UserDefaults.standard.set(available, forKey: "fadedai.openrouter.models.v1")
         }
     }
 
-    func install(_ key: String) async throws {
+    func refresh() async throws {
+        guard let key = PhoneProviderKey.openRouter.load() else { throw APIError.input }
+        try await install(key, refreshing: true)
+    }
+
+    func install(_ key: String, refreshing: Bool = false) async throws {
+        let attempt = ConnectionLedger.shared.begin(.openRouter)
         guard key.hasPrefix("sk-or-v1-"), key.count > 20, key.count < 1024,
               !key.contains(where: { $0.isWhitespace }) else { throw APIError.input }
         _ = try await OpenRouterCloud.request(path: "key", key: key)
@@ -52,16 +35,24 @@ enum OpenRouterKey {
         guard !choices.isEmpty else {
             throw ComposioCloudError.unavailable("OpenRouter viser ingen af de valgte modeller med gratis pris lige nu.")
         }
-        try OpenRouterKey.save(key)
+        try ConnectionLedger.shared.validate(.openRouter, attempt)
+        if refreshing {
+            guard PhoneProviderKey.openRouter.load() == key else { throw CancellationError() }
+        } else {
+            try PhoneProviderKey.openRouter.save(key)
+        }
         UserDefaults.standard.set(choices, forKey: "fadedai.openrouter.models.v1")
         models = choices
         enabled = true
+        ConnectionLedger.shared.record(refreshing ? .checked : .installed, for: .openRouter)
     }
 
     func remove() {
-        OpenRouterKey.remove()
-        enabled = OpenRouterKey.load() != nil
+        ConnectionLedger.shared.begin(.openRouter)
+        PhoneProviderKey.openRouter.remove()
+        enabled = PhoneProviderKey.openRouter.load() != nil
         if !enabled {
+            ConnectionLedger.shared.record(.forget, for: .openRouter)
             models = []
             UserDefaults.standard.removeObject(forKey: "fadedai.openrouter.models.v1")
         }
@@ -150,7 +141,7 @@ enum OpenRouterCloud {
     }
 
     static func reply(model: String, messages: [[String: String]]) async throws -> Reply {
-        guard preferredModels.contains(model), let key = OpenRouterKey.load() else {
+        guard preferredModels.contains(model), let key = PhoneProviderKey.openRouter.load() else {
             throw ComposioCloudError.unavailable("Forbind OpenRouter under chatindstillinger først.")
         }
         let result = try await request(path: "chat/completions", key: key, body: body(model: model, messages: messages))
@@ -160,6 +151,9 @@ enum OpenRouterCloud {
             throw ComposioCloudError.invalidResponse
         }
         let reported = result["model"] as? String
+        await MainActor.run {
+            if PhoneProviderKey.openRouter.load() == key { ConnectionLedger.shared.record(.used, for: .openRouter) }
+        }
         return Reply(text: text, modelID: reported.flatMap { $0.isEmpty || $0.count > 200 ? nil : $0 })
     }
 }
@@ -182,9 +176,11 @@ enum OpenRouterCloud {
                         Task {
                             defer { busy = false }
                             do {
+                                let transfer = ConnectionLedger.shared.begin(.openRouter)
                                 struct Credential: Decodable { let key: String }
                                 let value: Credential = try await api.moduleJSON("composio/openrouter-phone-connection",
                                     upload: Data("{}".utf8), timeout: 10, maximumBytes: 1500)
+                                try ConnectionLedger.shared.validate(.openRouter, transfer)
                                 try await account.install(value.key)
                                 notice = "OpenRouter er forbundet på telefonen."
                             } catch { notice = error.localizedDescription }
@@ -208,7 +204,10 @@ enum OpenRouterCloud {
                 if busy { ProgressView("Tjekker OpenRouter…") }
                 if let notice { FadedDetailText(notice) }
                 if account.enabled {
-                    Button("Fjern OpenRouter fra telefonen", role: .destructive) { account.remove() }
+                    RemoveConnectionButton(service: .openRouter) {
+                        account.remove()
+                        notice = account.enabled ? "Nøglen kunne ikke fjernes." : "Nøglen er fjernet fra telefonen."
+                    }
                         .disabled(busy).frame(minHeight: 44)
                 }
             }

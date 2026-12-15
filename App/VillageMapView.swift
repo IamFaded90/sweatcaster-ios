@@ -37,22 +37,22 @@ private struct VillageCommonsArt: View {
                 }
             }
             if book.complete(.research) {
-                stamp(["...##.....", "..#ww#....", ".#wwww#...", "#wwwwww#..", "#bbbbbb#..", ".#rsys#...", ".#rrys#...", ".#wwww#...", "...#b#....", "..##b##..."], x: 0.305, y: 0.282)
+                stamp(["...##.....", "..#ww#....", ".#wwww#...", "#wwwwww#..", "#bbbbbb#..", ".#rsys#...", ".#rrys#...", ".#wwww#...", "...#b#....", "..##b##..."], x: 0.084, y: 0.175)
             }
             if book.complete(.video) {
-                stamp(["#############", "#sssssssssss#", "#ssoosssssys#", "#sssssssssss#", "#sssggssggss#", "#sggllggllgg#", "#############", ".#b#.....#b#.", ".###.....###."], x: 0.881, y: 0.571)
+                stamp(["#############", "#sssssssssss#", "#ssoosssssys#", "#sssssssssss#", "#sssggssggss#", "#sggllggllgg#", "#############", ".#b#.....#b#.", ".###.....###."], x: 0.884, y: 0.195)
             }
             if book.complete(.cafe) || book.feastActive {
-                stamp(["..o...oyo...", ".#ywwwrrww#.", "#wwoywwywww#", "#rrrrrrrrrr#", ".#b#....#b#.", ".###....###."], x: 0.165, y: 0.545)
+                stamp(["..o...oyo...", ".#ywwwrrww#.", "#wwoywwywww#", "#rrrrrrrrrr#", ".#b#....#b#.", ".###....###."], x: 0.084, y: 0.661)
             }
             for i in 0..<book.steps(.sleep) {
-                let xx = CGFloat(i) * 0.034 + 0.33
-                let yy = 0.705 + CGFloat(i % 2) * 0.028
+                let xx = CGFloat(i) * 0.022 + 0.035
+                let yy = 0.396 + CGFloat(i % 2) * 0.006
                 stamp(["..y..", ".yoy.", "..g.l", ".lgg.", "..g.."], x: xx, y: yy)
             }
             if book.feastActive {
-                stamp(["#...........#", ".##.......##.", ".rr###.###yy.", "..r.ss#rr.y..", ".....sy.r...."], x: 0.20, y: 0.338)
-                stamp(["#...........#", ".##.......##.", ".yy###.###ss.", "..y.rr#yy.s..", ".....ry.y...."], x: 0.824, y: 0.33)
+                stamp(["#...........#", ".##.......##.", ".rr###.###yy.", "..r.ss#rr.y..", ".....sy.r...."], x: 0.23, y: 0.206)
+                stamp(["#...........#", ".##.......##.", ".yy###.###ss.", "..y.rr#yy.s..", ".....ry.y...."], x: 0.764, y: 0.205)
             }
         }
         .allowsHitTesting(false)
@@ -62,8 +62,8 @@ private struct VillageCommonsArt: View {
 
 @MainActor struct VillageMapView: View {
     @Environment(\.fadedPalette) private var palette
-    @AppStorage(AppStorageKeys.villageMapNames) private var showNames = true
-    @AppStorage("village.map.navigationLocked.v2") private var navigationLocked = true
+    @AppStorage(AppStorageKeys.villageMapNames) private var showNames = false
+    @AppStorage("village.map.navigationLocked.v3") private var navigationLocked = false
     @AppStorage(VillageCamera.Focus.storageKey) private var focus = VillageCamera.Focus.center
     @Binding var zoom: Double
     let bots: [VillageLifeBot]
@@ -88,115 +88,194 @@ private struct VillageCommonsArt: View {
     private var mapSettings: VillageAmbience.Settings { demo ? .init() : ambience.settings("village") }
     @State private var followingID: String?
     @State private var onscreen = false
+    @State private var budget = VillageRenderBudget.current
+    @State private var lastFrame: CGSize?
+    @State private var arrival: Date?
+    @State private var lastWelcome: Date?
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @State private var conservingPower = VillageResidentLook.conservingPower
+    private var canAnimate: Bool {
+        onscreen && scenePhase == .active && !paused && !reduceMotion && !systemReduceMotion
+    }
+    private var welcomesEnabled: Bool {
+        canAnimate && !conservingPower && !bots.isEmpty
+    }
+
+    private func refreshBudget() {
+        budget = .current
+        conservingPower = VillageResidentLook.conservingPower
+    }
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var walks: [String: VillageStageGeometry.Walk] = [:]
+    var walkSeconds: TimeInterval = 4
+
+    private struct Walking: Equatable {
+        let id: String
+        let route: String
+        let progress: Double
+    }
+
+    private struct MotionInput: Equatable {
+        let walking: [Walking]
+        let active: Bool
+        let reduce: Bool
+        let duration: TimeInterval
+    }
+
+    private var motionInput: MotionInput {
+        let walking = bots.compactMap { bot -> Walking? in
+            guard let target = bot.destinationZoneID, bot.pose == .walk else { return nil }
+            return Walking(id: bot.id, route: bot.zoneID.rawValue + ":" + target.rawValue,
+                           progress: bot.pathProgress)
+        }
+        return MotionInput(walking: walking, active: onscreen && scenePhase == .active && !paused,
+                           reduce: reduceMotion || systemReduceMotion, duration: walkSeconds)
+    }
+
+    private func syncWalks(_ input: MotionInput) {
+        let now = Date()
+        var next: [String: VillageStageGeometry.Walk] = [:]
+        for walker in input.walking where !input.reduce {
+            next[walker.id] = VillageStageGeometry.Walk(
+                previous: walks[walker.id], route: walker.route, progress: walker.progress,
+                date: now, duration: input.duration, active: input.active
+            )
+        }
+        walks = next
+    }
 
     var body: some View {
-        GeometryReader { geometry in
-            let size = geometry.size
-            let scale = CGFloat(VillageCamera.clampZoom(zoom * Double(magnification)))
-            let placements = botPlacements(size: size)
-            let followed = placements.first { $0.id == followingID }
-            let pan = cameraOffset(followed: followed, scale: scale, size: size)
-            ZStack {
-                mapContent(size: size, placements: placements)
-                    .scaleEffect(scale)
-                    .offset(pan)
-                    .animation(reduceMotion || paused ? nil : .linear(duration: 0.25), value: pan)
-                mapStatus
-            }
-            .frame(width: size.width, height: size.height)
-            .contentShape(Rectangle())
-            .gesture(
-                MagnifyGesture()
-                    .updating($magnification) { value, current, _ in
-                        if !navigationLocked { current = value.magnification }
-                    }
-                    .onEnded { value in
-                        guard !navigationLocked else { return }
-                        let finalScale = VillageCamera.clampZoom(zoom * Double(value.magnification))
-                        zoom = finalScale > 1.001 ? finalScale : 1
-                    },
-                including: navigationLocked ? .subviews : .all
-            )
-            .simultaneousGesture(
-                DragGesture()
-                    .updating($translation) { value, current, _ in
-                        if !navigationLocked { current = value.translation }
-                    }
-                    .onEnded { value in
-                        guard !navigationLocked, scale > 1.001 else { return }
-                        let moved = cameraOffset(followed: followed, scale: scale, size: size,
-                                                 drag: value.translation)
-                        followingID = nil
-                        focus = VillageCamera.Focus(offset: moved, zoom: scale, frame: size)
-                    },
-                including: !navigationLocked && scale > 1.001 ? .all : .subviews
-            )
-            .onChange(of: zoom, initial: true) { _, value in
-                if VillageCamera.clampZoom(value) <= 1.001, focus != .center { focus = .center }
-            }
-            .onChange(of: bots.map(\.id)) { _, ids in
-                if let followingID, !ids.contains(followingID) { self.followingID = nil }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 20))
-            .overlay {
-                RoundedRectangle(cornerRadius: 20)
-                    .strokeBorder(LinearGradient(colors: [FadedBrand.mint.opacity(0.4), .white.opacity(0.08), FadedBrand.blue.opacity(0.28)],
-                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .allowsHitTesting(false)
-            }
-            .overlay(alignment: .bottom) {
-                HStack(spacing: 8) {
-                    Button { navigationLocked.toggle() } label: {
-                        Image(systemName: navigationLocked ? "lock.fill" : "hand.draw")
-                            .frame(width: 44, height: 44).fadedGlassSurface()
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(navigationLocked ? "Kortet er låst" : "Flyt kortet")
-                    .accessibilityHint("Zoomskyderen virker også, når kortet er låst")
-                    placesMenu
-                    if let followed {
-                        Button {
-                            focus = VillageCamera.Focus(offset: pan, zoom: scale, frame: size)
-                            followingID = nil
-                        } label: {
-                            ViewThatFits(in: .horizontal) {
-                                Label(followed.bot.displayName, systemImage: "xmark.circle.fill")
-                                    .font(.caption).lineLimit(1).fixedSize()
-                                    .padding(.horizontal, 10).frame(minHeight: 44)
-                                Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
-                            }
-                            .fadedGlassSurface()
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Stop med at følge " + followed.bot.displayName)
-                    }
-                    Spacer(minLength: 0)
-                    if zoom > 1.001 {
-                        Button {
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                                zoom = 1
-                                followingID = nil
-                            }
-                        } label: {
-                            Label(VillageCopy.cameraReset, systemImage: "arrow.up.left.and.down.right.magnifyingglass")
-                                .labelStyle(.iconOnly)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .fadedGlassSurface()
-                        }
-                        .accessibilityLabel(VillageCopy.cameraReset)
-                    }
+        let input = motionInput
+        ZStack {
+            GeometryReader { geometry in
+                TimelineView(.animation(minimumInterval: 1.0 / budget.mapFPS,
+                                        paused: !input.active || input.reduce || (input.walking.isEmpty && arrival == nil))) { tick in
+                    mapFrame(size: geometry.size, at: tick.date)
                 }
-                .padding(10)
+            }
+            .ignoresSafeArea(.container)
+            mapStatus
+            VStack {
+                Spacer()
+                mapControls
             }
         }
-        .frame(height: cinematic ? 520 : 420)
-        .shadow(color: .black.opacity(0.38), radius: 16, y: 7)
+        .onChange(of: input, initial: true) { _, value in syncWalks(value) }
+        .task(id: welcomesEnabled) {
+            guard welcomesEnabled else { arrival = nil; return }
+            let now = Date()
+            guard now.timeIntervalSince(lastWelcome ?? .distantPast) > 60 else { return }
+            lastWelcome = now
+            arrival = now
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { arrival = nil }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Landsbykort")
-        .onAppear { onscreen = true }
-        .onDisappear { onscreen = false }
+        .onAppear { onscreen = true; refreshBudget() }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in refreshBudget() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in refreshBudget() }
+        .onDisappear {
+            stopFollowing()
+            onscreen = false
+            arrival = nil
+            walks.removeAll()
+        }
         .modifier(VillageAmbienceLifecycle(scene: "village", enabled: !demo))
         .sheet(isPresented: $ambienceOpen) { VillageAmbienceView(scene: "village", title: "landsbyen") }
+    }
+
+    private func mapFrame(size: CGSize, at date: Date) -> some View {
+        let scale = CGFloat(VillageCamera.clampZoom(zoom * Double(magnification)))
+        let world = VillageCamera.worldSize(for: size)
+        let placements = botPlacements(size: world, at: date)
+        let followed = placements.first { $0.id == followingID }
+        let pan = cameraOffset(followed: followed, scale: scale, size: size)
+        return ZStack {
+            mapContent(size: world, placements: placements, at: date)
+                .scaleEffect(scale)
+                .offset(pan)
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            if !navigationLocked { resetCamera() }
+        })
+        .gesture(
+            MagnifyGesture()
+                .updating($magnification) { value, current, _ in
+                    if !navigationLocked { current = value.magnification }
+                }
+                .onEnded { value in
+                    guard !navigationLocked else { return }
+                    let finalScale = VillageCamera.clampZoom(zoom * Double(value.magnification))
+                    zoom = finalScale > 1.001 ? finalScale : 1
+                },
+            including: navigationLocked ? .subviews : .all
+        )
+        .simultaneousGesture(
+            DragGesture()
+                .updating($translation) { value, current, _ in
+                    if !navigationLocked { current = value.translation }
+                }
+                .onEnded { value in
+                    guard !navigationLocked else { return }
+                    let moved = cameraOffset(followed: followed, scale: scale, size: size,
+                                             drag: value.translation)
+                    followingID = nil
+                    focus = VillageCamera.Focus(offset: moved, zoom: scale, frame: size)
+                },
+            including: navigationLocked ? .subviews : .all
+        )
+        .onChange(of: size, initial: true) { _, frame in
+            if frame.width > 0, frame.height > 0 { lastFrame = frame }
+        }
+        .onChange(of: bots.map(\.id)) { _, ids in
+            if let followingID, !ids.contains(followingID) { self.followingID = nil }
+        }
+    }
+
+    private func stopFollowing() {
+        guard let id = followingID else { return }
+        if let frame = lastFrame, let target = botPlacements(size: VillageCamera.worldSize(for: frame), at: .now)
+            .first(where: { $0.id == id }) {
+            focus = VillageMapLayout.following(target.foot, zoom: CGFloat(VillageCamera.clampZoom(zoom)), frame: frame)
+        }
+        followingID = nil
+    }
+
+    private func resetCamera() {
+        withAnimation(reduceMotion || paused ? nil : .easeOut(duration: 0.22)) {
+            followingID = nil
+            focus = .center
+            zoom = 1
+        }
+    }
+
+    private var mapControls: some View {
+        HStack(spacing: 8) {
+            placesMenu
+            if let id = followingID, let bot = bots.first(where: { $0.id == id }) {
+                Button(action: stopFollowing) {
+                    Label(bot.displayName, systemImage: "xmark.circle.fill")
+                        .font(.caption.bold()).lineLimit(1)
+                        .padding(.horizontal, 12).frame(minHeight: 44)
+                        .fadedGlassSurface(tint: palette.card)
+                }
+                .accessibilityLabel("Stop med at følge " + bot.displayName)
+            }
+            Spacer(minLength: 0)
+            if zoom > 1.001 || focus != .center || followingID != nil {
+                Button(action: resetCamera) {
+                    Image(systemName: "scope").frame(width: 44, height: 44)
+                        .fadedGlassSurface(tint: palette.card)
+                }.accessibilityLabel(VillageCopy.cameraReset)
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(palette.text)
+        .padding(.horizontal, 12).padding(.bottom, 6)
     }
 
     private var villageHUD: some View {
@@ -215,6 +294,9 @@ private struct VillageCommonsArt: View {
 
     private var placesMenu: some View {
         Menu {
+            Toggle("Lås kortet", isOn: $navigationLocked)
+            Toggle("Vis navne", isOn: $showNames)
+            Button(VillageCopy.cameraReset, systemImage: "scope", action: resetCamera)
             if !demo { Button("Lys, lyd og stemning", systemImage: "sun.haze") { ambienceOpen = true } }
             Section("Steder") {
                 ForEach(VillageZoneID.allCases, id: \.self) { zone in
@@ -229,15 +311,15 @@ private struct VillageCommonsArt: View {
                         Menu(VillageChronicle.name(bot, among: bots) + " · " + bot.zoneID.title) {
                             Button("Følg i landsbyen", systemImage: "scope") { follow(bot) }
                             Button("Åbn profil", systemImage: "person.crop.circle") { onSelect(bot) }
-                            Button("Giv en gave", systemImage: "gift") { onBless(bot.id) }
+                            Button(bot.isVillageOnly ? "Brug en kraft" : "Giv en gave", systemImage: bot.isVillageOnly ? "sparkles" : "gift") { onBless(bot.id) }
                         }
                     }
                 }
             }
         } label: {
-            Label("Find", systemImage: "map")
-                .font(.caption.weight(.semibold)).padding(.horizontal, 12).frame(minHeight: 44)
-                .fadedGlassSurface()
+            Image(systemName: navigationLocked ? "lock.fill" : "map.fill")
+                .font(.headline).frame(width: 44, height: 44)
+                .foregroundStyle(palette.text).fadedGlassSurface(tint: palette.card)
         }
         .accessibilityLabel("Find et sted eller en beboer")
     }
@@ -249,19 +331,20 @@ private struct VillageCommonsArt: View {
         return (custom.activity == .community ? "person.2.fill" : "graduationcap.fill", custom.title)
     }
 
-    private func mapContent(size: CGSize, placements: [BotPlacement]) -> some View {
-        ZStack {
-            if let map = (demo ? nil : ambience.image("village")) ?? VillageProductionArt.image(night ? "map-night" : "map-day") {
+    private func mapContent(size: CGSize, placements: [BotPlacement], at date: Date) -> some View {
+        let customMap = demo ? nil : ambience.image("village")
+        return ZStack {
+            if let map = customMap ?? VillageProductionArt.image(night ? "map-night" : "map-day") ?? VillageProductionArt.image("map-day") {
                 Image(uiImage: map)
-                    .resizable().scaledToFit()
+                    .resizable().interpolation(.none).scaledToFill()
                     .frame(width: size.width, height: size.height)
-                    .brightness(mapSettings.brightness).saturation(mapSettings.saturation)
+                    .clipped().brightness(mapSettings.brightness).saturation(mapSettings.saturation)
                     .overlay { VillageAmbienceLight(settings: mapSettings) }
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
             ForEach(VillageZoneID.allCases, id: \.self) { zone in
                 Button { onSelectBuilding(zone) } label: {
-                    Rectangle().fill(.clear).frame(width: 80, height: 76)
+                    Rectangle().fill(.clear).frame(width: max(52, size.width * 0.27), height: max(48, size.height * 0.079))
                         .contentShape(Rectangle())
                         .overlay(alignment: .topTrailing) {
                             if let badge = landmark(zone) {
@@ -286,38 +369,58 @@ private struct VillageCommonsArt: View {
                 .accessibilityLabel("Åbn Kirkegården")
             }
             Button(action: onSelectCreator) {
-                VillageCreatorMonument()
+                Color.clear.frame(width: max(48, size.width * 0.16), height: max(48, size.height * 0.063))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .position(VillageMapLayout.point(VillageMapLayout.creator, in: size))
             .accessibilityLabel(demo ? "Åbn Skaberens gaver" : "Åbn Skaberens kontor")
-            VillageCommonsArt(book: chronicle, night: night)
+            if customMap == nil { VillageCommonsArt(book: chronicle, night: night) }
             ForEach(placements) { placement in
-                botNode(placement.bot, at: placement.foot, facing: facing(placement, among: placements))
+                let look = VillageResidentLook(placement.bot)
+                let greeting = welcome(for: placement.bot, look: look, at: date)
+                botNode(placement.bot, at: placement.foot, look: look,
+                        facing: greeting > 0 ? 0 : facing(placement, among: placements))
+                    .offset(y: -look.greetingLift * greeting)
+                    .overlay(alignment: .topLeading) {
+                        if greeting > 0 {
+                            Image(systemName: "hand.wave.fill")
+                                .font(.system(size: 13, weight: .bold)).foregroundStyle(look.greetingColor)
+                                .frame(width: 22, height: 22).background(.black.opacity(0.76), in: Circle())
+                                .rotationEffect(.degrees(18 * sin(date.timeIntervalSinceReferenceDate * look.greetingSpeed
+                                                                 + look.phase * 6)), anchor: .bottom)
+                                .position(x: placement.foot.x + 19 * look.scale,
+                                          y: placement.foot.y - 46 * look.scale - 5)
+                                .opacity(min(1, Double(greeting) * 4))
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    .environment(\.villageStrideFrame, placement.step)
+                    .environment(\.villageResidentLook, look)
             }
-            if demo || ambience.image("village") == nil {
+            if customMap == nil {
                 VillageMapForeground(night: night)
-                    .brightness(mapSettings.brightness).saturation(mapSettings.saturation)
+                    .clipped().brightness(mapSettings.brightness).saturation(mapSettings.saturation)
                     .overlay { VillageAmbienceLight(settings: mapSettings) }
             }
-            VillageWindowLights(night: night)
+            if customMap == nil { VillageWindowLights(night: night) }
             VillageSceneAtmosphere(outdoors: true, night: night, rain: mapSettings.sound == .rain || chronicle.season == .autumn,
-                                   enabled: !paused && !reduceMotion)
+                                   enabled: canAnimate && !conservingPower)
         }
         .frame(width: size.width, height: size.height)
     }
 
     private var mapStatus: some View {
         VStack(spacing: 8) {
-            villageHUD.frame(maxWidth: .infinity, alignment: .leading)
-            if offline && banner != VillageCopy.speech("offline_rest") {
+            if !cinematic || paused { villageHUD.frame(maxWidth: .infinity, alignment: .leading) }
+            if !cinematic && offline && banner != VillageCopy.speech("offline_rest") {
                 Text(VillageCopy.pcUnavailable)
                     .font(.caption2.weight(.semibold))
                     .padding(8)
                     .foregroundStyle(palette.text)
                     .fadedGlassSurface(tint: palette.card)
             }
-            if let banner, !banner.isEmpty {
+            if let banner, !banner.isEmpty, !cinematic || banner != VillageCopy.speech("offline_rest") {
                 Text(banner)
                     .font(.caption2.weight(.semibold))
                     .padding(8)
@@ -331,166 +434,118 @@ private struct VillageCommonsArt: View {
         .allowsHitTesting(false)
     }
 
-    private struct BuildingSpot: Identifiable {
-        let id: VillageZoneID
-        var zone: VillageZoneID { id }
-    }
-
-    private var buildingsSorted: [BuildingSpot] {
-        VillageZoneID.allCases
-            .map(BuildingSpot.init)
-            .sorted { $0.zone.pointIndex < $1.zone.pointIndex }
-    }
-
-    private func terrainLayer(size: CGSize) -> some View {
-        let tile = VillageAssets.image(named: "terrain_grass", subdirectory: "tiles")
-        return Canvas { context, canvas in
-            context.fill(Path(CGRect(origin: .zero, size: canvas)),
-                         with: .color(night ? Color(red: 0.05, green: 0.14, blue: 0.14) : Color(red: 0.10, green: 0.32, blue: 0.24)))
-            guard let tile else { return }
-            let stepX: CGFloat = 48
-            let stepY: CGFloat = 24
-            var row = 0
-            var y: CGFloat = 40
-            while y < canvas.height - 20 {
-                var x: CGFloat = row % 2 == 0 ? 8 : 32
-                while x < canvas.width {
-                    context.draw(Image(uiImage: tile),
-                                 in: CGRect(x: x, y: y, width: 64, height: 32))
-                    x += stepX
-                }
-                y += stepY
-                row += 1
-            }
-        }
-        .allowsHitTesting(false)
-    }
-
-    private func pathLayer(size: CGSize) -> some View {
-        let plaza = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-        let stone = VillageAssets.image(named: "terrain_plaza", subdirectory: "tiles")
-        let cross = VillageAssets.image(named: "path_cross", subdirectory: "tiles")
-        let paths = VillageZoneID.allCases.map { zone in
-            let anchor = VillageLifeSimulator.mapPoint(zone: zone, size: size)
-            return CGPoint(x: anchor.x, y: anchor.y + 36)
-        }
-        return Canvas { context, _ in
-            if let stone {
-                let tile = context.resolve(Image(uiImage: stone).interpolation(.none))
-                for destination in paths {
-                    let dx = destination.x - plaza.x
-                    let dy = destination.y - plaza.y
-                    let steps = max(1, Int(ceil(max(abs(dx) / 24, abs(dy) / 15))))
-                    for step in 1...steps {
-                        let fraction = CGFloat(step) / CGFloat(steps)
-                        context.draw(tile, at: CGPoint(x: plaza.x + dx * fraction, y: plaza.y + dy * fraction))
-                    }
-                }
-            }
-            if let cross {
-                context.draw(Image(uiImage: cross).interpolation(.none),
-                             in: CGRect(x: plaza.x - 36, y: plaza.y - 18, width: 72, height: 36))
-            }
-        }
-        .allowsHitTesting(false)
-    }
-
-    private func buildingStack(_ spot: BuildingSpot, size: CGSize) -> some View {
-        let base = spot.zone.buildingAsset
-        return ZStack {
-            VillagePixelImage(name: base + "_shadow", folder: "buildings", width: 150, height: 150)
-                .offset(x: 6, y: 8)
-            VillagePixelImage(name: base, folder: "buildings", width: 150, height: 150)
-            if night {
-                VillagePixelImage(name: base + "_windows_night", folder: "buildings", width: 150, height: 150)
-            }
-            if !cinematic {
-                Text(spot.zone.title)
-                    .font(.system(size: 9, weight: .bold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(.black.opacity(0.45), in: Capsule())
-                    .offset(y: 62)
-            }
-        }
-        .position(buildingCenter(spot.zone, size: size))
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
     private func buildingCenter(_ zone: VillageZoneID, size: CGSize) -> CGPoint {
         VillageMapLayout.point(VillageMapLayout.building(zone), in: size)
-    }
-
-    private func propLayer(size: CGSize) -> some View {
-        ZStack {
-            VillagePixelImage(name: "prop_tree", folder: "props", width: 40, height: 60)
-                .position(x: size.width * 0.12, y: size.height * 0.32)
-            VillagePixelImage(name: "prop_tree", folder: "props", width: 40, height: 60)
-                .position(x: size.width * 0.88, y: size.height * 0.58)
-            VillagePixelImage(name: "prop_lamp", folder: "props", width: 22, height: 44)
-                .position(x: size.width * 0.42, y: size.height * 0.46)
-            VillagePixelImage(name: "prop_lamp", folder: "props", width: 22, height: 44)
-                .position(x: size.width * 0.58, y: size.height * 0.54)
-            VillagePixelImage(name: "prop_sign", folder: "props", width: 28, height: 28)
-                .position(x: size.width * 0.5, y: size.height * 0.62)
-        }
-        .allowsHitTesting(false)
     }
 
     private struct BotPlacement: Identifiable {
         let bot: VillageLifeBot
         let foot: CGPoint
+        let direction: Int?
+        let step: Int?
         var id: String { bot.id }
     }
 
-    private func botPlacements(size: CGSize) -> [BotPlacement] {
-        // Each bot keeps the same offset in every zone and along each route.
-        let slots = [
-            CGPoint(x: -20, y: 0), CGPoint(x: 20, y: 0),
-            CGPoint(x: -28, y: 10), CGPoint(x: 28, y: 10),
-            CGPoint(x: 0, y: -10), CGPoint(x: 0, y: 10),
-            CGPoint(x: -14, y: -10), CGPoint(x: 14, y: 10),
-            CGPoint(x: -14, y: 10), CGPoint(x: 14, y: -10)
-        ]
+    // Stable positions for all 24 residents. Keep the original first ten slots.
+    private static let standingSlots: [CGPoint] = [
+        .init(x: -20, y: 0), .init(x: 20, y: 0),
+        .init(x: -28, y: 10), .init(x: 28, y: 10),
+        .init(x: 0, y: -10), .init(x: 0, y: 10),
+        .init(x: -14, y: -10), .init(x: 14, y: 10),
+        .init(x: -14, y: 10), .init(x: 14, y: -10),
+        .init(x: -28, y: -10), .init(x: 28, y: -10),
+        .init(x: -7, y: 0), .init(x: 7, y: 0),
+        .init(x: -34, y: 0), .init(x: 34, y: 0),
+        .init(x: -21, y: 21), .init(x: 21, y: 21),
+        .init(x: -7, y: 21), .init(x: 7, y: 21),
+        .init(x: -35, y: 21), .init(x: 35, y: 21),
+        .init(x: -14, y: 32), .init(x: 14, y: 32)
+    ]
+
+    // In artwork coordinates, slide a displaced foot along the rim rather than
+    // sending it through the fountain. Separate people on the same radial line.
+    private func outsideFountain(_ foot: CGPoint, in art: CGRect, index: Int) -> CGPoint {
+        guard art.width > 0, art.height > 0 else { return foot }
+        let sx = art.width / 864, sy = art.height / 1821
+        let cx = art.minX + 436 * sx, cy = art.minY + 560 * sy
+        let rx = 84 * sx, ry = 44 * sy
+        let dx = (foot.x - cx) / rx, dy = (foot.y - cy) / ry
+        let distance = hypot(dx, dy)
+        let margin = 1.015 + CGFloat(index) * 0.003
+        guard distance < margin else { return foot }
+        guard distance > 0 else { return CGPoint(x: cx, y: cy + ry * margin) }
+        return CGPoint(x: cx + rx * dx * margin / distance,
+                       y: cy + ry * dy * margin / distance)
+    }
+
+    private func botPlacements(size: CGSize, at date: Date) -> [BotPlacement] {
+        let art = VillageMapLayout.imageRect(in: size)
         let spread = min(1, size.width / 330)
         return bots.sorted { $0.id < $1.id }.enumerated().map { index, bot in
-            let point = VillageMapLayout.foot(for: bot, in: size)
-            let slot = slots[index % slots.count]
-            return BotPlacement(bot: bot, foot: CGPoint(x: point.x + slot.x * spread, y: point.y + slot.y))
+            var display = bot
+            let walking = bot.pose == .walk && bot.destinationZoneID != nil
+            if !reduceMotion, let target = bot.destinationZoneID, let walk = walks[bot.id],
+               walk.route == bot.zoneID.rawValue + ":" + target.rawValue {
+                display.pathProgress = walk.progress(at: date)
+            }
+            let sample = VillageMapLayout.routeSample(for: display)
+            let point = VillageMapLayout.point(sample.point, in: size)
+            let slot = index < Self.standingSlots.count ? Self.standingSlots[index]
+                : CGPoint(x: 0, y: 44 + CGFloat(index - Self.standingSlots.count) * 12)
+            let edgeDistance = min(display.pathProgress, 1 - display.pathProgress)
+            let width: CGFloat = walking ? max(0.08, 1 - CGFloat(edgeDistance) * 20) : 1
+            let shifted = CGPoint(x: point.x + slot.x * spread * width, y: point.y + slot.y * width)
+            let foot = outsideFountain(shifted, in: art, index: index)
+            let step = walking && !reduceMotion
+                ? VillageProductionArt.strideFrame(id: bot.id, progress: display.pathProgress, duration: walkSeconds)
+                : nil
+            return BotPlacement(bot: bot, foot: foot, direction: walking ? sample.direction : nil, step: step)
         }.sorted {
             $0.foot.y == $1.foot.y ? $0.id < $1.id : $0.foot.y < $1.foot.y
         }
     }
 
     private func follow(_ bot: VillageLifeBot) {
-        followingID = bot.id
-        navigationLocked = true
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { zoom = max(zoom, 1.8) }
+        navigationLocked = false
+        withAnimation(reduceMotion || paused ? nil : .easeOut(duration: 0.25)) {
+            followingID = bot.id
+            zoom = max(zoom, 1.8)
+        }
     }
 
     private func cameraOffset(followed: BotPlacement?, scale: CGFloat, size: CGSize, drag: CGSize? = nil) -> CGSize {
         let movement = drag ?? translation
-        guard let followed else { return focus.offset(zoom: scale, frame: size, adding: movement) }
-        let offset = CGSize(width: (size.width / 2 - followed.foot.x) * scale + movement.width,
-                            height: (size.height / 2 - followed.foot.y + 20) * scale + movement.height)
-        return VillageCamera.clampOffset(offset, zoom: scale, frame: size,
-                                         content: VillageMapLayout.imageRect(in: size).size)
+        let current = followed.map { VillageMapLayout.following($0.foot, zoom: scale, frame: size) } ?? focus
+        return current.offset(zoom: scale, frame: size, adding: movement)
+    }
+
+    /// Small, staggered greetings belong to the display only. Do not interrupt a task.
+    private func welcome(for bot: VillageLifeBot, look: VillageResidentLook, at date: Date) -> CGFloat {
+        guard let arrival, welcomesEnabled, bot.pose == .idle || bot.pose == .rest,
+              !bot.pcJobRunning, !bot.pcJobQueued, bot.phoneTaskState != "running",
+              bot.cafePartnerID == nil, bot.speechHint == nil, look.reaction == nil else { return 0 }
+        let delay = look.trait == "quiet" ? 1.15 : (look.scale < 1 ? 0.05 : 0.38)
+        let time = date.timeIntervalSince(arrival) - delay - look.phase * 0.8
+        let span: Double = look.trait == "quiet" ? 0.95 : 1.55
+        guard time > 0, time < span else { return 0 }
+        return CGFloat(sin(time * .pi / span))
     }
 
     private func facing(_ placement: BotPlacement, among placements: [BotPlacement]) -> Int? {
+        if let direction = placement.direction { return direction }
         guard placement.bot.pose == .talk, let partner = placements.first(where: {
             $0.id == placement.bot.cafePartnerID && $0.bot.zoneID == placement.bot.zoneID && $0.bot.destinationZoneID == nil
         }) else { return nil }
         return VillageStageGeometry.direction(from: placement.foot, to: partner.foot)
     }
 
-    private func botNode(_ bot: VillageLifeBot, at foot: CGPoint, facing: Int?) -> some View {
-        let figureSize: CGFloat = cinematic ? 58 : 52
+    private func botNode(_ bot: VillageLifeBot, at foot: CGPoint, look: VillageResidentLook, facing: Int?) -> some View {
+        let figureSize: CGFloat = (cinematic ? 50 : 52) * look.scale
         return Button {
             onSelect(bot)
         } label: {
-            VillageBotSprite(bot: bot, size: figureSize, animateWalk: onscreen && !paused && !reduceMotion, facing: facing)
+            VillageBotSprite(bot: bot, size: figureSize,
+                             animateWalk: canAnimate && (!conservingPower || bot.pose == .walk), facing: facing)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
@@ -528,9 +583,11 @@ private struct VillageCommonsArt: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if showNames {
+                    if showNames || followingID == bot.id {
                         VStack(spacing: 2) {
                             Text(bot.displayName).font(.caption2.bold()).lineLimit(1)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(.black.opacity(0.65), in: Capsule())
                             if !cinematic {
                                 Text(bot.poseLabel).font(.system(size: 8)).foregroundStyle(.white.opacity(0.85))
                                 if let live = bot.pcLiveLabel, bot.pcJobRunning || bot.pcJobQueued {
@@ -551,18 +608,17 @@ private struct VillageCommonsArt: View {
         .position(VillageStageGeometry.center(foot: foot, size: figureSize))
         .contextMenu {
             Button("Følg " + bot.displayName, systemImage: "scope") { follow(bot) }
-            Button("Giv en gave", systemImage: "gift") { onBless(bot.id) }
+            Button(bot.isVillageOnly ? "Brug en kraft" : "Giv en gave", systemImage: bot.isVillageOnly ? "sparkles" : "gift") { onBless(bot.id) }
             Button("Åbn profil", systemImage: "person.crop.circle") { onSelect(bot) }
         }
-        .accessibilityLabel(accessibilityText(for: bot))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: bot.zoneID)
-        .animation(reduceMotion ? nil : .linear(duration: 0.25), value: bot.pathProgress)
+        .accessibilityLabel(accessibilityText(for: bot, look: look))
     }
 
-    private func accessibilityText(for bot: VillageLifeBot) -> String {
+    private func accessibilityText(for bot: VillageLifeBot, look: VillageResidentLook) -> String {
         var parts = ["\(VillageChronicle.name(bot, among: bots)), \(bot.poseLabel) på \(bot.zoneID.title)"]
+        if !look.description.isEmpty { parts.append(look.description) }
         if let resident = chronicle.residents[bot.id] {
-            parts.append(resident.age)
+            if look.scale == 1 { parts.append(resident.age) }
             if let gift = resident.activeGift { parts.append("Gave " + gift.title) }
         }
         if bot.pcJobRunning { parts.append("PC-opgave i gang") }
@@ -577,67 +633,5 @@ private struct VillageCommonsArt: View {
             Circle().fill(needs.fulfillment < 0.35 ? .yellow : .blue).frame(width: 4, height: 4)
         }
         .accessibilityHidden(true)
-    }
-}
-
-private struct VillageChurchLandmark: View {
-    let count: Int
-
-    var body: some View {
-        ZStack {
-            Canvas { context, size in
-                let sx = size.width / 112
-                let sy = size.height / 92
-                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * sx, y: y * sy) }
-                var island = Path()
-                island.move(to: point(5, 56)); island.addLine(to: point(54, 34))
-                island.addLine(to: point(108, 56)); island.addLine(to: point(58, 82))
-                island.closeSubpath()
-                context.fill(island, with: .color(Color(red: 0.25, green: 0.43, blue: 0.40)))
-                let church = CGRect(x: 54 * sx, y: 30 * sy, width: 29 * sx, height: 31 * sy)
-                context.fill(Path(church), with: .color(Color(red: 0.70, green: 0.75, blue: 0.66)))
-                var roof = Path()
-                roof.move(to: point(49, 31)); roof.addLine(to: point(67, 17))
-                roof.addLine(to: point(88, 31)); roof.closeSubpath()
-                context.fill(roof, with: .color(Color(red: 0.22, green: 0.36, blue: 0.42)))
-                context.fill(Path(CGRect(x: 65 * sx, y: 43 * sy, width: 8 * sx, height: 18 * sy)),
-                             with: .color(Color(red: 0.72, green: 0.50, blue: 0.30)))
-                for x in [CGFloat(27), CGFloat(43)] {
-                    context.fill(Path(roundedRect: CGRect(x: x * sx, y: 47 * sy,
-                                                          width: 10 * sx, height: 17 * sy), cornerRadius: 4 * sx),
-                                 with: .color(Color(red: 0.67, green: 0.74, blue: 0.71)))
-                }
-            }
-            VStack {
-                Spacer()
-                Text("Kirkegård · \(count)")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(.black.opacity(0.65), in: Capsule())
-            }
-        }
-        .frame(width: 112, height: 92)
-        .contentShape(Rectangle())
-    }
-}
-
-private struct VillageCreatorMonument: View {
-    var body: some View {
-        VStack(spacing: 0) {
-            if let image = VillageAssets.image(named: "creator", subdirectory: "new") {
-                Image(uiImage: image).resizable().scaledToFill()
-                    .frame(width: 32, height: 32).clipShape(Circle())
-                    .overlay(Circle().strokeBorder(FadedBrand.mint.opacity(0.7), lineWidth: 2))
-            }
-            RoundedRectangle(cornerRadius: 3)
-                .fill(Color(red: 0.38, green: 0.52, blue: 0.52))
-                .frame(width: 38, height: 8)
-            Text("SKABEREN").font(.system(size: 7, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 3).background(.black.opacity(0.65))
-        }
-        .frame(width: 52, height: 54)
-        .contentShape(Rectangle())
     }
 }

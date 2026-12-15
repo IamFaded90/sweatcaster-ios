@@ -109,11 +109,13 @@ struct ComposioItems: Decodable {
 @MainActor struct ComposioLibraryView: View {
     let api: LiveAPI?
     let onUse: ((String) -> Bool)?
+    var focus: String = ""
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     @State private var providers: [ComposioProviders.Provider] = []
     @State private var notice: String?
     @State private var starting: String?
+    @State private var returningFromLogin = false
     @State private var loading = false
     @State private var query = ""
     @State private var displayedTarget: String?
@@ -123,12 +125,20 @@ struct ComposioItems: Decodable {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FadedSpacing.m) {
-                ComposioCloudSetup(api: api)
-                NvidiaCloudSetup(api: api)
-                OpenRouterCloudSetup(api: api)
+                if focus.isEmpty || focus == "gmail" {
+                    NavigationLink { PhoneServiceSetup(service: .composio, api: api) } label: {
+                        Label("Brug Composio på iPhone uden PC", systemImage: "iphone")
+                            .frame(minHeight: 44)
+                    }
+                }
+                if focus.isEmpty {
+                    NavigationLink { MobileCloudConnections(api: api) } label: {
+                        Label("Cloud og API-nøgler", systemImage: "cloud").frame(minHeight: 44)
+                    }
+                }
                 FadedCard(accent: FadedBrand.pc) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Dine forbindelser").font(.title2.bold())
+                        Text("Konti på PC’en").font(.title2.bold())
                         if !providers.isEmpty {
                             let ready = providers.filter(\.connected).count
                             let dashboardOnly = providers.filter { $0.availability == "composio" }.count
@@ -143,7 +153,7 @@ struct ComposioItems: Decodable {
                         }
                     }
                 }
-                let visible = providers.filter {
+                let visible = providers.filter { focus.isEmpty || $0.id == focus }.filter {
                     query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.title.localizedStandardContains(query)
                 }
                 ForEach(visible.sorted { $0.connected && !$1.connected }) { provider in
@@ -164,7 +174,11 @@ struct ComposioItems: Decodable {
         .refreshable { await reload(force: true) }
         .sheet(item: $instagramAgent) { agent in AgentPhoneChat(bot: agent, api: api) }
         .task(id: "\(api?.queueTargetID ?? ""):\(phase == .active)") {
-            if phase == .active { await reload() }
+            if phase == .active {
+                let force = returningFromLogin
+                returningFromLogin = false
+                await reload(force: force)
+            }
         }
         .privacySensitive()
     }
@@ -202,6 +216,12 @@ struct ComposioItems: Decodable {
                         Label(provider.openTitle, systemImage: "chevron.right")
                             .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
                     }
+                } else if provider.availability == "error" || provider.availability == "unknown" {
+                    FadedDetailText("Status kunne ikke bekræftes. Tjek PC-forbindelsen, og opdatér listen.")
+                } else if provider.availability == "composio" {
+                    FadedDetailText("Kontoen er registreret hos Composio. Denne PC har ikke bekræftet adgang.")
+                } else if !provider.configured {
+                    FadedDetailText("Tjenesten skal sættes op i FadedAI på PC’en.")
                 } else if provider.configured && (provider.availability == nil || provider.availability == "disconnected") {
                     FadedSecondaryButton("Forbind", icon: "person.badge.key") { start(provider) }.disabled(starting != nil)
                 }
@@ -219,7 +239,7 @@ struct ComposioItems: Decodable {
         guard let api else {
             providers = []
             loading = false
-            notice = "Forbind først din iPhone med FadedAI på PC’en."
+            notice = "Denne liste kræver din PC. Dine direkte iPhone-forbindelser påvirkes ikke."
             return
         }
         loading = true
@@ -231,6 +251,7 @@ struct ComposioItems: Decodable {
             notice = nil
         } catch {
             guard !Task.isCancelled, reloadID == id else { return }
+            providers = []
             notice = composioErrorText(error)
         }
     }
@@ -243,8 +264,12 @@ struct ComposioItems: Decodable {
             do {
                 let link = try await api.composioLink(provider.id)
                 guard let url = link.loginURL else { throw APIError.malformed }
-                openURL(url)
-                notice = "Gå tilbage hertil og opdatér, når du har logget ind."
+                guard api.queueTargetID == displayedTarget else { return }
+                returningFromLogin = true
+                openURL(url) { accepted in
+                    if !accepted { returningFromLogin = false }
+                    notice = accepted ? "Vend tilbage efter login. Tjek forbindelser igen, hvis kontoen mangler." : "Login kunne ikke åbnes. Prøv igen."
+                }
             } catch {
                 notice = "Kunne ikke åbne login. Tjek Composio på PC’en."
             }

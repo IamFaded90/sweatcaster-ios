@@ -421,7 +421,10 @@ private struct TeamWorkflowTurn: Identifiable {
                         Text(verbatim: reply.name).font(FadedTypography.action)
                         Label(reply.source ?? (turn.model + " · Telefon"), systemImage: mode == .group && useTeamPC ? "desktopcomputer" : "iphone")
                             .font(.caption).foregroundStyle(palette.secondary)
-                        if !reply.text.isEmpty { ChatTranscriptView(reply: reply.text) }
+                        if !reply.text.isEmpty {
+                            ChatTranscriptView(reply: reply.text, streaming: work != nil && !turn.completed &&
+                                               turns.last?.id == turn.id && turn.replies.last?.id == reply.id)
+                        }
                     }
                 }
             }

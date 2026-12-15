@@ -10,6 +10,12 @@ struct CodeBotTabContent: Codable, Equatable, Sendable {
     let summary: String
     let html: String
 
+    // Swift strings use canonical equivalence. JavaScript keys can differ even
+    // when they render identically, so compare executable source literally.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.summary == rhs.summary && lhs.html.utf8.elementsEqual(rhs.html.utf8)
+    }
+
     var isValid: Bool {
         (1...48).contains(title.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count)
             && (1...400).contains(summary.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count)
@@ -64,11 +70,12 @@ struct CodeBotTabComparison {
         var prefix = 0
         var suffix = 0
         var line = 1
-        while prefix < limit && lhs[prefix] == rhs[prefix] {
+        while prefix < limit && lhs[prefix].unicodeScalars.elementsEqual(rhs[prefix].unicodeScalars) {
             if lhs[prefix].isNewline { line += 1 }
             prefix += 1
         }
-        while suffix < limit - prefix && lhs[lhs.count - suffix - 1] == rhs[rhs.count - suffix - 1] {
+        while suffix < limit - prefix &&
+            lhs[lhs.count - suffix - 1].unicodeScalars.elementsEqual(rhs[rhs.count - suffix - 1].unicodeScalars) {
             suffix += 1
         }
         firstLine = line

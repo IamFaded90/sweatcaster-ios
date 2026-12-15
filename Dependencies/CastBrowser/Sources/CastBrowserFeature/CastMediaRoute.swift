@@ -1,5 +1,16 @@
 import Foundation
 
+enum CastDelivery: String, Codable, CaseIterable {
+    case automatic, direct, phone
+    var explanation: String {
+        switch self {
+        case .automatic: "FadedAI vælger forbindelsen. Se på TV-fanen, om du kan låse skærmen."
+        case .direct: "Kun Chromecast henter filmen. Kræver et link, som TV’et selv kan åbne."
+        case .phone: "Din iPhone sender filmen til Chromecast uden PC. Start baggrundstilstand på TV-fanen, når filmen spiller."
+        }
+    }
+}
+
 enum CastMediaRoute: String {
     case direct, pc, phone
 
@@ -28,13 +39,54 @@ enum CastMediaRoute: String {
         return parts.url
     }
 
-    static func order(page: URL?, browserPage: URL?, hasPC: Bool) -> [Self] {
+    static func order(page: URL?, browserPage: URL?, hasPC: Bool, delivery: CastDelivery = .automatic) -> [Self] {
+        if delivery == .direct { return [.direct] }
+        if delivery == .phone { return [.phone] }
         guard hasPC else { return [.direct, .phone] }
         let usesCinejoy = [page, browserPage].contains { url in
             guard let host = url?.host?.lowercased() else { return false }
             return host == "cinejoy.pk" || host.hasSuffix(".cinejoy.pk")
         }
         return usesCinejoy ? [.pc, .direct, .phone] : [.direct, .pc, .phone]
+    }
+}
+
+/// Only a receiver error for this LOAD allows automatic recovery after a sender interruption.
+enum CastReceiverCheck {
+    enum State { case active, buffering, error, finished, stopped, unknown }
+    enum Result: Equatable { case keep, mayRecover, release, stopped, checkAgain }
+
+    static func result(expected: UUID, reported: UUID?, state: State, verified: Bool, timedOut: Bool = false) -> Result {
+        guard verified else { return .checkAgain }
+        if state == .stopped, reported == nil { return .stopped }
+        guard let reported else {
+            // Another sender can take over without our metadata. Never replace their film.
+            return state == .active || state == .buffering ? .release : .checkAgain
+        }
+        guard reported == expected else { return .release }
+        switch state {
+        case .active: return .keep
+        case .buffering: return timedOut ? .checkAgain : .keep
+        case .stopped: return .stopped
+        case .error: return .mayRecover
+        case .finished: return .release
+        case .unknown: return .checkAgain
+        }
+    }
+
+    /// Short reconnection window. Manual retry remains available and never becomes a new LOAD.
+    static func nextProbe(misses: Int) -> Duration? {
+        switch misses {
+        case 0: return .seconds(2)
+        case 1: return .seconds(5)
+        case 2: return .seconds(12)
+        default: return nil
+        }
+    }
+
+    static func pendingExpired(since: Date?, now: Date) -> Bool {
+        guard let since else { return true }
+        return !(0..<120).contains(now.timeIntervalSince(since))
     }
 }
 
@@ -117,5 +169,24 @@ struct CastLoadPreferences {
             if let text { result.append(text.id) }
         }
         return result
+    }
+}
+
+enum CastActivityLabel {
+    static func title(_ text: String, visible: Bool) -> String? {
+        guard visible else { return nil }
+        let name = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !name.isEmpty, !name.contains("://"), !name.contains("/"), !name.contains("@"),
+              !name.contains("?"), !name.contains("="), !name.localizedCaseInsensitiveContains("www.") else {
+            return nil
+        }
+        return String(name.prefix(64))
+    }
+}
+
+enum CastControlGuard {
+    static func permits(requested: String, actual: String?, observedAt: Date, now: Date) -> Bool {
+        guard UUID(uuidString: requested) != nil, requested == actual else { return false }
+        return (0..<45).contains(now.timeIntervalSince(observedAt))
     }
 }

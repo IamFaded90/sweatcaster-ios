@@ -43,6 +43,91 @@ enum LocalTextRanking {
         return scores.sorted { $0.score == $1.score ? $0.index < $1.index : $0.score > $1.score }.map(\.index)
     }
 
+    /// Keep a source's opening and ending, plus a relevant passage from the middle.
+    /// Each omission is visible and the text budget includes the omission markers.
+    static func evidenceExcerpt(_ text: String, query: String, limit: Int) throws -> String {
+        guard limit >= 32 else { return String(text.prefix(max(0, limit))) }
+        let characters = Array(text)
+        guard characters.count > limit else { return text }
+
+        let omission = "\n[…]\n"
+        let edge = (limit - 2 * omission.count) / 3
+        let middleSize = limit - 2 * (edge + omission.count)
+        let middle = edge..<(characters.count - edge)
+        let keywords = Set(terms(in: query).filter { $0.count >= 3 }.prefix(64))
+        var spans: [Range<Int>] = []
+        var seen = Set<Range<Int>>()
+        var wordStart: Int?
+        if !keywords.isEmpty {
+            for offset in middle.lowerBound...middle.upperBound {
+                if offset.isMultiple(of: 256) { try Task.checkCancellation() }
+                if offset < middle.upperBound, characters[offset].isLetter || characters[offset].isNumber {
+                    if wordStart == nil { wordStart = offset }
+                } else if let start = wordStart {
+                    wordStart = nil
+                    let word = String(characters[start..<offset])
+                    if let term = terms(in: word).first, keywords.contains(term) {
+                        let span = matchedExcerptRange(start, within: middle, length: middleSize)
+                        if seen.insert(span).inserted { spans.append(span) }
+                    }
+                }
+            }
+        }
+
+        let windows = spans.map { String(characters[$0]) }
+        if let index = try lexicalOrder(query: query, texts: windows).first {
+            return renderEvidence([0..<edge, spans[index], middle.upperBound..<characters.count],
+                                  from: characters, omission: omission)
+        }
+        let remaining = limit - omission.count
+        let openingSize = remaining / 2
+        let endingSize = remaining - openingSize
+        return renderEvidence([0..<openingSize, (characters.count - endingSize)..<characters.count],
+                              from: characters, omission: omission)
+    }
+
+    // Adapted from OpenBot v0.80.0 history-tools.ts (PolyForm Noncommercial 1.0.0).
+    // Keep the source's matched offset and look-behind window, using Swift character
+    // positions and the caller's budget instead of JS code units and a fixed 400.
+    private static func matchedExcerptRange(_ match: Int, within bounds: Range<Int>, length: Int) -> Range<Int> {
+        let lookBehind = min(100, length / 4)
+        let offset = max(bounds.lowerBound, min(match - lookBehind, bounds.upperBound - length))
+        return offset..<(offset + length)
+    }
+
+    // Adapted from FadedAI's Windows _trim_edges/comparison_excerpt, derived from
+    // OpenAI Codex truncate.rs (Apache-2.0). See FadedAI-GitHub-Notices.txt.
+    private static func renderEvidence(_ spans: [Range<Int>], from characters: [Character], omission: String) -> String {
+        var merged: [Range<Int>] = []
+        for span in spans {
+            if let last = merged.last, span.lowerBound <= last.upperBound {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, span.upperBound)
+            } else {
+                merged.append(span)
+            }
+        }
+
+        func safeCut(_ offset: Int) -> Bool {
+            guard offset > 0, offset < characters.count else { return true }
+            guard characters[offset - 1].isWhitespace || characters[offset].isWhitespace else { return false }
+            let left = characters[..<offset].reversed().first { !$0.isWhitespace }
+            let right = characters[offset...].first { !$0.isWhitespace }
+            // A space, including narrow or non-breaking spaces, can group thousands.
+            return left?.isNumber != true || right?.isNumber != true
+        }
+
+        let safeSpans: [Range<Int>] = merged.compactMap { span in
+            var start = span.lowerBound
+            var end = span.upperBound
+            while start < end, !safeCut(start) { start += 1 }
+            while start < end, !safeCut(end) { end -= 1 }
+            return start < end ? start..<end : nil
+        }
+        guard let first = safeSpans.first, let last = safeSpans.last else { return omission }
+        let excerpt = safeSpans.map { String(characters[$0]) }.joined(separator: omission)
+        return (first.lowerBound == 0 ? "" : omission) + excerpt + (last.upperBound == characters.count ? "" : omission)
+    }
+
     static func fusedOrder(_ rankings: [[Int]], limit: Int) -> [Int] {
         var scores: [Int: Double] = [:]
         for order in rankings {

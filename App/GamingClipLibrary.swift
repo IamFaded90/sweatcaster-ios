@@ -85,6 +85,48 @@ actor GamingClipStorage {
         try LibraryItemDeletion.remove(id, root: root, commit: { try persist(remaining) }, rollback: { try persist(clips) })
         return remaining
     }
+    /// Only the two public generators supply these URLs. Private renders
+    /// live elsewhere and must never be copied into the shared clip library.
+    @MainActor static func studioFolder(for source: URL) -> URL? {
+        guard source.isFileURL, source.pathExtension.lowercased() == "mp4" else { return nil }
+        let folder = source.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let stem = source.deletingPathExtension().lastPathComponent
+        if folder.path == PhoneVideoStudio.publicOutput.resolvingSymlinksInPath().standardizedFileURL.path,
+           UUID(uuidString: stem) != nil { return PhoneVideoStudio.publicOutput }
+        let temporary = FileManager.default.temporaryDirectory
+        if folder.path == temporary.resolvingSymlinksInPath().standardizedFileURL.path,
+           stem.hasPrefix("Sweat-"), UUID(uuidString: String(stem.dropFirst(6))) != nil { return temporary }
+        return nil
+    }
+
+    /// The PC supplies a new temporary filename on every download. Derive
+    /// identity from the bytes and keep all edits on the first imported copy.
+    func studioClip(_ source: URL, title: String) async throws -> GamingClip {
+        guard let folder = await Self.studioFolder(for: source) else { throw GamingClipError.invalidVideo }
+        let file = try LocalFileStore.safeWriteURL(source, within: folder)
+        let size = try LocalFileStore.checkedFileSize(file, maximumBytes: LocalFileStore.maximumVideoBytes)
+        guard size > 0 else { throw GamingClipError.invalidVideo }
+        let hash = try await StudioImageFileValidation.digest(at: file, expectedBytes: Int64(size)) { _ in }
+        try Task.checkCancellation()
+        let parts = [hash.prefix(8), hash.dropFirst(8).prefix(4), hash.dropFirst(12).prefix(4),
+                     hash.dropFirst(16).prefix(4), hash.dropFirst(20).prefix(12)]
+        guard let id = UUID(uuidString: parts.joined(separator: "-")) else { throw GamingClipError.invalidVideo }
+        if try !load().contains(where: { $0.id == id }) {
+            let name = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(96))
+            do {
+                _ = try await importClip(file, title: name.isEmpty ? "Videostudie" : name, id: id)
+            } catch GamingClipError.invalidLibrary {
+                // importClip suspends while AVFoundation reads the track.
+                // A concurrent request may have committed the same clip.
+                guard try load().contains(where: { $0.id == id }) else { throw GamingClipError.invalidLibrary }
+            }
+        }
+        guard let clip = try load().first(where: { $0.id == id }),
+              try LocalFileStore.checkedFileSize(original(clip), maximumBytes: LocalFileStore.maximumVideoBytes) == size
+        else { throw GamingClipError.invalidLibrary }
+        return clip
+    }
+
     func importClip(_ source: URL, title: String? = nil, parentID: UUID? = nil, id: UUID = UUID(),
                     subtitleText: String? = nil) async throws -> [GamingClip] {
         let access = source.startAccessingSecurityScopedResource()
@@ -187,6 +229,16 @@ actor GamingClipStorage {
     func refresh() async {
         do { clips = try await GamingClipStorage.shared.load() }
         catch { notice = error.localizedDescription }
+    }
+    func openStudioClip(_ source: URL, title: String) async throws -> GamingClip {
+        guard !working else { throw GamingClipError.exportFailed }
+        working = true
+        defer { working = false }
+        let clip = try await GamingClipStorage.shared.studioClip(source, title: title)
+        clips = try await GamingClipStorage.shared.load()
+        guard let current = clips.first(where: { $0.id == clip.id }) else { throw GamingClipError.sourceClipRemoved }
+        notice = nil
+        return current
     }
     func importClip(_ url: URL, title: String? = nil) async {
         guard !working else { return }

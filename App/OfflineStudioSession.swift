@@ -381,7 +381,7 @@ extension OfflineStudio {
             }.disabled(task != nil)
             Picker("Oplæsningssprog", selection: $previewLanguage) {
                 Text("Dansk").tag("da-DK")
-                Text("Engelsk (US)").tag("en-US")
+                Text("Engelsk (USA)").tag("en-US")
             }
             studioVoicePicker(language: previewLanguage, saved: previewLanguage == "da-DK" ? $danishVoiceID : $englishVoiceID)
             Button(studioVoicePreviewTitle, systemImage: studioVoicePreviewIcon, action: previewStudioVoice)
@@ -436,12 +436,12 @@ extension OfflineStudio {
             if usesLumiReplyLanguage {
                 Picker("Svar på", selection: $lumiReplyLanguage) {
                     Text("Dansk").tag("da-DK")
-                    Text("Engelsk").tag("en-US")
+                    Text("Engelsk (USA)").tag("en-US")
                 }
             }
             Picker("Oplæsningssprog", selection: $sessionPreferences.voiceLanguage) {
                 Text("Dansk").tag("da-DK")
-                Text("Engelsk (US)").tag("en-US")
+                Text("Engelsk (USA)").tag("en-US")
             }
             studioVoicePicker(language: sessionPreferences.voiceLanguage,
                               saved: sessionPreferences.voiceLanguage == "da-DK" ? $sessionPreferences.danishVoice : $sessionPreferences.englishVoice)

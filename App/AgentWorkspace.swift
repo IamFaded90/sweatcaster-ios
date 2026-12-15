@@ -6,6 +6,68 @@ struct WorkspaceExcerpt {
     let range: Range<String.Index>
     var text: String { String(source[range]) }
 
+    // Kilde/Kode/01 SelectionActions.fileSelectionQuoteId. Count actual
+    // selected lines, excluding surrounding blank lines and preserving CRLF.
+    var lines: ClosedRange<Int>? {
+        guard let first = source[range].firstIndex(where: { !$0.isWhitespace }),
+              let last = source[range].lastIndex(where: { !$0.isWhitespace }) else { return nil }
+        func breaks(_ value: Substring) -> Int {
+            value.reduce(0) { count, character in count + (character.isNewline ? 1 : 0) }
+        }
+        let start = 1 + breaks(source[..<first])
+        return start...(start + breaks(source[first...last]))
+    }
+
+    /// Only a literal excerpt of the submitted answer may prefill a review.
+    /// It still has to pass identity, version and consent checks at submission.
+    func reviewQuote(in original: String) -> String? {
+        let quote = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !quote.isEmpty, quote.unicodeScalars.count <= 3200,
+              original.range(of: quote, options: .literal) != nil else { return nil }
+        return quote
+    }
+
+    /// Show the changed middle without breaking emoji or combining marks.
+    /// This is presentation only. The actual edit still uses the frozen range.
+    struct Difference {
+        let removed: String
+        let inserted: String
+
+        init(from before: String, to after: String) {
+            // End at whole-word boundaries so "40 → 60" isn't shown as "4 → 6".
+            func edge<T: Sequence>(_ pairs: T) -> Int where T.Element == (Character, Character) {
+                var limit = 0
+                for (offset, pair) in pairs.enumerated() {
+                    guard pair.0 == pair.1 else { break }
+                    if pair.0.isWhitespace { limit = offset + 1 }
+                }
+                return limit
+            }
+            let prefix = edge(zip(before, after))
+            let old = before.dropFirst(prefix), new = after.dropFirst(prefix)
+            let shared = zip(old.reversed(), new.reversed()).prefix(while: { $0 == $1 }).count
+            let longer = old.count > new.count ? old : new
+            let wholeWord = shared == min(old.count, new.count) && longer.dropLast(shared).last?.isWhitespace == true
+            let suffix = wholeWord ? shared : edge(zip(old.reversed(), new.reversed()))
+            removed = String(old.dropLast(suffix))
+            inserted = String(new.dropLast(suffix))
+        }
+    }
+
+    // Single-use rollback for an unsaved edit, including any associated
+    // total. A changed document must never be replaced by a stale snapshot.
+    struct Undo {
+        private let before: String
+        private let applied: String
+        init(_ selection: WorkspaceExcerpt, preview: Preview) {
+            before = selection.source
+            applied = preview.document
+        }
+        func restore(in draft: String) -> String? {
+            draft.utf8.elementsEqual(applied.utf8) ? before : nil
+        }
+    }
+
     init?(_ source: String, range: Range<String.Index>) {
         guard !range.isEmpty, source.indices.contains(range.lowerBound),
               range.upperBound == source.endIndex || source.indices.contains(range.upperBound),
@@ -107,6 +169,24 @@ struct AgentWorkspace {
     }
     enum Kind: String, Codable, CaseIterable { case document, research, computer, shortcut, localCode, browser }
     enum Recipe: String, Codable, Hashable { case compare, deadlines }
+
+    /// An import completes asynchronously. A new task, owner, destination or
+    /// manual selection must never silently inherit that attachment.
+    struct DraftSelection: Equatable {
+        let owner: UUID
+        let kind: Kind
+        let recipe: Recipe?
+        let first: UUID?
+        let second: UUID?
+        enum Slot { case first, second }
+        func attachment(ifUnchanged current: Self) -> Slot? {
+            guard self == current, kind == .document || kind == .computer else { return nil }
+            return kind == .document && recipe == .compare && first != nil ? .second : .first
+        }
+        static func acceptsStart(importing: Bool, active: Bool, count: Int) -> Bool {
+            !importing && !active && count <= 1_200
+        }
+    }
     struct Deadline: Codable, Equatable, Identifiable {
         let id: UUID
         let citation: String
@@ -378,17 +458,27 @@ struct AgentWorkspace {
         return started
     }
 
+    func savedCode(_ id: UUID, linux: Bool) throws -> Job {
+        guard let job = try load().jobs.first(where: { $0.id == id }), job.kind == .localCode,
+              (job.runsLinux == true) == linux, job.localCode != nil else { throw Failure.missing }
+        return job
+    }
+
     /// Persist the complete input before execution so a stopped job can be reopened offline.
     func beginCode(resuming id: UUID?, name: String, code: String, input: String,
-                   linux: Bool, files: [CodeFile]) throws -> UUID {
+                   linux: Bool, files: [CodeFile], sourceFileID: UUID? = nil) throws -> UUID {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.count <= 100,
               !code.isEmpty, code.utf8.count <= 8_000, files.count <= 5,
               Set(files.map(\.id)).count == files.count, files.isEmpty || linux,
               files.reduce(input.utf8.count, { $0 + $1.text.utf8.count }) <= 160_000 else { throw Failure.invalid }
         var result = UUID()
         try edit { snapshot in
+            if let sourceFileID, !snapshot.files.contains(where: { $0.id == sourceFileID }) {
+                throw Failure.missing
+            }
             var job = Job(id: result, kind: .localCode, prompt: "Lokal kode: " + name, created: .now)
-            if let id, let index = snapshot.jobs.firstIndex(where: { $0.id == id }) {
+            if let id {
+                guard let index = snapshot.jobs.firstIndex(where: { $0.id == id }) else { throw Failure.missing }
                 let old = snapshot.jobs[index]
                 guard old.kind == .localCode, (old.runsLinux == true) == linux, old.state != .running else { throw Failure.invalid }
                 if old.state != .completed && old.state != .cancelled {
@@ -397,10 +487,20 @@ struct AgentWorkspace {
                 }
             }
             job.state = .running; job.localCode = code; job.localInput = input; job.runsLinux = linux
+            job.inputFileID = sourceFileID
             job.localFiles = files.isEmpty ? nil : files
             snapshot.jobs.append(job); result = job.id
         }
         return result
+    }
+
+    func removeSavedCode(_ expected: Job) throws {
+        try edit { snapshot in
+            guard expected.kind == .localCode, [.paused, .failed, .completed, .cancelled].contains(expected.state),
+                  let index = snapshot.jobs.firstIndex(where: { $0.id == expected.id }),
+                  snapshot.jobs[index] == expected else { throw Failure.invalid }
+            snapshot.jobs.remove(at: index)
+        }
     }
 
     /// Output and completion commit together; a repeated receipt cannot create a second file.
@@ -446,16 +546,25 @@ struct AgentWorkspace {
         for offset in 0..<jobs.count {
             let job = jobs[(start + offset) % jobs.count]
             guard job.kind == .computer, job.state == .waitingForPC || job.state == .checking else { continue }
-            if let target = job.pcID, target != connectedPC { continue }
+            // An offline draft with no known recipient needs an explicit
+            // first send. Never forward a file to whichever PC appears next.
+            guard job.pcID == connectedPC else { continue }
             return job
         }
         return nil
     }
 
     func inputText(for job: Job) throws -> String {
-        if let captured = job.inputSnapshot { return captured }
+        let snapshot = try load()
+        guard let local = snapshot.jobs.first(where: { $0.id == job.id }),
+              local.kind == job.kind, local.inputFileID == job.inputFileID,
+              local.secondFileID == job.secondFileID else { throw Failure.missing }
+        if let captured = job.inputSnapshot {
+            guard captured == local.inputSnapshot else { throw Failure.invalid }
+            return captured
+        }
         guard let firstID = job.inputFileID else { return "" }
-        let files = try load().files
+        let files = snapshot.files
         guard let first = files.first(where: { $0.id == firstID }) else { throw Failure.missing }
         if job.recipe == .compare {
             guard let secondID = job.secondFileID,

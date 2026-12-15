@@ -17,6 +17,7 @@ import Darwin
         let cardFixture: CardProbe?
         let pauseAfterTool: String?
         let furtherCorrections: [String]?
+        let compactProfile: Bool?
         let hasSharedFile: Bool?
         let sharedFileBodies: [String: String]?
     }
@@ -25,8 +26,16 @@ import Darwin
     }
     static func model(_ prompt: String, _ rules: String, history: [AgentModelExchange] = []) async throws -> String {
         try send(["event":"model", "prompt":prompt, "instructions":rules, "history":history.flatMap { [["role":"user","content":$0.prompt],["role":"assistant","content":$0.reply]] }])
-        guard let line = readLine(), let answer = try? JSONDecoder().decode(String.self,from:Data(line.utf8)) else { throw PhoneAgentError.invalid("Model bridge closed") }
-        return answer
+        guard let line = readLine() else { throw PhoneAgentError.invalid("Model bridge closed") }
+        let data = Data(line.utf8)
+        // Answers are always JSON strings, even if the model prints a marker
+        // verbatim. Only a separate transport object may signal truncation.
+        if let answer = try? JSONDecoder().decode(String.self, from: data) { return answer }
+        if let notice = try? JSONDecoder().decode([String:String].self, from: data),
+           notice == ["generationError":"truncated"] {
+            throw PhoneAgentGenerationError.truncated
+        }
+        throw PhoneAgentError.invalid("Invalid model bridge response")
     }
     static func run() async throws {
         guard let line = readLine() else { throw PhoneAgentError.missing }
@@ -56,7 +65,7 @@ import Darwin
             AgentToolDiscovery.spec,
             AgentSourceAccess.sourceSpec,
             .init("receipt_read","Læs hele kvitteringen. input JSON: id, offset (som streng)."),
-            .init("calculator","Beregn et matematisk udtryk, fx 859*0.17."),
+            AgentToolSpec.calculator,
             .init("document_create","Gem en leverance i dit arbejdsrum. input: tekst, eller JSON med text og valgfri title. Tidligere versioner bevares.",changesData:true),
             AgentSourceAccess.listSpec]
         if fixture.sourceFiles != nil { specs.append(AgentSourceAccess.readSpec) }
@@ -74,7 +83,8 @@ import Darwin
             }
             #endif
             switch call.tool {
-            case "tool_help": output = try AgentToolDiscovery.describe(call.input, allowed: specs)
+            case "tool_help":
+                output = try AgentToolDiscovery.describe(call.input, allowed: AgentToolDiscovery.scoped(specs, for: record))
             case "source_read":
                 output = try AgentSourceAccess.attachment(record.context, input: call.input)
             case "receipt_read":
@@ -101,9 +111,11 @@ import Darwin
             }
             return .init(call:call,output:output,verified:true,changesData:call.tool=="document_create")
         }
+        var selected = Set<UUID>()
         var injectedInterruption = false
         func run(_ db: AgentTaskStore) async throws -> AgentRecord {
             let loop = PhoneAgentLoop(store:db)
+            loop.selectedCall = { selected.insert($0) }
             return try await loop.run(task.id,tools:specs,model:{ prompt,rules in
                 let snapshot = try db.load(task.id, owner: owner)
                 if let tool = fixture.pauseAfterTool, !injectedInterruption,
@@ -111,15 +123,15 @@ import Darwin
                     injectedInterruption = true
                     throw CancellationError()
                 }
-                if rules == AgentMessageDraft.rules || rules == CardSaleEvidence.observationRules || rules == CardSaleEvidence.coverageRules || rules == AgentCostEvidence.scopeRules { return try await model(prompt, rules) }
-                return try await model(prompt,rules,history: AgentModelExchange.recent(snapshot))
+                if rules == AgentWorkPlan.rules || rules == AgentResultReview.rules || rules == AgentDelivery.secondOpinion || rules == AgentDelivery.extractOne || rules == AgentMessageDraft.rules || rules == CardSaleEvidence.observationRules || rules == CardSaleEvidence.coverageRules || rules == AgentCostEvidence.scopeRules { return try await model(prompt, rules) }
+                return try await model(prompt,rules,history: fixture.compactProfile == true ? [] : AgentModelExchange.recent(snapshot))
             },execute:{ call, record in
                 #if canImport(MCP)
                 return try await PhoneAgentMCP.call(call,task:record,specs:specs) { call,record in try execute(call,record:record) }
                 #else
                 return try execute(call,record:record)
                 #endif
-            })
+            }, planning: true, compactProfile: fixture.compactProfile == true)
         }
         var first = try await run(store)
         var resumeChecks: [String: Bool] = [:]
@@ -141,7 +153,8 @@ import Darwin
             guard result.state == .completed || result.state == .needsHelp else { break }
             let current = try store.load(task.id, owner: owner)
             let decision: AgentContinuation.Decision
-            if let exact = AgentContinuation.explicitCostUpdate(correction, previous: current, hasSharedMaterial: false) {
+            if let exact = AgentContinuation.explicitDocumentEdit(correction, previous: current, hasSharedMaterial: false)
+                ?? AgentContinuation.explicitCostUpdate(correction, previous: current, hasSharedMaterial: false) {
                 decision = exact
             } else {
                 decision = try AgentContinuation.decision(await model(AgentContinuation.prompt(task:current,message:correction),AgentContinuation.rules))
@@ -171,11 +184,13 @@ import Darwin
                   "answer":result.answer,"message":result.message,"relation":relation,"revision":result.revision ?? 0,
                   "taskCount":try store.tasks().count,"taskID":result.id.uuidString,"sameTask":result.id==task.id,
                   "sameOwner":result.owner==owner,
+                  "directCalls":result.receipts.filter { selected.contains($0.id) && $0.verified && !result.deletedResults.contains($0.id) }.map(\.tool),
                   "firstSavedDocuments":first.currentReceipts.filter { $0.verified && $0.tool=="document_create" }.map { $0.id.uuidString },
                   "revisedSavedDocuments":result.currentReceipts.filter { $0.verified && $0.tool=="document_create" }.map { $0.id.uuidString },
                   "readSharedFileNames":result.readSharedFiles.map(\.name),
                   "stages":stages.enumerated().map { index, stage -> [String:Any] in
                       ["state":stage.state.rawValue, "answer":stage.answer, "message":stage.message,
+                       "planSource":stage.workPlan?.planSource ?? "none", "planTools":stage.workPlan?.tools ?? [],
                        "verifiedTools":stage.currentReceipts.filter(\.verified).map(\.tool),
                        "checkedCostSummary":costProofs.indices.contains(index) ? costProofs[index] : ""]
                   },

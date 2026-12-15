@@ -56,11 +56,17 @@ import UIKit
                 let wasPlaying = self.playing
                 let previousDuration = self.duration
                 let time = self.player.currentTime().seconds
-                if self.restoreAt == nil, time.isFinite { self.position = max(0, time) }
-                self.playing = self.player.rate > 0
-                if self.playing { self.finishTransition() }
+                // @Published invalidates every subscriber even on equal assignment.
+                // Keep the 0.5 s playback clock, only publish actual changes.
+                if self.restoreAt == nil, time.isFinite, self.position != max(0, time) {
+                    self.position = max(0, time)
+                }
+                let isPlaying = self.player.rate > 0
+                if wasPlaying != isPlaying { self.playing = isPlaying }
+                if isPlaying { self.finishTransition() }
                 let length = item.duration.seconds
-                self.duration = length.isFinite ? max(0, length) : self.current?.duration ?? 0
+                let seconds = length.isFinite ? max(0, length) : self.current?.duration ?? 0
+                if previousDuration != seconds { self.duration = seconds }
                 if self.playing { self.prepareNextTrack() }
                 if wasPlaying != self.playing || previousDuration != self.duration { self.updateNowPlaying() }
                 if self.playing && self.restoreAt == nil && abs(self.position - self.lastSavedPosition) >= 10 { self.savePlayback() }
@@ -476,8 +482,10 @@ import UIKit
         let nextIndex = index + 1 < queue.count ? index + 1 : (repeatAll && !queue.isEmpty ? 0 : nil)
         guard let nextIndex else { cancelPreparation(); return }
         let track = queue[nextIndex]
-        guard MusicLibrary.shared.localURL(track) == nil else { cancelPreparation(); return }
+        // Once the next stream is prepared, avoid checking the filesystem on
+        // every tick. load() always prefers a download that appeared meanwhile.
         if preparedTrackID == track.id { return }
+        guard MusicLibrary.shared.localURL(track) == nil else { cancelPreparation(); return }
         cancelPreparation()
         preparedTrackID = track.id
         preparedAt = Date()

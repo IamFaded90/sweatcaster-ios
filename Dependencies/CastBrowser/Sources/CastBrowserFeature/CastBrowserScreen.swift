@@ -18,7 +18,6 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
     @State private var advisedPlayback: FilmPlaybackRequest?
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var hostColorScheme
-    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(FilmAppearance.storageKey) private var appearance = FilmAppearance.followApp.rawValue
     @AppStorage(FilmAppearance.hostThemeKey) private var appTheme = "Faded"
     private let onBack: (() -> Void)?
@@ -66,14 +65,17 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         let palette = FilmAppearance(storedValue: appearance).palette(appIsDark: hostColorScheme == .dark, hostTheme: appTheme)
         NavigationStack {
             VStack(spacing: 0) {
-                Group {
-                    if typeSize.isAccessibilitySize { sections.pickerStyle(.menu) }
-                    else { sections.pickerStyle(.segmented) }
+                FadedMediaPicker("Vis i Film", selection: $model.selectedTab,
+                                 values: [.home, .browser, .videos, .remote]) { page in
+                    switch page {
+                    case .home: return "Overblik"
+                    case .browser: return "Browser"
+                    case .videos: return "Videoer"
+                    case .remote: return "TV"
+                    }
                 }
-                .frame(minHeight: 44)
-                .padding(Style.small)
-                .filmSurface(radius: 18)
-                .padding(.horizontal, Style.space).padding(.vertical, Style.small)
+                .padding(.horizontal, Style.space).padding(.top, Style.small)
+                .frame(maxWidth: 720)
                 FilmLaunchPanel(launch: model.filmLaunch)
                 selectedPage
             }
@@ -88,10 +90,6 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if filmLibrary != nil {
-                        Button("Min se-liste", systemImage: "list.bullet.rectangle") { showLibrary = true }
-                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                    }
                     Button("Indstillinger til Film", systemImage: "gearshape") { showSettings = true }
                         .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                     CastButton().frame(width: 44, height: 44).accessibilityLabel("Vælg Chromecast")
@@ -118,7 +116,14 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
             if phase == .active { model.refreshRemote() }
         }
         .onChange(of: phase) { _, value in
-            if value == .active { model.refreshAfterReconnect() }
+            if value == .inactive, !model.castInBackground { model.prepareForScreenLock() }
+            if value == .background { model.enteredBackground() }
+            if value == .active {
+                model.castBackground.stop()
+                if let receipt = model.transferMeter?.finishBackground() { model.relayReceipt = receipt }
+                model.castInBackground = false
+                model.refreshAfterReconnect()
+            }
         }
         .alert("Fortsæt afspilning?", isPresented: Binding(
             get: { model.resumePromptVideo != nil },
@@ -135,15 +140,6 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         .environment(\.colorScheme, palette.colorScheme)
         .environment(\.filmPalette, palette)
         .environment(\.filmHostScheme, hostColorScheme)
-    }
-
-    private var sections: some View {
-        Picker("Vis i Film", selection: $model.selectedTab) {
-            Text("Overblik").tag(AppTab.home)
-            Text("Browser").tag(AppTab.browser)
-            Text("Videoer").tag(AppTab.videos)
-            Text("TV").tag(AppTab.remote)
-        }
     }
 
     private func takeAdvisedPlayback() {
@@ -167,7 +163,10 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
             if !browserSelected {
                 Group {
                     switch model.selectedTab {
-                    case .home: HomeScreen(model: model, openFilmAdvisor: filmAdvisor == nil ? nil : { showAdvisor = true })
+                    case .home:
+                        HomeScreen(model: model,
+                                   openFilmAdvisor: filmAdvisor == nil ? nil : { showAdvisor = true },
+                                   openFilmLibrary: filmLibrary == nil ? nil : { showLibrary = true })
                     case .browser: Color.clear
                     case .videos: VideosScreen(model: model)
                     case .remote: RemoteScreen(model: model)
@@ -328,7 +327,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         Color.clear
             .allowsHitTesting(false)
             .onChange(of: phase == .active && model.needsPhoneAwake, initial: true) { _, value in update(value) }
-            .onChange(of: "\(model.hasActiveMedia)|\(model.nowPlayingTitle)|\(Int(model.playbackPosition.isFinite ? model.playbackPosition : 0))|\(model.isPlaying)", initial: true) { _, _ in
+            .onChange(of: "\(model.hasActiveMedia)|\(model.nowPlayingTitle)|\(Int(model.playbackPosition.isFinite ? model.playbackPosition : 0))|\(model.isPlaying)|\(model.transferState == .running)|\(model.needsStatusCheck)|\(model.attemptID)", initial: true) { _, _ in
                 CastLibraryBridge.update(model)
             }
             .onDisappear { update(false) }
@@ -365,7 +364,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                 Image(systemName: model.canRetryCast ? "arrow.clockwise" : pause ? "pause.fill" : "play.fill")
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel(model.canRetryCast ? "Prøv Cast igen" : pause ? "Sæt afspilning på pause" : "Fortsæt afspilning")
+            .accessibilityLabel(model.canRetryCast ? model.retryPlaybackTitle : pause ? "Sæt afspilning på pause" : "Fortsæt afspilning")
             .disabled(television && !model.canRetryCast && model.castFeedback != nil)
         }
         .buttonStyle(.plain)
@@ -377,16 +376,13 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
 }
 
 enum Style {
-    static let accent = FilmTone(light: rgb(31, 82, 166), dark: rgb(158, 204, 255))
-    static let canvas = FilmTone(light: rgb(243, 235, 222), dark: rgb(18, 31, 58), oled: .black)
-    static let card = FilmTone(light: rgb(248, 243, 234), dark: rgb(28, 45, 76), oled: rgb(23, 24, 31))
-    static let raised = FilmTone(light: rgb(234, 224, 210), dark: rgb(36, 54, 88), oled: rgb(30, 31, 41))
+    static let accent = FilmTone(light: rgb(74, 48, 163), dark: rgb(194, 189, 255))
+    static let canvas = FilmTone(light: rgb(243, 235, 222), dark: rgb(7, 17, 30), oled: .black)
+    static let card = FilmTone(light: rgb(248, 243, 234), dark: rgb(20, 36, 54), oled: rgb(23, 24, 31))
+    static let raised = FilmTone(light: rgb(234, 224, 210), dark: rgb(30, 48, 68), oled: rgb(30, 31, 41))
     static let ink = FilmTone(light: rgb(28, 33, 43), dark: rgb(242, 247, 255))
     static let muted = FilmTone(light: rgb(66, 75, 88), dark: rgb(193, 212, 236))
-    static let actionInk = FilmTone(light: rgb(248, 243, 234), dark: rgb(24, 40, 48))
-    static let heroInk = Color(red: 0.094, green: 0.16, blue: 0.19)
-    static let heroStart = Color(red: 0.79, green: 0.88, blue: 1)
-    static let heroEnd = Color(red: 0.57, green: 0.70, blue: 0.99)
+    static let actionInk = FilmTone(light: .white, dark: rgb(18, 20, 48))
     static let title = Font.system(.title2, design: .default, weight: .bold)
     static let body = Font.system(.body, design: .default)
     static let meta = Font.system(.caption, design: .default)

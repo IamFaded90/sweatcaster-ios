@@ -96,6 +96,33 @@ extension AgentTaskJourneyTests {
 
 extension AgentTaskJourneyTests {
     @MainActor
+    func testRevokingFileAccessAfterDiscoveryStopsTheLegacyRuntimeBeforeItReadsOrWrites() async throws {
+        let owner = UUID(), root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let key = "phone-agent.denied-tools." + owner.uuidString
+        defer {
+            UserDefaults.standard.removeObject(forKey: key)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let workspace = AgentWorkspace(botID: owner, root: root)
+        let file = try workspace.addFile(name: "Plan", text: "Fortroligt eksempel")
+        let runtime = AssistantToolRuntime(original: "Saml det vigtigste og gem et notat.",
+            context: nil, botID: owner, api: nil, automaticWorkspaceReads: true, workspaceRoot: root)
+        defer { runtime.finishWorkspaceTurn() }
+        UserDefaults.standard.set(["workspace_read", "document_create"], forKey: key)
+        XCTAssertFalse(PhoneAgentToolAccess.allowed("workspace_read", owner: owner))
+        XCTAssertTrue(PhoneAgentToolAccess.allowed("workspace_read", owner: UUID()))
+        XCTAssertTrue(PhoneAgentToolAccess.allowed("workspace_list", owner: owner))
+        for (tool, input) in [(AssistantToolCatalog.ID.readFile, file.id.uuidString), (AssistantToolCatalog.ID.saveNote, "Må ikke gemmes")] {
+            let data = try JSONSerialization.data(withJSONObject: ["tool": tool.rawValue, "input": input])
+            let request = try XCTUnwrap(AgentLocalTool.requests(String(decoding: data, as: UTF8.self))?.first)
+            let result = try await runtime.execute(request)
+            XCTAssertTrue(result?.contains("slået fra") == true)
+            XCTAssertFalse(result?.contains(file.text) == true)
+        }
+        XCTAssertEqual(try workspace.load().files.map(\.id), [file.id])
+    }
+
+    @MainActor
     func testInterruptedChatTaskResumesLocallyAndNeverWritesTwice() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

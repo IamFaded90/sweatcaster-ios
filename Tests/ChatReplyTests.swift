@@ -6,6 +6,27 @@ import PhoneAgentCore
 @testable import SweatCaster
 
 final class ChatReplyTests: XCTestCase {
+    func testSplitControlMarkersCannotAppearDuringAResponse() {
+        for token in ["<think>", "<tool_call>", "<|im_start|>", "{\"tool\":"] {
+            for count in 1...token.count {
+                let partial = "Her er svaret " + token.prefix(count)
+                let visible = AgentReplyDriver.streamingConversationText(partial)
+                XCTAssertTrue(visible == "Her er svaret" || visible == nil)
+            }
+        }
+        XCTAssertFalse(AgentReplyDriver.isConversationText("<think>intern tekst</think>Hej"))
+        XCTAssertEqual(AgentReplyDriver.streamingConversationText("2 < 5 og 7 < 10"), "2 < 5 og 7 < 10")
+    }
+    func testStreamingKeepsToolPayloadOutOfTheVisibleAnswer() {
+        let updates = ["Jeg tjekker", "Jeg tjekker {", "Jeg tjekker {\"tool", #"Jeg tjekker {"tool":"web_search","input":"Aalborg"}"#]
+        XCTAssertEqual(updates.map(AgentReplyDriver.streamingConversationText),
+                       ["Jeg tjekker", "Jeg tjekker", "Jeg tjekker", nil])
+        XCTAssertNil(AgentReplyDriver.streamingConversationText("<tool_call"))
+        XCTAssertNil(AgentReplyDriver.streamingConversationText(#"{"tool":"web_search"#))
+        XCTAssertEqual(AgentReplyDriver.streamingConversationText("Hej!"), "Hej!")
+        XCTAssertNil(AgentLocalTool.requests(#"{"tool":"web_search","input":"Aalborg","finish":"udført"}"#))
+    }
+
     func testRebuiltPublicLookupMatchesDecodedRequest() throws {
         let request = try JSONDecoder().decode(AgentLocalTool.Request.self,
             from: Data(#"{"tool":"web_search","input":"Aalborg"}"#.utf8))
@@ -15,6 +36,7 @@ final class ChatReplyTests: XCTestCase {
 
     func testIntentDistinguishesConversationLookupClarificationAndAttachments() {
         let fixtures: [(String, AgentChatIntent)] = [
+            ("Kan du kigge efter brugt biler i Nordjylland, gerne hos en forhandler", .publicLookup),
             ("Hej 👋", .conversation), ("Tak for hjælpen!", .conversation),
             ("Hvordan er vejret i dag?", .clarifyWeather), ("Regner det i dag?", .clarifyWeather),
             ("Regner det i Aalborg i eftermiddag?", .publicLookup),

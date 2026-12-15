@@ -2,6 +2,80 @@ import XCTest
 @testable import SweatCaster
 
 final class SongStudioTests: XCTestCase {
+    func testSongRemovalCannotSwitchOriginOrDeleteANewResult() {
+        let id = UUID()
+        func job(_ state: String) -> SongJob {
+            .init(id: id, title: "Test", prompt: "Pop", lyrics: "", favorite: "", mode: .remix,
+                  seconds: 30, instrumental: true, state: state, notice: "", created: 12)
+        }
+        let running = job("running"), done = job("completed")
+        let pc = SongRemovalRequest(job: running, computer: "first")
+        XCTAssertTrue(pc.stillMatches(local: [], remote: [running], connected: "first"))
+        XCTAssertFalse(pc.stillMatches(local: [], remote: [running], connected: "second"))
+        XCTAssertFalse(pc.stillMatches(local: [], remote: [done], connected: "first"))
+        XCTAssertFalse(pc.stillMatches(local: [done], remote: [running], connected: "first"))
+        let phone = SongRemovalRequest(job: done, computer: nil)
+        XCTAssertTrue(phone.stillMatches(local: [done], remote: [], connected: nil))
+        XCTAssertFalse(phone.stillMatches(local: [], remote: [done], connected: "first"))
+        XCTAssertFalse(phone.stillMatches(local: [done, done], remote: [], connected: nil))
+    }
+
+    private func levels(_ voice: Float, _ music: Float) -> SongVocalBalance.Window {
+        var window = SongVocalBalance.Window()
+        // Opposite signs on left and right must not cancel the measured energy.
+        window.add(vocal: voice, backing: music)
+        window.add(vocal: -voice, backing: -music)
+        return window
+    }
+
+    func testVocalBalanceUsesActiveStereoEnergyInsteadOfTheNumberOfPauses() throws {
+        let line = levels(0.25, 0.5)
+        let alone = try SongVocalBalance(windows: [line])
+        let rests = Array(repeating: levels(0.001, 0.5), count: 40)
+        let song = try SongVocalBalance(windows: [line] + rests)
+        XCTAssertEqual(alone.vocal, song.vocal)
+        XCTAssertEqual(alone.backing, song.backing)
+        XCTAssertEqual(song.vocal, 1)
+        XCTAssertEqual(song.backing, 0.397164, accuracy: 0.00001)
+        let forward = try SongVocalBalance(windows: [levels(0.5, 0.25)])
+        XCTAssertEqual(forward.backing, 1)
+        XCTAssertLessThan(forward.vocal, 1)
+        XCTAssertEqual(try SongVocalBalance(windows: [levels(0.01, 1)]).backing, 0.25)
+        XCTAssertEqual(try SongVocalBalance(windows: [levels(1, 0.01)]).vocal, 0.25)
+    }
+
+    func testRemixMeasuresActualSumAndNeverClipsOrAddsADelayedCopy() throws {
+        let balance = try SongVocalBalance(windows: [levels(0.9, 0.9)])
+        let samples: [(Float, Float)] = [(0.9, 0.9), (0, 0), (-0.9, -0.9), (0.9, -0.9), (0, 0), (0, 0)]
+        let sum = samples.map { balance.sum(vocal: $0.0, backing: $0.1) }
+        let peak = try XCTUnwrap(sum.map { abs($0) }.max())
+        XCTAssertGreaterThan(peak, 1)
+        let gain = try balance.master(peak: peak)
+        let mixed = sum.map { $0 * gain }
+        XCTAssertEqual(mixed[0], 0.891251, accuracy: 0.00001)
+        XCTAssertEqual(mixed[2], -mixed[0])
+        XCTAssertLessThan(mixed[3], 0.2)
+        XCTAssertEqual([mixed[1], mixed[4], mixed[5]], [0, 0, 0])
+        XCTAssertTrue(mixed.allSatisfy { abs($0) < 1 })
+        XCTAssertTrue(balance.note(master: gain).contains("originalvokal"))
+        XCTAssertEqual(try balance.master(peak: 0.001), 2)
+    }
+
+    func testRemixRejectsInvalidOrSilentTracksBeforeWriting() throws {
+        for bad in [Float.nan, .infinity, -.infinity] {
+            XCTAssertThrowsError(try SongVocalBalance(windows: [levels(bad, 0.5)]))
+            XCTAssertThrowsError(try SongVocalBalance(windows: [levels(0.5, bad)]))
+        }
+        XCTAssertThrowsError(try SongVocalBalance(windows: []))
+        XCTAssertThrowsError(try SongVocalBalance(windows: [.init()]))
+        XCTAssertThrowsError(try SongVocalBalance(windows: [levels(0, 0.5)]))
+        XCTAssertThrowsError(try SongVocalBalance(windows: [levels(0.5, 0)]))
+        let valid = try SongVocalBalance(windows: [levels(0.25, 0.25)])
+        for peak in [Float.nan, .infinity, -1, 0] {
+            XCTAssertThrowsError(try valid.master(peak: peak))
+        }
+    }
+
     func testComparisonKeepsPositionWithinTheExcerptAndRejectsInvalidTimes() {
         XCTAssertEqual(SongComparison.position(current: 47, offset: 30, seconds: 30), 17)
         XCTAssertEqual(SongComparison.position(current: 0, offset: 30, seconds: 30), 0)

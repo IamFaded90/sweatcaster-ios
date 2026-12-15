@@ -338,6 +338,72 @@ import XCTest
         XCTAssertFalse(engine.isRunning)
     }
 
+    func testLongJobListDoesNotReplayBonusesOrActivityAfterRefreshOrReopen() throws {
+        let bot = VillageBot(name: "Nova")
+        let repo = MemoryVillageBots(bots: [bot])
+        let saved = MemorySimulationStore()
+        let defaults = try isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+        let engine = SimulationEngine(repository: repo, defaults: defaults, store: saved, runsLoop: false)
+        engine.handle(.active)
+        let jobs = (0..<161).map { _ in VillageBotJobActivity(id: UUID(), status: .completed) }
+        engine.ingestJobs(jobs, for: bot.id, targetID: "PC1")
+        let saves = saved.saves
+        engine.ingestJobs(jobs, for: bot.id, targetID: "PC1")
+        XCTAssertEqual(saved.saves, saves)
+        XCTAssertEqual(engine.states[bot.id]?.workJoy, 50)
+        let recent = VillageBotJobActivity(id: UUID(), status: .completed)
+        let latest = [recent, recent] + jobs
+        engine.ingestJobs(latest, for: bot.id, targetID: "PC1")
+        XCTAssertEqual(engine.states[bot.id]?.workJoy, 60)
+        let reopened = SimulationEngine(repository: repo, defaults: defaults, store: saved, runsLoop: false)
+        reopened.handle(.active)
+        reopened.ingestJobs(latest, for: bot.id, targetID: "PC1")
+        XCTAssertEqual(reopened.states[bot.id]?.workJoy, 60)
+        let baseline = VillageJobHistory.reconcile(latest, previous: nil)
+        XCTAssertEqual(baseline.history.count, 160)
+        XCTAssertTrue(VillageJobHistory.reconcile(latest, previous: baseline.history).arrivals.isEmpty)
+    }
+
+    func testUnreadableSnapshotSurvivesDismissalAndBackgroundUntilSuccessfulRetry() throws {
+        let bot = VillageBot(name: "Nova")
+        let repo = MemoryVillageBots(bots: [bot])
+        let saved = MemorySimulationStore()
+        let defaults = try isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+        let original = Data(#"{"states":"future-format"}"#.utf8)
+        saved.data = original
+        #if os(Linux)
+        // The Linux test double traps unexpected logs. Expect init and the first retry.
+        AppDiagnostics.expectedStateMismatches = 2
+        defer {
+            XCTAssertEqual(AppDiagnostics.expectedStateMismatches, 0)
+            AppDiagnostics.expectedStateMismatches = 0
+        }
+        #endif
+        let engine = SimulationEngine(repository: repo, defaults: defaults, store: saved, runsLoop: false)
+        engine.handle(.active)
+        XCTAssertTrue(engine.unreadableSnapshot)
+        XCTAssertNotNil(engine.readError)
+        engine.readError = nil
+        engine.setVillageVisible(true)
+        engine.setPaused(true)
+        engine.setVillageVisible(false)
+        engine.handle(.background)
+        XCTAssertEqual(saved.data, original)
+        XCTAssertEqual(saved.saves, 0)
+        XCTAssertFalse(engine.isRunning)
+        saved.data = try JSONEncoder().encode(VillageSimulationSnapshot(
+            states: [bot.id: BotSimulationState(energy: 40, social: 50, workJoy: 68)], paused: true))
+        engine.handle(.active)
+        XCTAssertFalse(engine.unreadableSnapshot)
+        XCTAssertNil(engine.readError)
+        XCTAssertTrue(engine.isPaused)
+        XCTAssertEqual(engine.states[bot.id]?.workJoy, 68)
+        engine.handle(.background)
+        XCTAssertGreaterThan(saved.saves, 0)
+    }
+
     func testJobHistoryCountsNewResultsOnceAcrossReloadsAndKeepsLiveActivitySeparate() throws {
         let bot = VillageBot(name: "Nova")
         let repo = MemoryVillageBots(bots: [bot])

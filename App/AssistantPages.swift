@@ -220,12 +220,56 @@ struct AssistantPage: Identifiable, Codable, Equatable, Sendable {
         var intervalMinutes: Int
         var updatePrompt: String
         var lastRunAt: Date? = nil
+        var clock: Clock? = nil
+
+        struct Clock: Codable, Equatable, Sendable {
+            var hour: Int
+            var minute: Int
+            var weekdaysOnly: Bool
+            var timeZoneID: String
+
+            var valid: Bool {
+                (0...23).contains(hour) && (0...59).contains(minute) && TimeZone(identifier: timeZoneID) != nil
+            }
+
+            // Adapted from Kilde/SelectedResources.swift AgentSchedule.next:
+            // test actual UTC offsets against each intended local wall time.
+            // Unlike cron, run a repeated local time only once per day.
+            func next(after anchor: Date) -> Date? {
+                guard valid, let timeZone = TimeZone(identifier: timeZoneID) else { return nil }
+                var utc = Calendar(identifier: .gregorian)
+                utc.timeZone = .gmt
+                let wallTime = anchor.addingTimeInterval(Double(timeZone.secondsFromGMT(for: anchor)))
+                let start = utc.startOfDay(for: wallTime)
+                for dayOffset in 0...7 {
+                    let day = start.addingTimeInterval(Double(dayOffset * 86_400))
+                    let weekday = utc.component(.weekday, from: day)
+                    if weekdaysOnly && !(2...6).contains(weekday) { continue }
+                    let local = day.addingTimeInterval(Double(hour * 3_600 + minute * 60))
+                    let offsets = Set([-18, 0, 18].map {
+                        timeZone.secondsFromGMT(for: local.addingTimeInterval(Double($0 * 3_600)))
+                    })
+                    let first = offsets.compactMap { offset -> Date? in
+                        let candidate = local.addingTimeInterval(-Double(offset))
+                        return timeZone.secondsFromGMT(for: candidate) == offset ? candidate : nil
+                    }.min()
+                    if let first, first > anchor { return first }
+                }
+                return nil
+            }
+
+            var label: String {
+                (weekdaysOnly ? "Hverdage" : "Dagligt") + String(format: " kl. %02d.%02d", hour, minute)
+            }
+        }
 
         /// The editor previews the same cadence as the worker. An attempted refresh
         /// advances the interval even if it fails, so a failed source cannot spin.
         func nextRunAt(since savedAt: Date) -> Date? {
             guard enabled, Self.allowedMinutes.contains(intervalMinutes) else { return nil }
-            return (lastRunAt ?? savedAt).addingTimeInterval(TimeInterval(intervalMinutes) * 60)
+            let anchor = lastRunAt ?? savedAt
+            if let clock { return clock.next(after: anchor) }
+            return anchor.addingTimeInterval(TimeInterval(intervalMinutes) * 60)
         }
     }
     struct Run: Identifiable, Codable, Equatable, Sendable {
@@ -530,9 +574,11 @@ actor AssistantPageStore {
         var next = schedule
         if let next {
             guard AssistantPage.Schedule.allowedMinutes.contains(next.intervalMinutes),
-                  Self.validPrompt(next.updatePrompt) else { throw Failure.invalid }
+                  next.clock?.valid != false, Self.validPrompt(next.updatePrompt) else { throw Failure.invalid }
         }
-        next?.lastRunAt = journal.pages[position].schedule?.lastRunAt
+        let previous = journal.pages[position].schedule
+        let lastRun = next?.clock == previous?.clock ? previous?.lastRunAt : nil
+        next?.lastRunAt = lastRun
         journal.pages[position].history.append(journal.pages[position].snapshot)
         journal.pages[position].schedule = next
         journal.pages[position].updatedAt = now

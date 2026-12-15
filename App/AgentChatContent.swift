@@ -33,7 +33,7 @@ extension AgentPhoneChat {
             .font(.subheadline.weight(.semibold))
             .frame(minHeight: 44)
             .padding(.horizontal, 12)
-            .foregroundStyle(source == .pc ? palette.cyan : palette.lime)
+            .foregroundStyle(palette.text)
             .fadedGlassSurface(radius: 22, interactive: true)
         }
         .accessibilityLabel("Vælg hvor \(bot.name) svarer")
@@ -144,7 +144,7 @@ extension AgentPhoneChat {
         }
     }
 
-    func turnCard(_ turn: PrivateChatTurn) -> some View {
+    func turnCard(_ turn: PrivateChatTurn, liveAnswer: Bool) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             AgentChatBubble(user: true, title: "Dig", pc: false) {
                 if let photo = sentPhotos[turn.id] { ChatPhotoPreview(data: photo) }
@@ -174,8 +174,10 @@ extension AgentPhoneChat {
                         }
                     } else {
                         if let id = turn.phoneTaskID { PhoneAgentTurnStatus(id: id, owner: bot.id, fallback: turn.reply,
-                            liveAnswer: turns.last(where: { $0.phoneTaskID == id })?.id == turn.id) }
-                        else { ChatTranscriptView(reply: turn.reply, privatePresentation: !keepHistory) }
+                            liveAnswer: liveAnswer,
+                            privatePresentation: !keepHistory) }
+                        else { ChatTranscriptView(reply: turn.reply, privatePresentation: !keepHistory,
+                                                  streaming: running != nil && turns.last?.id == turn.id) }
                     }
                     if let clipID = turn.localGamingClipID {
                         AgentLocalClipShare(clipID: clipID)
@@ -218,7 +220,7 @@ extension AgentPhoneChat {
                     if keepHistory, running == nil, turn.documentSources != nil || sentPhotos[turn.id] != nil {
                         AgentResultActions(text: turn.reply, contextID: turn.id, botName: bot.name)
                     }
-                    if running == nil || turns.last?.id != turn.id { HStack {
+                    if !turn.reply.isEmpty && (running == nil || turns.last?.id != turn.id) { HStack {
                         let playing = speech.playback == .reply(turn.id) ||
                             (pcVoiceReplyID == turn.id && (kokoro.playing || kokoro.loading))
                         Button(playing ? "Stop oplæsning" : "Læs op", systemImage: playing ? "stop.circle" : "speaker.wave.2") {
@@ -238,6 +240,14 @@ extension AgentPhoneChat {
                     if keepHistory, let sources = turn.memorySources, !sources.isEmpty {
                         Button("Hukommelse · \(sources.count) kilder", systemImage: "brain") { interactiveTool = .memory(sources) }.font(.caption).frame(minHeight: 44)
                     }
+                    if keepHistory, running == nil, turns.last?.id == turn.id, turn.botID == bot.id,
+                       !turn.reply.isEmpty, turn.agentAction == nil, turn.documentSources == nil,
+                       sentPhotos[turn.id] == nil, turn.imageName == nil, turn.localGamingClipID == nil,
+                       AssistantPreferenceSemantics.suggestedStyle(turn.prompt) != nil {
+                        ChatStyleSuggestion(prompt: turn.prompt, owner: bot.id, ownerLabel: bot.name) {
+                            keepHistory && running == nil && turns.last?.id == turn.id && turn.botID == bot.id
+                        }.id(turn.id)
+                    }
                 }
             } else if running != nil {
                 AgentChatBubble(user: false, title: bot.name, pc: turn.source == "PC") {
@@ -249,113 +259,148 @@ extension AgentPhoneChat {
 
     var composer: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if keepHistory { AssistantJobsView(owner: bot.id, api: api,
-                taskID: source == .phone ? turns.last?.phoneTaskID : nil) }
             if keepHistory, nextDocument == nil, attachedPhoto == nil, imageRevision == nil, !web {
                 AssistantContextBadge(context: chatWorkingContext(source: source))
             }
             if running == nil { routeChip }
-            if needsPhoneAlternative && running == nil && !checkingPCModels {
-                if canUsePhoneOnce {
-                    Button("Brug iPhone denne gang", systemImage: "iphone") { choosePhoneOnce() }
-                        .font(.subheadline).frame(minHeight: 44)
-                } else {
-                    FadedDetailText("Hent en iPhone-model under Modeller og forbindelser for at svare lokalt.")
-                }
+            if needsPhoneAlternative && running == nil && !checkingPCModels && !composerFocused && canUsePhoneOnce {
+                Button("Brug iPhone denne gang", systemImage: "iphone") { choosePhoneOnce() }
+                    .font(.subheadline).frame(minHeight: 44)
             }
-            if let notice { FadedDetailText(notice) }
-            if running != nil {
+            if running != nil && activePhoneTaskID == nil {
                 ChatWorkStatus(title: activity, detail: activityRoute) { stopCurrentResponse() }
             }
-            if running == nil || handsFree {
+            if handsFree || whisper.active || whisper.processing || whisper.installing || appleDictation.active ||
+                (running == nil && showingComposerActions) {
                 voiceActions
                 handsFreeStatus
             }
             if running == nil {
-                personalFollowUp
-                if let imageRevision {
-                    ChatImageSelectionBar(selection: imageRevision, location: source == .pc ? .pc : .phone) {
-                        self.imageRevision = nil
-                    }
-                }
-                ChatPhotoPicker(photo: $attachedPhoto, loading: $loadingPhoto, onError: { notice = $0 })
-                    .onChange(of: attachedPhoto != nil) { _, attached in if attached { imageRevision = nil } }
-                if attachedPhoto != nil {
-                    if source == .pc { FadedDetailText("Fotoet sendes til den parrede PC.") }
-                    else if let id = PhoneModels.preferredVisionModel(preferred: selectedModel) {
-                        FadedDetailText("Billedanalyse på iPhone · " + PhoneModels.textModelName(id))
-                    } else {
-                        FadedDetailText(PhoneModels.readyVisionModelIDs.isEmpty
-                            ? "Billedtekst på iPhone · hent en billedmodel for at spørge om motivet."
-                            : "Billedmodellen mangler fri hukommelse lige nu.")
-                        Button("Offlineopsætning") { showOfflineSetup = true }
-                    }
-                }
-                if keepHistory && source != .composio {
-                    HStack {
-                        Menu {
-                            if source == .phone {
-                                Button("Vedhæft fra Filer", systemImage: "paperclip") { pickingTaskFiles = true }
-                            }
-                            Button("AI’ens dokumenter", systemImage: "folder") { showDocuments = true }
-                        } label: {
-                            Label(taskFileImport == nil ? "Dokumenter" : "Læser filer…", systemImage: "doc.text")
-                                .frame(minHeight: 44)
-                        }.disabled(taskFileImport != nil)
-                        if let nextDocument {
-                            Text(verbatim: nextDocument.name).lineLimit(1)
-                            Button("Fjern fra næste besked", systemImage: "xmark.circle") { self.nextDocument = nil }
-                                .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                        }
-                    }
-                    .font(.caption)
-                }
-                HStack {
-                    Button(web ? "Nettet er valgt" : "Brug nettet", systemImage: "globe") {
-                        if (api == nil || source == .phone) && !composioCloud.enabled { showPhoneConnections = true }
-                        else {
-                            web.toggle()
-                            if web { nextDocument = nil }
-                        }
-                    }
-                        .tint(web ? palette.cyan : palette.secondary)
-                    Button(answerAsCard ? "Kort valgt" : "Svar som kort", systemImage: "rectangle.on.rectangle") { answerAsCard.toggle() }
-                        .tint(answerAsCard ? palette.cyan : palette.secondary)
-                }
-                .font(.caption)
-                if web {
-                    FadedDetailText("Bruger Wi-Fi eller mobildata. Uden PC bruges Composio og tjenestens eventuelle saldo.")
+                agentComposerActions
+                let limit = ChatComposerLimits.agentLimit(web: web, hasPhoto: attachedPhoto != nil)
+                if keepHistory && !ChatComposerLimits.canSaveDraft(draft, preview: draftPreview != nil) {
+                    Label("Kladden er for lang til at gemme. Forkort den, før du lukker.", systemImage: "exclamationmark.circle")
+                        .font(.footnote).foregroundStyle(palette.secondary)
+                } else if cleanDraft.count > limit {
+                    Label("Forkort beskeden til højst \(limit) tegn.", systemImage: "exclamationmark.circle")
+                        .font(.footnote).foregroundStyle(palette.secondary)
                 }
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Besked til \(bot.name)", text: $draft,
-                          prompt: Text("Skriv til \(bot.name)…").foregroundStyle(palette.secondary), axis: .vertical)
-                    .textFieldStyle(.plain).lineLimit(1...4).foregroundStyle(palette.text)
-                    .focused($composerFocused)
-                    .padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 44)
-                    .fadedGlassSurface(radius: FadedRadius.small, tint: palette.raised,
-                                       border: composerFocused ? palette.lime : palette.border)
-                if running != nil {
-                    Button("Stop svar", systemImage: "stop.fill") { stopCurrentResponse() }
-                        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                } else {
-                    Button("Send", systemImage: "arrow.up") { send() }
-                        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                        .buttonStyle(FadedButtonStyle(kind: .primary))
-                        .disabled((attachedPhoto == nil && (cleanDraft.isEmpty || cleanDraft.count > (web ? 500 : 1_200) ||
-                                  (imageRevision == nil && !chosenModelReady && !hasStandaloneAgentCommand && !canStartWorkspaceTask(cleanDraft) &&
-                                   !shouldCheckGmail(cleanDraft) && chatIntent(cleanDraft) == nil &&
-                                   !canAskAboutSharedCalendar(cleanDraft) && !canAskAboutDocumentDeadline(cleanDraft)))) ||
-                                  (attachedPhoto != nil && cleanDraft.count > 1_200) ||
-                                  loadingPhoto || whisper.active || whisper.processing)
-                }
+            agentComposerInput
+        }
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .fadedGlassSurface(radius: 26, border: palette.iris.opacity(0.52))
+        .fadedWorkingBeam(active: running != nil, pc: source == .pc)
+        .padding(.horizontal, FadedSpacing.edge).padding(.vertical, 6)
+        .onChange(of: composerFocused) { _, focused in
+            if focused { showingComposerActions = false }
+        }
+        .onChange(of: running != nil) { _, busy in
+            if busy { showingComposerActions = false }
+        }
+    }
+
+    // Keep active inputs and their removal controls visible when the keyboard
+    // opens. An in-flight photo import must keep its view and task alive.
+    @ViewBuilder private var agentComposerActions: some View {
+        if let imageRevision {
+            ChatImageSelectionBar(selection: imageRevision, location: source == .pc ? .pc : .phone) {
+                self.imageRevision = nil
             }
         }
-        .padding(14)
-        .background { ChatGlassSurface(radius: 22, colors: source == .pc
-            ? [FadedBrand.pc, FadedBrand.blue] : [FadedBrand.mint, FadedColors.purple]) }
-        .fadedWorkingBeam(active: running != nil, pc: source == .pc)
-        .padding(.horizontal, FadedSpacing.edge).padding(.vertical, 8)
+        if showingComposerActions || loadingPhoto || attachedPhoto != nil {
+            ChatPhotoPicker(photo: $attachedPhoto, loading: $loadingPhoto, onError: { notice = $0 })
+                .onChange(of: attachedPhoto != nil) { _, attached in if attached { imageRevision = nil } }
+        }
+        if attachedPhoto != nil {
+            if source == .pc { FadedDetailText("Fotoet sendes til den parrede PC.") }
+            else if let id = PhoneModels.preferredVisionModel(preferred: selectedModel) {
+                FadedDetailText("Billedanalyse på iPhone · " + PhoneModels.textModelName(id))
+            } else {
+                FadedDetailText(PhoneModels.readyVisionModelIDs.isEmpty
+                    ? "Billedtekst på iPhone · hent en billedmodel for at spørge om motivet."
+                    : "Billedmodellen mangler fri hukommelse lige nu.")
+                Button("Offlineopsætning") { showOfflineSetup = true }
+            }
+        }
+        if keepHistory && source != .composio && (showingComposerActions || nextDocument != nil || taskFileImport != nil) {
+            HStack {
+                Menu {
+                    if source == .phone {
+                        Button("Vedhæft fra Filer", systemImage: "paperclip") { pickingTaskFiles = true }
+                    }
+                    Button("AI’ens dokumenter", systemImage: "folder") { showDocuments = true }
+                } label: {
+                    Label(taskFileImport == nil ? "Dokumenter" : "Læser filer…", systemImage: "doc.text")
+                        .frame(minHeight: 44)
+                }.disabled(taskFileImport != nil)
+                if let nextDocument {
+                    Text(verbatim: nextDocument.name).lineLimit(1)
+                    Button("Fjern fra næste besked", systemImage: "xmark.circle") { self.nextDocument = nil }
+                        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                }
+            }
+            .font(.caption)
+        }
+        if showingComposerActions || web || answerAsCard {
+            HStack {
+                Button(web ? "Nettet er valgt" : "Brug nettet", systemImage: "globe") {
+                    if (api == nil || source == .phone) && !composioCloud.enabled { showPhoneConnections = true }
+                    else {
+                        web.toggle()
+                        if web { nextDocument = nil }
+                    }
+                }
+                .tint(web ? palette.cyan : palette.secondary)
+                Button(answerAsCard ? "Kort valgt" : "Svar som kort", systemImage: "rectangle.on.rectangle") { answerAsCard.toggle() }
+                    .tint(answerAsCard ? palette.cyan : palette.secondary)
+            }
+            .font(.caption)
+        }
+        if web {
+            FadedDetailText("Bruger Wi-Fi eller mobildata. Uden PC bruges Composio og tjenestens eventuelle saldo.")
+        }
+    }
+
+    private var canSendAgentDraft: Bool {
+        guard taskFileImport == nil, !loadingPhoto, !whisper.active, !whisper.processing else { return false }
+        let text = cleanDraft
+        guard text.count <= ChatComposerLimits.agentLimit(web: web, hasPhoto: attachedPhoto != nil) else { return false }
+        if attachedPhoto != nil { return true }
+        guard !text.isEmpty else { return false }
+        return imageRevision != nil || chosenModelReady || hasStandaloneAgentCommand || canStartWorkspaceTask(text)
+            || shouldCheckGmail(text) || chatIntent(text) != nil
+            || canAskAboutSharedCalendar(text) || canAskAboutDocumentDeadline(text)
+    }
+
+    private var agentComposerInput: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            if running == nil {
+                Button {
+                    composerFocused = false
+                    showingComposerActions.toggle()
+                } label: {
+                    Image(systemName: showingComposerActions ? "xmark" : "plus")
+                        .font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showingComposerActions ? "Skjul værktøjer" : "Foto, dokumenter, stemme og værktøjer")
+            }
+            TextField("Besked til \(bot.name)", text: $draft,
+                      prompt: Text("Skriv til \(bot.name)…").foregroundStyle(palette.secondary), axis: .vertical)
+                .textFieldStyle(.plain).lineLimit(1...(composerFocused ? 3 : 4)).foregroundStyle(palette.text)
+                .focused($composerFocused)
+                .padding(.horizontal, 4).padding(.vertical, 6).frame(minHeight: 44)
+            if running != nil {
+                Button("Stop svar", systemImage: "stop.fill") { stopCurrentResponse() }
+                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            } else {
+                Button("Send", systemImage: "arrow.up") { send() }
+                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    .buttonStyle(FadedButtonStyle(kind: .primary))
+                    .disabled(!canSendAgentDraft)
+            }
+        }
     }
 }
 

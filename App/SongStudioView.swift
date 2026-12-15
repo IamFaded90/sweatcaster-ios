@@ -25,6 +25,9 @@ import UniformTypeIdentifiers
     private var phoneVoiceURL: URL? { get { session.phoneVoiceURL } nonmutating set { session.phoneVoiceURL = newValue } }
     private var phoneMusicName: String { get { session.phoneMusicName } nonmutating set { session.phoneMusicName = newValue } }
     private var phoneVoiceName: String { get { session.phoneVoiceName } nonmutating set { session.phoneVoiceName = newValue } }
+    @State private var pendingSongRemoval: SongRemovalRequest?
+    @State private var pendingModelRemoval: ModelRemoval?
+    private enum ModelRemoval { case full, reference }
     @State private var picking = false
     @State private var pickingVoice = false
     @State private var pickingStyle = false
@@ -113,9 +116,13 @@ import UniformTypeIdentifiers
                         Text("Du kan skifte side i FadedAI, mens sangen skabes. Hold appen åben; iPhone kan stoppe arbejdet i baggrunden. Første klargøring kan tage ekstra tid. Start med 30 sekunder.").font(.caption).foregroundStyle(.secondary)
                         if !phone.installed {
                             FadedSecondaryButton("Hent ACE-Step · ca. 10 GB", icon: "arrow.down.circle") { phone.download() }.disabled(busy || phone.busy || phone.referenceBusy)
+                            if !phone.busy && !phone.referenceBusy && phone.hasModelFolder {
+                                Button("Ryd rester af sangmodellen", systemImage: "trash", role: .destructive) { pendingModelRemoval = .full }
+                                    .frame(minHeight: 44).disabled(busy)
+                            }
                             Text("ACE-Step 1.5 2B · MIT · iPhone-port af Yu Yao-Hsing. Modellen hentes én gang og fylder cirka 10 GB udpakket.").font(.caption).foregroundStyle(.secondary)
                         } else {
-                            Button("Slet sangmodellen fra iPhone", systemImage: "trash", role: .destructive) { phone.removeModel() }.disabled(busy || phone.busy || phone.referenceBusy)
+                            Button("Slet sangmodellen fra iPhone", systemImage: "trash", role: .destructive) { pendingModelRemoval = .full }.disabled(busy || phone.busy || phone.referenceBusy)
                             if phone.referenceBusy {
                                 ProgressView(phone.deletingReferenceModel ? "Sletter modeldele…" : phone.referenceProgress)
                                 if !phone.deletingReferenceModel {
@@ -123,11 +130,11 @@ import UniformTypeIdentifiers
                                 }
                             } else if phone.referenceReady {
                                 Label("Modeldele til lydreference er hentet", systemImage: "checkmark.circle")
-                                Button("Slet modeldelene til lydreference", systemImage: "trash", role: .destructive) { phone.removeReferenceModel() }.disabled(busy || phone.busy)
+                                Button("Slet modeldelene til lydreference", systemImage: "trash", role: .destructive) { pendingModelRemoval = .reference }.disabled(busy || phone.busy)
                             } else {
                                 FadedSecondaryButton("Hent lydreference · ca. 380 MB", icon: "arrow.down.circle") { phone.downloadReferenceModel() }.disabled(busy || phone.busy)
                                 Text("Bruges til remix og stemmeprøve. Klargøringen kræver ca. 1,5 GB ledig plads. Første prøve skal testes på iPhone.").font(.caption).foregroundStyle(.secondary)
-                                Button("Slet delvist hentede modeldele", systemImage: "trash", role: .destructive) { phone.removeReferenceModel() }.disabled(busy || phone.busy)
+                                Button("Slet delvist hentede modeldele", systemImage: "trash", role: .destructive) { pendingModelRemoval = .reference }.disabled(busy || phone.busy)
                             }
                         }
                         if phone.busy && !phone.showingSongStatus {
@@ -191,7 +198,7 @@ import UniformTypeIdentifiers
                                         }
                                         completedSongActions(job)
                                     }
-                                    Button("Slet sang og forsøg", systemImage: "trash", role: .destructive) { remove(job) }.frame(minHeight: 44)
+                                    Button("Slet sang og forsøg", systemImage: "trash", role: .destructive) { requestRemoval(job) }.frame(minHeight: 44)
                                 }.disabled(busy || phone.busy || phone.referenceBusy)
                             }
                         }
@@ -199,6 +206,29 @@ import UniformTypeIdentifiers
                 }.padding()
             }.background { MusicBackdrop() }.navigationTitle("Sangstudie")
                 .safeAreaInset(edge: .top, spacing: 0) { if focusedField == nil { songStatus } }
+                .confirmationDialog("Slet sang og forsøg?", isPresented: Binding(
+                    get: { pendingSongRemoval != nil }, set: { if !$0 { pendingSongRemoval = nil } }),
+                    titleVisibility: .visible, presenting: pendingSongRemoval) { request in
+                    Button(request.computer == nil ? "Slet på iPhone" : "Slet på PC og iPhone", role: .destructive) {
+                        remove(request)
+                    }.disabled(busy || phone.busy || phone.referenceBusy)
+                } message: { request in
+                    Text("»\(request.job.title)« fjernes fra bibliotek, favoritter, playlister og kø. Forsøget, lydfilen, omslaget og den gemte remixreference slettes. Originaler i Filer og dine eksporter bevares." +
+                         (request.computer == nil ? "" : " PC’en kan fortsætte et igangværende forsøg."))
+                }
+                .confirmationDialog("Slet modeldata på iPhone?", isPresented: Binding(
+                    get: { pendingModelRemoval != nil }, set: { if !$0 { pendingModelRemoval = nil } }),
+                    titleVisibility: .visible, presenting: pendingModelRemoval) { selection in
+                    Button(selection == .full ? "Slet ACE-Step og modeldele" : "Slet kun modeldele til lydreference",
+                           role: .destructive) {
+                        guard !busy && !phone.busy && !phone.referenceBusy else { return }
+                        if selection == .full { phone.removeModel() } else { phone.removeReferenceModel() }
+                    }.disabled(busy || phone.busy || phone.referenceBusy)
+                } message: { selection in
+                    Text(selection == .full
+                         ? "Sletter ACE-Step, modeldele til lydreference og delvise hentninger. Dine sange bevares. Modellen kan hentes igen."
+                         : "Fjerner modeldele til lydreference. ACE-Step og dine sange bevares. Du kan hente delene igen.")
+                }
                 .scrollDismissesKeyboard(.interactively)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
@@ -623,7 +653,7 @@ import UniformTypeIdentifiers
                             Text("Senest kontakt med PC · " + lastPCUpdate.formatted(date: .omitted, time: .standard))
                                 .font(.caption).foregroundStyle(palette.secondary)
                         }
-                        Button("Slet forsøg", systemImage: "trash", role: .destructive) { remove(job) }
+                        Button("Slet forsøg", systemImage: "trash", role: .destructive) { requestRemoval(job) }
                             .frame(minHeight: 44).disabled(busy)
                     }
                 }
@@ -907,21 +937,52 @@ import UniformTypeIdentifiers
             } catch { if !Task.isCancelled { notice = "Sangen kunne ikke gemmes. " + error.localizedDescription } }
         }
     }
-    private func remove(_ job: SongJob) {
+
+    private func requestRemoval(_ job: SongJob) {
+        let local = phone.songs.contains { $0.id == job.id }
+        let target = local ? nil : api?.queueTargetID
+        guard local || (target != nil && target == session.connectionID) else {
+            notice = "Forbind den PC, der har sangen, før du sletter forsøget."
+            return
+        }
+        pendingSongRemoval = SongRemovalRequest(job: job, computer: target)
+    }
+
+    private func remove(_ request: SongRemovalRequest) {
+        guard !busy, !phone.busy, !phone.referenceBusy,
+              request.stillMatches(local: phone.songs, remote: catalog?.jobs ?? [],
+                                   connected: api?.queueTargetID == session.connectionID ? session.connectionID : nil)
+        else { notice = "Sangen eller forbindelsen er ændret. Tjek forsøget igen før sletning."; return }
+        let job = request.job
         if let songPreview, songPreview.file == SongLibrary().localURL(SongLibrary.trackID(job.id)) {
             stopSongPreview()
         }
-        if phone.songs.contains(where: { $0.id == job.id }) { phone.remove(job); return }
+        if request.computer == nil { phone.remove(job); return }
         guard !busy, let api, api.queueTargetID == session.connectionID else { return }
         catalogRevision &+= 1
         busy = true; notice = nil
         task = Task {
             defer { busy = false }
             do {
+                try Task.checkCancellation()
+                guard session.connectionID == request.computer else {
+                    notice = "Forbindelsen blev ændret. Ingen sletning sendt."
+                    return
+                }
                 let result = try await api.removeSong(job.id)
+                guard session.connectionID == request.computer,
+                      !phone.songs.contains(where: { $0.id == job.id }) else {
+                    notice = "Forsøget blev slettet på den valgte PC. Forbindelsen eller musiklisten ændrede sig, så lokale filer er bevaret."
+                    return
+                }
                 let track = MusicTrack(id: SongLibrary.trackID(job.id), title: job.title, artist: "Skabt i FadedAI")
                 library.deleteDownload(track)
                 let localFilesRemain = SongLibrary().containsStoredFiles(job.id)
+                var noteRemains = false
+                if !localFilesRemain {
+                    do { try SongVersion.Store().remove(job.id) }
+                    catch { noteRemains = true }
+                }
                 if let old = catalog {
                     catalog = SongStudioCatalog(ready: old.ready, voiceReference: old.voiceReference,
                                                 jobs: old.jobs.filter { $0.id != job.id }, remixControls: old.remixControls,
@@ -931,6 +992,7 @@ import UniformTypeIdentifiers
                 notice = localFilesRemain
                     ? "Sangen blev slettet på PC’en, men kopien på iPhone kunne ikke slettes. Prøv i musikbiblioteket."
                     : "Sangen og forsøget er slettet."
+                if noteRemains { notice = (notice ?? "") + " Versionsnoten kunne ikke slettes." }
                 if result.engineMayContinue ?? true {
                     notice = (notice ?? "") + " PC’ens musikmotor kan fortsætte med at arbejde, indtil det aktive forsøg er færdigt."
                 }

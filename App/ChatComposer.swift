@@ -15,24 +15,69 @@ struct ChatComposer<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.xs) { content }
             .padding(.horizontal, FadedSpacing.s).padding(.vertical, FadedSpacing.xs)
-            .background { ChatGlassSurface(radius: FadedRadius.card, colors: [FadedBrand.sky, FadedBrand.blue]) }
+            .fadedGlassSurface(radius: 26, border: palette.iris.opacity(0.52))
+    }
+}
+
+/// Shared chat controls. Keep the text field mounted when the keyboard opens.
+struct ChatLocationHighlight: View {
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.colorSchemeContrast) private var contrast
+    var body: some View {
+        Capsule()
+            .fill(palette.iris)
+            .overlay {
+                if palette.isDark && contrast != .increased {
+                    Capsule().fill(FadedBrand.gradient)
+                }
+            }
+            .overlay { Capsule().strokeBorder(palette.border, lineWidth: 0.5) }
+            .padding(.vertical, 3)
+            .allowsHitTesting(false)
+    }
+}
+
+struct ChatModelPill: ViewModifier {
+    @Environment(\.fadedPalette) private var palette
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 12)
+            .foregroundStyle(palette.text)
+            .background {
+                Capsule().fill(palette.iris.opacity(0.16))
+                    .overlay { Capsule().strokeBorder(palette.iris.opacity(0.27)) }
+                    .padding(.vertical, 6)
+            }
+    }
+}
+
+struct ChatActionGlyph: View {
+    let icon: String
+    var enabled = true
+    @Environment(\.fadedPalette) private var palette
+    var body: some View {
+        Image(systemName: icon)
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(enabled ? palette.onIris : palette.secondary)
+            .frame(width: 44, height: 44)
+            .background(enabled ? palette.iris : palette.raised, in: Circle())
+            .overlay { Circle().strokeBorder(palette.border).allowsHitTesting(false) }
+            .contentShape(Circle())
     }
 }
 
 extension ChatView {
     func composer(compact: Bool, showHistoryShortcut: Bool) -> some View {
-        let inputLayout = AnyLayout(HStackLayout(spacing: FadedSpacing.xs))
+        let length = transportMessage.unicodeScalars.count
+        let hasText = draft.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+        let instagram = task == nil && !demo && ChatInstagramPolicy.request(draft) != nil
         return VStack(alignment: .leading, spacing: 6) {
-            if !demo { AssistantJobsView(owner: preferenceOwnerID, api: api as? LiveAPI,
-                taskID: agentScopedTurns.last?.source == effectiveReplySource.rawValue ? agentScopedTurns.last?.phoneTaskID : nil) }
-            if !demo, imageRevision == nil, stagedPhoto == nil, attachedNote == nil, attachedQuote == nil, attachedDocument == nil {
-                AssistantContextBadge(context: workingContext(for: effectiveReplySource))
-            }
             if !compact { composerNotices }
             ChatComposer {
-                if !demo {
-                    chatModelSelectionButton
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                // The same chooser presents from Settings or here. It must have
+                // a single presentation anchor, including the first Cloud tap.
+                if !demo && !showChatSettings && (!composerFocused || choosingChatModel) {
+                    chatModelSelectionButton.modifier(ChatModelPill())
                 }
                 if let imageRevision {
                     ChatImageSelectionBar(selection: imageRevision, location: routeChoice.location) { self.imageRevision = nil }
@@ -40,7 +85,7 @@ extension ChatView {
                 if let attachedDocument {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Label(attachedDocument.name, systemImage: "doc.text").lineLimit(1)
+                            Label(attachedDocument.name, systemImage: "doc.text").lineLimit(1).truncationMode(.middle)
                             Text("Valgt til " + (documentDestination?.rawValue ?? "iPhone") + " · originalen bevares").font(.caption2).foregroundStyle(palette.secondary)
                         }.font(.caption)
                         Spacer()
@@ -48,12 +93,21 @@ extension ChatView {
                             .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                     }
                 }
-                if !compact { composerAttachments }
-                inputLayout {
+                if photoImportBusy || documentImportTask != nil {
+                    ProgressView(photoImportBusy ? "Klargør billede…" : "Læser fil…")
+                        .font(.caption).controlSize(.small).accessibilityAddTraits(.updatesFrequently)
+                }
+                if !compact { composerAttachments(instagram: instagram) }
+                else if stagedPhoto != nil || attachedQuote != nil || attachedNote != nil {
+                    Button("Vis vedhæftninger", systemImage: "paperclip") { composerFocused = false }
+                        .font(.caption.weight(.medium)).frame(minHeight: 44)
+                }
+                HStack(spacing: FadedSpacing.xs) {
                     composerIconButton("Tilføj billeder og værktøjer", icon: "plus", action: openAttachmentTools)
-                        .disabled(task != nil || dictation.active)
+                        .disabled(task != nil || dictation.active || photoImportBusy || documentImportTask != nil)
+                    Divider().frame(height: 24).accessibilityHidden(true)
                     TextField("Skriv til FadedAI…", text: $draft, axis: .vertical)
-                        .lineLimit(1...(compact ? 1 : 4)).frame(minHeight: 44).focused($composerFocused)
+                        .lineLimit(1...(compact ? 1 : (composerFocused ? 3 : 4))).frame(minHeight: 44).focused($composerFocused)
                         .padding(.horizontal, FadedSpacing.xs)
                         .dropDestination(for: StudioPhotoInput.self) { items, _ in acceptDroppedPhotos(items) }
                         .accessibilityHint("Træk et billede hertil for at analysere det")
@@ -63,8 +117,11 @@ extension ChatView {
                                 .accessibilityIdentifier("open-chat-history-compact")
                         }
                     }
-                    dictationAction.disabled(task != nil)
-                    sendControl
+                    if task != nil || (!dictation.active && (hasText || stagedPhoto != nil || imageRevision != nil)) {
+                        sendControl(instagram: instagram, hasText: hasText, length: length)
+                    } else {
+                        dictationAction
+                    }
                 }
                 if let status = dictation.offlineStatus {
                     Text(status).font(.caption).foregroundStyle(palette.secondary).accessibilityAddTraits(.updatesFrequently)
@@ -74,7 +131,7 @@ extension ChatView {
                     Text("Ret teksten, før du sender.").font(.caption).foregroundStyle(palette.secondary)
                 }
             }
-            if !compact { composerStatus }
+            if !compact { composerStatus(length: length) }
         }
         .padding(.horizontal, FadedSpacing.m).padding(.vertical, 6)
         .background {
@@ -87,7 +144,6 @@ extension ChatView {
 
     @ViewBuilder private var composerNotices: some View {
         if let deleted = removedTurns.last, deleted.expiresAt > ContinuousClock.now { undoBar }
-        if let chatNotice { Text(chatNotice).font(.caption).foregroundStyle(palette.secondary) }
         if case .reply(_)? = activeChatPlayback {
             HStack(spacing: FadedSpacing.s) {
                 if speechBox.isSpeaking || chatPCSpeech.playing {
@@ -105,16 +161,17 @@ extension ChatView {
         }
     }
 
-    @ViewBuilder private var composerAttachments: some View {
+    @ViewBuilder private func composerAttachments(instagram: Bool) -> some View {
         if let photo = stagedPhoto {
+            let destination = routeChoice.location == .cloud ? "Vælg iPhone eller PC til fotoanalyse" :
+                (effectiveReplySource == .pc ? "Send foto og spørgsmål til PC" : "Foto og spørgsmål analyseres på iPhone")
             HStack(spacing: FadedSpacing.s) {
                 Image(uiImage: photo.preview).resizable().scaledToFill()
                     .frame(width: 36, height: 36).clipped().clipShape(.rect(cornerRadius: FadedRadius.small))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Foto vedhæftet").font(.subheadline)
-                    Text(routeChoice.location == .cloud ? "Vælg iPhone eller PC til fotoanalyse" :
-                         effectiveReplySource == .pc ? "Send foto og spørgsmål til PC" : "Foto og spørgsmål analyseres på iPhone")
+                    Text(instagram ? "Vælg AI og bekræft deling på iPhone" : destination)
                         .font(.caption).foregroundStyle(palette.secondary)
                 }
                 Spacer(minLength: 0)
@@ -123,28 +180,20 @@ extension ChatView {
             }
         }
         if let attachedNote {
-            HStack {
-                Label("Note: \(String(attachedNote.prefix(80)))", systemImage: "note.text")
-                    .lineLimit(1)
-                    .font(.caption.weight(.semibold)).foregroundStyle(palette.secondary)
-                Spacer()
-                Button("Fjern note", systemImage: "xmark") { self.attachedNote = nil }
-                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            ChatExcerptChip(title: "Note", icon: "note.text", excerpt: attachedNote, destination: noteDestination?.rawValue) {
+                self.attachedNote = nil
+                noteDestination = nil
             }
         }
         if let attachedQuote {
-            HStack {
-                Label("Citat: \(String(attachedQuote.prefix(80)))", systemImage: "quote.opening")
-                    .lineLimit(1).font(.caption.weight(.semibold)).foregroundStyle(palette.secondary)
-                Spacer()
-                Button("Fjern citat", systemImage: "xmark") { self.attachedQuote = nil }
-                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            ChatExcerptChip(title: "Citat", icon: "quote.opening", excerpt: attachedQuote, destination: quoteDestination?.rawValue) {
+                self.attachedQuote = nil
+                quoteDestination = nil
             }
         }
     }
 
-    @ViewBuilder private var composerStatus: some View {
-        let length = transportMessage.unicodeScalars.count
+    @ViewBuilder private func composerStatus(length: Int) -> some View {
         let liteOnPhone = effectiveReplySource == .phone && phoneBatteryLevel >= 0 && phoneBatteryLevel < 0.20
             && PhoneModels.liteModeActive(for: phoneModel)
             && resolvedRoute.modelID == PhoneModels.effectiveModelID(phoneModel)
@@ -163,39 +212,37 @@ extension ChatView {
                 }
             }
         }
-        if let modelRoutingNotice { FadedDetailText(modelRoutingNotice) }
-        if !demo, effectiveReplySource == .phone, !PhoneModels.isReady(resolvedRoute.modelID ?? phoneModel) {
-            FadedCard(size: .compact) {
-                VStack(alignment: .leading, spacing: 4) {
-                    FadedDetailText("\(PhoneModels.textModelName(resolvedRoute.modelID ?? phoneModel)) er ikke klar. Din kladde bliver gemt.")
-                    FadedSecondaryButton("Vælg iPhone-model", icon: "iphone") { showPhoneModelSetup = true }
-                        .disabled(task != nil)
-                }
-            }
-        }
+        // Keep the destination and privacy disclosure visible before sending.
         if let sourceNote {
             Text(sourceNote).font(.caption).foregroundStyle(palette.secondary)
             pcRecoveryAction
         }
     }
 
-    private var composerActions: some View {
-        HStack(spacing: 0) {
-            ChatResponseDepthButton(length: $aiLength).disabled(task != nil)
-            ChatPhoneContextButton(onOpen: { composerFocused = false }, onChooseNote: contextAttachment)
-                .disabled(demo || task != nil)
-            composerIconButton("Vedhæft eller åbn chatværktøjer", icon: "paperclip", action: openAttachmentTools)
-                .disabled(task != nil)
-            dictationAction.disabled(task != nil)
-            composerIconButton("Chatindstillinger", icon: "slider.horizontal.3", action: openComposerSettings)
-            if !demo { imageControl }
-            Spacer(minLength: 0)
-            sendControl
+    // Informational notices and setup help belong to the scrollable transcript.
+    // A long download or model error must never squeeze out the conversation.
+    @ViewBuilder var chatSetupNotices: some View {
+        if let chatNotice { Text(chatNotice).font(.caption).foregroundStyle(palette.secondary) }
+        if let modelRoutingNotice { FadedDetailText(modelRoutingNotice) }
+        if !demo, effectiveReplySource == .phone, !PhoneModels.isReady(resolvedRoute.modelID ?? phoneModel) {
+            FadedCard(size: .compact) {
+                VStack(alignment: .leading, spacing: 4) {
+                    FadedDetailText("\(PhoneModels.textModelName(resolvedRoute.modelID ?? phoneModel)) er ikke klar. Din kladde bliver gemt.")
+                    FadedSecondaryButton("Vælg iPhone-model", icon: "iphone") { composerFocused = false; showPhoneModelSetup = true }
+                        .disabled(task != nil)
+                }
+            }
         }
     }
 
     var additionalComposerControls: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Button("Diktér videre", systemImage: "mic") {
+                showComposerTools = false
+                toggleChatDictation()
+            }
+            .disabled(task != nil)
+            .frame(minHeight: 44)
             voiceControls
             ChatResponseDepthButton(length: $aiLength).disabled(task != nil)
             ChatPhoneContextButton(onOpen: { composerFocused = false }, onChooseNote: contextAttachment)
@@ -226,9 +273,7 @@ extension ChatView {
     private func composerIconButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
-                .labelStyle(.iconOnly)
-                .frame(width: 38, height: 38)
-                .fadedGlassSurface()
+                .labelStyle(.iconOnly).font(.title3)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
@@ -265,19 +310,26 @@ extension ChatView {
         }
     }
 
-    private var sendControl: some View {
+    private func sendControl(instagram: Bool, hasText: Bool, length: Int) -> some View {
         let sending = task != nil
         let canStart: Bool
-        if stagedPhoto != nil {
+        if instagram {
+            canStart = !photoImportBusy && documentImportTask == nil
+        } else if stagedPhoto != nil {
             canStart = !demo && routeChoice.location != .cloud && (effectiveReplySource != .pc || api is LiveAPI)
-        } else if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        } else if !hasText {
             canStart = false
         } else if imageRevision != nil {
             canStart = !demo && routeChoice.location != .cloud
         } else {
             canStart = canSendToSource || (!demo && FilmPlaybackRequest.parse(draft) != nil)
         }
-        let allowed = sending || (!dictation.active && transportMessage.unicodeScalars.count <= 2000 && canStart)
+        let allowed = sending || (!dictation.active && !photoImportBusy && documentImportTask == nil &&
+                                  length <= 2000 && canStart)
+        let icon = instagram ? "person.crop.circle.badge.plus" :
+            (effectiveReplySource == .pc && canQueuePC ? "tray.and.arrow.down" : "arrow.up")
+        let label = instagram ? "Vælg AI til Instagram på iPhone" :
+            (effectiveReplySource == .pc && canQueuePC ? "Sæt besked i udbakke til PC" : "Send til \(effectiveReplySource.rawValue)")
         return Button {
             if sending {
                 if let activePhoneTaskID { PhoneAgentCoordinator.shared.stop(activePhoneTaskID) }
@@ -288,38 +340,30 @@ extension ChatView {
                 send()
             }
         } label: {
-            Image(systemName: sending ? "stop.fill" : (effectiveReplySource == .pc && canQueuePC ? "tray.and.arrow.down" : "arrow.up"))
-                .font(.body.weight(.bold)).foregroundStyle(allowed ? FadedColors.deep : palette.secondary)
-                .frame(width: 38, height: 38)
-                .background(allowed ? palette.actionFill : palette.raised, in: RoundedRectangle(cornerRadius: FadedRadius.medium))
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+            ChatActionGlyph(icon: sending ? "stop.fill" : icon, enabled: allowed)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(sending ? "Stop modtagelse" : (demo ? "Send testbesked" :
-            (effectiveReplySource == .pc && canQueuePC ? "Sæt besked i udbakke til PC" : "Send til \(effectiveReplySource.rawValue)")))
+        .accessibilityLabel(sending ? "Stop modtagelse" : (demo ? "Send testbesked" : label))
         .disabled(!allowed)
     }
 
     private var dictationAction: some View {
-        Button {
-            if dictation.active { dictation.finishInput() }
-            else {
-                stopChatSpeech()
-                let session = sessionID
-                Task {
-                    guard chatScenePhase == .active, sessionID == session else { return }
-                    await dictation.startInChat(draft: { draft }) { if sessionID == session { draft = $0 } }
-                }
-            }
-        } label: {
-            Image(systemName: dictation.active ? "stop.circle" : "mic")
-                .frame(width: 38, height: 38)
-                .fadedGlassSurface()
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+        Button(action: toggleChatDictation) {
+            ChatActionGlyph(icon: dictation.active ? "stop.fill" : "waveform")
         }
         .buttonStyle(.plain)
         .accessibilityLabel(dictation.microphoneLabel)
+    }
+
+    private func toggleChatDictation() {
+        guard task == nil else { return }
+        if dictation.active { dictation.finishInput(); return }
+        stopChatSpeech()
+        let session = sessionID
+        Task {
+            guard chatScenePhase == .active, sessionID == session else { return }
+            await dictation.startInChat(draft: { draft }) { if sessionID == session { draft = $0 } }
+        }
     }
 
     private var voiceBots: [VillageBot] {
@@ -342,7 +386,7 @@ extension ChatView {
             if !hasBotVoice {
                 Picker("Oplæsningssprog", selection: $preferredVoiceLanguage) {
                     Text("Dansk").tag("da-DK")
-                    Text("Engelsk").tag("en-US")
+                    Text("Engelsk (USA)").tag("en-US")
                 }.onChange(of: preferredVoiceLanguage) {
                     if selectedVoice?.voiceTraits.contains(.isPersonalVoice) != true { preferredVoiceID = "" }
                     stopVoicePreview()
@@ -472,7 +516,7 @@ extension ChatView {
         dictation.stop()
         let (_, rate) = chatSpeechVoice
         let playbackVoice = chatPlaybackVoice(language: configuredReplySpeechLanguage)
-        let sampleLanguage = selectedPCVoice?.language ?? playbackVoice?.language ?? configuredReplySpeechLanguage ?? preferredVoiceLanguage
+        let sampleLanguage = selectedPCVoice?.language ?? playbackVoice?.language ?? selectedOfflineVoice?.fixedLanguage ?? configuredReplySpeechLanguage ?? preferredVoiceLanguage
         let sample = LocalSpeechVoice.previewSentence(language: sampleLanguage)
         playChatSpeech(sample, voice: playbackVoice, rate: rate, as: .preview)
     }
@@ -486,7 +530,7 @@ extension ChatView {
         if let local = selectedOfflineVoice {
             chatPCPlayback = playback
             chatPCSpeech.playDownloaded(text: text, voice: local, agentID: selectedVoiceBot?.id,
-                                       language: configuredReplySpeechLanguage ?? LocalSpeechVoice.detectedReplyLanguage(text) ?? "da-DK", rate: rate)
+                                       language: configuredReplySpeechLanguage ?? LocalSpeechVoice.detectedReplyLanguage(text) ?? local.fixedLanguage ?? preferredVoiceLanguage, rate: rate)
             return
         }
         if let bot = selectedVoiceBot, let pcVoice = selectedPCVoice {
@@ -539,6 +583,52 @@ private struct ChatResponseDepthButton: View {
         .accessibilityAddTraits(isDeep ? .isSelected : [])
         .onChange(of: length) { _, value in
             if value != "Grundig" { previousLength = nil }
+        }
+    }
+}
+
+// Adapted from Kilde/SwiftUI/ChatComposer.swift ReplyExcerpt. Show the complete
+// excerpt and the destination before a user chooses to send or remove it.
+private struct ChatExcerptChip: View {
+    let title: String
+    let icon: String
+    let excerpt: String
+    let destination: String?
+    let remove: () -> Void
+    @State private var inspecting = false
+    @Environment(\.fadedPalette) private var palette
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button { inspecting = true } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: icon)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title + (destination.map { " · " + $0 } ?? "")).font(.caption.weight(.semibold))
+                        Text(verbatim: String(excerpt.prefix(80))).lineLimit(1).font(.caption).foregroundStyle(palette.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.accessibilityHint("Vis hele teksten, der følger med beskeden.")
+            Button { remove() } label: {
+                Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("Fjern " + title.lowercased())
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $inspecting) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let destination { Label("Valgt til " + destination, systemImage: icon).font(.headline) }
+                        Text(verbatim: excerpt).textSelection(.enabled)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding()
+                }
+                .background { FadedBackground() }
+                .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { inspecting = false } } }
+            }
+            .presentationDetents([.medium, .large])
         }
     }
 }

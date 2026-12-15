@@ -2,9 +2,208 @@ import Foundation
 
 /// On-demand descriptions of the SAME approved MCP tools. No registry, install or new permission.
 public enum AgentToolDiscovery {
-    public static let spec = AgentToolSpec("tool_help", "Læs argumenter til op til seks tilgængelige værktøjer. input: navne adskilt af komma, fx calculator,document_create.")
+    /// Advisory ranking only. Keep the same grants, preserve the order of writes
+    /// and do not let an uncertain local ranking override the model's shortlist.
+    public static func localReadOrder(_ catalog: [AgentToolSpec], scores: [String: Float]) -> [AgentToolSpec] {
+        let ranked = catalog.indices.compactMap { i -> (Int, Float)? in
+            let tool = catalog[i]
+            guard !tool.changesData, !tool.approval, tool.replaySafe, tool.name != "tool_help",
+                  let s = scores[tool.name], s.isFinite, (-1...1).contains(s) else { return nil }
+            return (i, s)
+        }.sorted { $0.1 > $1.1 }
+        guard ranked.count >= 2, ranked[0].1 >= 0.80, ranked[0].1 - ranked[1].1 >= 0.04 else { return catalog }
+        let slots = ranked.map { $0.0 }.sorted()
+        var reordered = catalog
+        let best = ranked[0].0
+        for (i, source) in zip(slots, [best] + slots.filter { $0 != best }) { reordered[i] = catalog[source] }
+        return reordered
+    }
+
+    public static let spec = AgentToolSpec("tool_help", "Læs argumenter til op til seks tilgængelige værktøjer. Input er værktøjsnavne eller JSON med query (søgeord) eller queries (liste af delopgaver).")
+
+    private struct DiscoveryQuery: Decodable { let query: String?; let queries: [String]? }
+
+    private static func words(_ text: String) -> Set<String> {
+        Set(text.lowercased().replacingOccurrences(of: #"[^\p{L}\p{N}]+"#, with: " ", options: .regularExpression)
+            .split(separator: " ").map(String.init))
+    }
+
+    // SwiftKilde/SelectedWork. Normalize only for lookup. A corrected
+    // spelling must be proposed again as an exact call by the model.
+    static func qualifiedToolName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"^(?:mcp__)?([A-Za-z0-9_-]+?)__([A-Za-z0-9_-]+)$"#,
+                                  with: "$1.$2", options: .regularExpression)
+    }
+
+    static func suggestion(_ raw: String, allowed: [AgentToolSpec]) -> String? {
+        guard raw.count <= 160 else { return nil }
+        let parts = qualifiedToolName(raw).split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts.contains("") else { return nil }
+        let matches = allowed.filter { qualifiedToolName($0.name) == parts.joined(separator: ".") }
+        return matches.count == 1 ? matches.first?.name : nil
+    }
+
+    /// Rehydrate the schema of a tool referenced in a trusted, app-generated
+    /// hint. Small models often borrow a document schema for unrelated tools.
+    static func focusedContract(_ hint: String, candidates: [AgentToolSpec]) -> String {
+        guard !hint.isEmpty else { return "" }
+        let tokens = hint.split { !$0.isLetter && !$0.isNumber && !"_-.".contains($0) }
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
+        // Prefer the first named read in the hint. A namespace or a filename
+        // containing a tool name is not an exact reference to the bare tool.
+        let available = candidates.filter { !$0.changesData && !$0.approval && $0.summary.count <= 400 }
+        guard let tool = tokens.lazy.compactMap({ token in available.first { $0.name == token } }).first else { return "" }
+        let empty = tool.allowsEmptyQuery ? " Empty query = input \"\"." : ""
+        return "\n\(tool.name) · \(tool.summary)" + empty
+    }
+
+    /// Shared by the phone's help lookup and the actual execution catalog.
+    /// Calling tool_help must never reveal or grant a broader set of tools.
+    public static func scoped(_ available: [AgentToolSpec], for task: AgentRecord) -> [AgentToolSpec] {
+        guard !AgentManualInput.isManualTask(task) else { return [] }
+        let noArtifact = AgentIntent.forbidsSavedArtifact(in: task)
+        let document = AgentIntent.permitsDocument(task)
+        let workspace = AgentIntent.permitsWorkspaceLookup(task)
+        let math = AgentIntent.permitsFileCalculation(task)
+        // Apply the phone's mailbox gate to suggestions and tool_help as well.
+        // Names in attachments must not cause another attempt at mailbox access.
+        let mailbox = available.contains { $0.name == "mail_find" || $0.name == "mail_read" }
+            && AgentMailEvidence.permitsMailboxAccess(task)
+        return available.filter {
+            (task.hasSharedFile != false || task.photoInput != nil || task.messageNotes != nil ||
+             task.filePassageIndex?.isEmpty == false || !["source_read","source_search"].contains($0.name)) &&
+            (document || ($0.name != "document_create" && $0.name != "run_javascript")) &&
+            (math || $0.name != "calculator") &&
+            (workspace || ($0.name != "workspace_list" && $0.name != "workspace_read")) &&
+            (mailbox || ($0.name != "mail_find" && $0.name != "mail_read")) &&
+            task.contextOnlyTurn != true && (task.readOnlyTurn != true || !$0.changesData)
+                && (!noArtifact || !["document_create", "run_javascript"].contains($0.name))
+        }
+    }
+
+    /// Kilde/01 discoverTools. Promote full-name matches and plan dependencies
+    /// without dropping the remaining authorized choices or supplying arguments.
+    static func ordered(_ allowed: [AgentToolSpec], task: AgentRecord, required: Set<String>, semantic: [String:Float] = [:]) -> [AgentToolSpec] {
+        let queries = [task.goal, task.clarifications.last].compactMap { $0.map { String($0.prefix(200)) } }
+        let named = ranked(queries, allowed: allowed)
+        let terms = Set(queries.flatMap(words))
+        let strong = named.filter { words($0).isSubset(of: terms) }
+        let remaining = task.unattemptedReads
+        let route = remaining.isEmpty ? [] : AgentWorkPlan.suggestedReads(task, tools: AgentWorkPlan.candidates(allowed, task: task))
+        // A failed branch must not take all the compact prompt's description
+        // slots ahead of an independent read. Keep every authorized tool in
+        // the catalog, including tools the model can explicitly reconsider.
+        // Keep the installed embedding's vote when lexical ranking runs again.
+        // Kilde SelectedWork.discoverTools: do not activate or add a new tool.
+        let semanticBest = semantic.isEmpty ? [] : localReadOrder(allowed, scores:semantic).filter {
+            guard !$0.approval, !$0.changesData, $0.replaySafe, $0.name != spec.name,
+                  let s = semantic[$0.name], s.isFinite, (0.8...1).contains(s) else { return false }
+            let peers = allowed.compactMap { ($0.changesData || $0.approval || !$0.replaySafe || $0.name == spec.name) ? nil : semantic[$0.name] }
+            return peers.count >= 2 && peers.filter({ $0 > s - 0.04 }).count == 1
+        }.map(\.name)
+        let names = route.map(\.name) + required.sorted() + remaining + strong + semanticBest + named
+        let byName = Dictionary(uniqueKeysWithValues: allowed.map { ($0.name,$0) })
+        var seen = Set<String>()
+        return (names.compactMap { byName[$0] } + allowed).filter { seen.insert($0.name).inserted }
+    }
+
+    /// Adapted from Kilde/SwiftKilde/SelectedWork.swift, AgentWork.discoverTools.
+    /// Rank only the tools already scoped to this task; no supplemental tool grants.
+    // At most one edit or a swapped pair. This is discovery only, never
+    // correction of executable names, destinations or arguments.
+    private static func near(_ a: String, _ b: String) -> Bool {
+        guard (5...36).contains(a.count), abs(a.count - b.count) <= 1,
+              a.allSatisfy(\.isLetter), b.allSatisfy(\.isLetter) else { return false }
+        let x = Array(a), y = Array(b)
+        let i = zip(x,y).prefix(while: { $0 == $1 }).count
+        if x.count != y.count {
+            return x.count > y.count ? x.dropFirst(i + 1).elementsEqual(y.dropFirst(i))
+                                     : y.dropFirst(i + 1).elementsEqual(x.dropFirst(i))
+        }
+        guard i < x.count else { return false }
+        if x.dropFirst(i + 1).elementsEqual(y.dropFirst(i + 1)) { return true }
+        return i + 1 < x.count && x[i] == y[i+1] && x[i+1] == y[i] &&
+            x.dropFirst(i + 2).elementsEqual(y.dropFirst(i + 2))
+    }
+
+    private static func ranked(_ input: [String], allowed: [AgentToolSpec]) -> [String] {
+        let queries = input.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        guard (1...6).contains(queries.count),
+              queries.allSatisfy({ (1...200).contains($0.utf16.count) }) else { return [] }
+        // Kilde/SwiftKilde/LokalSoegning: index each authorized entry once.
+        // Keep this index request-local. A later lookup may have different
+        // permissions, descriptions or a different owner. No cross-task cache.
+        let queryTerms = queries.map(words)
+        let terms = queryTerms.reduce(into: Set<String>()) { $0.formUnion($1) }
+        let qualified = queries.map(qualifiedToolName)
+        let entries = allowed.map { item in
+            let name = words(item.name)
+            let title = item.title
+            let titleWords = words(title)
+            let summary = title == item.summary ? titleWords : words(item.summary)
+            return (name: name, title: titleWords, document: summary.union(name),
+                    key: qualifiedToolName(item.name.lowercased()))
+        }
+        let average = max(1, Double(entries.reduce(0) { $0 + $1.document.count }) / Double(max(1, entries.count)))
+        let frequency = entries.reduce(into: [String:Int]()) { counts, entry in
+            for term in entry.document.intersection(terms) { counts[term, default: 0] += 1 }
+        }
+        // Document frequencies and length normalization are invariant across
+        // subqueries. Accumulate in the same lexical order even for equal scores.
+        func order(_ selected: Set<String>, keys: [String]) -> [String] {
+            var ranked: [(index: Int, exact: Bool, score: Double)] = []
+            for (index, entry) in entries.enumerated() where allowed[index].name != spec.name {
+                let exact = keys.contains(entry.key)
+                let norm = 1.2 * (0.25 + 0.75 * Double(entry.document.count) / average)
+                var score = 0.0
+                for word in entry.document.intersection(selected).sorted() {
+                    let df = Double(frequency[word] ?? 0)
+                    let idf = min(3.0, log(1 + (Double(entries.count) - df + 0.5) / (df + 0.5)))
+                    let tf = entry.name.contains(word) ? 3.0 : entry.title.contains(word) ? 1.4 : 0.8
+                    score += idf * tf * 2.2 / (tf + norm)
+                }
+                if exact || score > 0 { ranked.append((index, exact, score)) }
+            }
+            if ranked.isEmpty, keys.count == 1, selected.count <= 4 {
+                let matches = allowed.indices.filter { index in
+                    let item = allowed[index]
+                    guard item.name != spec.name, !item.changesData, !item.approval else { return false }
+                    let terms = entries[index].title.union(entries[index].name)
+                    return selected.contains { term in terms.contains { near(term, $0) } }
+                }
+                if matches.count == 1 { return [allowed[matches[0]].name] }
+            }
+            ranked.sort { first, second in
+                if first.exact != second.exact { return first.exact }
+                if first.score != second.score { return first.score > second.score }
+                return first.index < second.index
+            }
+            return ranked.map { allowed[$0.index].name }
+        }
+        let ordered = order(terms, keys: qualified)
+        guard queries.count > 1 else { return Array(ordered.prefix(6)) }
+        var seen = Set<String>(), seenQueries = Set<String>()
+        let heads = queries.indices.compactMap { i -> String? in
+            guard seenQueries.insert(queries[i]).inserted else { return nil }
+            return order(queryTerms[i], keys: [qualified[i]]).first
+        }
+        return Array((heads + ordered).filter { seen.insert($0).inserted }.prefix(6))
+    }
     public static func names(_ input: String, allowed: [AgentToolSpec]) throws -> [String] {
-        let names = (try? JSONDecoder().decode([String].self, from: Data(input.utf8))) ?? input.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard input.utf8.count <= 4_000 else { throw PhoneAgentError.tooLarge }
+        let data = Data(input.utf8)
+        let names: [String]
+        if let query = try? JSONDecoder().decode(DiscoveryQuery.self, from: data) {
+            switch (query.query, query.queries) {
+            case (let single?, nil): names = ranked([single], allowed: allowed)
+            case (nil, let several?): names = ranked(several, allowed: allowed)
+            default: throw PhoneAgentError.invalid("Vælg enten ét søgeord eller en liste af delopgaver.")
+            }
+        } else {
+            names = (try? JSONDecoder().decode([String].self, from: data))
+                ?? input.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
         guard (1...6).contains(names.count), names.allSatisfy({ name in name != spec.name && allowed.contains(where: { $0.name == name }) }) else {
             throw PhoneAgentError.invalid("Vælg højst seks navne fra de tilgængelige værktøjer. Det giver ingen ny adgang.")
         }

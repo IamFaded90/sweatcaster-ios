@@ -7,6 +7,11 @@ enum AssistantResultCheck {
         let passed: Bool
         let evidence: String
     }
+    /// End time is exclusive. Seek just inside the last frame when playback finished.
+    static func frameTime(_ seconds: Double, duration: Double) -> Double? {
+        guard duration.isFinite, duration > 0, seconds.isFinite else { return nil }
+        return max(0, min(seconds, duration - min(duration * 0.5, 1.0 / 600)))
+    }
     struct Report: Equatable {
         let findings: [Finding]
         var accepted: Bool { !findings.isEmpty && findings.allSatisfy(\.passed) }
@@ -36,6 +41,17 @@ enum AssistantResultCheck {
         }
         return .init(findings: findings)
     }
+    // Same overflow-safe pixel budget as AgentImage in Kilde/SelectedResources.
+    // For generated results, check the actual decoded thumbnail as well as the header.
+    static func image(width: Int, height: Int, complete: Bool, preview: Bool) -> Report {
+        let safe = height >= 16 && width >= 16 && width <= 120_000_000 / height
+        return Report(findings: [
+            Finding(title: "Billedstørrelse", passed: safe, evidence: "\(width) × \(height) pixel"),
+            Finding(title: "Billedfil", passed: complete, evidence: complete ? "Hele filen er modtaget" : "Filen er ufuldstændig"),
+            Finding(title: "Forhåndsvisning", passed: preview, evidence: preview ? "Billedet kan vises" : "Billedet kunne ikke åbnes")
+        ])
+    }
+
     static func media(bytes: Int, duration: Double, expectedDuration: Double? = nil, hasTrack: Bool) -> Report {
         var findings = [Finding(title: "Gemt fil", passed: bytes > 0, evidence: "\(bytes) byte"),
                         Finding(title: "Afspilning", passed: hasTrack && duration.isFinite && duration > 0,

@@ -5,6 +5,7 @@ import SwiftUI
     let api: LiveAPI?
     let model: String
     var initialJourney: AgentTaskJourney? = nil
+    var initialCaseID: UUID? = nil
     var onResult: (String) -> Void = { _ in }
     @State private var records: [CaseTracker] = []
     @State private var selected: CaseTracker?
@@ -57,6 +58,16 @@ import SwiftUI
                 .toolbar { Button("Luk") { dismiss() } }
                 .task {
                     load()
+                    if let id = initialCaseID {
+                        guard loaded else { return }
+                        guard let record = records.first(where: { $0.id == id && $0.botID == bot.id }) else {
+                            notice = "Denne sag findes ikke længere hos den valgte AI."
+                            return
+                        }
+                        selected = record
+                        // Opening an existing case must not import a journey or flush a PC queue.
+                        return
+                    }
                     if let initialJourney { await importJourney(initialJourney) }
                     if let api { do { try await CaseTrackerClient.flush(storage, api: api) } catch { notice = "PC-opfølgning afventer forbindelse. Dine lokale sager er bevaret." } }
                 }

@@ -32,6 +32,12 @@ final class SongRevisionTests: XCTestCase {
         XCTAssertNil(store.read(parent))
         XCTAssertThrowsError(try store.save(.init(id: a.id, parent: b.id, instruction: "Overskriv", created: a.created)))
         XCTAssertEqual(store.read(a.id), a)
+        try store.remove(a.id)
+        try store.remove(a.id)
+        XCTAssertNil(store.read(a.id))
+        XCTAssertEqual(store.read(b.id), b)
+        try store.save(a)
+        XCTAssertEqual(store.read(a.id), a)
     }
     func testOnlyExplicitBassInstructionsUseRecordingAdjustment() {
         XCTAssertEqual(SongBassEdit.parse("Behold omkvædet og giv den mere bas!"), .more)

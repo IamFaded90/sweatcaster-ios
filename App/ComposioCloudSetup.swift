@@ -11,7 +11,13 @@ import SwiftUI
         toolkits = Set(UserDefaults.standard.stringArray(forKey: "fadedai.composio.phone.toolkits.v1") ?? [])
     }
 
-    func install(_ key: String) async throws {
+    func refresh() async throws {
+        guard let key = try? ComposioPhoneKey.load() else { throw APIError.input }
+        try await install(key, refreshing: true)
+    }
+
+    func install(_ key: String, refreshing: Bool = false) async throws {
+        let attempt = ConnectionLedger.shared.begin(.composio)
         guard key.range(of: #"^ck_[A-Za-z0-9_-]{8,1021}$"#, options: .regularExpression) != nil else { throw APIError.input }
         let client = ComposioCloud(key: key)
         try await client.initialize()
@@ -25,18 +31,37 @@ import SwiftUI
                   ["deepseek", "grok", "veo", "gmail", "tavily"].contains(name) else { return nil }
             return name
         })
-        try ComposioPhoneKey.save(key)
+        try ConnectionLedger.shared.validate(.composio, attempt)
+        if refreshing {
+            guard (try? ComposioPhoneKey.load()) == key else { throw CancellationError() }
+        } else {
+            let replaced = (try? ComposioPhoneKey.load()) != key
+            try ComposioPhoneKey.save(key)
+            if replaced { clearLinkedAccess() }
+        }
         UserDefaults.standard.set(Array(active).sorted(), forKey: cacheKey)
         toolkits = active
         enabled = true
+        ConnectionLedger.shared.record(refreshing ? .checked : .installed, for: .composio)
     }
 
     func remove() {
+        ConnectionLedger.shared.begin(.composio)
         ComposioPhoneKey.remove()
         enabled = ComposioPhoneKey.exists()
         if !enabled {
+            ConnectionLedger.shared.record(.forget, for: .composio)
+            clearLinkedAccess()
             toolkits = []
             UserDefaults.standard.removeObject(forKey: cacheKey)
+        }
+    }
+
+    private func clearLinkedAccess() {
+        UserDefaults.standard.removeObject(forKey: AgentInternetTools.paidSearchKey)
+        for owner in PhoneServiceAccess.owners where PhoneServiceAccess.saved(owner, .gmail) != nil ||
+            PhoneServiceAccess.hasTemporary(owner, .gmail) {
+            PhoneServiceAccess.revoke(owner, .gmail)
         }
     }
 
@@ -61,13 +86,18 @@ import SwiftUI
                         FadedDetailText(account.enabled ? "Bruger Wi-Fi eller mobildata, også når PC’en er slukket." : "Forbind Gmail, websøgning og dine cloudmodeller direkte fra telefonen.")
                     }
                 }
+                if account.enabled {
+                    FadedDetailText("Ved skift eller fjernelse af nøgle nulstilles AI’ernes Gmail-læseadgang i iPhone-opgaver og tilladelsen til betalt søgning.")
+                }
                 if let api {
                     FadedSecondaryButton(account.enabled ? "Opdatér fra denne PC" : "Forbind via denne PC",
                                          icon: "iphone.and.arrow.right.inward") {
                         begin {
+                            let transfer = ConnectionLedger.shared.begin(.composio)
                             struct Credential: Decodable { let key: String }
                             let credential: Credential = try await api.moduleJSON("composio/phone-connection",
                                 upload: Data("{}".utf8), timeout: 10, maximumBytes: 1500)
+                            try ConnectionLedger.shared.validate(.composio, transfer)
                             try await account.install(credential.key)
                         }
                     }.disabled(busy)
@@ -84,7 +114,7 @@ import SwiftUI
                 if account.enabled {
                     Toggle("Tillad websøgning med Composio-saldo", isOn: $paidSearch)
                     FadedDetailText("Slå kun til, hvis du vil bruge saldo på søgninger uden PC. En egen tilsluttet søgekonto bruger den kontos vilkår og kvote.")
-                    Button("Fjern fra denne iPhone", role: .destructive) {
+                    RemoveConnectionButton(service: .composio) {
                         account.remove()
                         notice = account.enabled ? "Forbindelsen kunne ikke fjernes." : "Forbindelsen er fjernet fra telefonen."
                     }.frame(minHeight: 44).disabled(busy)
@@ -100,7 +130,7 @@ import SwiftUI
             defer { busy = false }
             do {
                 try await operation()
-                notice = "Forbundet på iPhone. Prøv ‘Vis min seneste mail’ eller ‘Søg på nettet efter …’ i agentchatten."
+                notice = account.toolkits.isEmpty ? "Nøglen er gemt. Ingen understøttede konti blev bekræftet." : "Registreret hos Composio · " + account.toolkits.sorted().joined(separator: ", ")
             } catch { notice = error.localizedDescription }
         }
     }

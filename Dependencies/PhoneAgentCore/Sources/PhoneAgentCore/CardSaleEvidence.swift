@@ -4,7 +4,7 @@ import Foundation
 public enum CardSaleEvidence {
     private static let slabGrade = #"\b(?:psa|cgc|bgs|sgc)\s*\d+(?:[.,]\d+)?\b"#
     public static let identitySpec = AgentToolSpec("card_identity", "Registrér aflæst Pokémon-kortvariant før prissøgning. input JSON: name, language, set, number, variant, grade. Ved tvivl spørg om én afgørende detalje.")
-    public static let salesSpec = AgentToolSpec("card_sales", "Tjek læste salg og maksbud med input {} efter web_read. Ved komplekse sider: identity (fra card_identity), sales [{url,date YYYY-MM-DD,amount,currency,quote,shipping,fees}], valgfri budgetDKK og rates [{currency,toDKK,sourceURL,date,quote}]. Brug ordrette citater og ukendt fragt/gebyr som null.")
+    public static let salesSpec = AgentToolSpec("card_sales", "Tjek læste salg og maksbud med input {} efter web_read. Ved komplekse sider: identity (fra card_identity), sales [{url,date YYYY-MM-DD,amount,currency,quote,shipping,fees}], valgfri budgetDKK og rates [{currency,toDKK,sourceURL,date,quote}]. Brug ordrette citater og ukendt fragt/gebyr som null.", inputSources: ["card_identity","web_read"])
     public struct Identity: Codable, Equatable, Sendable {
         public let name: String, language: String, set: String, number: String, variant: String, grade: String
         public var terms: String { [name, language, set, number, variant, grade].joined(separator: " ") }

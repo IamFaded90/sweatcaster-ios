@@ -10,7 +10,24 @@ import UniformTypeIdentifiers
     @FocusState private var linkFocused: Bool
     @State private var importAudio = false
     @State private var previewID: UUID?
-    @State private var deletion: String?
+    private enum Removal {
+        case mix(URL), model(String), workspace
+        var button: String {
+            switch self {
+            case .mix: "Slet dette mix"
+            case .model(let name): "Slet " + name
+            case .workspace: "Ryd alle arbejdsfiler"
+            }
+        }
+        var detail: String {
+            switch self {
+            case .mix: "Sletter dette mix fra lydværkstedet. Originalen og kopier i Musik bevares."
+            case .model: "Fjerner den valgte model. Hent modellen igen for at adskille nye spor. Dine eksisterende spor og mix bevares."
+            case .workspace: "Sletter hentet og importeret lyd, adskilte spor og mix fra lydværkstedet. Modeller, originaler i Filer og kopier i Musik bevares."
+            }
+        }
+    }
+    @State private var deletion: Removal?
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -41,7 +58,12 @@ import UniformTypeIdentifiers
                                 if let value = bench.fraction { ProgressView(value: value) }
                                 else { ProgressView() }
                                 Text(bench.status).font(.subheadline)
-                                Text("Du kan skifte side i FadedAI. Hold appen åben, mens lyden behandles.").font(.caption).foregroundStyle(.secondary)
+                                if bench.mixContinues {
+                                    Label("Ekstra baggrundstid er aktiv. iOS kan afbryde den.", systemImage: "lock.iphone")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Text("Du kan skifte side i FadedAI. Hold appen åben, mens lyden behandles.").font(.caption).foregroundStyle(.secondary)
+                                }
                                 Button("Stop", systemImage: "stop.circle") { bench.cancel() }.frame(minHeight: 44)
                             }
                         }
@@ -78,16 +100,16 @@ import UniformTypeIdentifiers
                                     bench.reference(.remix, onPhone: onPhone, useMix: true) { dismiss() }
                                 }.disabled(bench.clipSeconds < 10)
                                 ShareLink(item: result) { Label("Del lydfil", systemImage: "square.and.arrow.up") }
-                                Button("Slet dette mix", systemImage: "trash", role: .destructive) { deletion = "mix" }
+                                Button("Slet dette mix", systemImage: "trash", role: .destructive) { deletion = .mix(result) }
                             }.buttonStyle(.bordered).disabled(bench.busy)
                         }
                     }
                     Text("Lydmotor: AudioKit · spor: Demucs. Kvaliteten af de adskilte spor afhænger af indspilningen.")
                         .font(.caption).foregroundStyle(.secondary)
                     if bench.modelReady {
-                        Button("Slet modellen · " + bench.quality.title, systemImage: "trash", role: .destructive) { bench.removeModel() }.disabled(bench.busy)
+                        Button("Slet modellen · " + bench.quality.title, systemImage: "trash", role: .destructive) { deletion = .model(bench.quality.modelName) }.disabled(bench.busy)
                     }
-                    Button("Ryd hentet lyd, spor og mix", systemImage: "trash", role: .destructive) { deletion = "workspace" }
+                    Button("Ryd hentet lyd, spor og mix", systemImage: "trash", role: .destructive) { deletion = .workspace }
                         .frame(minHeight: 44).disabled(bench.busy)
                     Text("Rydder også ældre arbejdsfiler. Modeller og kopier gemt i Mit bibliotek bevares.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -108,13 +130,15 @@ import UniformTypeIdentifiers
         .confirmationDialog("Slet fra lydværkstedet?", isPresented: Binding(
             get: { deletion != nil }, set: { if !$0 { deletion = nil } }), titleVisibility: .visible,
             presenting: deletion) { target in
-            Button(target == "mix" ? "Slet dette mix" : "Ryd alle arbejdsfiler", role: .destructive) {
-                if target == "mix" { bench.deleteMix() } else { bench.clearWorkFiles() }
+            Button(target.button, role: .destructive) {
+                guard !bench.busy else { return }
+                switch target {
+                case .mix(let file): if file == bench.result { bench.deleteMix() }
+                case .model(let name): if name == bench.quality.modelName { bench.removeModel() }
+                case .workspace: bench.clearWorkFiles()
+                }
             }
-        } message: { target in
-            Text(target == "mix" ? "Sletter dette mix fra lydværkstedet. Originalen og kopier i Musik bevares."
-                 : "Sletter hentet og importeret lyd, adskilte spor og mix fra lydværkstedet. Modeller, originaler i Filer og kopier i Musik bevares.")
-        }
+        } message: { target in Text(target.detail) }
     }
 
     private func preview(_ file: URL, excerpt: Bool = false) {

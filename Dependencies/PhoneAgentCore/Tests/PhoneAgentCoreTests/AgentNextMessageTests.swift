@@ -166,6 +166,141 @@ final class AgentNextMessageTests: XCTestCase {
         XCTAssertTrue(try db.nextMessages().isEmpty)
     }
 
+    func testEditingWaitingStepsKeepsIDsAndRequiresTheCurrentQueueAfterRestart() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let store = try AgentTaskStore(path: path.path)
+        var parent = AgentRecord(owner: UUID(), goal: "Læs", model: "phone")
+        try store.save(parent)
+        let first = try store.enqueue(parent, kind: .after, text: "Fast start")
+        let withA = try store.extend(first, then: "A")
+        let withB = try store.extend(withA, then: "B")
+        let original = try store.extend(withB, then: "C")
+        let saved = try XCTUnwrap(original.following)
+
+        XCTAssertThrowsError(try store.editFollowing(original, change: .remove(original.id)))
+        let moved = try store.editFollowing(original, change: .move(saved[0].id, to: saved[2].id))
+        XCTAssertEqual(moved.id, first.id)
+        XCTAssertEqual(moved.following, [saved[1], saved[2], saved[0]])
+        XCTAssertThrowsError(try store.editFollowing(original, change: .remove(saved[1].id)))
+
+        let reopened = try AgentTaskStore(path: path.path)
+        try reopened.recover()
+        XCTAssertEqual(try reopened.nextMessages(), [moved])
+        var foreign = AgentNextMessage(id: moved.id, taskID: moved.taskID, owner: UUID(),
+                                       revision: moved.revision, kind: moved.kind, text: moved.text)
+        foreign.following = moved.following
+        XCTAssertThrowsError(try reopened.editFollowing(foreign, change: .remove(saved[2].id)))
+        let edited = try reopened.editFollowing(moved, change: .remove(saved[2].id))
+        XCTAssertEqual(edited.following, [saved[1], saved[0]])
+
+        parent.state = .completed
+        parent.answer = "Første svar"
+        try reopened.save(parent)
+        var created = try reopened.applyNext(edited)
+        XCTAssertThrowsError(try reopened.editFollowing(edited, change: .remove(saved[0].id)))
+        XCTAssertEqual(created.id, first.id)
+        let next = try XCTUnwrap(reopened.nextMessages().first)
+        XCTAssertEqual(next.taskID, created.id)
+        XCTAssertEqual(next.id, saved[1].id)
+        XCTAssertEqual(next.following, [saved[0]])
+        XCTAssertThrowsError(try reopened.applyNext(next))
+        created.state = .completed
+        created.answer = "Svar fra fast start"
+        try reopened.save(created)
+        let second = try reopened.applyNext(next)
+        XCTAssertEqual(second.id, saved[1].id)
+        XCTAssertTrue(second.context.contains(created.answer))
+        XCTAssertThrowsError(try reopened.applyNext(next))
+        XCTAssertFalse(try reopened.tasks().contains { $0.id == saved[2].id })
+    }
+
+    func testActivityProjectsDurableWorkByOwnerAndIgnoresCompletedTasks() {
+        let owner = UUID(), other = UUID(), excluded = UUID()
+        var working = AgentRecord(owner: owner, goal: "Opgave", model: "phone")
+        working.state = .running
+        var waiting = AgentRecord(owner: owner, goal: "Opgave", model: "phone")
+        waiting.state = .awaitingApproval
+        var paused = AgentRecord(owner: other, goal: "Opgave", model: "phone")
+        paused.state = .paused
+        var done = AgentRecord(owner: other, goal: "Opgave", model: "phone")
+        done.state = .completed
+        var privateTask = AgentRecord(owner: excluded, goal: "Opgave", model: "phone")
+        privateTask.state = .needsHelp
+
+        let activity = AgentWorkProjection.activity(owners: [owner, other],
+            tasks: [waiting, working, privateTask, paused, done, working])
+        XCTAssertEqual(activity.map(\.owner), [owner, other])
+        XCTAssertEqual(activity[0].taskID, working.id)
+        XCTAssertEqual(activity[0].running, 1)
+        XCTAssertEqual(activity[0].waitingForInput, 1)
+        XCTAssertEqual(activity[1].taskID, paused.id)
+        XCTAssertEqual(activity[1].paused, 1)
+        XCTAssertEqual(activity[1].queued, 0)
+        var later = working
+        later.state = .completed
+        later.updated = working.updated.addingTimeInterval(1)
+        let updated = AgentWorkProjection.activity(owners: [owner], tasks: [later, working])
+        XCTAssertTrue(updated.isEmpty)
+    }
+
+    func testForegroundRecoveryRejectsChangedOrUncertainWorkAndKeepsSafeReads() {
+        var task = AgentRecord(owner: UUID(), goal: "Læs", model: "phone")
+        task.state = .running
+        let ticket = AgentTaskStore.ForegroundResume(task)
+        XCTAssertNotEqual(ticket, AgentTaskStore.ForegroundResume(task))
+        let specs = [AgentToolSpec("read", "Læs"),
+                     AgentToolSpec("send", "Send", changesData: true, approval: true, replaySafe: false),
+                     AgentToolSpec("verifyOnly", "Læs kun manuelt", replaySafe: false)]
+        XCTAssertFalse(ticket.canResume(task, tools: specs))
+        task.state = .paused
+        XCTAssertTrue(ticket.canResume(task, tools: specs))
+        task.pending = .init(tool: "read", input: "kilde")
+        task.executing = true
+        XCTAssertTrue(ticket.canResume(task, tools: specs))
+        XCTAssertFalse(ticket.canResume(task, tools: []))
+        task.pending = .init(tool: "verifyOnly", input: "kilde")
+        XCTAssertFalse(ticket.canResume(task, tools: specs))
+        task.pending = .init(tool: "send", input: "kladde")
+        XCTAssertFalse(ticket.canResume(task, tools: specs))
+        task.executing = false
+        XCTAssertFalse(ticket.canResume(task, tools: specs))
+        task.pending = nil
+        task.revision = 1
+        XCTAssertFalse(ticket.canResume(task, tools: specs))
+        task.revision = nil
+        task.model = "another"
+        XCTAssertFalse(ticket.canResume(task, tools: specs))
+        task.model = "phone"
+        task.cloudProvider = "other"
+        XCTAssertFalse(ticket.canResume(task, tools: specs))
+        task.cloudProvider = nil
+        task.receipts = [.init(call: .init(tool: "send", input: "kladde"), output: "Ukendt",
+                              verified: false, changesData: true)]
+        XCTAssertFalse(ticket.canResume(task, tools: specs))
+    }
+
+    func testColdRecoveryKeepsUnverifiedActionAndAsksForAResultCheck() throws {
+        let store = try AgentTaskStore()
+        var task = AgentRecord(owner: UUID(), goal: "Opret en påmindelse", model: "phone")
+        task.state = .running
+        task.pending = .init(tool: "reminder_create", input: "{}")
+        task.approved = task.pending?.id
+        task.executing = true
+        try store.save(task)
+
+        try store.recover()
+        let paused = try store.load(task.id, owner: task.owner)
+        XCTAssertEqual(paused.state, .paused)
+        XCTAssertEqual(paused.pending, task.pending)
+        XCTAssertEqual(paused.approved, task.approved)
+        XCTAssertTrue(paused.hasUncertainChange)
+        XCTAssertTrue(paused.message.contains("kontrollér sidste handling"))
+        XCTAssertFalse(AgentTaskStore.ForegroundResume(task).canResume(paused, tools: [
+            .init("reminder_create", "Gem", changesData: true, approval: true)
+        ]))
+    }
+
     func testDeletingDependentStepDoesNotSpliceUnrelatedInput() throws {
         let db = try AgentTaskStore()
         let task = AgentRecord(owner: UUID(), goal: "Læs", model: "phone")
@@ -249,7 +384,10 @@ final class AgentNextMessageTests: XCTestCase {
         XCTAssertEqual(result.state, .completed)
         XCTAssertEqual(result.answer, "Prisen mangler en kilde.")
         XCTAssertEqual(try store.load(parent.id), parent)
-        XCTAssertThrowsError(try store.forkReviews(from: parent, excerpt: quote, mode: .challenge, recipients: targets, permittedOwners: [other, parent.owner]))
+        let reused = try store.forkReviews(from: parent, excerpt: quote, mode: .challenge,
+                                           recipients: targets, permittedOwners: [other, parent.owner])
+        XCTAssertEqual(reused.map(\.id), children.map(\.id))
+        XCTAssertEqual(reused.first?.answer, result.answer)
         XCTAssertThrowsError(try store.reviewReceipts(for: parent.id, owner: other))
         XCTAssertTrue(try store.reviewReceipts(for: children[0].id, owner: other).isEmpty)
         parent.revision = 1
@@ -433,6 +571,23 @@ final class AgentNextMessageTests: XCTestCase {
         XCTAssertTrue(try store.contextMemories(owner: id, query: "EUR", taskID: task.id).isEmpty)
         try store.forget(fact.id)
         XCTAssertTrue(try store.memories(owner: id).isEmpty)
+    }
+
+    func testCurrentTaskEvidenceExcludesOlderDeletedUnverifiedAndOtherOwners() {
+        let owner = UUID()
+        var task = AgentRecord(owner: owner, goal: "Tjek kilder", model: "test")
+        let older = AgentReceipt(call: .init(tool: "web_search", input: ""), output: "Tidligere fund", verified: true)
+        let current = AgentReceipt(call: .init(tool: "workspace_read", input: ""), output: "Gemt fil", verified: true)
+        let removed = AgentReceipt(call: .init(tool: "source_read", input: ""), output: "Fjernet", verified: true)
+        let failed = AgentReceipt(call: .init(tool: "mail_read", input: ""), output: "Ikke læst", verified: false)
+        let write = AgentReceipt(call: .init(tool: "source_read", input: ""), output: "Ændring", verified: true, changesData: true)
+        let discovery = AgentReceipt(call: .init(tool: AgentToolDiscovery.spec.name, input: ""), output: "Muligheder", verified: true)
+        task.receipts = [older, current, removed, failed, write, discovery]
+        task.revisionReceiptStart = 1
+        task.deletedResults = [removed.id]
+
+        XCTAssertEqual(task.evidenceReceipts(owner: owner).map(\.id), [current.id])
+        XCTAssertTrue(task.evidenceReceipts(owner: UUID()).isEmpty)
     }
 
     func testArchiveSearchPrivacyAndDeletion() throws {

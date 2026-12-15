@@ -11,6 +11,14 @@ extension OfflineStudio {
         if privateSession {
             VStack(spacing: 0) {
                 studioChatTranscript
+                if !promptFocused && privateChatReadinessDetail == nil && task == nil {
+                    Label(sessionPreferences.imageRoute == .pc
+                          ? "Tekst på iPhone · billeder via PC"
+                          : "Denne samtale kører på din iPhone", systemImage: "iphone")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                        .frame(maxWidth: 690, alignment: .leading).padding(.horizontal, 20)
+                        .accessibilityHint("Samtalen ryddes, når sessionen slutter.")
+                }
                 composer
             }
         } else {
@@ -47,6 +55,9 @@ extension OfflineStudio {
                         .background { ChatGlassSurface(radius: 20, colors: [FadedBrand.blue, palette.purple]) }
                     }
                     ForEach(currentBotTurns) { turn in privateTurn(turn) }
+                    if privateSession, task == nil, !status.isEmpty {
+                        privateComposerNotice(status, icon: "info.circle")
+                    }
                     Color.clear.frame(height: 1).id("private-bottom")
                 }
                 .frame(maxWidth: 720)
@@ -91,11 +102,8 @@ extension OfflineStudio {
 
     private var privateChatWelcome: some View {
         VStack(spacing: 17) {
-            Image(systemName: "bubble.left.and.bubble.right.fill")
-                .font(.system(size: 32, weight: .medium))
-                .foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
-                .frame(width: 72, height: 72)
-                .background { ChatGlassSurface(radius: 24, colors: [FadedBrand.blue, palette.purple]) }
+            Image(systemName: "lock")
+                .font(.largeTitle.weight(.medium)).foregroundStyle(palette.iris)
                 .accessibilityHidden(true)
             VStack(spacing: 6) {
                 Text("Hvad har du på hjerte?")
@@ -147,7 +155,7 @@ extension OfflineStudio {
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }
             .font(.caption.weight(.semibold))
-            .foregroundStyle(textReady && palette.isDark ? FadedBrand.sky : palette.secondary)
+            .foregroundStyle(textReady ? palette.text : palette.secondary)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -232,10 +240,12 @@ extension OfflineStudio {
 
     private var sessionComposer: some View {
         VStack(alignment: .leading, spacing: 3) {
+            if !promptFocused {
+                privateChatModelMenu.modifier(ChatModelPill())
+            }
             if task == nil { privateStagedAttachment }
             privateComposerFeedback
-            if usesLumiReplyLanguage {
-                lumiQuickSpeechControl
+            if usesLumiReplyLanguage && !promptFocused {
                 if lumiQuickSpeech, let timing = lumiReplyTiming, timing.audioDelay != nil {
                     DisclosureGroup("Svartid") {
                         Text("Fra du sender beskeden, til telefonens oplæser starter.")
@@ -247,39 +257,38 @@ extension OfflineStudio {
                     .padding(.horizontal, 8)
                 }
             }
-            messageField("Skriv en privat besked…", lineLimit: 1...(promptFocused ? 3 : 5))
             HStack(spacing: 0) {
                 sessionPlusMenu
                 ChatPhotoPicker(photo: $attachedChatPhoto, loading: $loadingChatPhoto,
-                                onError: { status = $0 }, compact: true)
+                                onError: { status = $0 }, compact: true,
+                                onEditingPhoto: { attachedEditingPhoto = $0 })
                     .buttonStyle(.plain)
                     .foregroundStyle(palette.text)
                     .disabled(task != nil)
-                Button(action: toggleSessionDictation) {
-                    Image(systemName: dictation.active ? "stop.fill" : "mic")
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                Divider().frame(height: 22).accessibilityHidden(true)
+                TextField("Privat besked", text: $prompt, prompt: Text("Skriv privat…").foregroundStyle(palette.secondary), axis: .vertical)
+                    .textFieldStyle(.plain).lineLimit(1...(promptFocused ? 3 : 5))
+                    .foregroundStyle(palette.text).focused($promptFocused)
+                    .padding(.horizontal, 9).frame(minHeight: 44)
+                if task == nil && (dictation.active || (!hasPrompt && attachedChatPhoto == nil && imageRevision == nil)) {
+                    Button(action: toggleSessionDictation) {
+                        ChatActionGlyph(icon: dictation.active ? "stop.fill" : "waveform")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(dictation.microphoneLabel)
+                } else {
+                    privateSendOrStop
                 }
-                .buttonStyle(.plain).foregroundStyle(palette.text)
-                .accessibilityLabel(dictation.microphoneLabel)
-                .disabled(task != nil)
-                Spacer(minLength: 0)
-                if promptFocused {
-                    Button("Skjul tastatur", systemImage: "keyboard.chevron.compact.down") { promptFocused = false }
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                        .buttonStyle(.plain).foregroundStyle(palette.text)
-                }
-                privateSendOrStop
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 5)
-        .background { ChatGlassSurface(radius: 24, colors: [FadedBrand.blue, palette.purple]) }
+        .fadedGlassSurface(radius: 26, tint: palette.iris.opacity(0.16), border: palette.iris.opacity(0.52))
         .frame(maxWidth: 720)
         .padding(.horizontal, 12).padding(.vertical, 6)
         .frame(maxWidth: .infinity)
         .onChange(of: attachedChatPhoto == nil) { _, empty in
             showPrivateAttachmentTools = false
-            if empty { secondChatPhoto = nil; loadingSecondChatPhoto = false }
+            if empty { attachedEditingPhoto = nil; secondChatPhoto = nil; loadingSecondChatPhoto = false }
             else { imageRevision = nil }
         }
         .onChange(of: promptFocused) { _, focused in
@@ -377,11 +386,11 @@ extension OfflineStudio {
             privateComposerNotice(problem, icon: "info.circle")
         } else if loadingChatPhoto || loadingSecondChatPhoto {
             privateComposerNotice("Åbner foto…", icon: "photo")
-        } else if !status.isEmpty {
-            privateComposerNotice(status, icon: "info.circle")
+        } else if let problem = privatePhotoIssue {
+            privateComposerNotice(problem, icon: "exclamationmark.circle")
         } else if hasPrompt && !messageFitsContext && attachedChatPhoto == nil && imageRevision == nil {
             privateComposerNotice("Beskeden er for lang til den valgte model.", icon: "exclamationmark.circle")
-        } else if hasPrompt && attachedChatPhoto == nil && imageRevision == nil, let detail = privateChatReadinessDetail {
+        } else if !promptFocused && hasPrompt && attachedChatPhoto == nil && imageRevision == nil, let detail = privateChatReadinessDetail {
             privateComposerNotice(detail, icon: "cpu")
         }
     }
@@ -402,15 +411,7 @@ extension OfflineStudio {
             else if working { task?.cancel() }
             else { sendPrivateMessage() }
         } label: {
-            Image(systemName: working ? "stop.fill" : "arrow.up")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(available ? FadedBrand.actionText : palette.secondary)
-                .frame(width: 38, height: 38)
-                .background {
-                    if available { Circle().fill(FadedBrand.gradient) }
-                    else { Circle().fill(palette.raised) }
-                }
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+            ChatActionGlyph(icon: working ? "stop.fill" : "arrow.up", enabled: available)
         }
         .buttonStyle(.plain).accessibilityLabel(working ? "Stop arbejdet" : "Send besked")
         .disabled(!available)
@@ -418,6 +419,11 @@ extension OfflineStudio {
 
     private var sessionPlusMenu: some View {
         Menu {
+            if promptFocused {
+                Button("Skjul tastatur", systemImage: "keyboard.chevron.compact.down") { promptFocused = false }
+            }
+            Button(dictation.microphoneLabel, systemImage: dictation.active ? "stop.circle" : "mic", action: toggleSessionDictation)
+            if usesLumiReplyLanguage { lumiQuickSpeechControl }
             privateImageButton
             Button("Skriv en sessionsnote", systemImage: "note.text") {
                 dictation.stop()
@@ -435,7 +441,7 @@ extension OfflineStudio {
             privateSummarizeButton
             Button("Ryd kladde", systemImage: "xmark.circle") { prompt = "" }.disabled(prompt.isEmpty)
         } label: {
-            Image(systemName: "plus.circle").frame(width: 44, height: 44).contentShape(Rectangle())
+            Image(systemName: "plus").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .foregroundStyle(palette.text).accessibilityLabel("Tilføj billede, note eller tekst")
         .disabled(task != nil)
@@ -512,12 +518,18 @@ extension OfflineStudio {
         }.accessibilityLabel("Tidligere prompts").disabled(task != nil)
     }
 
+    private var privatePhotoIssue: String? {
+        let editing = imageRevision != nil || secondChatPhoto != nil
+        guard editing || attachedChatPhoto != nil else { return nil }
+        return ChatComposerLimits.photoIssue(prompt, requiresInstruction: editing)
+    }
+
     private var canSendPrivateMessage: Bool {
         guard !dictation.active, !loadingChatPhoto, !loadingSecondChatPhoto else { return false }
         let message = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if imageRevision != nil { return task == nil && !message.isEmpty && message.count <= 1_000 }
-        if secondChatPhoto != nil { return task == nil && !message.isEmpty && message.count <= 1_000 }
-        if attachedChatPhoto != nil { return task == nil && message.count <= 1_200 }
+        if imageRevision != nil || secondChatPhoto != nil || attachedChatPhoto != nil {
+            return task == nil && privatePhotoIssue == nil
+        }
         let image = usesLumiReplyLanguage && LumiChatImageRequest.parse(message) != nil
         return hasPrompt && task == nil && (image || (textReady && messageFitsContext))
     }

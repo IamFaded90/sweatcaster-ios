@@ -24,7 +24,7 @@ enum FilmCompanionError: LocalizedError {
 }
 
 @MainActor
-private final class FilmStatusCheck: NSObject, @preconcurrency GCKRequestDelegate {
+final class FilmStatusCheck: NSObject, @preconcurrency GCKRequestDelegate {
     private var success: Bool?
     func requestDidComplete(_ request: GCKRequest) { success = true }
     func request(_ request: GCKRequest, didFailWithError error: GCKError) { success = false }

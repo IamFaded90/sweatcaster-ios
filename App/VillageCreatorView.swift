@@ -73,9 +73,11 @@ struct VillageTraditionStatus: View {
     @State private var projectNotice: String?
 
     private var book: VillageChronicle { life.chronicle }
+    private var giftRecipients: [VillageLifeBot] { life.bots.filter { !$0.isVillageOnly } }
+
     private var chosen: VillageLifeBot? {
-        if let id = selected ?? focus { return life.bots.first { $0.id == id } }
-        return life.bots.first
+        if let id = selected ?? focus { return giftRecipients.first { $0.id == id } }
+        return giftRecipients.first
     }
     private func name(_ bot: VillageLifeBot) -> String {
         VillageChronicle.name(bot, among: life.bots)
@@ -127,12 +129,12 @@ struct VillageTraditionStatus: View {
     }
 
     @ViewBuilder private var residents: some View {
-        if life.bots.isEmpty {
-            Text("Du kan tilføje en beboer på Kontoret.")
+        if giftRecipients.isEmpty {
+            Text("Tilføj en bot på Kontoret for at give gaver. Andre beboere kan få hjælp i Den levende landsby.")
         } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    ForEach(life.bots) { bot in
+                    ForEach(giftRecipients) { bot in
                         Button {
                             selected = bot.id
                             notice = nil
@@ -308,7 +310,7 @@ struct VillageTraditionStatus: View {
                         } label: {
                             Label(VillageChronicle.Gathering.title(zone), systemImage: "gift")
                                 .font(.subheadline.bold()).frame(minHeight: 44)
-                        }.disabled(life.paused || life.bots.isEmpty)
+                        }.disabled(life.paused || giftRecipients.isEmpty)
                         Text("90 sek. · " + benefit(zone)).font(.caption).foregroundStyle(palette.secondary)
                     }
                 }

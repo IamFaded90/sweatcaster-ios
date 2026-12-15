@@ -24,7 +24,7 @@ cat > "$dir/Package.swift" <<SWIFT
 // swift-tools-version: 6.0
 import PackageDescription
 let package = Package(name: "PhoneAgentCore", dependencies: [.package(path: "$vendor"), .package(path: "mcp"), .package(path: "$root/.build/agent-vendors/swift-log")], targets: [
- .target(name: "PhoneAgentCore", dependencies: [.product(name: "GRDB", package: "GRDB.swift")]),
+ .target(name: "PhoneAgentCore", dependencies: [.product(name: "GRDB", package: "GRDB.swift")], resources: [.copy("DanishExpressions.tsv")]),
  .executableTarget(name: "PhoneAgentEval", dependencies: ["PhoneAgentCore", .product(name: "MCP", package: "mcp"), .product(name: "Logging", package: "swift-log")], swiftSettings: [.define("WORKSPACE_FILES_EVAL")]),
  .testTarget(name: "PhoneAgentCoreTests", dependencies: ["PhoneAgentCore"]),
  .testTarget(name: "MCPTransportChecks", dependencies: ["PhoneAgentCore", .product(name: "MCP", package: "mcp"), .product(name: "Logging", package: "swift-log")])
@@ -46,6 +46,7 @@ cd "$dir"
 # compilation branch keeps real SQLite/transactions while disabling that unused API.
 swift test --disable-sandbox -j 4 -Xswiftc -DGRDBCUSTOMSQLITE
 if test -n "${PHONE_AGENT_EVAL_OUTPUT:-}"; then
+    cp -R .build/debug/PhoneAgentCore_PhoneAgentCore.resources "$PHONE_AGENT_EVAL_OUTPUT/"
     cp .build/debug/PhoneAgentEval "$PHONE_AGENT_EVAL_OUTPUT"
     ldd .build/debug/PhoneAgentEval | awk '/\/usr\/lib\/swift/ { print $3 }' | while read -r lib; do cp "$lib" "$PHONE_AGENT_EVAL_OUTPUT/"; done
 fi

@@ -23,6 +23,7 @@ import PhoneAgentCore
     func create(owner: UUID, kind: AssistantWatch.Kind, target: String, onPC: Bool, api: LiveAPI?) async throws -> String {
         guard saved.watches.count < 50 else { throw AssistantJobError.message("Der er plads til 50 overvågninger. Fjern en først.") }
         guard kind != .parcel else { throw APIError.input }
+        if !onPC, kind == .website { try PhoneAgentToolAccess.require("web_read", owner: owner) }
         if kind == .website { guard AssistantWatchRequest.url(target) != nil else { throw APIError.input } }
         else { guard UUID(uuidString: target) != nil else { throw APIError.input } }
         if let old = saved.watches.first(where: { $0.owner == owner && $0.kind == kind && $0.target == target && $0.pcTarget == (onPC ? api?.queueTargetID : nil) }) {
@@ -38,11 +39,12 @@ import PhoneAgentCore
             catch { setNotice(watch.id, "PC-oprettelsen kunne ikke bekræftes. Tryk Kontrollér for at genbruge samme id."); throw error }
         }
         return onPC ? "Overvågning registreret på PC’en. Den kører, mens PC-tjenesten er tændt. Hændelser hentes til telefonen."
-            : "Overvågning gemt på iPhone. Kontrol mens appen er åben og når iOS giver baggrundstid; ikke konstant overvågning. Web kræver din eksisterende Composio-forbindelse."
+            : "Overvågning gemt på iPhone. Kontrol mens appen er åben og når iOS giver baggrundstid; ikke konstant overvågning. Web bruger den valgte søgetjeneste på telefonen."
     }
     func followParcel(owner: UUID, trackingID: String, accountID: String,
                       baseline: AssistantParcelWatch.Observation) throws -> String {
         guard AssistantParcelWatch.trackingID(trackingID) == trackingID, !accountID.isEmpty else { throw APIError.input }
+        try PhoneAgentToolAccess.require("parcel_follow", owner: owner)
         if baseline.status.terminal { return "Ingen overvågning nødvendig." }
         if let existing = saved.watches.first(where: { $0.owner == owner && $0.kind == .parcel && $0.target == trackingID
             && $0.parcel?.accountID == accountID }) {
@@ -64,9 +66,15 @@ import PhoneAgentCore
         guard let index = saved.watches.firstIndex(where: { $0.id == id }) else { return }
         saved.watches[index].notice = message; try? persist()
     }
+    private func checkAccess(_ watch: AssistantWatch) throws {
+        guard watch.pcTarget == nil else { return }
+        if watch.kind == .website { try PhoneAgentToolAccess.require("web_read", owner: watch.owner) }
+        if watch.kind == .parcel { try PhoneAgentToolAccess.require("parcel_follow", owner: watch.owner) }
+    }
     func toggle(_ watch: AssistantWatch, api: LiveAPI?) async throws {
         guard let index = saved.watches.firstIndex(where: { $0.id == watch.id }) else { return }
         var next = saved.watches[index]; next.enabled.toggle()
+        if next.enabled { try checkAccess(next) }
         if next.pcTarget != nil {
             guard let api, api.queueTargetID == next.pcTarget else { throw AssistantJobError.message("Forbind den PC, hvor overvågningen kører, for at ændre den.") }
             try await api.putWatch(next)
@@ -100,6 +108,7 @@ import PhoneAgentCore
             if Task.isCancelled { return }
             guard saved.watches.contains(where: { $0.id == watch.id && $0.enabled }) else { continue }
             do {
+                try checkAccess(watch)
                 if let target = watch.pcTarget {
                     guard let api, target == api.queueTargetID else { continue }
                     try await api.putWatch(watch) // Idempotent sync/recovery, never a new watcher.
@@ -125,7 +134,7 @@ import PhoneAgentCore
                     if let index = saved.watches.firstIndex(where: { $0.id == watch.id }) { saved.watches[index].nextCheck = .now.addingTimeInterval(watch.kind == .song ? 60 : 900) }
                 } else if watch.kind == .website {
                     guard AgentInternetTools.phoneWebAvailable else { throw AssistantJobError.message("Vælg en søgetjeneste under Internet uden PC for at læse siden.") }
-                    let result = try await AgentInternetTools.research(query: watch.target, api: nil)
+                    let result = try await AgentInternetTools.research(query: watch.target, api: nil, phoneOwner: watch.owner)
                     try Task.checkCancellation()
                     guard result.sources.contains(where: { $0.readPage }), !result.context.isEmpty else { throw AssistantJobError.message("Siden kunne ikke læses; tidligere måling er bevaret.") }
                     let text = result.context.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -139,6 +148,7 @@ import PhoneAgentCore
                     guard let old = watch.parcel else { continue }
                     let lookup = try await AgentInternetTools.parcelEvidence(trackingID: watch.target, onAccount: old.accountID)
                     try Task.checkCancellation()
+                    try checkAccess(watch)
                     guard let index = saved.watches.firstIndex(where: { $0.id == watch.id && $0.enabled }),
                           var state = saved.watches[index].parcel else { continue }
                     let previous = saved
@@ -215,6 +225,8 @@ import PhoneAgentCore
             guard !Task.isCancelled else { return }
             let identifier = "assistant-watch-" + event.id.uuidString
             if !knownIdentifiers.contains(identifier) {
+                guard let watch = saved.watches.first(where: { $0.owner == event.owner && $0.id == event.watch }),
+                      (try? checkAccess(watch)) != nil else { continue }
                 let content = UNMutableNotificationContent()
                 content.title = "FadedAI · Hold øje"
                 content.body = "Der er en ny hændelse i din agentoversigt."

@@ -28,10 +28,21 @@ import PhoneAgentCore
                  update: @escaping @MainActor (String) -> Void) async throws -> String {
         do {
             if conversationOnly {
+                let conversation = AgentLanguage.instructions(for: original, base: instructions,
+                                                              structured: false) ?? instructions
                 guard let answer = try await Self.conversationReply({ retry in
-                    try await request(prompt, instructions: retry ? AgentModelContract.plainConversation + "\n" + instructions : instructions,
-                                      history: retry ? [] : history) { _ in }
-                }) else { throw PhoneModelError.emptyResponse }
+                    if retry && showsPartialText { update("") }
+                    return try await responseText(to: prompt,
+                        instructions: retry ? AgentModelContract.plainConversation + "\n" + conversation : conversation,
+                        history: retry ? [] : history, showsPartialText: showsPartialText, update: update)
+                }) else {
+                    if showsPartialText { update("") }
+                    throw PhoneModelError.emptyResponse
+                }
+                if AgentResultReview.echoesDefinition(answer, request: original) {
+                    if showsPartialText { update("") }
+                    return "Jeg kan ikke forklare betydningen sikkert. Kan du vise den sætning, udtrykket indgår i?"
+                }
                 return answer
             }
             if case .phone = provider, usesTools, let owner = toolRuntime?.owner, owner != VillageBot.lumiID {
@@ -91,11 +102,25 @@ import PhoneAgentCore
 
     private func responseText(to prompt: String, instructions: String, history: [PhoneModels.ChatExchange],
                               showsPartialText: Bool, update: @escaping @MainActor (String) -> Void) async throws -> String {
-        try await request(prompt, instructions: instructions, history: history) { partial in
+        var showedText = false
+        var published: ContinuousClock.Instant?
+        let clock = ContinuousClock()
+        return try await request(prompt, instructions: instructions, history: history) { partial in
             guard showsPartialText, !Task.isCancelled else { return }
-            let first = partial.trimmingCharacters(in: .whitespacesAndNewlines).first
-            // Tool and card payloads are rendered only after their shape is known.
-            if first != "{" && first != "[" && first != "\u{0060}" { update(partial) }
+            if let visible = Self.streamingConversationText(partial) {
+                // Providers emit snapshots. A later one subsumes skipped frames,
+                // and the caller commits the final response without throttling.
+                let now = clock.now
+                if let published, published.duration(to: now) < .milliseconds(50) { return }
+                published = now
+                showedText = true
+                update(visible)
+            } else if showedText {
+                // A stream can start as prose and turn out to be a tool proposal.
+                // Keep it out of the committed reply while the full output is checked.
+                showedText = false
+                update("")
+            }
         }
     }
 
@@ -191,6 +216,37 @@ import PhoneAgentCore
                                        resolve: resolve, followUp: followUp, display: displayText)
     }
 
+    /// Port of the separation of answer deltas and control messages in
+    /// Kilde/Agent.swift (OpenBot study). FadedAI callbacks are full snapshots.
+    nonisolated static func streamingConversationText(_ snapshot: String) -> String? {
+        let text = snapshot.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = text.first,
+              !["{", "[", "\u{0060}"].contains(first),
+              !isToolPayload(text) else { return nil }
+
+        // A trailing prefix can be emitted in a different token from its key.
+        let controls = ["<tool_call>", "<|tool_call|>", "<think>", "</think>", "<|im_start|>", "<|im_end|>"]
+        if let position = text.indices.first(where: { index in
+            text[index] == "<" && controls.contains { token in
+                let prefix = text[index...].prefix(token.count).lowercased()
+                return token.hasPrefix(prefix)
+            }
+        }) {
+                let prose = String(text[..<position]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return prose.isEmpty ? nil : prose
+        }
+        let container = text.lastIndex(where: { $0 == "{" || $0 == "[" })
+        if let container {
+            let suffix = text[container...].trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = suffix.filter { !$0.isWhitespace }
+            if key == "[" || ["{\"tool\":", "{\"input\":", "{\"finish\":", "{\"arguments\":"].contains(where: { $0.hasPrefix(key) || key.hasPrefix($0) }) {
+                let prose = text[..<container].trimmingCharacters(in: .whitespacesAndNewlines)
+                return prose.isEmpty ? nil : prose
+            }
+        }
+        return snapshot
+    }
+
     nonisolated static func displayText(_ reply: String) -> String {
         isToolPayload(reply) ? "Modellens værktøjskald blev ikke gennemført. Der er ikke bekræftet nogen handling. Prøv at sende beskeden igen." : reply
     }
@@ -200,6 +256,7 @@ import PhoneAgentCore
     nonisolated static func isConversationText(_ reply: String) -> Bool {
         let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         return !trimmed.isEmpty && !isToolPayload(trimmed)
+            && trimmed.range(of: #"<(?:/?think>|/?tool_call>|\|(?:im_start|im_end|tool_call)\|>)"#, options: [.regularExpression,.caseInsensitive]) == nil
             && !trimmed.hasPrefix("Jeg fik ikke gennemført handlingen.")
             && !trimmed.hasPrefix("Modellens værktøjskald blev ikke gennemført.")
     }
@@ -228,7 +285,8 @@ import PhoneAgentCore
         var text = ""
         switch provider {
         case .phone:
-            try await PhoneModels.reply(modelID: model, prompt: prompt, instructions: instructions, history: boundedHistory) {
+            try await PhoneModels.reply(modelID: model, prompt: prompt, instructions: instructions, history: boundedHistory,
+                                        reuseChatWeights: true) {
                 guard !Task.isCancelled else { return }
                 text = $0
                 update($0)
@@ -275,12 +333,24 @@ extension AgentLocalTool {
         let input: String
         private enum Field: String, CodingKey { case tool, input }
 
+        private struct RawKey: CodingKey {
+            let stringValue: String
+            var intValue: Int? { nil }
+            init(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+
         init(tool: String, input: String) {
             self.tool = tool
             self.input = input.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         init(from decoder: Decoder) throws {
+            let raw = try decoder.container(keyedBy: RawKey.self)
+            guard Set(raw.allKeys.map(\.stringValue)) == Set(["tool", "input"]) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                       debugDescription: "Expected exactly tool and input"))
+            }
             let fields = try decoder.container(keyedBy: Field.self)
             tool = try fields.decode(String.self, forKey: .tool)
             if let text = try? fields.decode(String.self, forKey: .input) {

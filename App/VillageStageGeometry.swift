@@ -8,6 +8,44 @@ enum VillageStageGeometry {
         let direction: Int
     }
 
+    /// Advance only the drawing between simulator updates. A delayed tick cannot
+    /// start another route, and a frozen scene never accrues time in the background.
+    struct Walk {
+        let route: String
+        private let date: Date
+        private let anchor: Double
+        private let correction: Double
+        private let duration: TimeInterval
+        private let active: Bool
+
+        init(previous: Walk?, route: String, progress: Double, date: Date,
+             duration: TimeInterval, active: Bool) {
+            self.route = route
+            self.date = date
+            self.duration = duration.isFinite && duration > 0 ? duration : 4
+            self.active = active
+            let observed = progress.isFinite ? min(1, max(0, progress)) : 0
+            let previousPosition = previous?.route == route ? previous?.progress(at: date) : nil
+            let rendered = previousPosition ?? observed
+            if !active || previous?.active == false {
+                // A pause does not change the simulator's most recent sample.
+                anchor = max(rendered, observed)
+                correction = 0
+            } else {
+                // Reconcile normal tick jitter without jumping back on every frame.
+                anchor = observed
+                correction = max(-0.15, min(0.15, rendered - observed))
+            }
+        }
+
+        func progress(at time: Date) -> Double {
+            guard active else { return anchor }
+            let delta = max(0, min(1.25, time.timeIntervalSince(date)))
+            let fade = max(0, 1 - delta / max(0.25, correction * duration))
+            return min(1, max(0, anchor + delta / duration + correction * fade))
+        }
+    }
+
     static func direction(from: CGPoint, to: CGPoint) -> Int {
         let dx = Double(to.x - from.x), dy = Double(to.y - from.y)
         guard dx.isFinite, dy.isFinite, dx != 0 || dy != 0 else { return 0 }

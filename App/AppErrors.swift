@@ -53,6 +53,8 @@ struct AppErrorPresentation {
             switch problem {
             case .unsupportedModel: return .init(title: "Denne GGUF-model kan ikke åbnes på iPhone. Prøv en understøttet tekstmodel.")
             case .inference: return .init(title: "iPhone kunne ikke gennemføre svaret med denne model. Prøv en mindre model.")
+            case .memoryPressure: return .init(title: "iPhone løb tør for ledig RAM. Din model er stadig hentet. Prøv igen, når der er mere plads i hukommelsen.")
+            case .thermalPressure: return .init(title: "iPhone er for varm til at fortsætte. Lad telefonen køle af, og prøv igen. Din model er stadig hentet.")
             }
         }
         if let api = error as? APIError {

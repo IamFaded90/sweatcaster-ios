@@ -22,6 +22,51 @@ struct ChatTurn: Identifiable, Codable, Sendable {
     var phoneTaskID: UUID?
     var agentOwnerID: UUID?
     var attachedFileName: String?
+    // Text copied into a conversation branch may be replayed locally or on
+    // its original provider only. It never inherits a live task or approval.
+    var branchSource: String?
+    // Recorded only for attributed local Auto turns. Never inherited when
+    // branching, copying a reply, or handing text to another provider.
+    var specialistRole: String?
+    var imageReader: String?
+
+    func permitsReplay(to destination: String, local: String) -> Bool {
+        guard let branchSource else { return true }
+        return destination == local || destination == branchSource
+    }
+
+    /// Adapted from SwiftKilde/SelectedMemory.swift. Consolidate only repeated
+    /// turn IDs inside one snapshot. Identical user text can be two real turns.
+    static func deduplicatedHistory(_ input: [Self]) -> [Self] {
+        var positions: [UUID: Int] = [:]
+        var turns: [Self] = []
+        for turn in input {
+            guard let index = positions[turn.id] else {
+                positions[turn.id] = turns.count
+                turns.append(turn)
+                continue
+            }
+            let previous = turns[index]
+            guard previous.prompt == turn.prompt, previous.agentOwnerID == turn.agentOwnerID,
+                  previous.phoneTaskID == turn.phoneTaskID else { continue }
+            // A later placeholder must not erase a reply already in this snapshot.
+            var result = turn.reply.isEmpty && !previous.reply.isEmpty ? previous : turn
+            result.favorite = turn.favorite ?? previous.favorite
+            result.feedback = turn.feedback ?? previous.feedback
+            result.createdAt = previous.createdAt ?? turn.createdAt
+            result.attachedFileName = turn.attachedFileName ?? previous.attachedFileName
+            if result.replyModelID == previous.replyModelID {
+                result.specialistRole = result.specialistRole ?? previous.specialistRole
+                result.imageReader = result.imageReader ?? previous.imageReader
+            }
+            if result.imageRequest == true && result.notice == nil {
+                result.imageName = result.imageName ?? previous.imageName
+                result.imageParentName = result.imageParentName ?? previous.imageParentName
+            }
+            turns[index] = result
+        }
+        return turns
+    }
 
     static func upsertOutbox(_ turn: Self, in turns: inout [Self]) {
         guard let index = turns.firstIndex(where: { $0.id == turn.id }) else {
@@ -32,6 +77,55 @@ struct ChatTurn: Identifiable, Codable, Sendable {
         turns[index].notice = turn.notice
         turns[index].source = turn.source
         turns[index].replyModelID = turn.replyModelID
+    }
+}
+
+/// Session + turn rather than a message offset. As in LokalChat.samlFund
+/// and Kilde/03 chat-search-worker, rank and excerpt each visible hit once.
+struct ChatHistoryMatch: Identifiable, Sendable {
+    struct ID: Hashable, Sendable { let session: UUID; let turn: UUID }
+    let id: ID
+    let preview: String
+    let inReply: Bool
+    let date: Date?
+    let exact: Bool
+
+    static func find(_ query: String, sessions: [(id: UUID, turns: [ChatTurn])],
+                     owner: UUID, legacyOwner: UUID, taskOwners: [UUID: UUID], limit: Int) -> [Self] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty, limit > 0 else { return [] }
+        var seen = Set<ID>()
+        var hits = [Self]()
+        func better(_ a: Self, _ b: Self) -> Bool {
+            if a.exact != b.exact { return a.exact }
+            let left = a.date ?? .distantPast, right = b.date ?? .distantPast
+            if left != right { return left > right }
+            return a.id.turn.uuidString < b.id.turn.uuidString
+        }
+        for session in sessions {
+            for turn in session.turns.reversed() {
+                if Task.isCancelled { return [] }
+                if let task = turn.phoneTaskID {
+                    guard taskOwners[task] == owner else { continue }
+                }
+                guard (turn.agentOwnerID ?? (turn.phoneTaskID == nil ? legacyOwner : owner)) == owner else { continue }
+                let id = ID(session: session.id, turn: turn.id)
+                guard seen.insert(id).inserted else { continue }
+                for (inReply, text) in [(false, turn.prompt), (true, turn.reply)] {
+                    guard let range = text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) else { continue }
+                    let before = text[..<range.lowerBound].suffix(37)
+                    let after = text[range.upperBound...].prefix(71)
+                    let preview = (before.count > 36 ? "…" : "") + String(before.suffix(36))
+                        + String(text[range]) + String(after.prefix(70)) + (after.count > 70 ? "…" : "")
+                    hits.append(Self(id: id, preview: preview.replacingOccurrences(of: "\n", with: " "),
+                                     inReply: inReply, date: turn.createdAt,
+                                     exact: range.lowerBound == text.startIndex && range.upperBound == text.endIndex))
+                    if hits.count >= 2 * limit { hits.sort(by: better); hits.removeLast(limit) }
+                    break
+                }
+            }
+        }
+        return Array(hits.sorted(by: better).prefix(limit))
     }
 }
 
@@ -225,6 +319,11 @@ struct SavedAgentSession: Codable, Sendable {
     let pending: Bool
     var routeChoice: ChatRouteChoice? = nil
     var activeOwnerID: UUID? = nil
+
+    func normalizingHistory() -> Self {
+        Self(id: id, turns: ChatTurn.deduplicatedHistory(turns), toolSteps: toolSteps,
+             pending: pending, routeChoice: routeChoice, activeOwnerID: activeOwnerID)
+    }
 }
 
 enum ChatArchive {
@@ -235,6 +334,7 @@ enum ChatArchive {
         var seen = Set<UUID>()
         // Archive snapshots include outbox replies delivered after the conversation was closed.
         return (archive + storedSlots().filter { !$0.turns.isEmpty }).filter { seen.insert($0.id).inserted }
+            .map { $0.normalizingHistory() }
     }
 
     @MainActor @discardableResult
@@ -242,7 +342,7 @@ enum ChatArchive {
         guard includeEmpty || !session.turns.isEmpty else { return false }
         do {
             let archive = MigratedAppData.shared.chatArchive()
-            try MigratedAppData.shared.saveChatArchive([session] + archive.filter { $0.id != session.id })
+            try MigratedAppData.shared.saveChatArchive([session.normalizingHistory()] + archive.filter { $0.id != session.id })
             return true
         } catch {
             AppDiagnostics.record(error)
@@ -266,9 +366,9 @@ enum ChatArchive {
 
     static func decodeSession(_ data: Data) -> SavedAgentSession? {
         let decoder = JSONDecoder()
-        if let session = try? decoder.decode(SavedAgentSession.self, from: data) { return session }
+        if let session = try? decoder.decode(SavedAgentSession.self, from: data) { return session.normalizingHistory() }
         guard let turns = try? decoder.decode([ChatTurn].self, from: data), let first = turns.first else { return nil }
-        return SavedAgentSession(id: first.id, turns: turns, toolSteps: [], pending: false)
+        return SavedAgentSession(id: first.id, turns: ChatTurn.deduplicatedHistory(turns), toolSteps: [], pending: false)
     }
 
     static func turns(archived: [SavedAgentSession]? = nil) -> [ChatTurn] {
@@ -380,13 +480,15 @@ struct CloudModelSettings: View {
             Button("Gem nøgle") {
                 do {
                     try CloudModelKey.save(draft)
+                    ConnectionLedger.shared.record(.forget, for: .grok)
                     draft = ""
                     notice = "Nøglen er gemt på telefonen."
                 } catch { AppDiagnostics.record(error); notice = "Nøglen kunne ikke gemmes." }
             }.disabled(draft.isEmpty)
             if hasKey {
-                Button("Fjern nøgle", role: .destructive) {
+                RemoveConnectionButton(service: .grok) {
                     CloudModelKey.remove()
+                    if !CloudModelKey.exists() { ConnectionLedger.shared.record(.forget, for: .grok) }
                     notice = CloudModelKey.exists() ? "Nøglen kunne ikke fjernes." : "Nøglen er fjernet."
                 }
             }

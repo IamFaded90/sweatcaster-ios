@@ -1,5 +1,6 @@
 // On-device text inference and background model downloads.
 import CoreML
+import CastBrowserFeature
 import CoreMLLLM
 import CoreGraphics
 import Foundation
@@ -30,11 +31,12 @@ enum PhoneModels {
     }
 
     static var textOptions: [TextOption] {
-        [.init(id: "apple", name: "Apple Foundation Models")] +
+        let known = Set(catalog.map(\.selectionID))
+        return [.init(id: "apple", name: "Apple Foundation Models")] +
             catalog.map { TextOption(id: $0.selectionID, name: $0.name) } +
             [.init(id: DolphinPhoneRuntime.modelID, name: DolphinPhoneRuntime.modelName)] +
             [.init(id: "imported", name: "Importeret model")] +
-            GGUFPhoneModel.installed.filter { model in !catalog.contains { $0.selectionID == model.id } }
+            GGUFPhoneModel.installed.filter { !known.contains($0.id) }
                 .map { TextOption(id: $0.id, name: $0.name) }
     }
 
@@ -128,8 +130,9 @@ enum PhoneModels {
         return folders
     }
 
-    static var catalog: [Entry] {
-        [
+    // Only immutable descriptors. Download state, free space and readiness
+    // must always come from the live runtime.
+    static let catalog: [Entry] = [
             .init(id: ModelDownloader.ModelInfo.lfm2_5_350m.id, name: "LFM2.5 350M",
                   description: "Den letteste tekstmodel i kataloget.", bestFor: "Korte svar og automatisk skift ved lavt batteri.",
                   model: .lfm2_5_350m, modelCardRepository: "mlboydaisuke/lfm2.5-350m-coreml", packageFormat: .coreML,
@@ -169,7 +172,6 @@ enum PhoneModels {
                   estimatedDownloadBytes: Dolphin8B.bytes, minimumFreeBytes: Dolphin8B.bytes + 1_000_000_000,
                   unavailableReason: nil)
         ]
-    }
 
     static var appleAvailable: Bool {
         if #available(iOS 26.0, *), case .available = SystemLanguageModel.default.availability { return true }
@@ -328,9 +330,8 @@ enum PhoneModels {
 
     @MainActor static func analyzeImage(modelID: String, image: CGImage, prompt: String) async throws -> String {
         guard readyVisionModelIDs.contains(modelID) else { throw PhoneModelError.unavailable }
-        await AgentVoiceDownload.releaseSynthesisResources()
-        try Task.checkCancellation()
-        return try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID), label: "Billedanalyse · " + textModelName(modelID)) {
+        return try await LocalCompute.run(minimumMiB: minimumMemory(for: modelID), label: "Billedanalyse · " + textModelName(modelID),
+                                          prepare: LocalCompute.prepareForHeavyModel) {
             guard let folder = installedDirectory(modelID) else { throw PhoneModelError.unavailable }
             if let variant = QwenPhoneRuntime.Variant(modelID: modelID) {
                 return try await QwenPhoneRuntime.generate(variant, folder: folder, prompt: prompt, instructions: "",
@@ -618,6 +619,13 @@ enum PhoneModels {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         FadedKeyboardDismiss.shared.start()
         PCChatBackgroundDelivery.register()
+        FadedBackgroundWork.register()
+        FadedCastControl.handle = { token, play in
+            await CastLibraryBridge.controlCast(token: token, play: play) {
+                RenderLiveActivity.shared.controlsEnabled &&
+                    (UserDefaults.standard.object(forKey: AppStorageKeys.liveActivityEnabled) as? Bool) != false
+            }
+        }
         UNUserNotificationCenter.current().delegate = JobNotifications.shared
         UIDevice.current.isBatteryMonitoringEnabled = true
         PhoneModelDownloads.shared.activate()

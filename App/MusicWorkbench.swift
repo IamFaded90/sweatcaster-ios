@@ -1,6 +1,8 @@
 import AVFoundation
 import MusicWorkbenchRuntime
+import CastBrowserFeature
 import SwiftUI
+import UIKit
 
 @MainActor final class MusicWorkbench: ObservableObject {
     static let shared = MusicWorkbench()
@@ -31,6 +33,7 @@ import SwiftUI
     private var playbackEnd: Task<Void, Never>?
     private var playbackNotifications: [NSObjectProtocol] = []
     private var operation = UUID()
+    @Published private(set) var mixContinues = false
     private let root: URL
     var sourceURL: URL? { source.map { root.appendingPathComponent($0.folder.uuidString).appendingPathComponent($0.filename) } }
     var clipSeconds: Double { min(max(1, length), max(1, (source?.seconds ?? 30) - start), 180) }
@@ -106,7 +109,10 @@ import SwiftUI
             notice = "Lydværkstedet er ryddet. Modeller, originaler i Filer og kopier gemt i Musik er bevaret."
         } catch { notice = "Ikke alle arbejdsfiler kunne slettes. Prøv igen. " + error.localizedDescription }
     }
-    func background() { if busy { cancel() }; stopPlayback() }
+    func background() {
+        if busy, !FadedBackgroundWork.isRunning(.mix, id: operation) { cancel() }
+        stopPlayback()
+    }
     func stopPlayback() {
         playbackEnd?.cancel()
         playbackEnd = nil
@@ -285,9 +291,9 @@ import SwiftUI
             defer { try? FileManager.default.removeItem(at: directory) }
             let excerpt = directory.appendingPathComponent("excerpt.wav")
             _ = try await WorkbenchAudio.excerpt(file, start: from, seconds: seconds, to: excerpt)
-            await AgentVoiceDownload.releaseSynthesisResources()
             status = "Venter på plads til Demucs…"
-            let separated = try await LocalCompute.run(minimumMiB: selected.minimumMiB, label: "Lydspor · " + selected.title) {
+            let separated = try await LocalCompute.run(minimumMiB: selected.minimumMiB, label: "Lydspor · " + selected.title,
+                                                       prepare: LocalCompute.prepareForHeavyModel) {
                 self.status = "Skiller vokal og instrumenter ad…"
                 return try await StemSeparator.separate(excerpt, into: directory, quality: selected) { value in
                     let percent = value.isFinite ? Int(min(1, max(0, value)) * 100) : 0
@@ -309,8 +315,18 @@ import SwiftUI
         guard clipSeconds / mix.effectiveTempo <= 180 else { notice = "Vælg et kortere uddrag, så det langsommere mix højst varer tre minutter."; return }
         let settings = mix, from = start, seconds = clipSeconds, tracks = stemsMatch ? stems : [:]
         begin("Laver dit mix…") { [self] id in
+            try Task.checkCancellation()
             let directory = try folder(); var accepted = false
-            defer { if !accepted { try? FileManager.default.removeItem(at: directory) } }
+            defer {
+                if !accepted { try? FileManager.default.removeItem(at: directory) }
+                FadedBackgroundWork.finish(.mix, id: id, success: accepted)
+                mixContinues = false
+            }
+            FadedBackgroundWork.start(.mix, id: id) { [weak self] state in
+                guard let self, self.operation == id else { return }
+                self.mixContinues = state == .running
+                if state == .expired, UIApplication.shared.applicationState == .background { self.cancel() }
+            }
             var inputs = tracks
             if inputs.isEmpty {
                 let excerpt = directory.appendingPathComponent("excerpt.wav")
@@ -321,13 +337,21 @@ import SwiftUI
             try await WorkbenchAudio.mix(files: inputs, gains: settings.gains, bass: Float(settings.bassDB),
                 warmth: Float(settings.warmthDB), reverb: 0, compress: settings.compression,
                 seconds: seconds, to: output) { value in
-                    Task { @MainActor in self.progress(value, title: "Laver mix · \(Int(value * 100)) %", id: id) }
+                    Task { @MainActor in
+                        guard value.isFinite, (0...1).contains(value) else { return }
+                        self.progress(value, title: "Laver mix · \(Int(value * 100)) %", id: id)
+                        FadedBackgroundWork.update(.mix, id: id, fraction: value * (settings.effectiveTempo == 1 ? 1 : 0.6))
+                    }
                 }
             if settings.effectiveTempo != 1 {
                 status = "Tilpasser tempo uden at flytte tonehøjden…"; fraction = 0
                 let adjusted = directory.appendingPathComponent("tempo.wav")
                 try await WorkbenchAudio.tempo(output, rate: settings.effectiveTempo, to: adjusted) { value in
-                    Task { @MainActor in self.progress(value, title: "Tilpasser tempo · \(Int(value * 100)) %", id: id) }
+                    Task { @MainActor in
+                        guard value.isFinite, (0...1).contains(value) else { return }
+                        self.progress(value, title: "Tilpasser tempo · \(Int(value * 100)) %", id: id)
+                        FadedBackgroundWork.update(.mix, id: id, fraction: 0.6 + value * 0.4)
+                    }
                 }
                 try Task.checkCancellation()
                 _ = try FileManager.default.replaceItemAt(output, withItemAt: adjusted)

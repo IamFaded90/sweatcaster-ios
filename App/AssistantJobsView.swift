@@ -84,10 +84,14 @@ import SwiftUI
     @State private var workspaceItems: [UnifiedTaskItem] = []
     @State private var notice: String?
     @State private var onlyActive = false
-    private var bots: [VillageBot] { VillageBot.list(from: MigratedAppData.shared.villageBots) }
+    private var bots: [VillageBot] {
+        let profiles = (try? MigratedAppData.shared.loadBots().get()) ?? []
+        return profiles.filter { owner == nil ? $0.id != VillageBot.lumiID : $0.id == owner }
+    }
     private var items: [UnifiedTaskItem] {
+        let allowed = Set(bots.map(\.id)).union([ChatView.mainPreferenceOwnerID])
         var values = workspaceItems
-        for job in chat.records {
+        for job in chat.records where allowed.contains(job.owner) {
             let state: UnifiedTaskItem.State = switch job.state {
             case .queued, .running: .working
             case .waiting: .waiting
@@ -103,7 +107,8 @@ import SwiftUI
                 let local = phone.songs.contains { $0.id == job.id }
                 let waiting = !local && (api?.queueTargetID != studio.connectionID || api == nil || studio.pcStatusUnavailable)
                 let state: UnifiedTaskItem.State = job.state == "completed" ? .completed : job.state == "failed" ? .failed : waiting ? .waiting : .working
-                let chatOwner = chat.records.first { $0.id == job.id }?.owner
+                let chatOwner = chat.records.first { $0.id == job.id && $0.phone == local }?.owner
+                if let chatOwner, !allowed.contains(chatOwner) { continue }
                 values.append(.init(id: "song:" + job.id.uuidString, source: .song, key: job.id, owner: chatOwner,
                     title: job.title, detail: state == .waiting ? "Afventer status fra PC’en" : job.notice, phone: local, state: state,
                     created: Date(timeIntervalSince1970: job.created)))
@@ -114,7 +119,9 @@ import SwiftUI
                     state: audio.busy ? .working : .completed, created: .distantFuture))
             }
         }
-        return UnifiedTaskItem.merged(values, owner: owner).filter { !onlyActive || $0.state.priority < 2 }
+        return UnifiedTaskItem.merged(values, owner: owner).filter {
+            ($0.owner.map(allowed.contains) ?? true) && (!onlyActive || $0.state.priority < 2)
+        }
     }
     var body: some View {
         ScrollView {
@@ -131,8 +138,10 @@ import SwiftUI
                                 .font(.subheadline).accessibilityAddTraits(.updatesFrequently)
                             Text((item.phone ? "På iPhone" : "På PC") + ownerName(item)).font(.caption).foregroundStyle(.secondary)
                             Text(item.detail).font(.subheadline).lineLimit(5)
-                            NavigationLink("Åbn opgaven", destination: destination(item)).frame(minHeight: 44)
-                            if let record = chat.records.first(where: { $0.id == item.key }) {
+                            NavigationLink { destination(item) } label: { Text("Åbn opgaven").frame(minHeight: 44) }
+                            if item.source == .song, let record = chat.records.first(where: {
+                                $0.id == item.key && $0.owner == item.owner && $0.phone == item.phone
+                            }) {
                                 if record.active { Button(record.phone ? "Stop" : "Stop statusvisning") { chat.stop(record) }.frame(minHeight: 44) }
                                 if record.state == .waiting { Button("Hent PC-status") { chat.resume(record, api: api) }.disabled(api?.queueTargetID != record.pcTarget).frame(minHeight: 44) }
                                 if let track = record.trackID, record.state == .completed {
@@ -157,8 +166,8 @@ import SwiftUI
     }
     @ViewBuilder private func destination(_ item: UnifiedTaskItem) -> some View {
         if item.source == .song, let id = item.key {
-            let record = chat.records.first { $0.id == id }
-            let pcJob = studio.catalog?.jobs.first { $0.id == id }
+            let record = chat.records.first { $0.id == id && $0.owner == item.owner && $0.phone == item.phone }
+            let pcJob = item.phone ? nil : studio.catalog?.jobs.first { $0.id == id }
             let target = record?.pcTarget ?? (pcJob == nil ? nil : studio.connectionID)
             SongResultView(selection: .init(id: id, title: item.title, pcTarget: target, snapshot: pcJob), api: api)
         }
@@ -168,9 +177,19 @@ import SwiftUI
                 let runner = AgentWorkspaceRunner.shared(for: bot.id)
                 let model = PhoneModels.readyTextModel(for: bot.id)
                 AgentWorkReviewView(bot: bot, model: model, storage: runner.storage, jobID: id,
-                                    resume: { runner.run($0, bot: bot, api: api, model: model) })
+                                    resume: { requested in
+                                        guard requested == id, runner.storage.botID == bot.id,
+                                              let current = bots.first(where: { $0.id == bot.id }),
+                                              let saved = try? runner.storage.load().jobs.first(where: { $0.id == requested }),
+                                              saved.state != .running, saved.state != .completed, saved.state != .cancelled else {
+                                            notice = "Opgaven kan ikke genoptages. Opdatér oversigten."
+                                            return
+                                        }
+                                        runner.refresh()
+                                        runner.run(requested, bot: current, api: api, model: model)
+                                    })
             }
-            else { AgentWorkspaceView(bot: bot, api: api, model: PhoneModels.readyTextModel(for: bot.id)) }
+            else { Text("Opgaven mangler sit id og kan ikke genoptages.") }
         } else { Text("Agenten findes ikke længere. Resultatet er bevaret i arbejdsrummets lokale filer.") }
     }
     private func refresh() async {

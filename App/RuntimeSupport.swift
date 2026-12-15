@@ -65,11 +65,33 @@ func pcBusyMessage(_ error: Error) -> String? {
     static var activeActivity: LocalComputeQueue.Ticket? { queue.running }
     static var waitingActivities: [LocalComputeQueue.Ticket] { queue.waiting }
     private(set) static var lastMemoryFailure: (label: String, requiredMiB: UInt64, availableMiB: UInt64)?
-    static func stopAll() { queue.cancelWaiting(); cancelCurrent?() }
+    private static let memoryWarningObserver = NotificationCenter.default.addObserver(
+        forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
+    ) { _ in GGUFPhoneRuntime.releaseIdleWeights() }
+    // Pressure can change between turns, after the idle timer has been armed.
+    // Invalidate only idle handles and the right to return a borrowed handle.
+    private static let thermalObserver = NotificationCenter.default.addObserver(
+        forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil
+    ) { _ in
+        let state = ProcessInfo.processInfo.thermalState
+        if state == .serious || state == .critical { GGUFPhoneRuntime.releaseIdleWeights() }
+    }
+    private static let powerObserver = NotificationCenter.default.addObserver(
+        forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: nil
+    ) { _ in
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { GGUFPhoneRuntime.releaseIdleWeights() }
+    }
+
+    static func stopAll() {
+        queue.cancelWaiting()
+        GGUFPhoneRuntime.releaseIdleWeights()
+        cancelCurrent?()
+    }
 
     static func suspend() {
         suspended = true
         queue.cancelWaiting()
+        GGUFPhoneRuntime.releaseIdleWeights()
         needsReloadNotice = needsReloadNotice || loadedSinceForeground
         loadedSinceForeground = false
         cancelCurrent?()
@@ -99,8 +121,18 @@ func pcBusyMessage(_ error: Error) -> String? {
         }
     }
 
+    /// Call via run(prepare:) so no queued model can reoccupy released RAM
+    /// while a media job waits for its turn. Never acquire a second queue slot.
+    static func prepareForHeavyModel() async throws {
+        try Task.checkCancellation()
+        await AgentVoiceDownload.releaseSynthesisResources()
+        try Task.checkCancellation()
+        try await PhoneSongEngine.shared.prepareMemory()
+    }
+
     static func run<T>(minimumMiB: UInt64,
                        label: String = "Lokal AI-opgave",
+                       reuseGGUF: GGUFPhoneModel? = nil,
                        prepare: (@MainActor () async throws -> Void)? = nil,
                        work: @escaping @MainActor () async throws -> T) async throws -> T {
         guard !suspended else { throw CancellationError() }
@@ -116,20 +148,43 @@ func pcBusyMessage(_ error: Error) -> String? {
         guard queue.start(ticket) else { throw CancellationError() }
         let operation = Task { @MainActor in
             try Task.checkCancellation()
+            _ = memoryWarningObserver
+            _ = thermalObserver
+            _ = powerObserver
+            // A different job must have the whole slot and its normal budget.
+            // Releasing native weights can block on Metal. Keep this off the
+            // main actor but wait for the release before yielding the slot.
+            func currentBudget() async throws -> UInt64 {
+                try Task.checkCancellation()
+                let result = await Task.detached(priority: .userInitiated) {
+                    GGUFPhoneRuntime.minimumMiB(for: reuseGGUF, cold: minimumMiB)
+                }.value
+                try Task.checkCancellation()
+                return result
+            }
+            let required = try await currentBudget()
             // Hold the queue slot while idle caches are released. Otherwise a
             // second model can start during the await and consume the freed RAM.
             try await prepare?()
             try Task.checkCancellation()
             if prepare != nil {
                 for _ in 0..<10 {
-                    if LocalComputeQueue.fits(requiredMiB: minimumMiB, availableBytes: headroom) { break }
+                    let needed: UInt64
+                    if required < minimumMiB { needed = try await currentBudget() }
+                    else { needed = minimumMiB }
+                    if LocalComputeQueue.fits(requiredMiB: needed, availableBytes: headroom) { break }
                     try await Task.sleep(for: .milliseconds(100))
                 }
             }
+            try Task.checkCancellation()
+            // The cache can expire during prepare. generate() will additionally
+            // take exclusive ownership and check headroom at the time of use.
+            let current = try await currentBudget()
             let available = headroom
-            guard LocalComputeQueue.fits(requiredMiB: minimumMiB, availableBytes: available) else {
-                lastMemoryFailure = (ticket.label, minimumMiB, available / mib)
-                AppDiagnostics.recordLowMemory(requiredMiB: minimumMiB, availableBytes: available, footprintBytes: footprint())
+            guard LocalComputeQueue.fits(requiredMiB: current, availableBytes: available) else {
+                lastMemoryFailure = (ticket.label, current, available / mib)
+                AppDiagnostics.recordLowMemory(requiredMiB: current, availableBytes: available, footprintBytes: footprint())
+                GGUFPhoneRuntime.releaseIdleWeights()
                 throw LocalComputeError.lowMemory
             }
             return try await work()
@@ -149,8 +204,7 @@ func pcBusyMessage(_ error: Error) -> String? {
     static func releaseIdleModels() async throws {
         guard !isRunning, queuedCount == 0 else { throw LocalComputeError.busy }
         try await run(minimumMiB: 0, label: "Frigiver ledige AI-modeller") {
-            await AgentVoiceDownload.releaseSynthesisResources()
-            try await PhoneSongEngine.shared.prepareMemory()
+            try await prepareForHeavyModel()
         }
     }
 
@@ -514,7 +568,7 @@ struct DiagnosticsShareSheet: UIViewControllerRepresentable {
                         releasing = true; message = nil
                         Task {
                             defer { releasing = false }
-                            do { try await LocalCompute.releaseIdleModels(); message = "Ledige stemme- og sangmodeller er frigivet fra RAM. Downloads er bevaret. iOS bestemmer det nye RAM-råderum." }
+                            do { try await LocalCompute.releaseIdleModels(); message = "Ledige tekst-, stemme- og sangmodeller er frigivet fra RAM. Downloads er bevaret. iOS bestemmer det nye RAM-råderum." }
                             catch { message = "Vent, til de lokale AI-opgaver er stoppet, og prøv igen." }
                         }
                     }.disabled(releasing || LocalCompute.isRunning || LocalCompute.queuedCount > 0)

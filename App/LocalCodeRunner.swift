@@ -23,6 +23,10 @@ import WebKit
         return screen.id
     }
     func receiveScreen(_ frame: [String: Any]) { screen.receive(frame) }
+    func resetScreen() {
+        guard !screen.phase.active else { return }
+        screen = AgentComputerScreen()
+    }
     func finishScreen(id: String, result: String? = nil, error: Error? = nil) {
         guard screen.id == id else { return }
         if let error {
@@ -45,7 +49,7 @@ import WebKit
                 let value = try await web.callAsyncJavaScript("return await window.runCode(code, input)", arguments: ["code": recipe.code, "input": input], in: nil, contentWorld: .page)
                 try Task.checkCancellation()
                 guard let raw = value as? String else { throw LocalCode.Failure.invalid }; return try LocalCode.output(raw)
-            } onCancel: { Task { @MainActor in self.stop() } }
+            } onCancel: { Task { @MainActor in if self.screen.id == runID { self.stop() } } }
             finishScreen(id: runID, result: result)
             return result
         } catch { finishScreen(id: runID, error: error); throw error }

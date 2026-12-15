@@ -1,8 +1,9 @@
 import SwiftUI
+import CastBrowserFeature
 
 struct SettingsOverview<Destination: View>: View {
     private enum PhoneShortcut: String, CaseIterable, Identifiable {
-        case storage, models, voices, connections, cloud
+        case storage, models, voices, connections, cloud, backgroundWork
 
         var id: String { rawValue }
         var icon: String {
@@ -12,24 +13,27 @@ struct SettingsOverview<Destination: View>: View {
             case .voices: "waveform"
             case .connections: "globe"
             case .cloud: "key"
+            case .backgroundWork: "rectangle.on.rectangle"
             }
         }
         var detail: String {
             switch self {
             case .storage: "Filer, noter og agenthukommelse"
-            case .models: "Hent eller fjern lokale modeller"
+            case .models: "Modelroller, lokal læring og hentede modeller"
             case .voices: "Vælg eller opret en stemme"
             case .connections: "Brug nettet og dine konti uden PC"
             case .cloud: "Tilføj og administrer dine cloudtjenester"
+            case .backgroundWork: "Chromecast, låseskærm og Dynamic Island"
             }
         }
         var keywords: String {
             switch self {
             case .storage: "lagring plads hukommelse gemte kilder data"
-            case .models: "lokale modeller download offline AI GGUF Core ML Dolphin FLUX lagerplads"
-            case .voices: "lyd tale dansk oplæsning stemmeoptagelse download egne stemmer"
+            case .models: "modelcenter roller automatisk auto chat opgaver statistik læring lokale modeller hent fjern slet download offline AI GGUF Core ML Dolphin FLUX lagerplads"
+            case .voices: "lyd tale dansk engelsk oplæsning stemmeoptagelse download egne stemmer stemmecenter supertonic plapre phonon pocket tts"
             case .connections: "forbindelse netværk mobil data web mail kalender"
             case .cloud: "cloud api nøgler openai chatgpt anthropic claude nvidia grok openrouter composio"
+            case .backgroundWork: "baggrund lås film cast batteri data strøm wi-fi klip lyd liveaktiviteter"
             }
         }
     }
@@ -71,6 +75,7 @@ struct SettingsOverview<Destination: View>: View {
         }
         .sheet(item: $presentedShortcut) { shortcut in
             switch shortcut {
+            case .backgroundWork: FadedBackgroundSettings()
             case .storage: PhoneStorageView()
             case .models: PhoneModelsView()
             case .voices:
@@ -116,9 +121,10 @@ struct SettingsOverview<Destination: View>: View {
         switch shortcut {
         case .storage: "Lagerplads"
         case .models: "iPhone AI"
-        case .voices: voice.installed ? "Dine stemmer" : "Hent danske stemmer"
+        case .voices: voice.installedVoiceCount > 0 ? "Dine stemmer" : "Hent stemmer på iPhone"
         case .connections: "Netværktøjer"
         case .cloud: "API-nøgler"
+        case .backgroundWork: "Baggrund og låseskærm"
         }
     }
 
@@ -150,20 +156,72 @@ struct SettingsDownloadedVoices: View {
     @AppStorage(AppStorageKeys.chatVoiceBot) private var voiceBot = ""
     @StateObject private var speech = ChristelPlayer()
     @State private var preview: String?
+    @State private var sampleLanguage = "da-DK"
     @State private var showVoiceCreation = false
     var body: some View {
         Form {
             Section { Text("Vælg standardstemmen til chatten. Hver agent kan fortsat have sin egen stemme valgt på profilen.") }
+            Picker("Prøvesprog", selection: $sampleLanguage) {
+                Text("Dansk").tag("da-DK")
+                Text("Engelsk (USA)").tag("en-US")
+            }.pickerStyle(.segmented).onChange(of: sampleLanguage) { _, _ in speech.stop(); preview = nil }
             AgentVoicePackSection(selected: selected, previewing: speech.playing || speech.loading ? preview : nil,
                 choose: { selected = $0; voiceBot = "" }, preview: { voice in
                     if preview == voice.id && (speech.playing || speech.loading) { speech.stop(); preview = nil }
-                    else { preview = voice.id; speech.playDownloaded(text: "Hej! Jeg er en af dine danske stemmer. Hvad har du lyst til i dag?", voice: voice, agentID: nil, rate: 1) }
-                }, stop: { speech.stop(); preview = nil }, createVoice: { showVoiceCreation = true })
+                    else { preview = voice.id; speech.playDownloaded(text: LocalSpeechVoice.previewSentence(language: sampleLanguage), voice: voice, agentID: nil, language: sampleLanguage, rate: 1) }
+                }, stop: { speech.stop(); preview = nil }, createVoice: { showVoiceCreation = true }, language: sampleLanguage)
             if let notice = speech.notice { Text(notice) }
         }.scrollContentBackground(.hidden).background { FadedBackground() }
             .navigationTitle("Stemmer på telefonen").onDisappear { speech.stop() }
             .sheet(isPresented: $showVoiceCreation, onDismiss: { ClonedVoiceManager.shared.refresh() }) {
                 VoiceCloneCreationView()
             }
+    }
+}
+
+@MainActor private struct FadedBackgroundSettings: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("faded.bg.film") private var film = true
+    @AppStorage("faded.bg.clips") private var clips = true
+    @AppStorage("faded.bg.mix") private var mix = true
+    @AppStorage("faded.bg.wifiOnly") private var wifiOnly = true
+    @AppStorage("faded.bg.respectLowPower") private var lowPower = false
+    @AppStorage(AppStorageKeys.liveActivityEnabled) private var live = true
+    @AppStorage("faded.cast.showTitle") private var title = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Film via iPhone") {
+                    Toggle("Tillad baggrundstilstand", isOn: $film)
+                    Toggle("Brug kun Wi-Fi til videresendelse", isOn: $wifiOnly)
+                    Text("Vælg Via iPhone i Film → Videoer. Når filmen spiller, tryk på Start baggrundstilstand under TV. Bliv på samme Wi-Fi som Chromecast. Dataindstillingen gælder fra næste film.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Ekstra tid til at blive færdig") {
+                    Toggle("Gem klip og montager", isOn: $clips)
+                    Toggle("Lav lydmix", isOn: $mix)
+                    Toggle("Undgå nye baggrundsopgaver i energisparefunktion", isOn: $lowPower)
+                    Text("Fra iOS 26 kan FadedAI bede om tid til den enkelte opgave. iOS kan afvise eller afbryde den. Det kan bruge ekstra strøm.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Dynamic Island og låseskærm") {
+                    Toggle("Vis liveaktivitet fra FadedAI", isOn: $live)
+                    Toggle("Vis filmens titel", isOn: $title).disabled(!live)
+                    Text("Titlen kan ses af andre på låseskærmen. Slår du liveaktivitet fra, kan iOS stadig vise sine egne igangværende overførsler.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .scrollContentBackground(.hidden).background { FadedBackground() }
+            .navigationTitle("Baggrund og låseskærm")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Færdig") { dismiss() } }
+            .onChange(of: film) { _, value in if !value { FadedBackgroundWork.disable(.film) } }
+            .onChange(of: clips) { _, value in
+                if !value { FadedBackgroundWork.disable(.montage); FadedBackgroundWork.disable(.clip) }
+            }
+            .onChange(of: mix) { _, value in if !value { FadedBackgroundWork.disable(.mix) } }
+            .onChange(of: title) { _, _ in CastLibraryBridge.refreshVisibility() }
+        }
     }
 }

@@ -18,6 +18,55 @@ struct GamingClipTransfer: Transferable {
     }
 }
 
+@MainActor struct StudioClipTransferButton: View {
+    let url: URL
+    let title: String
+    let onPause: () -> Void
+    @ObservedObject private var library = GamingClipLibrary.shared
+    @State private var transfer: UUID?
+    @State private var editing: GamingClip?
+    @State private var failure: String?
+
+    var body: some View {
+        if GamingClipStorage.studioFolder(for: url) != nil {
+            VStack(alignment: .leading, spacing: 4) {
+                Button("Redigér i Klip", systemImage: "scissors") {
+                    guard transfer == nil, !library.working else { return }
+                    failure = nil
+                    onPause()
+                    transfer = UUID()
+                }
+                .frame(minHeight: 44)
+                .disabled(transfer != nil || library.working)
+                .accessibilityHint("Åbner den gemte redigering eller opretter en selvstændig kopi i Klip.")
+                if transfer != nil {
+                    ProgressView("Åbner i Klip…")
+                } else if let failure {
+                    FadedDetailText(failure).accessibilityAddTraits(.updatesFrequently)
+                } else {
+                    FadedDetailText("Første gang gemmes en kopi i Klip. Du kan slette den dér uden at ændre originalen.")
+                }
+            }
+            .task(id: transfer) {
+                guard let id = transfer else { return }
+                defer { if transfer == id { transfer = nil } }
+                do {
+                    let clip = try await library.openStudioClip(url, title: title)
+                    guard !Task.isCancelled, transfer == id else { return }
+                    editing = clip
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled, transfer == id else { return }
+                    failure = "Videoen kunne ikke åbnes i Klip. Tjek ledig plads og prøv igen."
+                }
+            }
+            .onChange(of: url) { _, _ in transfer = nil; failure = nil; editing = nil }
+            .fullScreenCover(item: $editing) { clip in GamingClipEditor(clip: clip) }
+        }
+    }
+}
+
 struct GamingClipsView: View {
     let onBack: () -> Void
     @Environment(\.fadedPalette) private var palette
@@ -355,6 +404,7 @@ private struct GamingMontageView: View {
     @StateObject private var soundtrack = GamingSoundtrack()
     @State private var selected: [UUID] = []
     @State private var format = GamingMontageFormat.landscape
+    @State private var matchMusic = false
     private var ordered: [GamingClip] { selected.compactMap { id in library.clips.first { $0.id == id } } }
     var body: some View {
         NavigationStack {
@@ -389,24 +439,36 @@ private struct GamingMontageView: View {
                 }
                 Section("3. Musik og speak") {
                     GamingSoundtrackView(audio: soundtrack).disabled(montage.working)
+                    if soundtrack.mix.music != nil, soundtrack.mix.voice == nil {
+                        Toggle("Klip til musikken", isOn: $matchMusic).disabled(montage.working)
+                        if matchMusic {
+                            Text("Finder tydelige slag i dit musikuddrag. Højst 0,35 sek. klippes af slutningen af hvert klip. Sidste klip og originalerne bevares.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 Section {
                     if montage.working {
                         ProgressView(value: montage.fraction)
+                        if !montage.backgroundHint.isEmpty {
+                            Text(montage.backgroundHint).font(.footnote).foregroundStyle(.secondary)
+                        }
                         Button("Stop", role: .destructive) { montage.cancel() }
                     } else {
                         Button("Saml \(selected.count) klip", systemImage: "film.stack") {
-                            soundtrack.stopPreview(); montage.start(clips: ordered, format: format, mix: soundtrack.mix)
+                            soundtrack.stopPreview()
+                            montage.start(clips: ordered, format: format, mix: soundtrack.mix,
+                                          matchMusic: matchMusic && soundtrack.mix.music != nil && soundtrack.mix.voice == nil)
                         }.disabled(!(2...12).contains(selected.count) || soundtrack.busy || soundtrack.recording)
                     }
                     if !montage.status.isEmpty { Text(montage.status).font(.callout) }
                     if let result = montage.result { ShareLink(item: result) { Label("Del montage", systemImage: "square.and.arrow.up") } }
-                    Text("Bliv i appen, mens montagen samles. Dine originale klip og redigeringer bliver bevaret.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Montagen gemmes som et nyt klip. Dine originale klip og redigeringer bliver bevaret.").font(.footnote).foregroundStyle(.secondary)
                 }
             }.navigationTitle("Din montage").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Færdig") { dismiss() }.disabled(montage.working) } }
                 .interactiveDismissDisabled(montage.working)
-        }.onChange(of: scenePhase) { _, phase in if phase == .background { montage.cancel() } }
+        }.onChange(of: scenePhase) { _, phase in if phase == .background { montage.enteredBackground() } }
             .onDisappear { montage.cancel() }
     }
 }

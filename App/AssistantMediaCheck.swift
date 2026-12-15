@@ -1,10 +1,31 @@
 import AVFoundation
+import ImageIO
 import UIKit
 
 enum AssistantMediaCheck {
     static func image(at url: URL) throws {
-        guard let image = UIImage(contentsOfFile: url.path), image.size.width > 0, image.size.height > 0,
-              image.cgImage != nil else { throw PhoneModelError.emptyResponse }
+        try inspect(CGImageSourceCreateWithURL(url as CFURL, nil))
+    }
+    static func image(bytes: Data) throws {
+        try inspect(CGImageSourceCreateWithData(bytes as CFData, nil))
+    }
+    private static func inspect(_ input: CGImageSource?) throws {
+        guard let source = input, CGImageSourceGetCount(source) > 0,
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int
+        else { throw PhoneModelError.emptyResponse }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 256,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        let header = AssistantResultCheck.image(width: w, height: h, complete: CGImageSourceGetStatus(source) == .statusComplete, preview: true)
+        guard header.accepted else { throw AssistantResultCheck.Failure(report: header) }
+        let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        let report = AssistantResultCheck.image(width: w, height: h, complete: CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+                                                preview: preview != nil)
+        guard report.accepted else { throw AssistantResultCheck.Failure(report: report) }
     }
     @discardableResult static func media(at url: URL, video: Bool = false, expectedDuration: Double? = nil) async throws -> AssistantResultCheck.Report {
         let asset = AVURLAsset(url: url)
@@ -14,7 +35,15 @@ enum AssistantMediaCheck {
         let report = AssistantResultCheck.media(bytes: bytes, duration: duration, expectedDuration: expectedDuration, hasTrack: !tracks.isEmpty)
         guard report.accepted else { throw AssistantResultCheck.Failure(report: report) }
         try Task.checkCancellation()
-        return report
+        guard !video else { return report }
+        let levels = try await AssistantAudioAnalysis.read(url)
+        try Task.checkCancellation()
+        let issue = levels.deliveryIssue(expectedSeconds: duration)
+        let checked = AssistantResultCheck.Report(findings: report.findings + [
+            .init(title: "Målt lydsignal", passed: issue == nil, evidence: issue ?? levels.levelNote)
+        ])
+        guard checked.accepted else { throw AssistantResultCheck.Failure(report: checked) }
+        return checked
     }
     static func saveSong(_ data: Data, job: SongJob) async throws -> MusicTrack {
         guard (45...70_000_000).contains(data.count), data.prefix(4) == Data("RIFF".utf8),

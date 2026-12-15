@@ -79,6 +79,9 @@ struct GamingClipChat: View {
                         if editor.busy {
                             if let progress = editor.fraction { ProgressView(value: progress) }
                             else { ProgressView() }
+                            if !editor.backgroundHint.isEmpty {
+                                Text(editor.backgroundHint).font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
                         Button("Lav forhåndsvisning", systemImage: "play.rectangle") {
                             pauseClipPlayback(); audio.stopPreview(); editor.render(clip: clip, mix: audio.mix)
@@ -135,7 +138,14 @@ struct GamingClipChat: View {
             }
         }
         .onChange(of: audio.mix) { _, value in editor.updateAudio(value) }
-        .onChange(of: phase) { _, value in if value == .background { editor.cancel(); dictation.stop(); pauseClipPlayback(); audio.leave() } }
+        .onChange(of: phase) { _, value in
+            if value == .background {
+                editor.enteredBackground()
+                listening?.cancel(); dictation.stop(); pauseClipPlayback(); audio.leave()
+            } else if value == .active {
+                editor.reviewWhenActive()
+            }
+        }
         .onDisappear { editor.cancel(); listening?.cancel(); dictation.stop(); pauseClipPlayback(); audio.leave() }
     }
 

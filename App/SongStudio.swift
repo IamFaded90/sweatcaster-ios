@@ -13,6 +13,84 @@ enum SongComparison {
     }
 }
 
+/// One stereo-linked balance for the whole song. Quiet gaps between vocal
+/// lines do not trick the mixer into turning up room tone or stem leakage.
+struct SongVocalBalance: Sendable {
+    enum Failure: LocalizedError {
+        case invalid, vocal, backing, cancellation
+        var errorDescription: String? {
+            switch self {
+            case .invalid: "Vokal og musik kunne ikke aflæses i samme længde og format. Prøv et andet uddrag."
+            case .vocal: "Det isolerede vokalspor var for svagt. Vælg et uddrag med tydelig sang, eller slå originalvokalen fra."
+            case .backing: "Den nye musik var for svag til et remix. Prøv en anden musikbeskrivelse."
+            case .cancellation: "Vokal og musik udlignede hinanden. Prøv et andet uddrag."
+            }
+        }
+    }
+
+    struct Window {
+        fileprivate var vocal = 0.0
+        fileprivate var backing = 0.0
+        fileprivate var count = 0
+
+        mutating func add(vocal: Float, backing: Float) {
+            self.vocal += Double(vocal) * Double(vocal)
+            self.backing += Double(backing) * Double(backing)
+            count += 1
+        }
+    }
+
+    static let ceiling = Float(pow(10.0, -1.0 / 20)) // ACE's −1 dBFS sample peak
+    let vocal: Float
+    let backing: Float
+
+    init(windows: [Window]) throws {
+        guard !windows.isEmpty, windows.allSatisfy({ $0.count > 0 && $0.vocal.isFinite && $0.backing.isFinite }) else {
+            throw Failure.invalid
+        }
+        // Stereo RMS over 100 ms windows. Ignore sections more than 24 dB
+        // below each stem's strongest window. Avoid dividing by silent breaks.
+        func activeRMS(_ key: KeyPath<Window, Double>) -> Double {
+            let peak = windows.map { $0[keyPath: key] / Double($0.count) }.max() ?? 0
+            let floor = peak * pow(10.0, -24.0 / 10)
+            var energy = 0.0, samples = 0
+            for block in windows where block[keyPath: key] >= floor * Double(block.count) {
+                energy += block[keyPath: key]
+                samples += block.count
+            }
+            return sqrt(energy / Double(max(1, samples)))
+        }
+        let voice = activeRMS(\.vocal)
+        let music = activeRMS(\.backing)
+        guard voice >= 0.0001 else { throw Failure.vocal }
+        guard music >= 0.0001 else { throw Failure.backing }
+        // Give the recorded voice 2 dB of space. Bound relative correction
+        // to about 12 dB so an unreliable separation cannot bury either part.
+        let ratio = min(4, max(0.25, pow(10.0, -2.0 / 20) * voice / music))
+        vocal = Float(min(1, 1 / ratio))
+        backing = Float(min(1, ratio))
+    }
+
+    func sum(vocal: Float, backing: Float) -> Float {
+        self.vocal * vocal + self.backing * backing
+    }
+
+    /// Measure the actual summed samples first. One constant gain preserves
+    /// dynamics without pumping, look-ahead delay or another ambience layer.
+    func master(peak: Float) throws -> Float {
+        guard peak.isFinite, peak >= 0 else { throw Failure.invalid }
+        guard peak > 1e-6 else { throw Failure.cancellation }
+        return min(2, Self.ceiling / peak)
+    }
+
+    func note(master: Float) -> String {
+        func change(_ gain: Float) -> String {
+            String(format: "%+.1f dB", locale: Locale(identifier: "da_DK"), 20 * log10(Double(gain * master)))
+        }
+        return "Justering af originalvokal \(change(vocal)) · musik \(change(backing)) · uden tilføjet rumklang"
+    }
+}
+
 enum SongLyricsChoice: String, Codable, CaseIterable, Identifiable {
     case original, new
     var id: Self { self }
@@ -194,6 +272,24 @@ extension SongDraft {
         var comparison = self
         comparison.id = previous.id
         return comparison != previous
+    }
+}
+
+/// Bind the confirmation to the job and machine the user saw. A PC job may
+/// finish while the dialog is open, or another machine may replace the catalog.
+struct SongRemovalRequest {
+    let job: SongJob
+    let computer: String?
+
+    func stillMatches(local: [SongJob], remote: [SongJob], connected: String?) -> Bool {
+        let onPhone = local.filter { $0.id == job.id }
+        let onComputer = remote.filter { $0.id == job.id }
+        if let computer {
+            guard !computer.isEmpty, computer == connected, onPhone.isEmpty else { return false }
+        } else if !onComputer.isEmpty { return false }
+        let matches = computer == nil ? onPhone : onComputer
+        guard matches.count == 1, let live = matches.first else { return false }
+        return live.created == job.created && live.title == job.title && live.state == job.state
     }
 }
 

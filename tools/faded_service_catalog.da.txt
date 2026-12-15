@@ -1,0 +1,247 @@
+aave Lån og transaktioner på Aave
+canva Design, billeder og eksport af grafik
+linear Fejl, opgaver og projekter
+notion Noter, dokumenter og fælles viden
+atlassian Opgaver i Jira og sider i Confluence
+todoist Opgaver, projekter og påmindelser
+ticktick Lister, vaner og fokustid
+trello Tavler, lister og opgavekort
+cobrain Fælles hukommelse for AI-agenter
+figma Design og interaktive prototyper
+higgsfield Billeder, video og lyd med AI
+elevenlabs Tale, stemmer og stemmeassistenter
+sentry Fejl og nedbrud i apps
+appsignal Fejl, hastighed og logfiler
+vercel Udgivelser, projekter og byggelog
+cloudflare DNS, lager, Workers og logfiler
+supabase Databaser, funktioner og logfiler
+neon Postgres-projekter, grene og migrering
+prisma Postgres, sikkerhedskopier og apps
+netlify Projekter, udgivelser og webtrafik
+railway Projekter, tjenester og udgivelser
+render Tjenester, udgivelser og logfiler
+cloud66 Apps, udgivelser og servere
+context7 Aktuel dokumentation af kodebiblioteker
+huggingface AI-modeller, datasæt og forskning
+stripe Betalinger og fakturering
+revenuecat Abonnementer, produkter og betalingsmure
+posthog Produktanalyse og styring af funktioner
+airtable Databaser og poster
+firecrawl Søgning og udtræk fra websider
+brave-search Privat websøgning
+resend Automatiske mails fra apps
+omnisend Markedsføring via mail og sms
+postiz Planlægning af sociale opslag
+composio Forbindelser til andre apps og konti
+clickup Opgaver, dokumenter og teamstatus
+coinbase Kryptokurser, porteføljer og handel
+robinhood Investeringskonti og handel
+1inch API-dokumentation og kodeeksempler
+21st React-komponenter til brugerflader
+2chat WhatsApp, sms og opkald
+adobe-analytics Rapporter og segmenter for webtrafik
+adspirer Rapporter om annoncer
+affinity Kunderelationer og forhandlinger
+agentmail Indbakker til AI-agenter
+ahrefs Søgeord og synlighed på nettet
+airwallex Erhvervskonti og firmakort
+akiflow Opgaver og kalenderplanlægning
+aleph Økonomisk planlægning og analyse
+algolia Søgeindeks
+allo Virksomhedstelefoni og sms
+alphavantage Aktier og markedsdata
+amplemarket Potentielle kunder og salgsdata
+amplitude Produktanalyse
+ando Teamchat med agenter
+apify Udtræk og automatisering på nettet
+apollo Virksomhedskontakter og kundeemner
+artie Løbende overførsel af data
+atlan Datakatalog og datakilder
+attio Kunderelationer og salgsaftaler
+aws-knowledge Dokumentation for AWS
+base44 Udvikling af apps med AI
+basecamp Projekter, opgaver og beskeder
+beehiiv Nyhedsbreve og abonnenter
+betterstack Oppetid, logfiler og driftsfejl
+bird Mail, sms og WhatsApp
+blotato Udgivelse på sociale medier
+brex Udgifter, kort og regninger
+brightdata Søgning og dataudtræk på nettet
+browserless Browsere i cloud til AI-agenter
+buffer Planlægning af sociale opslag
+buildkite Automatiske kodekontroller og builds
+calendly Møder og ledige tider
+cartesia Tale og stemmer
+circleback Mødereferater og udskrifter
+clarify Industridata og signaler
+clerk Login og brugere
+clickhouse Forespørgsler med læseadgang i ClickHouse Cloud
+close Kundekartotek og salg
+cloudinary Billed- og videofiler
+coda Dokumenter, sider og tabeller
+coingecko Markedsdata for kryptovaluta
+coinmarketcap Nyheder og kurser for kryptovaluta
+convex Hjælp til opsætning af Convex-apps
+craft Noter, dokumenter og opgaver
+crustdata Virksomheder og personer
+customerio Kundekommunikation
+dart Opgaver og projektdokumenter
+datadog Driftsovervågning og logfiler
+datadog-eu Driftsovervågning og logfiler i EU
+dataforseo Søgninger og placering på nettet
+dealroom Iværksættere og investorer
+deepledger Bogføring i QuickBooks og Xero
+deepwiki Dokumentation af offentlige GitHub-projekter
+dida365 Opgaver og lister
+digitalocean Cloudressourcer og apps
+dropbox Filer og mapper
+eden Indhold og opslag
+era Privatøkonomi
+etoro Portefølje og markedsdata
+evernote Noter og notesbøger
+exa Websøgning for agenter
+excalidraw Håndtegnede diagrammer
+extend Virtuelle kort og udgifter
+fal AI-modeller til medier
+fanvue Statistik for indholdsskabere
+fastmail Mail, kalender og kontakter
+fathom Mødereferater og udskrifter
+feishu Dokumenter, beskeder og grupper
+fellow Mødereferater og opfølgning
+fireflies Mødeudskrifter og søgning
+floot Udvikling og redigering af webapps
+folk Kundekontakter og relationer
+freee Regnskab, personale og fakturaer
+futu Markedsdata og portefølje
+gitbook Dokumentation og vejledninger
+godaddy Søgning efter domænenavne
+gojiberry Kundeemner blandt virksomheder
+grafana Overblik, målinger og logfiler
+granola Søgning i mødenoter
+greenhouse Rekruttering og kandidater
+guru Søgning i virksomhedens viden
+harmonic Virksomheder og investorer
+helium10 Research for sælgere på Amazon
+helpscout Kundehenvendelser og rapporter
+hex Dataprojekter og analyse
+heyreach LinkedIn-kampagner
+highlevel Kundekontakter og markedsføring
+hospitable Korttidsudlejning
+hostinger Webhoteller, domæner og DNS
+hubspot Kundekartotek, aftaler og noter
+ibkr Oplysninger om investeringskonti
+ifttt Automatisering mellem apps og enheder
+incidentio Driftshændelser og vagtplaner
+instantly Opsøgende salg via mail
+intercom Kundesamtaler og support
+invideo Video med AI
+jobtread Byggeprojekter og opgaver
+kajabi Kurser og digitale forretninger
+kensho Økonomiske data fra S&P Global
+kit Nyhedsbreve til følgere
+klaviyo Markedsføring via mail og sms
+knowify Opgaver for håndværkere
+krisp Mødereferater og udskrifter
+lark Dokumenter og teamchat
+launchdarkly Funktionsstyring og forsøg
+lemlist Opsøgende salgskampagner
+littlebird Personlig arbejdshukommelse
+localmcp Apps på din computer
+longbridge Investeringer og markedsdata
+lovable Udvikling af apps ud fra beskrivelser
+lusha Virksomhedskontakter og salgsdata
+magicpatterns Prototyper til brugerflader med AI
+magnific Billed- og videoværktøjer med AI
+mailerlite Markedsføring via mail
+make Visuel automatisering af arbejdsgange
+massive Aktier og kryptokurser
+mem Noter og samlinger
+mercury Virksomhedskonti og transaktioner
+metricool Sociale medier, statistik og planlægning
+miro Tavler, diagrammer og dokumenter
+mixpanel Produktanalyse og rapporter
+mobbin Inspiration til design af apps
+monarch Privatøkonomi og budgetter
+monday Tavler, opgaver og status
+moomoo Børskurser og investeringer
+mural Tavler, noter og diagrammer
+navan Rejser og udgifter
+northbeam Effekt af markedsføring
+omneky Annoncegrafik med AI
+openart Billeder og video med AI
+opusclip Korte klip fra lange videoer
+otter Mødeudskrifter og noter
+pandadoc Dokumenter, tilbud og digitale underskrifter
+parallel Søgning og udtræk fra nettet
+pennylane Regnskab og fakturaer
+picsart Billeder, video og lyd med AI
+pipedrive Salgsaftaler og kontakter
+planetscale Databaser, grene og forespørgsler
+planningcenter Kirkelige aktiviteter, grupper og personer
+plaud Optagelser, udskrifter og resuméer
+postman API-samlinger og arbejdsrum
+profound Synlighed i AI-søgninger
+public Investeringskonti og handel
+pylon Kundehenvendelser
+qonto Erhvervsbank og kort
+quo Forretningsopkald og sms
+raindrop Bogmærker og markeringer
+ramp Udgifter, kort og regninger
+readai Møderapporter og udskrifter
+readwise Markeringer og gemte artikler
+refero Inspiration til brugerflader
+restream Direkte udsendelser og optagelser
+riverside Optagelser, klip og udskrifter
+roam Noter og sider med forbindelser
+runpod GPU-ressourcer og cloudfunktioner
+runway Billeder og video med AI
+ryze Analyse af annoncer
+salesloft Salg og opfølgning
+sanity Indhold og dokumenter
+scrapecreators Offentlige data fra sociale medier
+searchatlas Søgeord, indhold og annoncer
+semrush Søgeord og trafikdata
+seranking Søgeord og websideanalyse
+servicem8 Udgående serviceopgaver
+smartlead Opsøgende salg via mail
+snaptrade Porteføljer og investeringer
+sonarqube Kodekvalitet og sikkerhedsproblemer
+spacefast Udgivelse af sider
+speko AI-stemmeassistenter
+square Betalinger, ordrer og produkter
+statsig Funktionsstyring og forsøg
+sunsama Dagsplaner og opgaver
+superhuman Mail og kalender
+superme Råd fra erfarne brugere
+supermemory Hukommelse på tværs af samtaler
+svelte Dokumentation for Svelte og SvelteKit
+syncro Supportopgaver og udstyr
+tableau Dataanalyse i Tableau Cloud
+tavily Websøgning for agenter
+tessie Køretøjsdata fra Tesla
+tinyfish Websøgning og browsing
+tradingview Markedsdata og analyse
+transcriptapi Udskrifter fra YouTube
+truthifi Overblik over investeringer
+turso Databaser i Turso Cloud
+twilio-docs API-dokumentation for Twilio
+typeform Formularer og svar
+typefully Kladder til sociale opslag
+ubersuggest Analyse af søgeord
+upwork Freelanceopgaver og kompetencer
+videogen Video med AI
+vidiq YouTube-analyse og research
+webflow Websider og indhold
+wellnessproject Motion og sundhedsdata
+whop Digitale produkter og medlemskaber
+windsor Samlet analyse af markedsføring
+withings Sundhedsmålinger
+wix Websider og udviklervejledninger
+wordpress Hjemmesider og opslag
+workable Ansættelser og kandidater
+workos Login og enkeltlogon for virksomheder
+wpvibe Drift af WordPress på egen server
+ynab Budget og forbrug
+you Websøgning og research
+zapier Handlinger på tværs af apps
+zoominfo Virksomheder og kontakter

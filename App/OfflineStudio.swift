@@ -40,6 +40,7 @@ struct OfflineStudio: View {
     @AppStorage(AppStorageKeys.lumiReplyLanguage) var lumiReplyLanguage = "da-DK"
     @State var imageRevision: ChatImageSelection?
     @State var attachedChatPhoto: Data?
+    @State var attachedEditingPhoto: StudioEditingPhoto?
     @State var secondChatPhoto: Data?
     @State var loadingSecondChatPhoto = false
     @State var loadingChatPhoto = false
@@ -134,6 +135,7 @@ struct OfflineStudio: View {
     @State var studioSeed: UInt32?
     @State var basePhoto: PhotosPickerItem?
     @State var baseImage: Data?
+    @State var baseEditingPhoto: StudioEditingPhoto?
     @State var secondBaseImage: Data?
     @State var loadingSecondBase = false
     @State var referenceMask: StudioReferenceMask?
@@ -234,12 +236,24 @@ struct OfflineStudio: View {
                 }
                 .pickerStyle(.menu)
             }
-            FadedDetailText("Markér hele området, der skal ændres, for eksempel hele trøjen. Beskriv derefter resultatet, fx “samme person med bar overkrop” eller “same person, bare chest”.")
+            if sessionPreferences.imageRoute == .phone, referenceMask != nil,
+               let size = baseEditingPhoto?.geometry {
+                Label("PNG · \(size.width) × \(size.height) px", systemImage: "photo")
+                    .font(.subheadline.weight(.semibold))
+                FadedDetailText("Kun markeringen udskiftes. Resten hentes fra originalen på din iPhone. Modellen arbejder på en mindre kopi.")
+            } else {
+                FadedDetailText("Markér hele området, du vil ændre, og beskriv resultatet. Prøv fx “en blå jakke med hvide knapper”.")
+            }
         }
     }
 
-    func setReferenceImage(_ data: Data?) {
+    func setReferenceImage(_ data: Data?, editingPhoto: StudioEditingPhoto? = nil) {
+        if !generatingImages, activeImageRequest?.maskPhoto != nil {
+            activeImageRequest = nil
+            imagePhase = .ready
+        }
         baseImage = data
+        baseEditingPhoto = privateSession && editingPhoto?.preview == data ? editingPhoto : nil
         if data == nil { secondBaseImage = nil; loadingSecondBase = false }
         referenceMask = nil
         showReferenceMaskEditor = false
@@ -319,6 +333,15 @@ struct OfflineStudio: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !showStudioSettings {
+                    if privateSession && !imageOnly {
+                        ToolbarItem(placement: .principal) {
+                            HStack(spacing: 7) {
+                                Image(systemName: "lock").foregroundStyle(palette.iris).accessibilityHidden(true)
+                                Text("Privat chat").font(.title3.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                            }
+                            .accessibilityAddTraits(.isHeader)
+                        }
+                    }
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Tilbage", systemImage: "chevron.left") {
                             if privateSession && !imageOnly && sessionUnlocked {
@@ -331,12 +354,12 @@ struct OfflineStudio: View {
                     if sessionUnlocked && studioPage == .chat {
                         ToolbarItem(placement: .topBarTrailing) {
                             HStack(spacing: 8) {
-                                if privateSession, !imageOnly {
-                                    Button("Søg i samtalen", systemImage: "magnifyingglass") {
-                                        if canShowStudio { conversationSearch.presented = true }
-                                    }.disabled(currentBotTurns.isEmpty || task != nil)
-                                }
-                                Menu("Samtale", systemImage: "ellipsis.circle") {
+                                Menu("Samtale og indstillinger", systemImage: "slider.horizontal.3") {
+                                    if privateSession, !imageOnly {
+                                        Button("Søg i samtalen", systemImage: "magnifyingglass") {
+                                            if canShowStudio { conversationSearch.presented = true }
+                                        }.disabled(currentBotTurns.isEmpty || task != nil)
+                                    }
                                     Button("Ny samtale", systemImage: "square.and.pencil") {
                                         if !hasConversationToClear { newPrivateConversation() }
                                         else { confirmNewConversation = true }
@@ -623,24 +646,30 @@ struct OfflineStudio: View {
     private var privateStudioRail: some View {
         VStack(spacing: 5) {
             if studioPage == .chat {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        Label("Privat session", systemImage: "lock.shield.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.secondary)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Spacer(minLength: 0)
-                        privateChatModelMenu
+                // Private text never goes to the PC. This shortcut opens only
+                // the existing image setup, without copying any chat material.
+                HStack(spacing: 0) {
+                    Label("iPhone", systemImage: "iphone")
+                        .font(.subheadline.bold()).foregroundStyle(palette.onIris)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background { ChatLocationHighlight() }
+                        .accessibilityLabel("Privat tekstchat kører på iPhone")
+                        .accessibilityAddTraits(.isSelected)
+                    Button {
+                        guard privateImagePC != nil, task == nil else { return }
+                        sessionPreferences.imageRoute = .pc
+                        studioPage = .images
+                    } label: {
+                        Label(privateImagePC == nil ? "PC · offline" : "PC · billeder", systemImage: "desktopcomputer")
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                     }
-                    VStack(alignment: .leading, spacing: 0) {
-                        Label("Privat session", systemImage: "lock.shield.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.secondary)
-                        privateChatModelMenu
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityHint("Åbner PC til billeder. Din tekstchat forbliver på iPhone.")
+                    .buttonStyle(.plain)
+                    .disabled(privateImagePC == nil || task != nil)
                 }
-                .padding(.horizontal, 5)
-                .accessibilityHint("Samtalen ryddes, når sessionen slutter.")
+                .padding(.horizontal, 3)
+                .fadedGlassSurface(radius: 24, tint: palette.iris.opacity(0.14), border: palette.border)
             }
             if studioTypeSize.isAccessibilitySize {
                 studioPicker.pickerStyle(.menu).frame(minHeight: 44)
@@ -657,15 +686,19 @@ struct OfflineStudio: View {
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .padding(.horizontal, 3)
                                 .foregroundStyle(selected ? palette.text : palette.secondary)
-                                .background(selected ? palette.raised : Color.clear, in: .rect(cornerRadius: 13))
+                                .overlay(alignment: .bottom) {
+                                    if selected {
+                                        Capsule().fill(palette.iris).frame(height: 2)
+                                            .shadow(color: palette.iris.opacity(0.48), radius: 4)
+                                    }
+                                }
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
-                .padding(3)
-                .background { ChatGlassSurface(radius: 17, colors: [FadedBrand.blue, palette.purple]) }
+                .background(alignment: .bottom) { Rectangle().fill(palette.border).frame(height: 1) }
             }
         }
         .frame(maxWidth: 720)

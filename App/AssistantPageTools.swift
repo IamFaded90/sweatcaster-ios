@@ -6,9 +6,9 @@ enum AssistantPageTools {
     static let specs: [AgentToolSpec] = [
         .init("list_pages", "Find eksisterende Pages for denne AI. input: tom tekst. Se efter emnet før oprettelse."),
         .init("get_page", "Læs Page med aktuelt indhold og version. input: sidens id."),
-        .init("create_page", "Opret en Page. input JSON: id (slug), title, content, refresh_prompt (valgfri). content: summary, kpis, charts, tables. Brug kilder fra denne opgave.", changesData: true, approval: true),
-        .init("update_page", "Opdatér en Page og bevar historikken. input JSON: id, expected_version, content (summary, kpis, charts, tables). Brug get_page først.", changesData: true, approval: true),
-        .init("set_page_schedule", "Skift en Pages opdateringsplan. input JSON: id, expected_version, enabled, interval_minutes, update_prompt. Planen kræver godkendelse.", changesData: true, approval: true)
+        .init("create_page", "Opret en Page. input JSON: id (slug), title, content, refresh_prompt (valgfri). content: summary, kpis, charts, tables. Brug kilder fra denne opgave.", changesData: true, approval: true, inputSources: ["list_pages"]),
+        .init("update_page", "Opdatér en Page og bevar historikken. input JSON: id, expected_version, content (summary, kpis, charts, tables). Brug get_page først.", changesData: true, approval: true, inputSources: ["get_page"]),
+        .init("set_page_schedule", "Skift en Pages opdateringsplan. input JSON: id, expected_version, enabled, interval_minutes, update_prompt. Planen kræver godkendelse.", changesData: true, approval: true, inputSources: ["get_page"])
     ]
 
     static let instructions = """

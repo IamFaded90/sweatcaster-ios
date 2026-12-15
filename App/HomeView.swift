@@ -108,11 +108,11 @@ struct Home: View {
     @State var showAgentAssistant = false
     @State var showMorningOverview = false
     @State var showEvening = false
-    @State var showMystery = false
     @State var showCreativeHub = false
     @State var showPersonalSearch = false
     @State var personalSearchAdvanced = false
     @State var showMoreDestinations = false
+    @State var chooseDockTabs = false
     @State var showCreativeStudioShortcut = false
     @State var showFadedCamera = false
     @State var showProjects = false
@@ -167,6 +167,7 @@ struct Home: View {
     @State var media: Media?
     @State var showChat = false
     @State var newChatRequest: UUID?
+    @State var homeChatFocus = false
     @State var preferPhoneInChat = false
     @State private var tabHistory: [TabDestination] = []
     @State private var restoredNavigation = false
@@ -289,7 +290,9 @@ struct Home: View {
                 homeTabs
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            spacesBar.modifier(FadedDockKeyboardVisibility())
+            if space != .village && (space != .privateChat || !privateTabUnlocked) {
+                spacesBar.modifier(FadedDockKeyboardVisibility())
+            }
         }
         .modifier(PhoneAgendaDelivery(api: model.isDemo || privateStudioPresented || !model.connected ? nil : model.api as? LiveAPI))
         .modifier(ArianCaseDelivery(api: model.isDemo || privateStudioPresented || !model.connected ? nil : model.api as? LiveAPI))
@@ -397,9 +400,12 @@ struct Home: View {
                 .toolbarVisibility(.hidden, for: .tabBar)
                 .tabItem { Label("Musik", systemImage: "music.note") }.tag(Space.music.rawValue)
             DeferredHomeTab(isSelected: selectedHomeTab == Space.resume.rawValue) {
-                AnyView(FadedContinueView(api: studioAPI, open: openEvening))
+                model.isDemo
+                    ? AnyView(ContentUnavailableView("Arbejde i demoen", systemImage: "tray",
+                        description: Text("Dine egne opgaver og filer er skjult, indtil du forlader demoen.")))
+                    : AnyView(FadedContinueView(api: studioAPI, open: openEvening))
             }.toolbarVisibility(.hidden, for: .tabBar)
-                .tabItem { Label("Fortsæt", systemImage: "play.circle") }.tag(Space.resume.rawValue)
+                .tabItem { Label("Arbejde", systemImage: "tray.full") }.tag(Space.resume.rawValue)
             Color.clear
                 .toolbarVisibility(.hidden, for: .tabBar)
                 .tabItem { Label("Film", systemImage: "play.tv") }.tag(Space.entertainment.rawValue)
@@ -472,7 +478,7 @@ struct Home: View {
 
     private var homeTab: some View {
         NavigationStack {
-            tabPage("Hjem") {
+            tabPage("") {
                 header
             }
             .onAppear {
@@ -497,14 +503,14 @@ struct Home: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     HStack(spacing: FadedSpacing.xs) {
-                        if !teamPinned {
-                            Button("Holdet", systemImage: "person.2", action: openTeam)
-                                .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                        }
                         dashboardWordmark
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !model.isDemo {
+                        Button("Afventer dig", systemImage: "bell") { showAttentionQueue = true }
+                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    }
                     Button("Søg i FadedAI", systemImage: "magnifyingglass") { showPersonalSearch = true }
                         .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                         .keyboardShortcut("k", modifiers: .command)
@@ -536,16 +542,9 @@ struct Home: View {
 
     private var dashboardWordmark: some View {
         HStack(spacing: FadedSpacing.s) {
-            Text("f.").font(.system(.headline, design: .rounded).bold())
-                .foregroundStyle(FadedColors.deep).padding(FadedSpacing.xs)
-                .frame(minWidth: 28, minHeight: 28)
-                .background(FadedBrand.gradient, in: RoundedRectangle(cornerRadius: FadedRadius.small))
-                .accessibilityHidden(true)
-            HStack(spacing: 0) {
-                Text("faded").foregroundStyle(palette.text)
-                Text("ai").foregroundStyle(palette.secondary)
-            }
-                .font(FadedTypography.title)
+            FadedArtwork(.mark).frame(width: 34, height: 34)
+            Text("FadedAI").foregroundStyle(palette.text)
+                .font(.title3.bold())
                 .accessibilityLabel("FadedAI").accessibilityAddTraits(.isHeader)
         }
     }
@@ -608,8 +607,11 @@ struct Home: View {
             apply(destination)
             return
         }
-        if origin != .fixed(.privateChat) {
-            if tabHistory.count == 32 { tabHistory.removeFirst() }
+        // Kilde navigation history: retain the nearest surviving destination,
+        // never the private room, expired dynamic tabs or consecutive duplicates.
+        tabHistory = tabHistory.filter { canShow($0) }
+        if origin != .fixed(.privateChat), tabHistory.last != origin, canShow(origin) {
+            if tabHistory.count >= 50 { tabHistory.removeFirst() }
             tabHistory.append(origin)
         }
         apply(destination)

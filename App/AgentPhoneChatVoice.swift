@@ -23,12 +23,26 @@ extension AgentPhoneChat {
                 Button("Klar uden PC · opsæt og start") { stopVoice(); showOfflineSetup = true }
                 Picker("Jeg taler", selection: $dictationLanguage) {
                     Text("Dansk").tag("da-DK")
-                    Text("Engelsk").tag("en-US")
+                    Text("Engelsk (USA)").tag("en-US")
                 }
                 Picker("Pause før håndfri afsendelse", selection: $voicePauseSeconds) {
                     Text("Kort · 1,4 sek.").tag(1.4)
                     Text("Normal · 2,5 sek.").tag(2.5)
                     Text("God tid · 4 sek.").tag(4.0)
+                }
+                if offlineReady {
+                    Toggle("Afbryd med tale i headset · offline", isOn: Binding(
+                        get: { whisper.headsetEnabled }, set: { whisper.headsetEnabled = $0 }
+                    ))
+                    if whisper.headsetEnabled {
+                        Text("Ved håndfri offline-samtale med en hentet stemme lytter mikrofonen også under oplæsning i op til 45 sekunder. Brug Min tur ved højttaler.")
+                    }
+                }
+                if let delay = kokoro.timing.firstMilliseconds {
+                    Text("Seneste lydstart · \(delay) ms")
+                }
+                if kokoro.timing.interruptions + kokoro.timing.timeouts + kokoro.timing.failures > 0 {
+                    Text("Afbrudt \(kokoro.timing.interruptions) · Udløbet \(kokoro.timing.timeouts) · Fejl \(kokoro.timing.failures)")
                 }
                 if offlineReady {
                     Button(isDanish ? "Diktér dansk offline" : "Diktér engelsk offline") { dictateWithWhisper() }
@@ -81,6 +95,9 @@ extension AgentPhoneChat {
             else if whisper.installing {
                 ProgressView("Henter Whisper…")
                 Button("Stop hentning", action: whisper.cancelInstallation).frame(minHeight: 44)
+            }
+            else if whisper.monitoringHeadset {
+                Label("Mikrofon aktiv", systemImage: "mic.fill")
             }
             else if appleDictation.active || whisper.active {
                 Text(dictationLanguage == "en-US" ? "Lytter på engelsk…" : "Lytter på dansk…")
@@ -247,7 +264,7 @@ extension AgentPhoneChat {
                 draft = String(text.prefix(web ? 500 : 1_200))
                 voiceSilence?.cancel()
                 voiceSilence = Task {
-                    let pause = voicePauseSeconds.isFinite ? min(4, max(1.4, voicePauseSeconds)) : 2.5
+                    let pause = AgentVoiceSilence(pause: voicePauseSeconds).delay(after: text)
                     try? await Task.sleep(for: .milliseconds(Int(pause * 1_000)))
                     guard !Task.isCancelled, handsFree, voiceRun == run, phase == .active, !cleanDraft.isEmpty else { return }
                     appleDictation.stop()
@@ -265,6 +282,7 @@ extension AgentPhoneChat {
     func interruptHandsFree() {
         guard handsFree else { return }
         let pending = running
+        let sentText = pendingPrompt
         waitingForVoice = false
         voiceRun = UUID()
         voiceSilence?.cancel()
@@ -279,21 +297,57 @@ extension AgentPhoneChat {
         listeningTask = Task {
             await pending?.value
             guard !Task.isCancelled, handsFree, phase == .active, voiceRun == run else { return }
-            // The interrupted request may have restored its old draft. It must not be dictated again.
-            draft = ""
+            // The cancelled request can restore the old question. Keep unrelated typing.
+            if let sentText, draft == sentText { draft = "" }
+            guard cleanDraft.isEmpty else {
+                stopVoice()
+                notice = "Kladden er bevaret. Send eller ryd den før næste diktering."
+                return
+            }
             listenHandsFree()
         }
     }
 
     @ViewBuilder var handsFreeStatus: some View {
         if handsFree {
-            let state = waitingForVoice ? "Taler · tryk Min tur for at afbryde"
-                : running != nil ? "Tænker · du kan afbryde"
-                : whisper.processing ? "Skriver det, du sagde…" : "Lytter · tal når du er klar"
+            let state = handsFreeLabel
             Label(state, systemImage: waitingForVoice ? "speaker.wave.2" : "waveform")
                 .font(.caption).foregroundStyle(palette.cyan)
                 .accessibilityAddTraits(.updatesFrequently)
         }
+    }
+
+    private var handsFreeLabel: String {
+        if whisper.monitoringHeadset { return "Taler og lytter i headset · du kan afbryde med stemmen" }
+        if waitingForVoice {
+            return kokoro.loading ? "Gør stemmen klar · tryk Min tur for at afbryde" : "Taler · tryk Min tur for at afbryde"
+        }
+        if running != nil { return "Tænker · du kan afbryde" }
+        if whisper.processing { return "Skriver det, du sagde…" }
+        if whisper.active || appleDictation.active { return "Lytter · tal når du er klar" }
+        return "Gør mikrofonen klar…"
+    }
+
+    private func headsetInterruption() -> AgentHeadsetInterruption? {
+        guard handsFreeOffline, handsFree, whisper.headsetEnabled else { return nil }
+        let run = voiceRun
+        return AgentHeadsetInterruption(capture: whisper, pause: voicePauseSeconds, interrupt: {
+            guard voiceRun == run, handsFreeOffline, handsFree, phase == .active else {
+                whisper.cancel()
+                return
+            }
+            waitingForVoice = false
+            pcVoiceReplyID = nil
+            kokoro.stop()
+            notice = "Jeg lytter til din rettelse."
+        }, whenFull: {
+            guard voiceRun == run, handsFreeOffline, handsFree, phase == .active else { return }
+            finishWhisper()
+        }, disconnected: {
+            guard voiceRun == run else { return }
+            stopVoice()
+            notice = "Headsettet blev afbrudt. Mikrofonen er lukket."
+        })
     }
 
     func stopVoice() {
@@ -319,6 +373,7 @@ extension AgentPhoneChat {
     }
 
     func readReply(_ turn: PrivateChatTurn) {
+        guard phase == .active, !Task.isCancelled else { return }
         if speech.playback == .reply(turn.id) {
             speech.stop()
             return
@@ -329,14 +384,20 @@ extension AgentPhoneChat {
             return
         }
         let text = LocalSpeechVoice.replyText(turn.reply)
-        MusicPlayer.shared.pause()
+        // Short replies often do not contain enough evidence for the language recognizer.
         let identifier = voiceOverride.isEmpty ? bot.voice : voiceOverride
-        if let local = DownloadedAgentVoice.selected(identifier) {
+        let downloaded = DownloadedAgentVoice.selected(identifier)
+        let fallback = downloaded?.fixedLanguage ?? (handsFree ? dictationLanguage : (bot.language ?? spokenLanguage))
+        let locale = LocalSpeechVoice.detectedReplyLanguage(text) ?? fallback
+        if handsFree { waitingForVoice = true }
+        MusicPlayer.shared.pause()
+        if let local = downloaded {
             speech.stop()
             pcVoiceReplyID = turn.id
             kokoro.playDownloaded(text: text, voice: local, agentID: bot.id,
-                                  language: LocalSpeechVoice.detectedReplyLanguage(text) ?? "da-DK", rate: bot.voiceRate ?? 1)
-            notice = kokoro.notice ?? "Læser med " + local.label
+                                  language: locale, rate: bot.voiceRate ?? 1, quickStart: true,
+                                  headset: headsetInterruption())
+            notice = kokoro.notice ?? "Læser med " + local.name
             return
         }
         if let voice = AgentPCVoice(rawValue: identifier) {
@@ -352,7 +413,6 @@ extension AgentPhoneChat {
             return
         }
         kokoro.stop()
-        let locale = LocalSpeechVoice.detectedReplyLanguage(text) ?? bot.language ?? "da-DK"
         guard let voice = AgentVoiceSelection.resolve(identifier: identifier, language: locale) else {
             stopVoice()
             notice = AgentVoiceSelection.unavailable

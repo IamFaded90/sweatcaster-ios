@@ -1,8 +1,23 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import NaturalLanguage
+
+private struct AgentSkillDocument: FileDocument {
+    static var markdown: UTType { UTType(filenameExtension: "md") ?? .plainText }
+    static var readableContentTypes: [UTType] { [markdown] }
+    let data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let contents = configuration.file.regularFileContents else { throw AgentSkillLibrary.Failure.format }
+        data = contents
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
 
 /// One optional draft edit in either local chat. No suggestion reads message
-/// history or starts a model, and dismissing it does not edit the saved rule.
+/// history or starts generation. Dismissing it does not edit the saved rule.
 @MainActor struct AgentWorkflowSuggestion: View {
     let owner: UUID
     @Binding var draft: String
@@ -18,7 +33,8 @@ import UniformTypeIdentifiers
                 HStack(spacing: FadedSpacing.xs) {
                     Button {
                         let available = PhoneAgentToolAccess.skillCapabilities(owner: owner)
-                        if let updated = store.applying(hint, owner: owner, draft: draft,
+                        if hint.similarity == nil || PhoneAgentToolAccess.allowed("memory_search", owner: owner),
+                           let updated = store.applying(hint, owner: owner, draft: draft,
                                                        available: available, limit: limit) {
                             draft = updated
                         }
@@ -27,7 +43,7 @@ import UniformTypeIdentifiers
                         HStack {
                             Image(systemName: "list.bullet.rectangle")
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Føj til kladden · " + hint.method.name).font(.subheadline.bold()).lineLimit(1)
+                                Text((hint.method.appliesCheckAutomatically ? "Brug hele metoden · " : "Føj til kladden · ") + hint.method.name).font(.subheadline.bold()).lineLimit(1)
                                 Text(hint.reason).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer(minLength: 0)
@@ -45,7 +61,7 @@ import UniformTypeIdentifiers
                 .padding(.horizontal, FadedSpacing.edge)
             }
         }
-        .task(id: draft) {
+        .task(id: owner.uuidString + draft) {
             hint = nil
             if draft.isEmpty { hidden = false }
             guard !hidden, draft.count >= 8, sizeClass != .compact,
@@ -56,7 +72,36 @@ import UniformTypeIdentifiers
                   methods.contains(where: { $0.workflowOwner == owner && $0.rule != nil }) else { return }
             hint = AgentSkillLibrary.WorkflowHint.best(in: methods, owner: owner, draft: draft,
                 available: PhoneAgentToolAccess.skillCapabilities(owner: owner), limit: limit)
+            guard hint == nil, (20...360).contains(draft.count),
+                  PhoneAgentToolAccess.allowed("memory_search", owner: owner),
+                  methods.contains(where: { $0.workflowOwner == owner && $0.enabledFor.contains(owner) && $0.rule != nil })
+            else { return }
+            let query = draft
+            let labels = AgentSkillLibrary.WorkflowRule.Condition.allCases.map { ($0.rawValue, $0.title) }
+            let scores = await Self.localScores(query, labels: labels)
+            guard !Task.isCancelled, !hidden, query == draft,
+                  PhoneAgentToolAccess.allowed("memory_search", owner: owner),
+                  let similarity = AgentSkillLibrary.WorkflowHint.Similarity(draft: query, scores: scores),
+                  let fresh = try? store.load() else { return }
+            hint = AgentSkillLibrary.WorkflowHint.best(in: fresh, owner: owner, draft: query,
+                available: PhoneAgentToolAccess.skillCapabilities(owner: owner), limit: limit, similarity: similarity)
         }
+    }
+
+    nonisolated private static func localScores(_ query: String, labels: [(String, String)]) async -> [String: Float] {
+        let system = ProcessInfo.processInfo
+        guard !Task.isCancelled, !system.isLowPowerModeEnabled, system.thermalState == .nominal,
+              LocalCompute.headroom > 1_536 * 1_048_576,
+              let model = LocalTextRanking.installedEmbedding() else { return [:] }
+        defer { model.unload() }
+        guard let vector = LocalTextRanking.vector(for: query, using: model) else { return [:] }
+        var scores: [String: Float] = [:]
+        for (key, title) in labels {
+            guard !Task.isCancelled, system.thermalState == .nominal,
+                  let sample = LocalTextRanking.vector(for: title, using: model) else { return [:] }
+            scores[key] = LocalTextRanking.similarity(vector, sample)
+        }
+        return scores
     }
 }
 
@@ -66,6 +111,8 @@ import UniformTypeIdentifiers
     var onDraft: (String) -> Void = { _ in }
     @State private var skills: [AgentSkillLibrary.Skill] = []
     @State private var importing = false
+    @State private var exporting = false
+    @State private var exportDocument: AgentSkillDocument?
     @State private var showContacts = false
     @State private var editing: AgentSkillLibrary.Skill?
     @State private var deleting: AgentSkillLibrary.Skill?
@@ -80,10 +127,16 @@ import UniformTypeIdentifiers
         NavigationStack {
             List {
                 Section("Værktøjer på telefonen") {
+                    if bot.id != VillageBot.lumiID {
+                        NavigationLink { PhoneToolPermissionsView(owner: bot.id) } label: {
+                            Label("Værktøjer og adgang", systemImage: "slider.horizontal.3")
+                        }
+                    }
                     Button("Find en kontakt", systemImage: "person.crop.circle") { showContacts = true }.frame(minHeight: 44)
                     Text("Kalender, Påmindelser og alarmer bruges fra chatten. Browser, kamera og filer ligger også i agentens værktøjsmenu. En Skill tilføjer en arbejdsmetode til de værktøjer, appen allerede har.").font(.footnote).foregroundStyle(.secondary)
                 }
                 if bot.id != VillageBot.lumiID {
+                    AgentSkillStyleChoices(owner: bot.id)
                     Section {
                         NavigationLink {
                             AgentRecipePicker(owner: bot.id) { text in
@@ -140,7 +193,15 @@ import UniformTypeIdentifiers
                 }
             }.scrollContentBackground(.hidden).background { FadedBackground() }.navigationTitle("Færdigheder og telefonværktøjer").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Luk") { dismiss() } }.onAppear(perform: load)
-                .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text]) { result in
+                .fileExporter(isPresented: $exporting, document: exportDocument,
+                              contentType: AgentSkillDocument.markdown, defaultFilename: "SKILL.md") { result in
+                    exportDocument = nil
+                    switch result {
+                    case .success: notice = "SKILL.md er gemt som en selvstændig kopi i Filer."
+                    case .failure(let error): notice = error.localizedDescription
+                    }
+                }
+                .fileImporter(isPresented: $importing, allowedContentTypes: [AgentSkillDocument.markdown, .plainText, .text]) { result in
                     do {
                         let url = try result.get(), scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                         guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 24_000 else { throw AgentSkillLibrary.Failure.format }
@@ -159,7 +220,7 @@ import UniformTypeIdentifiers
                 } message: { skill in
                     Text(skill.workflowOwner == nil
                          ? "Færdigheden fjernes for alle agenter. Kildefilen og tidligere opgaver bevares."
-                         : "Metoden og dens tidligere regel fjernes fra \(bot.name). Opgaver, filer og resultater bevares.")
+                         : "Færdigheden og alle regelversioner fjernes fra \(bot.name). Opgaver, resultater, kildefiler og eksporterede kopier bevares.")
                 }
         }
     }
@@ -183,6 +244,26 @@ import UniformTypeIdentifiers
                 Button("Redigér regel · v\(skill.revision)", systemImage: "slider.horizontal.3") {
                     editing = skill
                 }.frame(minHeight: 44)
+                DisclosureGroup("Afprøv og eksportér SKILL.md") {
+                    Text("Kopien indeholder navn, trin og den aktuelle regel. Ved import vælger du selv, om den skal slås til. Slet kopien separat i Filer.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("Afprøv uden at sende", systemImage: "checkmark.circle") {
+                        do {
+                            let data = try store.exportFile(skill, owner: bot.id)
+                            let copy = try AgentSkillLibrary.parse(data, owner: bot.id)
+                            previewQuestion = copy.invocation
+                            notice = missing.isEmpty
+                                ? "SKILL.md kunne genindlæses med de samme trin. Ingen værktøjer blev brugt."
+                                : "SKILL.md kunne genindlæses. Mangler adgang til " + missing.joined(separator: ", ")
+                        } catch { notice = error.localizedDescription }
+                    }.frame(minHeight: 44)
+                    Button("Gem SKILL.md i Filer", systemImage: "square.and.arrow.up") {
+                        do {
+                            exportDocument = AgentSkillDocument(data: try store.exportFile(skill, owner: bot.id))
+                            exporting = true
+                        } catch { notice = error.localizedDescription }
+                    }.frame(minHeight: 44)
+                }
                 Button("Føj til kladden", systemImage: "square.and.pencil") {
                     onDraft(skill.invocation)
                     dismiss()
@@ -190,7 +271,7 @@ import UniformTypeIdentifiers
                 .disabled(!skill.enabledFor.contains(bot.id) || !missing.isEmpty || !skill.unsupported.isEmpty)
                 .frame(minHeight: 44)
             }
-            Button(skill.requiresExplicitUse == true ? "Slet arbejdsmetoden" : "Slet for alle agenter",
+            Button(skill.workflowOwner != nil ? "Slet hos denne AI" : "Slet for alle agenter",
                    systemImage: "trash", role: .destructive) { deleting = skill }.frame(minHeight: 44)
         }.buttonStyle(.borderless).padding(.vertical, 4)
     }
@@ -201,7 +282,42 @@ import UniformTypeIdentifiers
         catch { notice = error.localizedDescription }
         load()
     }
-    private func importSkill(_ data: Data) { do { let skill = try store.importFile(data); load(); notice = "\(skill.name) er importeret. Gennemgå den og slå den til for \(bot.name)." } catch { notice = error.localizedDescription } }
+    private func importSkill(_ data: Data) { do { let skill = try store.importFile(data, owner: bot.id); load(); notice = "\(skill.name) er importeret. Gennemgå den og slå den til for \(bot.name)." } catch { notice = error.localizedDescription } }
+}
+
+@MainActor private struct AgentSkillStyleChoices: View {
+    let owner: UUID
+    @State private var values: [String] = []
+    @State private var notice: String?
+
+    var body: some View {
+        Section {
+            DisclosureGroup("Svarstil hos denne AI") {
+                ForEach(AgentChatPreferences.StyleChoice.allCases, id: \.self) { category in
+                    Picker(category.rawValue, selection: Binding<String?>(
+                        get: { category.selected(in: values) },
+                        set: { choice in
+                            let saved = category.set(choice, owner: owner, snapshot: values)
+                            values = AgentChatPreferences.values(for: owner)
+                            notice = saved ? nil : "Intet ændret. Tjek de gemte ønsker og ledig plads."
+                        }
+                    )) {
+                        Text("Intet personligt valg").tag(nil as String?)
+                        ForEach(category.choices, id: \.self) { option in
+                            Text(option).tag(Optional(option))
+                        }
+                    }
+                }
+                Text("Dit valg erstatter tidligere ønsker om samme emne hos denne AI. Vælg Intet personligt valg for at slette det. Fælles ønsker bevares, og beskeden i chatten har forrang.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if !PhoneAgentToolAccess.allowed("memory_search", owner: owner) {
+                    Text("Gemte ønsker er slået fra i lokale agentopgaver, mens hukommelse er deaktiveret.")
+                        .font(.footnote)
+                }
+                if let notice { Text(notice).font(.footnote) }
+            }
+        }.onAppear { values = AgentChatPreferences.values(for: owner) }
+    }
 }
 
 @MainActor private struct AgentRuleFields: View {
@@ -249,6 +365,9 @@ import UniformTypeIdentifiers
     let skill: AgentSkillLibrary.Skill
     let change: (AgentSkillLibrary.Store.Change) throws -> Void
     @State private var rule: AgentSkillLibrary.WorkflowRule?
+    @State private var lesson = ""
+    @State private var proposalID: UUID?
+    @State private var clearingHistory = false
     @State private var notice: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -264,28 +383,109 @@ import UniformTypeIdentifiers
                 Section("Gemt · v\(skill.revision)") {
                     Text(skill.description)
                     Text(skill.rule?.instruction ?? "Ingen regel").font(.subheadline).foregroundStyle(.secondary)
-                }
-                AgentRuleFields(rule: $rule)
-                if let previous = skill.previousRule {
-                    Section("Tidligere regel") {
-                        Text(previous.rule?.instruction ?? "Ingen regel").font(.subheadline)
-                        Button("Gendan den tidligere regel", systemImage: "arrow.uturn.backward") {
-                            apply(.undoRule)
-                        }.disabled(rule != skill.rule)
+                    if let owner = skill.workflowOwner, skill.enabledFor.contains(owner), skill.rule != nil {
+                        Label(skill.appliesCheckAutomatically ? "Automatisk kontrol er slået til" : "Kun efter eget valg",
+                              systemImage: skill.appliesCheckAutomatically ? "checkmark.shield.fill" : "hand.tap")
+                        Button(skill.appliesCheckAutomatically ? "Slå automatisk kontrol fra" : "Brug reglen i lignende opgaver") {
+                            apply(.automaticCheck(!skill.appliesCheckAutomatically))
+                        }
+                        .disabled(rule != skill.rule || proposalID != nil)
+                        Text("Denne AI kan bruge reglen på iPhone, når din besked passer, og hukommelse er tilladt. Ingen filer eller tidligere godkendelser følger med. Ændrer du reglen, skal den aktiveres igen.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                Text("Reglen bruges kun, når du vælger metoden. Adgang og værktøjer er uændrede. Kun den seneste ændring kan fortrydes.")
+                revisionSection
+                AgentRuleFields(rule: $rule).disabled(proposalID != nil)
+                if rule != skill.rule {
+                    Section("Ændringer ved næste gemning") {
+                        if skill.rule?.condition != rule?.condition {
+                            diff("Betingelse", from: skill.rule?.condition.title, to: rule?.condition.title)
+                        }
+                        if skill.rule?.unclear != rule?.unclear {
+                            diff("Ved tvivl", from: skill.rule?.unclear.title, to: rule?.unclear.title)
+                        }
+                        Button("Fortryd kladden") { rule = skill.rule; notice = nil }
+                            .disabled(proposalID != nil)
+                    }
+                }
+                if !skill.history.isEmpty {
+                    Section("Tidligere regler") {
+                        ForEach(Array(skill.history.enumerated()), id: \.offset) { _, snapshot in
+                            DisclosureGroup("Version \(snapshot.version ?? 1)") {
+                                Text(snapshot.rule?.instruction ?? "Ingen regel").font(.subheadline)
+                                Button("Hent til kladden", systemImage: "arrow.uturn.backward") {
+                                    rule = snapshot.rule
+                                }.disabled(proposalID != nil)
+                            }
+                        }
+                        Button("Slet tidligere regler", role: .destructive) { clearingHistory = true }
+                            .disabled(rule != skill.rule || proposalID != nil)
+                            .confirmationDialog("Slet alle tidligere regler? Den aktuelle metode og eksporterede kopier bevares.", isPresented: $clearingHistory) {
+                                Button("Slet tidligere regler", role: .destructive) { apply(.clearHistory) }
+                            }
+                    }
+                }
+                Text("Op til otte tidligere regler gemmes. Gendan en regel i kladden, gennemgå den og tryk Gem. Hver ændring slår automatisk kontrol fra. Adgang og værktøjer er uændrede.")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let notice { Text(notice) }
             }
             .scrollContentBackground(.hidden).background { FadedBackground() }
             .navigationTitle(skill.name).navigationBarTitleDisplayMode(.inline)
+            .task(id: proposalID) {
+                if let id = proposalID { await propose(id) }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Gem") { apply(.setRule(rule)) }.disabled(rule == skill.rule)
+                    Button("Gem") { apply(.setRule(rule)) }.disabled(rule == skill.rule || proposalID != nil)
                 }
             }
+        }
+    }
+
+    private var revisionSection: some View {
+        Section("Foreslå ændring på iPhone") {
+            TextField("Fx spørg ved tvivl om fragt", text: $lesson, axis: .vertical)
+                .lineLimit(1...4).disabled(proposalID != nil)
+            if proposalID != nil {
+                ProgressView("Forbereder forslag på iPhone")
+                Button("Stop forslag") { proposalID = nil }
+            } else {
+                Button("Lav forslag", systemImage: "wand.and.stars") {
+                    notice = nil
+                    proposalID = UUID()
+                }
+                .disabled(lesson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || lesson.unicodeScalars.count > 500)
+            }
+            Text("Kun din beskrivelse og reglens to valg bruges. Gennemgå forslaget, før du gemmer.").font(.caption)
+            if lesson.unicodeScalars.count > 500 { Text("Brug højst 500 tegn.").font(.caption) }
+        }
+    }
+
+    private func diff(_ label: String, from: String?, to: String?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.subheadline.weight(.semibold))
+            Text("Før · " + (from ?? "Ingen")).foregroundStyle(.secondary)
+            Text("Nu · " + (to ?? "Ingen"))
+        }.font(.footnote)
+    }
+
+    private func propose(_ id: UUID) async {
+        typealias Revision = AgentSkillLibrary.RuleRevision
+        defer { if proposalID == id { proposalID = nil } }
+        guard let owner = skill.workflowOwner, skill.requiresExplicitUse == true else { return }
+        let model = PhoneModels.readyTextModel(for: owner)
+        guard PhoneModels.isReady(model) else { notice = "Hent en lokal chatmodel eller ret reglen selv."; return }
+        do {
+            let raw = try await PhoneAgentCoordinator.infer(model: model, cloud: nil,
+                prompt: Revision.prompt(current: rule, lesson: lesson), instructions: Revision.instructions)
+            try Task.checkCancellation()
+            guard proposalID == id else { return }
+            let proposed = try Revision.decode(raw)
+            notice = proposed == rule ? "Forslaget er identisk med den valgte regel." : "Forslaget står i kladden. Intet er gemt."
+            rule = proposed
+        } catch {
+            if !Task.isCancelled, proposalID == id { notice = "Intet brugbart forslag. Reglen er bevaret. Du kan rette den selv." }
         }
     }
 
@@ -389,23 +589,40 @@ import UniformTypeIdentifiers
 
 @MainActor struct AgentWorkflowReview: View {
     let steps: [AgentSkillLibrary.WorkflowStep]
+    let owner: UUID
     let save: (String, [AgentSkillLibrary.WorkflowStep], AgentSkillLibrary.WorkflowRule?) throws -> Void
     @State private var rule: AgentSkillLibrary.WorkflowRule?
     @State private var name = ""
     @State private var selected: Set<AgentSkillLibrary.WorkflowStep>
     @State private var notice: String?
+    @State private var lesson = ""
+    @State private var suggestionID: UUID?
     @Environment(\.dismiss) private var dismiss
 
-    init(steps: [AgentSkillLibrary.WorkflowStep], save: @escaping (String, [AgentSkillLibrary.WorkflowStep], AgentSkillLibrary.WorkflowRule?) throws -> Void) {
+    init(steps: [AgentSkillLibrary.WorkflowStep], owner: UUID, lesson: String? = nil,
+         save: @escaping (String, [AgentSkillLibrary.WorkflowStep], AgentSkillLibrary.WorkflowRule?) throws -> Void) {
         self.steps = steps
+        self.owner = owner
         self.save = save
+        _lesson = State(initialValue: lesson ?? "")
         _selected = State(initialValue: Set(steps))
     }
 
     var body: some View {
         NavigationStack {
             List {
+                Section("Få et forslag på iPhone") {
+                    TextField("Hvad skal kunne bruges igen?", text: $lesson, axis: .vertical)
+                        .lineLimit(1...4).disabled(suggestionID != nil)
+                    Button("Foreslå metode", systemImage: "sparkles") {
+                        notice = nil
+                        suggestionID = UUID()
+                    }
+                    .disabled(suggestionID != nil || lesson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if suggestionID != nil { ProgressView("Skriver metodeforslag…") }
+                }
                 TextField("Navn på arbejdsmetode", text: $name)
+                    .disabled(suggestionID != nil)
                 Section("Vælg de trin, der kan bruges igen") {
                     ForEach(steps, id: \.self) { step in
                         Toggle(isOn: Binding(get: { selected.contains(step) }, set: { enabled in
@@ -419,7 +636,8 @@ import UniformTypeIdentifiers
                         }
                     }
                 }
-                AgentRuleFields(rule: $rule)
+                .disabled(suggestionID != nil)
+                AgentRuleFields(rule: $rule).disabled(suggestionID != nil)
                 Text("Kun dit navn på metoden, de valgte trin og din eventuelle regel gemmes. Undgå personoplysninger i navnet. Du vælger selv metoden i en ny opgave. Ingen adgang eller godkendelser følger med.")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let notice { Text(notice).foregroundStyle(.secondary) }
@@ -433,9 +651,34 @@ import UniformTypeIdentifiers
                         do { try save(name, steps.filter { selected.contains($0) }, rule); dismiss() }
                         catch { notice = error.localizedDescription }
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selected.isEmpty)
+                    .disabled(suggestionID != nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selected.isEmpty)
                 }
             }
+            .task(id: suggestionID) { if let suggestionID { await suggest(suggestionID) } }
+        }
+    }
+
+    private func suggest(_ id: UUID) async {
+        defer { if suggestionID == id { suggestionID = nil } }
+        do {
+            let model = PhoneModels.readyTextModel(for: owner)
+            guard !model.isEmpty else {
+                notice = "Vælg en lokal tekstmodel først."
+                return
+            }
+            let input = try AgentSkillLibrary.DraftMethod.prompt(lesson: lesson, verified: steps)
+            let raw = try await PhoneAgentCoordinator.infer(model: model, cloud: nil, prompt: input,
+                                                            instructions: AgentSkillLibrary.DraftMethod.rules)
+            try Task.checkCancellation()
+            let suggestion = try AgentSkillLibrary.DraftMethod.decode(raw, verified: steps)
+            name = suggestion.name
+            selected = Set(suggestion.steps)
+            rule = suggestion.rule
+            notice = "Gennemgå forslaget. Metoden gemmes først, når du trykker Gem."
+        } catch is CancellationError {
+            return
+        } catch {
+            notice = error.localizedDescription
         }
     }
 }

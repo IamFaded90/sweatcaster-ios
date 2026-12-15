@@ -31,6 +31,8 @@ import UniformTypeIdentifiers
     @State private var importing = false
     @State private var documentImport: Task<Void, Never>?
     @State private var removingFile: AgentWorkspace.File?
+    @State private var removingCode: AgentWorkspace.Job?
+    @State private var stoppingComputer: AgentWorkspace.Job?
     @State private var shortcutName = ""
     @State private var shortcutPurpose = ""
     @State private var shortcutInput = ""
@@ -92,6 +94,7 @@ import UniformTypeIdentifiers
                 }
                 switch page {
                 case .work:
+                    PinnedPhoneResult(owner: bot.id)
                     if runner.snapshot.assistantRuns?.isEmpty == false { assistantRuns }
                     if !runner.snapshot.jobs.isEmpty { jobs }
                     if prompt.isEmpty && runner.snapshot.jobs.isEmpty { suggestions }
@@ -120,6 +123,18 @@ import UniformTypeIdentifiers
                 }
             }
             .sheet(isPresented: $showingComputer) { computerSheet }
+            .confirmationDialog("Slet opgaven med dens kode og gemte input?",
+                isPresented: Binding(get: { removingCode != nil }, set: { if !$0 { removingCode = nil } }),
+                titleVisibility: .visible, presenting: removingCode) { job in
+                    Button("Slet opgave", role: .destructive) {
+                        runner.change { try runner.storage.removeSavedCode(job) }
+                    }
+                } message: { job in Text(job.prompt + "\nFilerne i arbejdsrummet bevares.") }
+            .confirmationDialog("Stop opgaven på PC’en?",
+                isPresented: Binding(get: { stoppingComputer != nil }, set: { if !$0 { stoppingComputer = nil } }),
+                titleVisibility: .visible, presenting: stoppingComputer) { job in
+                    Button("Stop på PC", role: .destructive) { runner.stopComputer(job, api: api) }
+                } message: { job in Text(job.prompt + "\nPC’en skal bekræfte stoppet. Et allerede færdigt resultat hentes i stedet.") }
             .fileImporter(isPresented: $importing, allowedContentTypes: AgentDocumentIndex.localTypes) { result in
                 importDocument(result)
             }
@@ -146,25 +161,33 @@ import UniformTypeIdentifiers
         return { runner.pause() }
     }
 
+    private var draftSelection: AgentWorkspace.DraftSelection {
+        .init(owner: bot.id, kind: kind, recipe: recipe, first: inputFileID, second: secondFileID)
+    }
+
     private func importDocument(_ result: Result<URL, Error>) {
         guard documentImport == nil else { return }
         do {
             let url = try result.get()
             let forWork = page == .work
-            let asSecondFile = recipe == .compare && inputFileID != nil
+            let selection = draftSelection
             documentImport = Task {
                 defer { documentImport = nil }
                 let reader = Task.detached(priority: .userInitiated) { try AgentDocumentIndex.ingest(url) }
                 do {
                     let document = try await withTaskCancellationHandler { try await reader.value } onCancel: { reader.cancel() }
                     try Task.checkCancellation()
+                    guard selection.owner == bot.id else { return }
                     runner.change {
                         let imported = AgentWorkspaceRunner.importedFile(document)
                         let file = try runner.storage.addFile(name: imported.name, text: imported.text,
                             id: imported.id, deadlines: imported.deadlines)
-                        if forWork {
-                            if asSecondFile { secondFileID = file.id }
-                            else { inputFileID = file.id }
+                        if forWork, page == .work {
+                            switch selection.attachment(ifUnchanged: draftSelection) {
+                            case .first: inputFileID = file.id
+                            case .second: secondFileID = file.id
+                            case nil: break
+                            }
                         }
                     }
                 } catch {
@@ -267,11 +290,15 @@ import UniformTypeIdentifiers
                 if kind == .document && recipe != .deadlines { modelPicker }
                 if kind == .research { FadedDetailText("Søger via internettet og gemmer et overblik med kilder her. Kræver internet.") }
                 if kind == .computer {
-                    FadedDetailText(api == nil ? "Opgaven gemmes, indtil du forbinder din PC og åbner arbejdsrummet igen." : "Din PC udfører opgaven. Du følger status og resultat her.")
+                    FadedDetailText(api == nil ? "Opgaven gemmes på iPhone. Vælg Send til tilsluttet PC i opgaven, når din PC er forbundet." : "Din PC udfører opgaven. Du følger status og resultat her.")
                 }
                 if prompt.count > 1_200 { Text("Forkort opgaven til 1.200 tegn. Den fylder \(prompt.count) tegn.").font(.caption).foregroundStyle(palette.coralText) }
-                if runner.active != nil {
-                    Label("En opgave er allerede i gang nedenfor.", systemImage: "hourglass").font(.subheadline)
+                if documentImport != nil {
+                    Label("Vent på dokumentet, før du starter.", systemImage: "doc.badge.clock").font(.subheadline)
+                } else if prompt.count > 1_200 {
+                    Label("Forkort teksten med \(prompt.count - 1_200) tegn. Du kan også vedhæfte et dokument.", systemImage: "text.badge.minus").font(.subheadline)
+                } else if runner.active != nil {
+                    Label("En opgave er allerede i gang.", systemImage: "hourglass").font(.subheadline)
                 }
                 FadedPrimaryButton(kind == .computer && api == nil ? "Gem til min PC" : "Lad \(bot.name) gå i gang", icon: "arrow.up") { start() }
                     .disabled(!canStart)
@@ -280,7 +307,8 @@ import UniformTypeIdentifiers
     }
 
     private var canStart: Bool {
-        guard runner.active == nil, prompt.count <= 1_200 else { return false }
+        guard AgentWorkspace.DraftSelection.acceptsStart(importing: documentImport != nil,
+                active: runner.active != nil, count: prompt.count) else { return false }
         if kind == .document {
             if recipe == .deadlines { return inputFileID != nil }
             if recipe == .compare {
@@ -472,9 +500,15 @@ import UniformTypeIdentifiers
                             }
                             Text(job.result.isEmpty ? "Opgaven er gemt." : job.result).textSelection(.enabled)
                             if runner.active != job.id, job.kind != .shortcut, job.kind != .localCode, job.kind != .browser, job.state != .completed, job.state != .cancelled {
-                                Button(job.submitted ? "Kontrollér på PC" : "Fortsæt", systemImage: "arrow.clockwise") {
+                                Button(job.submitted ? "Kontrollér på PC" : job.kind == .computer ? "Send til tilsluttet PC" : "Fortsæt", systemImage: "arrow.clockwise") {
                                     runner.run(job.id, bot: bot, api: api, model: selectedModel)
-                                }.disabled(runner.active != nil)
+                                }.disabled(runner.active != nil || (job.kind == .computer && api == nil))
+                                if job.kind == .computer, [.checking, .waitingForPC].contains(job.state) {
+                                    Button(job.submitted ? "Stop på PC" : "Sæt opgaven på pause", systemImage: "stop.circle") {
+                                        if job.submitted { stoppingComputer = job }
+                                        else { runner.stopComputer(job, api: api) }
+                                    }.disabled(runner.active != nil)
+                                }
                             }
                             if job.kind == .shortcut && job.state == .checking {
                                 Text("Intet svar fra Genveje endnu. Kontrollér appen, før du starter genvejen igen.").font(.caption)
@@ -482,10 +516,13 @@ import UniformTypeIdentifiers
                             if job.kind == .browser, job.state != .completed, job.state != .cancelled {
                                 NavigationLink("Åbn browseropgaven") { AgentBrowserView(bot: bot, model: selectedModel, initialJobID: job.id) }
                             }
-                            if job.kind == .localCode, let code = job.localCode {
-                                NavigationLink("Åbn det lokale værktøj") {
+                            if job.kind == .localCode, job.state != .running, let code = job.localCode {
+                                NavigationLink(job.runsLinux == true ? "Åbn Linux med gemt input" : "Åbn det lokale værktøj") {
                                     AgentLocalCodeView(bot: bot, model: selectedModel, initialRecipe: .init(name: String(job.prompt.dropFirst("Lokal kode: ".count)), code: code), initialInput: job.localInput, initialJob: job.id, linux: job.runsLinux == true, initialFiles: job.localFiles ?? [], embeddedInNavigation: true, onResult: fileAction)
                                 }
+                                Button("Slet opgave og input", systemImage: "trash", role: .destructive) {
+                                    removingCode = job
+                                }.frame(minHeight: 44)
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
@@ -494,18 +531,35 @@ import UniformTypeIdentifiers
                                     .font(.caption).foregroundStyle(palette.secondary)
                             }.padding(.vertical, 4)
                         }
+                        if let fileID = job.fileID, job.state == .completed,
+                           let file = runner.snapshot.files.first(where: { $0.id == fileID }) {
+                            NavigationLink {
+                                AgentWorkspaceFileView(file: file, storage: runner.storage, use: fileAction)
+                            } label: { Label("Åbn " + file.name, systemImage: "doc.text").frame(minHeight: 44) }
+                        }
+                        if runner.localJobID == job.id {
+                            Button("Stop og gem input", systemImage: "stop.circle") {
+                                runner.stopLocalJob(job.id)
+                            }.frame(minHeight: 44)
+                        }
                         if runner.active == job.id {
                             HStack {
                                 ProgressView().accessibilityLabel("Arbejder på opgaven")
                                 Text("\(bot.name) arbejder…").font(.subheadline)
                                 Spacer()
-                                Button("Pause", systemImage: "pause") { runner.pause() }.frame(minHeight: 44)
+                                if job.kind != .computer {
+                                    Button("Pause", systemImage: "pause") { runner.pause() }.frame(minHeight: 44)
+                                }
                             }.accessibilityAddTraits(.updatesFrequently)
                         }
                     }
                 }
-                .contextMenu { if runner.active != job.id && job.state != .checking {
-                    Button("Slet", role: .destructive) { runner.change { try runner.storage.edit { $0.jobs.removeAll { $0.id == job.id } } } }
+                .contextMenu { if runner.active != job.id && job.state != .checking && job.state != .running {
+                    if job.kind == .localCode {
+                        Button("Slet", role: .destructive) { removingCode = job }
+                    } else {
+                        Button("Slet", role: .destructive) { runner.change { try runner.storage.edit { $0.jobs.removeAll { $0.id == job.id } } } }
+                    }
                 } }
             }
             if runner.snapshot.jobs.count > 3 {

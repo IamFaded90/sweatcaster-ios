@@ -1,21 +1,63 @@
 import SwiftUI
 import CryptoKit
 import OfflineVoiceRuntime
+import FadedAISpeakerRuntime
 import FadedAICloneRuntime
 
 struct DownloadedAgentVoice: Identifiable, Equatable {
     let code: String
     static let presets = ["F1","F2","F3","F4","F5","M1","M2","M3","M4","M5"].map(Self.init(code:))
     static var all: [Self] { presets + ((try? ClonedVoice.Store().list()) ?? []).filter { $0.previewApproved && ClonedVoice.Store().ready($0.id) }.map { Self(code: "clone." + $0.id.uuidString.lowercased()) } }
-    @MainActor static var playable: [Self] { all.filter { AgentVoiceDownload.available($0) } }
+    @MainActor static var playable: [Self] { playable(in: "da-DK") }
     var cloneID: UUID? { code.hasPrefix("clone.") ? UUID(uuidString: String(code.dropFirst(6))) : nil }
-    var id: String { cloneID.map { "chatterbox-" + $0.uuidString.lowercased() } ?? ("supertonic3-" + code) }
+    var engine: NativeVoicePack? {
+        guard code.hasPrefix("native."), let part = code.split(separator: ".").dropFirst().first else { return nil }
+        return NativeVoicePack(rawValue: String(part))
+    }
+    var speaker: String { String(code.split(separator: ".", maxSplits: 2).last ?? "") }
+    var fixedLanguage: String? {
+        switch engine {
+        case .phonon, .pocket: "en-US"
+        case .plapre: "da-DK"
+        default: nil
+        }
+    }
+    var isAutomatic: Bool { ["voice.auto", "voice.fast", "voice.natural"].contains(code) }
+    var id: String {
+        if isAutomatic || engine != nil { return code }
+        return cloneID.map { "chatterbox-" + $0.uuidString.lowercased() } ?? ("supertonic3-" + code)
+    }
     var name: String {
+        if isAutomatic { return code == "voice.fast" ? "Hurtigst" : code == "voice.natural" ? "Mest naturlig" : "Auto · iPhone" }
+        if engine == .phonon && speaker.hasPrefix("en_us_") { return "Phonon · " + String(speaker.dropFirst(6)) + " (USA)" }
+        if let engine { return engine.name + " · " + speaker.replacingOccurrences(of: "_", with: " ") }
         if let cloneID { return (try? ClonedVoice.Store().list())?.first { $0.id == cloneID }?.name ?? "Egen stemme" }
         return (code.hasPrefix("F") ? "Kvindelig stemme " : "Mandlig stemme ") + String(code.suffix(1))
     }
-    var label: String { name + " · dansk på iPhone" }
-    static func selected(_ id: String) -> Self? { all.first { $0.id == id } }
+    var label: String {
+        if engine == .plapre { return name + " · dansk" }
+        if engine == .phonon { return name + " · amerikansk engelsk" }
+        if engine == .pocket { return name + " · engelsk, accent varierer" }
+        return name + " · dansk og engelsk på iPhone"
+    }
+    static func selected(_ id: String) -> Self? {
+        let candidate = Self(code: id)
+        if candidate.isAutomatic { return candidate }
+        if let engine = candidate.engine, engine.voices.contains(candidate.speaker) { return candidate }
+        return all.first { $0.id == id }
+    }
+}
+
+extension DownloadedAgentVoice {
+    // The host, film companion and Danish audition use the same local catalogue.
+    @MainActor static func playable(in language: String) -> [Self] {
+        let local = all.filter { AgentVoiceDownload.available($0) }
+        let packs: [NativeVoicePack] = language.hasPrefix("en") ? [.phonon, .pocket, .supertonic] : [.supertonic, .plapre]
+        let native = packs.filter { $0.installed && $0.supports(language) }.flatMap { pack in
+            pack.voices.map { Self(code: "native." + pack.rawValue + "." + $0) }
+        }
+        return language.hasPrefix("en") ? native + local : local + native
+    }
 }
 
 private struct VoicePackAsset: Sendable {
@@ -163,6 +205,52 @@ private actor LocalVoiceSynthesis {
     @Published private(set) var progress: Double?
     @Published private(set) var message: String?
     private var task: Task<Void, Never>?
+    private var legacyReaders = 0
+    var installedVoiceCount: Int {
+        let original = installed ? DownloadedAgentVoice.presets.count : 0
+        return NativeVoicePack.allCases.filter { $0.installed }.reduce(original) { $0 + $1.voices.count }
+    }
+    @Published private(set) var installing: NativeVoicePack?
+    @Published private(set) var nativeProgress = 0.0
+    @Published private(set) var nativeNotice: String?
+    @Published private(set) var activePacks = [NativeVoicePack: Int]()
+    private var installTask: Task<Void, Never>?
+    private var installID = UUID()
+
+    func install(_ pack: NativeVoicePack) {
+        guard installing == nil, activePacks[pack] == nil else { return }
+        installing = pack
+        nativeProgress = 0
+        nativeNotice = nil
+        let id = UUID()
+        installID = id
+        installTask = Task {
+            defer { installing = nil; installTask = nil }
+            do {
+                try await NativeSpeech.shared.install(pack) { progress in
+                    Task { @MainActor in
+                        if self.installID == id { self.nativeProgress = progress }
+                    }
+                }
+                nativeNotice = pack.name + " er klar på iPhone."
+            } catch {
+                nativeNotice = Task.isCancelled ? "Hentning stoppet. Du kan fortsætte eller slette filerne." :
+                    "Pakken kunne ikke hentes og kontrolleres. Tjek plads og internet, og prøv igen."
+            }
+        }
+    }
+    func stopInstall() { installTask?.cancel() }
+    func remove(_ pack: NativeVoicePack) {
+        guard installing == nil, activePacks[pack] == nil else { return }
+        installing = pack
+        Task {
+            defer { installing = nil }
+            do {
+                try await NativeSpeech.shared.remove(pack)
+                nativeNotice = pack.name + " er slettet fra denne iPhone."
+            } catch { nativeNotice = "Kunne ikke slette pakken. Stop oplæsningen og prøv igen." }
+        }
+    }
     func download() {
         guard task == nil, !installed else { return }
         progress = 0
@@ -191,6 +279,10 @@ private actor LocalVoiceSynthesis {
     func cancel() { task?.cancel() }
     func remove() {
         guard task == nil else { return }
+        guard legacyReaders == 0 else {
+            message = "Stemmen er i brug. Stop oplæsningen først."
+            return
+        }
         do {
             if FileManager.default.fileExists(atPath: VoicePackFiles.base.path) {
                 try FileManager.default.removeItem(at: VoicePackFiles.base)
@@ -202,18 +294,25 @@ private actor LocalVoiceSynthesis {
         } catch { message = "Stemmepakken kunne ikke slettes. Prøv igen." }
     }
     static func audio(_ text: String, voice: DownloadedAgentVoice, language: String, rate: Double) async throws -> Data {
-        if let id = voice.cloneID { return try await ClonedVoiceManager.audio(text, id: id, language: language) }
-        return try await LocalVoiceSynthesis.shared.audio(text, voice: voice, language: language, rate: rate)
+        let chunks = stream(text, voice: voice, language: language, rate: rate, live: false)
+        for try await data in chunks { return data }
+        throw NativeSpeech.Failure.audio
     }
     static func available(_ voice: DownloadedAgentVoice) -> Bool {
+        if let engine = voice.engine { return engine.installed }
+        if voice.isAutomatic { return shared.installed || NativeVoicePack.allCases.contains(where: { $0.installed }) }
         if let id = voice.cloneID { return ClonedVoiceManager.shared.installed && ClonedVoice.Store().ready(id) }
         return shared.installed
     }
-    static func ready(selection: String) -> Bool { DownloadedAgentVoice.selected(selection).map(available) ?? shared.installed }
+    static func ready(selection: String) -> Bool {
+        if let voice = DownloadedAgentVoice.selected(selection) { return available(voice) }
+        return shared.installedVoiceCount > 0
+    }
     static func releaseSynthesisResources() async {
         // The actor finishes any active synthesis before releasing its cached sessions.
         await LocalVoiceSynthesis.shared.unload()
         await CloneVoiceEngine.shared.unload()
+        await NativeSpeech.shared.release()
     }
 }
 
@@ -223,6 +322,19 @@ struct DownloadedVoiceOptions: View {
     @ObservedObject private var own = ClonedVoiceManager.shared
     var body: some View {
         ForEach(DownloadedAgentVoice.all.filter { AgentVoiceDownload.available($0) }) { voice in Text(voice.label).tag(voice.id) }
+        ForEach(NativeVoicePack.allCases.filter { $0.installed }) { engine in
+            Section(engine.name) {
+                ForEach(engine.voices, id: \.self) { speaker in
+                    let item = DownloadedAgentVoice(code: "native." + engine.rawValue + "." + speaker)
+                    Text(item.label).tag(item.id)
+                }
+            }
+        }
+        if pack.installed || NativeVoicePack.allCases.contains(where: { $0.installed }) {
+            ForEach(["voice.auto","voice.fast","voice.natural"], id: \.self) { key in
+                Text(DownloadedAgentVoice(code: key).name).tag(key)
+            }
+        }
         if let voice = DownloadedAgentVoice.selected(selection), !AgentVoiceDownload.available(voice) { Text(voice.name + " · hent modellen igen").tag(voice.id) }
     }
 }
@@ -235,10 +347,17 @@ struct AgentVoicePackSection: View {
     let stop: () -> Void
     let createVoice: () -> Void
     @ObservedObject private var pack = AgentVoiceDownload.shared
+    var language = "da-DK"
     @State private var confirmRemoval = false
 
     var body: some View {
-        Section("Danske stemmer uden PC") {
+        Section("Stemmer uden PC") {
+            NavigationLink {
+                PhoneVoiceCenter(selected: selected, choose: choose, language: language)
+            } label: {
+                Label("Stemmecenter · hent og sammenlign", systemImage: "waveform.badge.plus")
+            }
+            Text("Supertonic 3 · original · dansk og engelsk").font(.footnote).foregroundStyle(.secondary)
             if pack.installed {
                 ForEach(DownloadedAgentVoice.presets) { voice in
                     HStack {
@@ -275,5 +394,253 @@ struct AgentVoicePackSection: View {
         } message: { Text("Agenter med en stemme fra pakken kan bruge den igen, når du henter pakken.") }
         OwnVoiceSection(selected: selected, previewing: previewing, choose: choose, preview: preview,
                         stop: stop, createVoice: createVoice)
+    }
+}
+
+// Automatic mode never leaves the phone. A pinned speaker is never substituted.
+enum PhoneVoiceRoute {
+    static func choose(_ voice: DownloadedAgentVoice, language: String, available: Set<NativeVoicePack>,
+                       original: Bool, freeMiB: UInt64) throws -> DownloadedAgentVoice {
+        guard voice.isAutomatic else {
+            if let engine = voice.engine {
+                guard engine.supports(language) else { throw NativeSpeech.Failure.language }
+                guard available.contains(engine) else { throw NativeSpeech.Failure.unavailable }
+                guard freeMiB >= minimum(engine) else { throw LocalComputeError.lowMemory }
+            }
+            return voice
+        }
+        // Pocket presets and multilingual styles do not declare a US accent.
+        // Leave them available for manual auditions only when reading English.
+        if SpeechRegion.preferred(language) == "en-US" {
+            guard available.contains(.phonon), NativeVoicePack.phonon.voices.contains("en_us_Zoey") else {
+                throw NativeSpeech.Failure.americanVoice
+            }
+            guard freeMiB >= minimum(.phonon) else { throw LocalComputeError.lowMemory }
+            return DownloadedAgentVoice(code: "native.phonon.en_us_Zoey")
+        }
+        let order: [NativeVoicePack] = voice.code == "voice.natural" ? [.plapre, .supertonic] : [.supertonic, .plapre]
+        let candidates = order.filter { $0.supports(language) && available.contains($0) }
+        if let pack = candidates.first(where: { freeMiB >= minimum($0) }) {
+            let code: String
+            switch pack {
+            case .pocket, .phonon: throw NativeSpeech.Failure.language
+            case .plapre: code = "ida"
+            case .supertonic: code = "F1"
+            }
+            return DownloadedAgentVoice(code: "native." + pack.rawValue + "." + code)
+        }
+        if language.hasPrefix("da") && original && freeMiB >= 750 { return DownloadedAgentVoice(code: "F1") }
+        if !candidates.isEmpty || original { throw LocalComputeError.lowMemory }
+        throw NativeSpeech.Failure.unavailable
+    }
+    // Provisional headroom thresholds, not measured peak RSS.
+    private static func minimum(_ pack: NativeVoicePack) -> UInt64 {
+        switch pack {
+        case .plapre: 1500
+        case .supertonic: 600
+        case .phonon, .pocket: 550
+        }
+    }
+}
+
+extension AgentVoiceDownload {
+    static func stream(_ text: String, voice: DownloadedAgentVoice, language: String, rate: Double,
+                       live: Bool = true) -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { channel in
+            let operation = Task { @MainActor in
+                do {
+                    try Task.checkCancellation()
+                    let locale = language == "auto" ? LocalSpeechVoice.detectedReplyLanguage(text) ?? "da-DK" : language
+                    let selected = try PhoneVoiceRoute.choose(voice, language: locale,
+                        available: Set(NativeVoicePack.allCases.filter { $0.installed && shared.installing != $0 }),
+                        original: shared.installed, freeMiB: LocalCompute.headroom / 1_048_576)
+                    if let engine = selected.engine {
+                        guard shared.installing != engine else { throw NativeSpeech.Failure.busy }
+                        shared.activePacks[engine, default: 0] += 1
+                        defer {
+                            let remaining = (shared.activePacks[engine] ?? 1) - 1
+                            shared.activePacks[engine] = remaining > 0 ? remaining : nil
+                        }
+                        await LocalVoiceSynthesis.shared.unload()
+                        try await NativeSpeech.shared.render(text, pack: engine, speaker: selected.speaker,
+                            language: locale, rate: live ? 1 : rate, streaming: live) { data in
+                                channel.yield(data)
+                            }
+                    } else if let id = selected.cloneID {
+                        await NativeSpeech.shared.release()
+                        let audio = try await ClonedVoiceManager.audio(text, id: id, language: locale)
+                        try Task.checkCancellation()
+                        channel.yield(audio)
+                    } else {
+                        shared.legacyReaders += 1
+                        defer { shared.legacyReaders -= 1 }
+                        await NativeSpeech.shared.release()
+                        let audio = try await LocalVoiceSynthesis.shared.audio(text, voice: selected,
+                            language: locale, rate: live && voice.isAutomatic ? 1 : rate)
+                        try Task.checkCancellation()
+                        channel.yield(audio)
+                    }
+                    channel.finish()
+                } catch { channel.finish(throwing: error) }
+            }
+            channel.onTermination = { _ in operation.cancel() }
+        }
+    }
+}
+
+@MainActor private struct PhoneVoiceCenter: View {
+    let selected: String
+    let choose: (String) -> Void
+    @State var language: String
+    @ObservedObject private var catalog = AgentVoiceDownload.shared
+    @StateObject private var player = ChristelPlayer()
+    @State private var removing: NativeVoicePack?
+    @State private var a = ""
+    @State private var b = ""
+    @State private var current = ""
+    @State private var sample = ""
+    @State private var times: [String: Int] = [:]
+    @Environment(\.scenePhase) private var phase
+
+    private var line: String {
+        if !sample.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return String(sample.prefix(220)) }
+        return language == "en-US" ? "Hey! Your train to New York leaves at four thirty. Should I set a reminder?" :
+            "Hej! Toget til Aalborg kører halv fem. Skal jeg minde dig om det?"
+    }
+    private var voices: [DownloadedAgentVoice] {
+        DownloadedAgentVoice.playable(in: language)
+    }
+    var body: some View {
+        let ready = voices
+        Form {
+            Section {
+                Picker("Sprog", selection: $language) {
+                    Text("Dansk").tag("da-DK")
+                    Text("Engelsk (USA)").tag("en-US")
+                }.pickerStyle(.segmented)
+                if language == "en-US" {
+                    Text("Phonon har 12 amerikanske stemmer. Auto bruger Zoey. Andre pakker kan vælges manuelt, men accenten varierer.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if let voice = DownloadedAgentVoice.selected(selected) {
+                    Label(voice.name, systemImage: "checkmark.circle.fill")
+                }
+                Text("Prøver læses kun op på telefonen. Stemmen ændres først, når du trykker på Vælg.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if !ready.isEmpty {
+                Section("Sammenlign samme tekst") {
+                    TextField("Din egen testtekst (valgfri)", text: $sample, axis: .vertical)
+                        .lineLimit(2...4)
+                    if sample.isEmpty { Text(line).font(.callout).foregroundStyle(.secondary) }
+                    comparison("A", $a, ready)
+                    comparison("B", $b, ready)
+                    if let notice = player.notice { Text(notice).font(.footnote) }
+                }
+            }
+            Section("Stemmevalg på iPhone") {
+                ForEach(["voice.auto","voice.fast","voice.natural"], id: \.self) { key in
+                    let voice = DownloadedAgentVoice(code: key)
+                    Button { player.stop(); choose(key) } label: {
+                        Label(voice.name, systemImage: key == selected ? "checkmark.circle.fill" : "wand.and.stars")
+                    }
+                    .disabled(language == "en-US" ? !NativeVoicePack.phonon.installed :
+                        !catalog.installed && !NativeVoicePack.allCases.contains { $0.installed && $0.supports(language) })
+                }
+                Text("På dansk prioriterer Hurtigst Supertonic og Mest naturlig Plapre. På engelsk kræver alle tre automatiske valg Phonon (USA). Egne optagelser kræver et fast valg.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let message = catalog.nativeNotice { Text(message).font(.callout) }
+            let packs: [NativeVoicePack] = language == "en-US" ? [.phonon, .pocket, .supertonic, .plapre] : NativeVoicePack.allCases
+            ForEach(packs) { pack in
+                packRow(pack)
+            }
+        }
+        .navigationTitle("Stemmecenter")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: ready.map(\.id), initial: true) { _, ids in
+            if !ids.contains(a) { a = ids.contains(selected) ? selected : (ids.first ?? "") }
+            if !ids.contains(b) || b == a {
+                let first = DownloadedAgentVoice.selected(a)
+                let american = ready.first { $0.engine == .phonon && $0.id != a }
+                b = american?.id ?? ready.first { $0.engine != first?.engine }?.id ?? ids.first(where: { $0 != a }) ?? a
+            }
+        }
+        .onChange(of: language) { _, _ in player.stop(); sample = ""; times = [:] }
+        .onChange(of: sample) { _, _ in player.stop(); times = [:] }
+        .onChange(of: phase) { _, next in if next != .active { player.stop() } }
+        .onChange(of: player.playing) { _, playing in
+            if playing, let ms = player.timing.firstMilliseconds { times[current] = ms }
+        }
+        .onDisappear { player.stop() }
+        .confirmationDialog("Slet \(removing?.name ?? "stemmepakken")?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible,
+            presenting: removing) { pack in
+                Button("Slet fra iPhone", role: .destructive) { player.stop(); catalog.remove(pack) }
+                Button("Annuller", role: .cancel) {}
+            } message: { _ in
+                Text("Kun denne motors lokale filer og delvise hentninger fjernes. Optagelser og andre pakker bevares. Agenter med et fast valg skal hente pakken igen.")
+            }
+    }
+
+    private func comparison(_ side: String, _ id: Binding<String>, _ voices: [DownloadedAgentVoice]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Stemme " + side, selection: id) {
+                ForEach(voices) { Text($0.name).tag($0.id) }
+            }.pickerStyle(.navigationLink)
+            if let voice = voices.first(where: { $0.id == id.wrappedValue }) {
+                let active = current == voice.id && (player.playing || player.loading)
+                HStack {
+                    Button {
+                        player.stop()
+                        if active { return }
+                        current = voice.id
+                        player.playDownloaded(text: line, voice: voice, agentID: nil, language: language, quickStart: true)
+                    } label: {
+                        Label(active ? "Stop" : "Hør " + side, systemImage: active ? "stop.fill" : "play.fill")
+                    }
+                    Spacer()
+                    if let ms = times[voice.id] {
+                        Text("\(ms) ms").font(.caption.monospacedDigit()).accessibilityLabel("Første lyd efter \(ms) millisekunder")
+                    }
+                    Button(selected == voice.id ? "Valgt" : "Vælg " + side) { player.stop(); choose(voice.id) }
+                        .disabled(selected == voice.id)
+                }.buttonStyle(.borderless).frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func packRow(_ pack: NativeVoicePack) -> some View {
+        Section(pack.name) {
+            let languages = pack == .supertonic ? "Dansk og engelsk" : pack == .plapre ? "Dansk" : pack == .phonon ? "Engelsk (USA)" : "Engelsk"
+            Text("\(languages) · \(pack.voices.count) stemmer · ca. \(pack.megabytes) MB")
+            Text(detail(pack)).font(.footnote).foregroundStyle(.secondary)
+            if catalog.installing == pack {
+                ProgressView(value: catalog.nativeProgress)
+                Button("Stop hentning") { catalog.stopInstall() }
+            } else {
+                if pack.installed {
+                    Label(pack.supports(language) ? "Klar til sammenligning" : "Skift sprog for at lytte", systemImage: "checkmark.circle")
+                } else {
+                    Button(pack.hasFiles ? "Fortsæt hentning" : "Hent på iPhone", systemImage: "arrow.down.circle") {
+                        catalog.install(pack)
+                    }.disabled(catalog.installing != nil)
+                }
+                if pack.hasFiles {
+                    Button(pack.installed ? "Slet pakke" : "Slet delvis hentning", role: .destructive) {
+                        removing = pack
+                    }.disabled(catalog.installing != nil || catalog.activePacks[pack] != nil || player.playing || player.loading)
+                }
+            }
+            if let source = pack.source { Link("Model og licens", destination: source).font(.footnote) }
+        }
+    }
+    private func detail(_ pack: NativeVoicePack) -> String {
+        switch pack {
+        case .supertonic: "Til hverdag på begge sprog. Core ML kan bruge Neural Engine. Den oprindelige pakke styres på den forrige side."
+        case .plapre: "Dansk specialist fra Syv. Bruger CPU og kan tage længere tid ved første start. Eksperimentel."
+        case .pocket: "Til korte engelske svar. Lyd i små bidder undervejs."
+        case .phonon: "Amerikansk engelsk med bl.a. Zoey, Easton og Harper. Kun USA-profiler vises."
+        }
     }
 }

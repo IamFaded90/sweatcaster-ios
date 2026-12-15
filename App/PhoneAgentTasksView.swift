@@ -2,6 +2,51 @@ import SwiftUI
 import PhoneAgentCore
 import UIKit
 
+@MainActor struct PinnedPhoneResult: View {
+    let owner: UUID
+    var compact = false
+    @AppStorage(PhoneResultPin.key) private var data = "{}"
+    @ObservedObject private var journal = PhoneAgentCoordinator.shared
+    @State private var target: UUID?
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.fadedPalette) private var palette
+    var body: some View {
+        if owner != VillageBot.lumiID, let pin = PhoneResultPin.id(for: owner, in: data),
+           let result = journal.records.first(where: { $0.owner == owner && $0.id == pin && $0.isSharedExcerpt != true }) {
+            Button { target = pin } label: {
+                HStack(spacing: compact ? 0 : 12) {
+                    Image(systemName: "pin.fill").foregroundStyle(palette.iris).frame(width: 44, height: 44)
+                    if !compact {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Fastgjort · " + result.message).lineLimit(1).font(.footnote.weight(.medium))
+                                .foregroundStyle(palette.iris)
+                            Text(result.goal).font(.headline).lineLimit(2)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                    }
+                }.multilineTextAlignment(.leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .padding(compact ? 0 : 12)
+                .fadedGlassSurface(radius: 22)
+                .accessibilityLabel("Åbn fastgjort opgave. " + result.goal)
+                .privacySensitive()
+                .opacity(phase == .active ? 1 : 0).accessibilityHidden(phase != .active)
+                .contextMenu {
+                    Button("Frigør", systemImage: "pin.slash") {
+                        if PhoneResultPin.id(for: owner, in: data) == pin { data = PhoneResultPin.setting(nil, for: owner, in: data) }
+                    }
+                }
+                .sheet(isPresented: Binding(get: { target == pin }, set: { if !$0 { target = nil } })) {
+                    NavigationStack {
+                        PhoneAgentTaskDetail(id: pin, owner: owner)
+                            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { target = nil } } }
+                    }
+                }
+        }
+    }
+}
+
 @MainActor struct PhoneAgentTaskButton: View {
     let owner: UUID
     let api: LiveAPI?
@@ -95,6 +140,9 @@ import UIKit
                 }
                 Section("Dine eksisterende opgaver") {
                     NavigationLink("Alle opgaver, arbejdsrum og medier") { UnifiedTasksView(api: api, owner: owner) }
+                    NavigationLink { PhoneToolPermissionsView(owner: owner) } label: {
+                        Label("Værktøjer og adgang", systemImage: "slider.horizontal.3")
+                    }
                     AssistantWatchButton(owner: owner, api: api)
                 }
             } else {
@@ -150,12 +198,14 @@ import UIKit
     private struct WorkflowSource: Identifiable {
         let id: UUID
         let revision: Int?
-        let steps: [AgentSkillLibrary.WorkflowStep]
+        let suggestion: AgentSkillLibrary.MethodSuggestion
+        var steps: [AgentSkillLibrary.WorkflowStep] { suggestion.steps }
     }
 
     let id: UUID
     let owner: UUID
     var startsInCorrection = false
+    @AppStorage(PhoneResultPin.key) private var pinnedResults = "{}"
     @FocusState private var correctionFocused: Bool
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
     @State private var clarification = ""
@@ -163,6 +213,7 @@ import UIKit
     @State private var nextKind = AgentNextMessage.Kind.correction
     @State private var correctionError: String?
     @State private var chosenModel = ""
+    @State private var usePrimaryForReview = false
     @State private var deletingResult: UUID?
     @State private var workflowSource: WorkflowSource?
     @State private var workflowSaved = false
@@ -174,6 +225,21 @@ import UIKit
                 Section {
                     Text(task.goal).font(.headline)
                     Text(task.message).foregroundStyle(.secondary)
+                    if task.isSharedExcerpt != true && owner != VillageBot.lumiID {
+                        let pinned = PhoneResultPin.id(for: owner, in: pinnedResults) == task.id
+                        Button(pinned ? "Frigør opgave" : "Fastgør opgave", systemImage: pinned ? "pin.slash" : "pin") {
+                            pinnedResults = PhoneResultPin.setting(pinned ? nil : task.id, for: owner, in: pinnedResults)
+                        }.frame(minHeight: 44).buttonStyle(.borderless)
+                        if pinned {
+                            Text(owner == ChatView.mainPreferenceOwnerID ? "Åbn samme opgave fra Hjem, Chat eller Arbejde." : "Åbn samme opgave fra denne AIs arbejdsrum.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    if !task.stages.isEmpty { PhoneRouteProgress(task: task) }
+                    if agent.queuedMessages[id]?.kind != .correction {
+                        PhoneStepActions(task: task)
+                        PhoneServiceRepairLink(task: task)
+                    }
                     if let method = AgentSkillLibrary.Recipe.selected(in: task.goal), task.readOnlyTurn != true {
                         PhoneMethodProgress(method: method, task: task)
                     }
@@ -233,6 +299,12 @@ import UIKit
                         else { Picker("Lokal model", selection: $chosenModel) {
                             ForEach(PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }) { option in Text(option.name).tag(option.id) }
                         } }
+                        if let reviewer = task.localReviewerID, task.state == .paused || task.state == .needsHelp,
+                           task.cloudProvider == nil, task.isSharedExcerpt != true {
+                            LabeledContent("Kontrolmodel", value: PhoneModels.textModelName(reviewer))
+                            Toggle("Brug opgavens egen model til kontrol", isOn: $usePrimaryForReview)
+                                .disabled(readingCorrection)
+                        }
                         TextField("Tilføj en præcisering (valgfrit)", text: $clarification, axis: .vertical)
                             .focused($correctionFocused)
                         Button(readingCorrection ? "Læser rettelsen…" : (task.state == .completed ? "Ret resultatet" : "Fortsæt"), systemImage: "play.fill") {
@@ -242,7 +314,9 @@ import UIKit
                             Task {
                                 defer { readingCorrection = false }
                                 do {
-                                    try await agent.clarify(task, text: submitted, model: chosenModel.isEmpty ? task.model : chosenModel)
+                                    try await agent.clarify(task, text: submitted, model: chosenModel.isEmpty ? task.model : chosenModel,
+                                                            usePrimaryForReview: usePrimaryForReview)
+                                    usePrimaryForReview = false
                                     if clarification == submitted { clarification = "" }
                                 } catch { correctionError = error.localizedDescription }
                             }
@@ -255,24 +329,14 @@ import UIKit
                     Section("Delresultat") { Text(task.chatResult).textSelection(.enabled) }
                 }
                 if task.answer.isEmpty, let previous = task.previousAnswer { Section("Tidligere udgave · rettelsen er ikke færdig") { Text(previous).textSelection(.enabled) } }
+                PhoneTaskProvenance(task: task, owner: owner, facts: agent.facts,
+                                    ownedTaskIDs: Set(agent.records.lazy.filter { $0.owner == owner }.map(\.id)))
                 PhoneCostInspector(task: task, canEdit: agent.queuedMessages[id]?.kind != .correction && clarification.isEmpty && !readingCorrection) { suggestion in
                     clarification = suggestion
                     correctionFocused = true
                 }
                 if !reviews.isEmpty { PhoneReviewHistory(source: task, reviews: $reviews) }
                 PhoneTaskHistoryView(task: task)
-                if let inputs = task.memoryInputs, !inputs.isEmpty {
-                    Section("Hukommelse med i modelkonteksten") {
-                        Text("Viser oplysninger, som indgik helt eller delvist i forespørgslen. Deres betydning for svaret kan variere.").font(.caption)
-                        ForEach(inputs.indices, id: \.self) { index in
-                            let input = inputs[index]
-                            if let fact = agent.facts.first(where: { $0.id == input.id && $0.version == input.version }),
-                               agent.records.contains(where: { $0.id == fact.taskID && $0.owner == owner }) {
-                                Text(fact.text).textSelection(.enabled)
-                            } else { Text("Oplysningen er ændret eller glemt.").foregroundStyle(.secondary) }
-                        }
-                    }
-                }
                 if task.isSharedExcerpt == true {
                     Section(task.isTeamSummary == true ? "Grundlag for holdets svar" : "Udvalgt uddrag · kopi på iPhone") {
                         Text(task.context).textSelection(.enabled)
@@ -287,10 +351,23 @@ import UIKit
                         } label: { Label("Prøv et alternativ eller få en ekstra vurdering", systemImage: "person.2") }
                     }
                 }
+                if owner != VillageBot.lumiID, AgentMemoryReview.canReview(task), PhoneAgentToolAccess.allowed("memory_search", owner: owner) {
+                    Section("Hukommelse") {
+                        PhoneTaskStyleLesson(task: task)
+                        NavigationLink {
+                            PhoneMemoryReviewPanel(taskID: id, owner: owner)
+                        } label: { Label("Foreslå hvad jeg skal huske", systemImage: "brain") }
+                    }
+                }
                 PhoneTaskPageResult(task: task, owner: owner)
                 if owner != VillageBot.lumiID { PhoneTaskPCHandoff(task: task) }
                 if let source = reusableSource(task) {
                     Section("Gør sådan fremover") {
+                        if let lesson = source.suggestion.lesson {
+                            Text(lesson)
+                            Text("Bygger på \(source.suggestion.occurrences) kontrollerede opgaver hos denne AI. Du vælger, hvad der gemmes.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Button("Gennemgå og gem arbejdsmetode", systemImage: "list.bullet.rectangle.portrait") {
                             workflowSaved = false
                             workflowSource = source
@@ -308,7 +385,6 @@ import UIKit
                 if task.monitorID != nil {
                     Section("Pakkeopfølgning") { AssistantWatchButton(owner: owner, api: nil) }
                 }
-                PhoneSharedDocumentCitations(hits: AgentSharedDocumentSearch.verifiedHits(in: task, taskID: id, owner: owner))
                 Section("Udførte trin") {
                     ForEach(task.receipts) { result in
                         VStack(alignment: .leading, spacing: 8) {
@@ -356,9 +432,9 @@ import UIKit
             }
         }.scrollContentBackground(.hidden).background { FadedBackground() }.navigationTitle("Opgave").onAppear { if let task { chosenModel = task.model } }
             .sheet(item: $workflowSource) { source in
-                AgentWorkflowReview(steps: source.steps) { name, steps, rule in
+                AgentWorkflowReview(steps: source.steps, owner: owner, lesson: source.suggestion.lesson) { name, steps, rule in
                     guard let task, let current = reusableSource(task), current.id == source.id,
-                          current.revision == source.revision, current.steps == source.steps else {
+                          current.revision == source.revision, current.suggestion == source.suggestion else {
                         throw PhoneAgentError.invalid("Opgaven er ændret. Luk kladden, og gennemgå trinnene igen.")
                     }
                     let method = try AgentSkillLibrary.workflow(name: name, steps: steps, owner: owner, rule: rule)
@@ -375,9 +451,21 @@ import UIKit
     }
 
     private func reusableSource(_ task: AgentRecord) -> WorkflowSource? {
-        guard task.owner == owner, owner != VillageBot.lumiID, task.resultsChecked else { return nil }
-        let steps = AgentSkillLibrary.workflowSteps(verifiedTools: task.currentReceipts.map(\.tool))
-        return steps.isEmpty ? nil : WorkflowSource(id: task.id, revision: task.revision, steps: steps)
+        func eligible(_ item: AgentRecord) -> Bool {
+            item.owner == owner && item.cloudProvider == nil && item.isSharedExcerpt != true &&
+                item.isTeamSummary != true && item.deletedResults.isEmpty && item.resultsChecked
+        }
+        guard owner != VillageBot.lumiID, eligible(task) else { return nil }
+        func trace(_ item: AgentRecord) -> AgentSkillLibrary.MethodTrace {
+            .init(id: item.id, owner: item.owner, checked: item.resultsChecked,
+                  current: item.currentReceipts.map(\.tool),
+                  attempts: item.receipts.map { receipt in
+                      (tool: receipt.tool, verified: receipt.verified)
+                  })
+        }
+        let history = agent.records.filter { $0.id != id && eligible($0) }.map(trace)
+        guard let suggestion = AgentSkillLibrary.suggestMethod(trace(task), owner: owner, history: history) else { return nil }
+        return WorkflowSource(id: task.id, revision: task.revision, suggestion: suggestion)
     }
 
     @ViewBuilder private func approvalDetails(_ input: String) -> some View {
@@ -390,6 +478,138 @@ import UIKit
                 }
             }
         } else { Text(input).textSelection(.enabled) }
+    }
+}
+
+@MainActor private struct PhoneTaskStyleLesson: View {
+    let task: AgentRecord
+    @ObservedObject private var agent = PhoneAgentCoordinator.shared
+
+    var body: some View {
+        if task.state == .completed, task.isSharedExcerpt != true, task.isTeamSummary != true,
+           task.cloudProvider == nil, task.deletedResults.isEmpty, !task.hasUncertainChange,
+           (task.revision ?? 0) > 0, let correction = task.clarifications.last,
+           AssistantPreferenceSemantics.suggestedStyle(correction) != nil {
+            let roster = VillageBot.list(from: MigratedAppData.shared.villageBots)
+            let matches = roster.filter { $0.id == task.owner }
+            if task.owner == ChatView.mainPreferenceOwnerID || matches.count == 1 {
+                ChatStyleSuggestion(prompt: correction, owner: task.owner,
+                    ownerLabel: task.owner == ChatView.mainPreferenceOwnerID ? "FadedAI" : matches.first?.name ?? "denne AI") {
+                    guard let latest = agent.records.first(where: { $0.id == task.id && $0.owner == task.owner }),
+                          latest.state == .completed, latest.revision == task.revision,
+                          latest.clarifications.last == correction, latest.deletedResults.isEmpty,
+                          !latest.hasUncertainChange, latest.isSharedExcerpt != true,
+                          latest.cloudProvider == nil else { return false }
+                    return latest.owner == ChatView.mainPreferenceOwnerID ||
+                        VillageBot.list(from: MigratedAppData.shared.villageBots).filter { $0.id == latest.owner }.count == 1
+                }.id("\(task.owner):\(task.id):\(task.revision ?? 0)")
+            }
+        }
+    }
+}
+
+@MainActor private struct PhoneMemoryReviewPanel: View {
+    let taskID: UUID
+    let owner: UUID
+    @ObservedObject private var agent = PhoneAgentCoordinator.shared
+    @State private var runID: UUID?
+    @State private var context: AgentMemoryReview.Context?
+    @State private var proposals: [AgentMemoryReview.Proposal] = []
+    @State private var pending: AgentMemoryReview.Proposal?
+    @State private var notice: String?
+
+    private var confirmation: Binding<Bool> {
+        Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Text("Den lokale model gennemgår kun dine beskeder i denne opgave og relevante minder hos denne AI. Du godkender hvert forslag, før det gemmes.")
+                    .foregroundStyle(.secondary)
+                Button("Find forslag på iPhone", systemImage: "sparkles") {
+                    context = nil
+                    proposals = []
+                    notice = nil
+                    runID = UUID()
+                }
+                .disabled(runID != nil)
+                if runID != nil { ProgressView("Gennemgår hukommelsen…") }
+                if let notice { Text(notice).foregroundStyle(.secondary) }
+            }
+            ForEach(proposals) { proposal in
+                Section(title(proposal.operation)) {
+                    if let current = proposal.current { LabeledContent("Gemt", value: current.text) }
+                    if let text = proposal.text { LabeledContent("Forslag", value: text) }
+                    LabeledContent("Din besked", value: proposal.evidence)
+                        .font(.footnote)
+                    Button(title(proposal.operation), role: proposal.operation == .forget ? .destructive : nil) {
+                        pending = proposal
+                    }
+                    Button("Afvis forslag") { proposals.removeAll { $0.id == proposal.id } }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background { FadedBackground() }
+        .navigationTitle("Gennemgå hukommelse")
+        .task(id: runID) { if let runID { await review(runID) } }
+        .confirmationDialog("Godkend dette forslag?", isPresented: confirmation,
+                            titleVisibility: .visible, presenting: pending) { proposal in
+            Button(title(proposal.operation), role: proposal.operation == .forget ? .destructive : nil) {
+                approve(proposal)
+            }
+            Button("Annuller", role: .cancel) {}
+        } message: { proposal in
+            Text(proposal.text ?? proposal.current?.text ?? "")
+        }
+    }
+
+    private func title(_ operation: AgentMemoryReview.Operation) -> String {
+        switch operation {
+        case .add: "Husk oplysningen"
+        case .update: "Ret oplysningen"
+        case .forget: "Glem oplysningen"
+        }
+    }
+
+    private func review(_ id: UUID) async {
+        defer { if runID == id { runID = nil } }
+        do {
+            guard let store = agent.store else { throw PhoneAgentError.missing }
+            let model = PhoneModels.readyTextModel(for: owner)
+            guard !model.isEmpty else { throw PhoneAgentError.invalid("Vælg en lokal tekstmodel først.") }
+            guard PhoneAgentToolAccess.allowed("memory_search", owner: owner) else { throw PhoneAgentError.missing }
+            let snapshot = try store.memoryReviewContext(taskID: taskID, owner: owner)
+            let raw = try await PhoneAgentCoordinator.infer(model: model, cloud: nil, prompt: snapshot.prompt(),
+                                                            instructions: AgentMemoryReview.rules)
+            try Task.checkCancellation()
+            guard PhoneAgentToolAccess.allowed("memory_search", owner: owner) else { throw PhoneAgentError.missing }
+            proposals = try AgentMemoryReview.proposals(from: raw, in: snapshot)
+            context = snapshot
+            if proposals.isEmpty { notice = "Modellen fandt ingen nye oplysninger at foreslå." }
+        } catch is CancellationError {
+            return
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    private func approve(_ proposal: AgentMemoryReview.Proposal) {
+        do {
+            guard let store = agent.store, let context else { throw PhoneAgentError.missing }
+            guard PhoneAgentToolAccess.allowed("memory_search", owner: owner),
+                  proposal.operation == .forget || PhoneAgentToolAccess.allowed("memory_remember", owner: owner) else {
+                throw PhoneAgentError.invalid("Denne AI har ikke tilladelse til at gemme hukommelse.")
+            }
+            try store.approveMemoryReview(proposal, in: context, owner: owner)
+            proposals.removeAll { $0.id == proposal.id }
+            agent.reload()
+            notice = "Hukommelsen er opdateret."
+        } catch {
+            proposals.removeAll { $0.id == proposal.id }
+            notice = error.localizedDescription
+        }
     }
 }
 
@@ -560,44 +780,228 @@ import UIKit
 }
 
 
+/// Shows only the on-device agent's actual catalog. The Windows session has its
+/// own access checks and is never needed to manage a phone tool.
+@MainActor struct PhoneToolPermissionsView: View {
+    let owner: UUID
+    @State private var access: AgentToolPolicy
+    @State private var query = ""
+    @Environment(\.scenePhase) private var phase
+
+    init(owner: UUID) {
+        self.owner = owner
+        _access = State(initialValue: PhoneAgentToolAccess.policy(owner: owner))
+    }
+
+    private func title(_ name: String) -> String {
+        PhoneAgentTools.specs.first(where: { $0.name == name })?.title ?? name
+    }
+
+    var body: some View {
+        let catalog = access.catalog(PhoneAgentTools.specs, web: AgentInternetTools.phoneWebAvailable,
+                                     mail: AgentInternetTools.phoneAvailable)
+        let active = Set(catalog.map(\.name))
+        List {
+            Section {
+                Label("\(active.count) af \(PhoneAgentTools.specs.count) i værktøjslisten", systemImage: "iphone")
+                    .font(.headline)
+                Text("Valgene gælder straks for denne AIs opgaver på iPhone. Når du slår et værktøj fra, stopper vi dens igangværende opgaver. Allerede udførte trin og tidligere svar bevares.")
+                Text("iOS kan bede om adgang. Internet kræver netværk, og Gmail kræver en tilsluttet konto. En handling mærket »Kræver dit ja« venter på din godkendelse.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(PhoneAgentToolAccess.groups, id: \.self) { group in
+                groupSection(group, active: active)
+            }
+            Section("Grundfunktioner på iPhone") {
+                ForEach(PhoneAgentTools.specs.filter { AgentToolPolicy.group($0.name) == nil }, id: \.name) { item in
+                    Text(item.title)
+                }
+            }
+            Section("Kræver en tilsluttet PC") {
+                Label("Windows-skrivebord og PC-programmer", systemImage: "desktopcomputer")
+                Text("Adgang til Windows styres separat ved forbindelse til din PC. Dine valg her ændrer ikke den forbindelse.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .searchable(text: $query, prompt: "Søg efter et værktøj")
+        .scrollContentBackground(.hidden).background { FadedBackground() }
+        .navigationTitle("Værktøjer og adgang").navigationBarTitleDisplayMode(.inline)
+        .onAppear { reload() }
+        .onChange(of: phase) { _, value in if value == .active { reload() } }
+    }
+
+    private func reload() { access = PhoneAgentToolAccess.policy(owner: owner) }
+
+    @ViewBuilder private func groupSection(_ group: String, active: Set<String>) -> some View {
+        let tools = PhoneAgentTools.specs.filter { AgentToolPolicy.group($0.name) == group }
+        let visible = tools.filter { query.isEmpty || group.localizedStandardContains(query)
+            || $0.name.localizedStandardContains(query) || $0.title.localizedStandardContains(query) }
+        let count = tools.filter { active.contains($0.name) }.count
+        let enabled = !access.deniedGroups.contains(group)
+        if !visible.isEmpty {
+            Section {
+                Toggle("Tillad gruppen", isOn: Binding(get: { enabled }, set: {
+                    PhoneAgentToolAccess.set(group, owner: owner, enabled: $0)
+                    reload()
+                }))
+                if enabled {
+                    ForEach(visible, id: \.name) { item in row(item, active: active.contains(item.name)) }
+                } else {
+                    Text("Gruppen er slået fra. Dine valg for de enkelte værktøjer er gemt.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: { Text("\(group) · \(count) af \(tools.count)") }
+        }
+    }
+
+    private func row(_ item: AgentToolSpec, active: Bool) -> some View {
+        let enabled = !access.deniedTools.contains(item.name)
+        let missing = access.dependenciesOff(item.name).map { title($0) }
+        let location = AgentToolPolicy.location(item.name)
+        return Toggle(isOn: Binding(get: { enabled }, set: {
+            PhoneAgentToolAccess.setTool(item.name, owner: owner, enabled: $0)
+            reload()
+        })) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.title)
+                Label(location.rawValue + (item.approval ? " · Kræver dit ja" : (item.changesData ? " · Gemmer data" : "")),
+                      systemImage: location == .local ? "iphone" : "globe")
+                    .font(.caption).foregroundStyle(.secondary)
+                if enabled && !active {
+                    Text(missing.isEmpty ? "Forbindelsen mangler" : "Kræver også " + missing.joined(separator: " og "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
 @MainActor struct PhoneAgentComputerPanel: View {
     let bot: VillageBot
     let api: LiveAPI?
+    @Binding var request: String
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
-    @State private var request = ""
-    @State private var accessRevision = 0
+    @State private var accepted: UUID?
+    @State private var starting = false
+    @State private var problem: String?
     @State private var showPages = false
+    @State private var instagramRequest: String?
+    @AppStorage(PhoneResultPin.key) private var pinned = "{}"
+    private var current: AgentRecord? {
+        let owned = agent.records.filter { $0.owner == bot.id }
+        return owned.first { $0.id == accepted } ?? AgentWorkProjection.ordered(owned).first
+    }
+
+    private func start() {
+        let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !starting else { return }
+        if let kind = ChatInstagramPolicy.request(text) {
+            guard bot.id != VillageBot.lumiID, bot.id != ChatView.mainPreferenceOwnerID else {
+                problem = "Vælg en af dine gemte agenter til Instagram."
+                return
+            }
+            problem = ChatInstagramPolicy.refusal(kind, prompt: text, demo: false, privateChat: false,
+                                                 photo: false, otherAttachment: false)
+            if problem == nil { instagramRequest = text }
+            return
+        }
+        starting = true
+        problem = nil
+        let owner = bot.id
+        Task {
+            defer { starting = false }
+            do {
+                _ = try await agent.respond(owner: owner, goal: text, prompt: text,
+                    model: PhoneModels.readyTextModel(for: owner), history: [], registered: { id in
+                        accepted = id
+                        if request.trimmingCharacters(in: .whitespacesAndNewlines) == text { request = "" }
+                    })
+            } catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
+        }
+    }
+
+    private func activity(_ task: AgentRecord) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            NavigationLink {
+                PhoneAgentTaskDetail(id: task.id, owner: bot.id)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(task.cloudProvider.map { "Cloud · " + $0 } ?? "iPhone",
+                          systemImage: task.cloudProvider == nil ? "iphone" : "cloud").font(.caption)
+                    Text(task.goal).font(.headline).lineLimit(2)
+                    Text(task.message).font(.subheadline).lineLimit(3)
+                    if task.state == .completed && task.chatResult != task.message {
+                        Text(String(task.chatResult.prefix(380))).font(.subheadline).lineLimit(5)
+                    }
+                    Text("Senest registreret " + task.updated.formatted())
+                        .font(.caption).foregroundStyle(.secondary)
+                    Label(actionTitle(task.state), systemImage: "chevron.right.circle")
+                        .font(.subheadline.weight(.semibold)).padding(.top, 4)
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if task.state == .running || task.state == .queued {
+                Button("Stop og gem", systemImage: "pause.circle") {
+                    guard agent.records.contains(where: { $0.id == task.id && $0.owner == bot.id &&
+                        ($0.state == .running || $0.state == .queued) }) else { return }
+                    agent.stop(task.id)
+                }.frame(minHeight: 44)
+            } else if (task.state == .needsHelp || task.state == .paused) &&
+                        agent.queuedMessages[task.id]?.kind != .correction {
+                PhoneStepActions(task: task).id(task.id)
+            }
+        }.padding(12).fadedGlassSurface(radius: 16)
+    }
+
+    private func actionTitle(_ state: AgentRecord.State) -> String {
+        switch state {
+        case .running: "Følg arbejdet"
+        case .queued: "Åbn opgave i kø"
+        case .awaitingApproval: "Gennemgå og vælg"
+        case .paused: "Åbn gemt trin"
+        case .needsHelp: "Se hvad der mangler"
+        case .completed: "Åbn resultat"
+        }
+    }
+
     var body: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 12) {
-                Label("Din iPhone-computer", systemImage: "iphone").font(.headline)
-                Text("Egne filer, opgaver og hukommelse for " + bot.name).font(.subheadline)
+                Label("Arbejde på iPhone", systemImage: "iphone").font(.headline)
+                if let task = current { activity(task) }
+                if PhoneResultPin.id(for: bot.id, in: pinned) != current?.id {
+                    PinnedPhoneResult(owner: bot.id)
+                }
                 if bot.id == VillageBot.lumiID {
                     Text("Arbejdsopgaver her gemmes separat. Lumis private samtale og valgte stemme fortsætter som før.").font(.caption).foregroundStyle(.secondary)
                 }
-                TextField("Hvad skal jeg ordne?", text: $request, axis: .vertical)
+                TextField("Ny opgave til \(bot.name)", text: $request, axis: .vertical)
+                    .lineLimit(2...6)
                     .padding(12).fadedGlassSurface(radius: 12)
-                Button("Start opgave på iPhone", systemImage: "play.fill") {
-                    let text = request; request = ""
-                    Task { do { _ = try await agent.respond(owner: bot.id, goal: text, prompt: text,
-                        model: PhoneModels.readyTextModel(for: bot.id), history: []) } catch { agent.notice = error.localizedDescription } }
-                }.disabled(request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                FadedPrimaryButton(starting ? "Arbejder på iPhone…" : "Start på iPhone", icon: "play.fill") { start() }
+                    .disabled(starting || request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let problem { FadedDetailText(problem) }
                 PhoneAgentTaskButton(owner: bot.id, api: api)
                 if bot.id != VillageBot.lumiID && PhoneAgentToolAccess.enabled("Pages", owner: bot.id) {
                     Button("Pages for " + bot.name, systemImage: "rectangle.3.group") { showPages = true }
                 }
                 NavigationLink("Samtale med " + bot.name) { AgentPhoneChat(bot: bot, api: api, startsOnPhone: true) }
                 NavigationLink("Mine filer på iPhone") { AgentWorkspaceView(bot: bot, api: nil, model: PhoneModels.readyTextModel(for: bot.id), startsWithFiles: true) }
-                DisclosureGroup("Tilladte værktøjer for " + bot.name) {
-                    ForEach(PhoneAgentToolAccess.groups, id: \.self) { group in
-                        Toggle(group, isOn: Binding(get: { _ = accessRevision; return PhoneAgentToolAccess.enabled(group, owner: bot.id) }, set: {
-                            PhoneAgentToolAccess.set(group, owner: bot.id, enabled: $0); accessRevision += 1
-                        }))
-                    }
-                    Text("Gælder denne bots iPhone-værktøjer. iOS-adgang og tilsluttede konti kræves stadig. Ingen adgang til andre bots private arbejdsrum.").font(.caption)
+                NavigationLink {
+                    PhoneToolPermissionsView(owner: bot.id)
+                } label: {
+                    Label("Værktøjer og adgang for " + bot.name, systemImage: "slider.horizontal.3")
                 }
-                if let notice = agent.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-                Text("Windows-skrivebordet nedenfor kræver den tilsluttede PC.").font(.caption).foregroundStyle(.secondary)
+                FadedDetailText("Den lokale model arbejder uden PC. Opslag på nettet og i din mail kræver internet og adgang.")
+            }
+        }
+        .sheet(isPresented: Binding(get: { instagramRequest != nil }, set: { if !$0 { instagramRequest = nil } })) {
+            if let text = instagramRequest, bot.id != VillageBot.lumiID {
+                AgentPhoneChat(bot: bot, api: api, startsOnPhone: true, instagramPrompt: text).id(bot.id)
             }
         }
         .sheet(isPresented: $showPages) {
@@ -617,6 +1021,7 @@ import UIKit
             VStack(alignment: .leading, spacing: 12) {
                 Text("Virkelige opgaver").font(.headline)
                 Text("Livet på kortet er simuleret. Arbejdet her kommer fra gemte iPhone-hændelser.").font(.caption).foregroundStyle(.secondary)
+                activityOverview
                 ForEach(Array(AgentWorkProjection.ordered(agent.records).prefix(12))) { task in
                     taskRow(task)
                 }
@@ -630,6 +1035,32 @@ import UIKit
             }
         }
     }
+    @ViewBuilder private var activityOverview: some View {
+        let owners = Set(bots.map(\.id)).union([ChatView.mainPreferenceOwnerID])
+        let activity = AgentWorkProjection.activity(owners: owners, tasks: agent.records)
+        if !activity.isEmpty {
+            DisclosureGroup("Status pr. AI") {
+                ForEach(activity) { item in
+                    NavigationLink { PhoneAgentTaskDetail(id: item.taskID, owner: item.owner) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(bots.first { $0.id == item.owner }?.name ?? "FadedAI")
+                                .font(.subheadline.weight(.semibold))
+                            Text(activityText(item)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                }
+            }
+        }
+    }
+
+    private func activityText(_ item: AgentWorkProjection.Activity) -> String {
+        [(item.running, "i gang"), (item.waitingForInput, "afventer"), (item.queued, "i kø"), (item.paused, "pauset")]
+            .filter { $0.0 > 0 }
+            .map { "\($0.0) \($0.1)" }
+            .joined(separator: " · ")
+    }
+
     private func taskRow(_ task: AgentRecord) -> some View {
         NavigationLink { PhoneAgentTaskDetail(id: task.id, owner: task.owner) } label: {
             VStack(alignment: .leading, spacing: 4) {
@@ -644,6 +1075,45 @@ import UIKit
 
 
 /// Both composers expose controls from the same owner-bound phone journal.
+@MainActor struct ChatInlineTaskButton: View {
+    let id: UUID
+    let owner: UUID
+    @Environment(\.fadedPalette) private var palette
+    @ObservedObject private var coordinator = PhoneAgentCoordinator.shared
+    @State private var showsTask = false
+
+    var body: some View {
+        if let task = coordinator.records.first(where: { $0.id == id && $0.owner == owner }) {
+            Button {
+                showsTask = true
+            } label: {
+                HStack(spacing: 8) {
+                    Label(task.state == .awaitingApproval ? "Afventer dig" : "Se opgave",
+                          systemImage: task.state == .awaitingApproval ? "hand.raised" : "list.bullet.rectangle")
+                    Image(systemName: "arrow.right").font(.caption.bold()).accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .foregroundStyle(palette.onIris)
+                .background(palette.iris, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(task.message)
+            .sheet(isPresented: $showsTask) {
+                NavigationStack {
+                    PhoneAgentTaskDetail(id: id, owner: owner)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Luk") { showsTask = false }
+                            }
+                        }
+                }
+            }
+        }
+    }
+}
+
 @MainActor struct PhoneAgentLiveControls: View {
     private struct Selected: Identifiable {
         let id: UUID
@@ -724,6 +1194,7 @@ import UIKit
     @State private var selection = ""
     @State private var marked: TextSelection?
     @State private var focus: WorkspaceExcerpt?
+    @State private var undoEdit: WorkspaceExcerpt.Undo?
     @State private var request = ""
     @State private var replacement = ""
     @State private var working = false
@@ -734,7 +1205,7 @@ import UIKit
     private var defaultTitle: String { "Canvas · " + String(source.goal.prefix(75)) }
     private var dirty: Bool { draft != (saved?.text ?? source.answer) || title != (saved?.name ?? defaultTitle) }
     private var permitted: Bool {
-        source.owner != VillageBot.lumiID && PhoneAgentToolAccess.enabled("Filer", owner: source.owner)
+        source.owner != VillageBot.lumiID && PhoneAgentToolAccess.allowed("document_create", owner: source.owner)
     }
     private var current: Bool {
         agent.records.contains { $0.id == source.id && $0.owner == source.owner && $0.revision == source.revision &&
@@ -778,15 +1249,21 @@ import UIKit
                 Button("Luk") { if dirty && loaded { exit = true } else { dismiss() } }
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Gem") { save() }.disabled(!loaded || !current || !permitted || (!dirty && saved != nil))
+                Button("Gem") { save() }.disabled(!loaded || !current || !permitted || working || (!dirty && saved != nil))
             }
         }
         .interactiveDismissDisabled(dirty || working)
         .onAppear { if !loaded { load() } }
         .onChange(of: draft) { _, value in
             if let focus, !focus.source.utf8.elementsEqual(value.utf8) { clearExcerpt() }
+            if let undoEdit, undoEdit.restore(in: value) == nil { self.undoEdit = nil }
         }
-        .onDisappear { clearExcerpt() }
+        // Keep the selected range alive while its review destination is pushed.
+        .onDisappear {
+            suggestionTask?.cancel()
+            suggestionTask = nil
+            working = false
+        }
         .confirmationDialog("Luk uden at gemme ændringerne?", isPresented: $exit, titleVisibility: .visible) {
             Button("Kassér kladde", role: .destructive) { dismiss() }
         }
@@ -804,6 +1281,17 @@ import UIKit
             .padding(12).fadedGlassSurface(radius: 18).accessibilityLabel("Redigér kopien")
         Text("\(draft.split(whereSeparator: \.isWhitespace).count) ord · " + (saved == nil ? "Ikke gemt" : dirty ? "Ugemte ændringer" : "Gemt i denne AIs filer"))
             .font(.caption).foregroundStyle(palette.secondary)
+        if let undoEdit, undoEdit.restore(in: draft) != nil {
+            Button("Fortryd seneste rettelse", systemImage: "arrow.uturn.backward") {
+                guard let original = undoEdit.restore(in: draft) else { return }
+                clearExcerpt()
+                draft = original
+                self.undoEdit = nil
+                message = "Rettelsen i kladden er fortrudt."
+            }
+            .disabled(working || !current || !permitted)
+            .frame(minHeight: 44)
+        }
         excerptEditor
         if let conflict {
             DisclosureGroup("Filen er også rettet et andet sted · se den gemte version") {
@@ -834,11 +1322,15 @@ import UIKit
         if let focus {
             FadedCard {
                 VStack(alignment: .leading, spacing: 10) {
-                    FadedSectionLabel("Markeret i kladden")
+                    FadedSectionLabel(location(focus))
                     Text(focus.text).textSelection(.enabled)
+                    let mayReview = agent.reviewOptions(for: source)[source.owner] != nil
+                    if mayReview {
+                        selectionActions
+                    }
                     TextField("Fx gør sætningen kortere", text: $request, axis: .vertical)
                         .textFieldStyle(.fadedTask).disabled(working)
-                    if agent.reviewOptions(for: source)[source.owner] != nil {
+                    if mayReview {
                         Button(working ? "Arbejder på iPhone…" : "Foreslå rettelse på iPhone", systemImage: "pencil") {
                             suggest(focus)
                         }.disabled(working || !current || !permitted || !(1...600).contains(request.trimmingCharacters(in: .whitespacesAndNewlines).count))
@@ -849,6 +1341,7 @@ import UIKit
                     TextField("Ny tekst eller celleværdi", text: $replacement, axis: .vertical)
                         .textFieldStyle(.fadedTask).disabled(working)
                     if let preview = focus.preview(replacement, in: draft) {
+                        editSummary(WorkspaceExcerpt.Difference(from: focus.text, to: replacement))
                         if let total = preview.total {
                             Label("Ret også summen i tabellen · " + total, systemImage: "sum")
                         }
@@ -858,11 +1351,22 @@ import UIKit
                         }
                         DisclosureGroup("Se hele kladden med ændringen") { Text(preview.document).textSelection(.enabled) }
                         Button(preview.total == nil ? "Ret kun markeringen" : "Ret celle og sum") {
-                            draft = preview.document
+                            guard let checked = focus.preview(replacement, in: draft) else { return }
+                            undoEdit = WorkspaceExcerpt.Undo(focus, preview: checked)
+                            draft = checked.document
                             clearExcerpt()
+                            message = "Rettelsen er i kladden. Tryk Gem for at beholde den."
                         }.disabled(working || !current || !permitted)
                     }
-                    Button("Fortryd markering", role: .cancel) { clearExcerpt() }
+                    if current, source.isSharedExcerpt != true, let quote = focus.reviewQuote(in: source.answer) {
+                        NavigationLink {
+                            PhoneReviewPanel(source: source, initialQuote: quote)
+                        } label: { Label("Få markeringen vurderet", systemImage: "person.2") }
+                            .disabled(working)
+                        Text("Du vælger selv modtager og godkender uddraget, før noget deles.")
+                            .font(.footnote).foregroundStyle(palette.secondary)
+                    }
+                    Button("Luk markering", role: .cancel) { clearExcerpt() }
                 }
             }
         } else {
@@ -877,6 +1381,40 @@ import UIKit
                 message = nil
             }.disabled(!current || !permitted)
         }
+    }
+
+    private func location(_ excerpt: WorkspaceExcerpt) -> String {
+        guard let lines = excerpt.lines else { return "Markeret i kladden" }
+        return lines.lowerBound == lines.upperBound ? "Linje \(lines.lowerBound)" : "Linje \(lines.lowerBound)–\(lines.upperBound)"
+    }
+
+    // Kilde/01 SelectionActions. Presets fill the editable request only.
+    // No model, write or transfer starts merely by choosing an action.
+    private var selectionActions: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button("Forkort") { request = "Forkort teksten uden at ændre betydningen." }
+                Button("Gør tydeligere") { request = "Skriv det mere klart og konkret." }
+                Button("Ret sprog") { request = "Ret kun stavefejl, tegnsætning og grammatik." }
+                Button("Venligere") { request = "Brug en venligere tone uden nye løfter." }
+            }.buttonStyle(.bordered).buttonBorderShape(.capsule).font(.subheadline)
+        }
+        .disabled(working || !current || !permitted)
+    }
+
+    private func editSummary(_ change: WorkspaceExcerpt.Difference) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !change.removed.isEmpty {
+                Label("Før", systemImage: "minus.circle").font(.caption.bold()).foregroundStyle(palette.secondary)
+                Text(verbatim: change.removed).textSelection(.enabled)
+            }
+            if !change.inserted.isEmpty {
+                Label("Efter", systemImage: "plus.circle").font(.caption.bold()).foregroundStyle(palette.cyan)
+                Text(verbatim: change.inserted).textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).fadedGlassSurface(radius: 16)
     }
 
     private func clearExcerpt() {
@@ -949,11 +1487,7 @@ import UIKit
                     Text(PhoneAgentTools.specs.first { $0.name == receipt.tool }?.title ?? receipt.tool).font(.headline)
                     if !source.currentReceipts.contains(where: { $0.id == receipt.id }) { Text("Tidligere version").font(.caption) }
                     Text(receipt.output).textSelection(.enabled)
-                    ForEach(Array(Set(receipt.sourceURLs ?? [])).sorted(), id: \.self) { link in
-                        if let url = URL(string: link), url.scheme == "https", let host = url.host, url.user == nil, url.password == nil {
-                            Link("Åbn " + host, destination: url)
-                        }
-                    }
+                    PhoneReceiptLinks(task: source, receipt: receipt)
                 }
             }
         }
@@ -963,6 +1497,7 @@ import UIKit
         do {
             guard permitted else { throw PhoneAgentError.missing }
             clearExcerpt()
+            undoEdit = nil
             conflict = nil
             saved = try workspace.canvasFile(task: source.id, revision: revision)
             draft = saved?.text ?? source.answer
@@ -976,6 +1511,7 @@ import UIKit
         do {
             guard permitted, current else { throw PhoneAgentError.missing }
             saved = try workspace.saveCanvas(task: source.id, revision: revision, expected: latest ?? saved, name: title, text: draft)
+            undoEdit = nil
             conflict = nil
             title = saved?.name ?? title
             message = "Kopien er gemt og genlæst på iPhone."
@@ -1002,6 +1538,7 @@ import UIKit
 @MainActor private struct PhoneReviewPanel: View {
     private struct Approval: Identifiable {
         let id = UUID()
+        let source: AgentRecord
         let names: [UUID: String]
         let targets: [AgentTaskStore.ReviewTarget]
         let mode: AgentTaskStore.ReviewMode
@@ -1011,9 +1548,46 @@ import UIKit
     let source: AgentRecord
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
     @State private var excerpt = ""
+    init(source: AgentRecord, initialQuote: String = "") {
+        self.source = source
+        _excerpt = State(initialValue: initialQuote)
+    }
+    @State private var individual: [UUID: String] = [:]
     @State private var selected = Set<UUID>()
     @State private var options: [UUID: String] = [:]
     @State private var mode = AgentTaskStore.ReviewMode.challenge
+    @State private var finder = ""
+    @State private var assignments: [UUID: AgentTaskStore.ReviewMode] = [:]
+    @State private var proposed: [UUID: AgentTaskStore.ReviewMode] = [:]
+    private var visibleReviewers: [UUID] {
+        options.keys.filter { id in
+            selected.contains(id) || AgentTaskStore.ReviewTarget.matches(finder, fields: [
+                options[id] ?? "", id == source.owner ? "samme AI" : ""
+            ])
+        }.sorted { ($0.uuidString) < ($1.uuidString) }
+    }
+    private func selectReviewer(_ id: UUID) {
+        if selected.remove(id) != nil { assignments[id] = nil; individual[id] = nil; return }
+        guard selected.count < 3 else { return }
+        let order = AgentTaskStore.ReviewMode.allCases.filter { $0 != .team }
+        assignments[id] = order.first { !assignments.values.contains($0) }
+        selected.insert(id)
+    }
+    private func rolePicker(_ id: UUID) -> some View {
+        Picker("Rolle for " + (options[id] ?? "AI"), selection: Binding(
+            get: { assignments[id] ?? .challenge },
+            set: { role in
+                if let other = assignments.first(where: { $0.key != id && $0.value == role })?.key {
+                    assignments[other] = assignments[id]
+                }
+                assignments[id] = role
+            })
+        ) {
+            ForEach(AgentTaskStore.ReviewMode.allCases.filter { $0 != .team }, id: \.self) { role in
+                Text(role.rawValue).tag(role)
+            }
+        }.pickerStyle(.menu)
+    }
     @State private var approval: Approval?
     @State private var errorText: String?
     @State private var children: [AgentTaskStore.ReviewTarget] = []
@@ -1027,89 +1601,139 @@ import UIKit
         }
     }
 
-    private var cleaned: String { excerpt.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var valid: Bool {
-        !cleaned.isEmpty && cleaned.unicodeScalars.count <= 3200 && source.answer.range(of: cleaned, options: .literal) != nil
+    private func passage(for id: UUID) -> String {
+        let choice = mode == .team ? individual[id] ?? excerpt : excerpt
+        return choice.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    private func valid(_ text: String) -> Bool {
+        !text.isEmpty && text.unicodeScalars.count <= 3200 && source.answer.range(of: text, options: .literal) != nil
+    }
+
+    private var total: Int {
+        Set(selected.map { passage(for: $0) }).reduce(0) { $0 + $1.unicodeScalars.count }
+    }
+
+    private var paragraphs: [String] {
+        Array(source.answer.split(whereSeparator: \.isNewline).lazy
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.unicodeScalars.count <= 3200 }.prefix(24))
+    }
+
+    @ViewBuilder private func assignedPassage(_ id: UUID) -> some View {
+        let name = options[id] ?? "AI"
+        VStack(alignment: .leading, spacing: 8) {
+            rolePicker(id)
+            let parts = paragraphs
+            if !parts.isEmpty {
+                Menu("Vælg afsnit til " + name, systemImage: "text.quote") {
+                    ForEach(parts.indices, id: \.self) { i in
+                        Button { individual[id] = parts[i] } label: {
+                            Text(verbatim: "\(i + 1) · " + String(parts[i].prefix(76)))
+                        }
+                    }
+                }
+            }
+            if individual[id] != nil {
+                TextField("Eget uddrag til " + name, text: Binding(
+                    get: { individual[id] ?? "" }, set: { individual[id] = $0 }
+                ), axis: .vertical)
+                .lineLimit(2...8).textFieldStyle(FadedTaskFieldStyle())
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                if !valid(passage(for: id)) {
+                    Text("Vælg en sammenhængende del af svaret uden at ændre ordlyden.").font(.caption)
+                }
+                Button("Brug fælles uddrag") { individual[id] = nil }
+            } else {
+                Button("Indsæt eget uddrag til " + name) { individual[id] = "" }
+                Text(valid(passage(for: id)) ? "Bruger det fælles uddrag" : "Vælg et afsnit, eller udfyld det fælles uddrag.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.buttonStyle(.borderless)
+    }
+
+    private func prepareApproval() {
+        let targets = selected.sorted { $0.uuidString < $1.uuidString }.map { id in
+            AgentTaskStore.ReviewTarget(owner: id, model: PhoneModels.readyTextModel(for: id),
+                                        assignment: mode == .team ? assignments[id] : nil,
+                                        excerpt: mode == .team ? passage(for: id) : nil)
+        }
+        guard let first = targets.first else { return }
+        approval = Approval(source: source, names: options, targets: targets, mode: mode,
+                            summaryModel: mode == .team ? PhoneModels.readyTextModel(for: source.owner) : nil,
+                            excerpt: passage(for: first.owner))
+    }
+
     var body: some View {
         List {
             if children.isEmpty {
                 Section("Vælg en passage fra version \((source.revision ?? 0) + 1)") {
-                    Text(source.answer).textSelection(.enabled)
+                    Text(verbatim: source.answer).textSelection(.enabled)
                     if source.answer.unicodeScalars.count <= 3200 {
                         Button("Brug hele svaret") { excerpt = source.answer }
                     }
+                    if mode == .team {
+                        Text("Alle får dette uddrag, medmindre du vælger et andet til dem. Lad feltet stå tomt, hvis alle får et eget uddrag.").font(.footnote)
+                    }
                     TextField("Markér, kopiér og indsæt et uddrag", text: $excerpt, axis: .vertical)
                         .lineLimit(3...10).textFieldStyle(FadedTaskFieldStyle())
-                    if !valid && !excerpt.isEmpty {
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    if !valid(excerpt.trimmingCharacters(in: .whitespacesAndNewlines)) && !excerpt.isEmpty {
                         Text("Vælg ét sammenhængende uddrag fra svaret på højst 3.200 tegn.").font(.caption)
                     }
                 }
-                Section("Uafhængig vurdering") {
+                Section(mode == .team ? "Deltagere og roller" : "Uafhængig vurdering") {
+                    if !proposed.isEmpty {
+                        Button("Foreslå hold", systemImage: "person.2.badge.gearshape") {
+                            mode = .team
+                            selected = Set(proposed.keys)
+                            assignments = proposed
+                            individual = individual.filter { selected.contains($0.key) }
+                            finder = ""
+                        }
+                        if mode == .team && assignments == proposed {
+                            Text("Roller ud fra opgavens trin og tilgængelige specialer. Du kan skifte AI og rolle. Du ser hver AI’s uddrag, før du deler.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     Picker("Opgave", selection: $mode) {
                         ForEach(AgentTaskStore.ReviewMode.allCases, id: \.self) { role in Text(role.rawValue).tag(role) }
                     }
-                    ForEach(options.keys.sorted(by: { ($0.uuidString) < ($1.uuidString) }), id: \.self) { id in
+                    if options.count > 3 {
+                        TextField("Find navn eller id · valgte forbliver synlige", text: $finder)
+                            .autocorrectionDisabled()
+                        if visibleReviewers.isEmpty { Text("Ingen tilgængelige AI’er matcher søgningen.") }
+                    }
+                    ForEach(visibleReviewers, id: \.self) { id in
                         Button {
-                            if !selected.insert(id).inserted { selected.remove(id) }
+                            selectReviewer(id)
                         } label: {
                             Label((options[id] ?? "") + (id == source.owner ? " · samme AI" : ""),
                                   systemImage: selected.contains(id) ? "checkmark.circle.fill" : "circle")
                         }
                         .disabled(selected.count >= 3 && !selected.contains(id))
                         .accessibilityAddTraits(selected.contains(id) ? .isSelected : [])
+                        if mode == .team && selected.contains(id) { assignedPassage(id) }
                     }
                     Text(options.isEmpty ? "Der mangler en klar lokal model eller adgang til filer." :
-                         "Vælg op til tre AI’er. De læser kun uddraget, én ad gangen på iPhone. Ingen opslag, filer, hukommelse eller andre samtaler følger med.")
+                         "Vælg op til tre AI’er. De læser hver sit godkendte uddrag, én ad gangen på iPhone. Ingen opslag, filer, hukommelse eller andre samtaler følger med.")
                         .font(.caption).foregroundStyle(.secondary)
-                    Button("Gennemgå før deling", systemImage: "eye") {
-                        let targets = selected.sorted { $0.uuidString < $1.uuidString }.map {
-                            AgentTaskStore.ReviewTarget(owner: $0, model: PhoneModels.readyTextModel(for: $0))
-                        }
-                        approval = Approval(names: options, targets: targets, mode: mode,
-                            summaryModel: mode == .team ? PhoneModels.readyTextModel(for: source.owner) : nil, excerpt: cleaned)
-                    }.disabled(!valid || selected.isEmpty || (mode == .team && (selected.count < 2 || options[source.owner] == nil)))
+                    if mode == .team, !selected.isEmpty {
+                        Text("\(total) af 3.200 tegn · ens uddrag tæller én gang").font(.footnote)
+                        if total > 3200 { Text("Forkort et eller flere uddrag for at fortsætte.").font(.caption) }
+                    }
+                    Button("Gennemgå før deling", systemImage: "eye", action: prepareApproval)
+                        .disabled(selected.isEmpty || total > 3200 || !selected.allSatisfy { valid(passage(for: $0)) }
+                            || (mode == .team && (selected.count < 2 || options[source.owner] == nil)))
                     if mode == .team {
-                        Text("Vælg to eller tre AI’er. De undersøger svagheder, alternativer og eventuelt valg. Den oprindelige AI samler de lokale svar.")
+                        Text("Vælg to eller tre AI’er. Vælger du en optaget rolle, bytter de to AI’er roller. Din oprindelige AI samler vurderingerne.")
                             .font(.footnote)
                     }
                 }
             } else {
-                let allowed = agent.reviewOptions(for: source)
-                let owners = Set(allowed.keys)
-                if mode == .team {
-                    Section("Holdets svar") {
-                        if let link = links.first, let result = link.teamSummary(in: agent.records, from: source, permittedOwners: owners) {
-                            NavigationLink {
-                                PhoneReviewDestination(source: source, ticket: link.id, summary: true)
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Text(result.message).font(.caption)
-                                    if !result.answer.isEmpty { Text(result.answer).textSelection(.enabled) }
-                                }
-                            }
-                        } else if links.contains(where: \.awaitingTeam) {
-                            Text("Det samlede svar kræver alle bidrag fra den godkendte version.")
-                        } else { Text("Det fælles svar er ikke tilgængeligt for denne deling.") }
-                        if let message = agent.notice { Text(message).font(.footnote) }
-                    }
-                }
-                Section("Åbn vurderinger") {
-                    ForEach(children, id: \.ticket) { target in
-                        if let link = links.first(where: { $0.id == target.ticket && $0.recipient == target.owner }),
-                           let name = allowed[target.owner],
-                           let child = link.visibleReview(in: agent.records, from: source, permittedOwners: owners) {
-                            NavigationLink {
-                                PhoneReviewDestination(source: source, ticket: link.id, summary: false)
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Text(name).font(.headline)
-                                    Text(child.message).font(.caption)
-                                    if !child.answer.isEmpty { Text(child.answer).lineLimit(6) }
-                                }
-                            }
-                        } else { Text("Vurderingen er ikke tilgængelig her.") }
-                    }
+                Section(mode == .team ? "Holdets arbejde" : "Åbn vurderinger") {
+                    if links.isEmpty { Text("Delingen er ikke længere tilgængelig her.") }
+                    else { PhoneReviewRows(source: source, links: links, remove: nil) }
                     Text("Hver AI har sin egen kopi under Opgaver på sin iPhone-computer. Du kan slette kopierne enkeltvis dér.").font(.footnote)
                 }
             }
@@ -1118,40 +1742,193 @@ import UIKit
         .navigationTitle("Ekstra øjne")
         .scrollContentBackground(.hidden).background { FadedBackground(variant: .agents) }
         .onAppear {
-            if children.isEmpty { options = agent.reviewOptions(for: source) }
-            else { reloadLinks() }
+            if children.isEmpty {
+                let ready = agent.reviewOptions(for: source)
+                options = ready
+                var specialties: [UUID: String] = [:]
+                for bot in VillageBot.list(from: MigratedAppData.shared.villageBots) where ready[bot.id] != nil {
+                    specialties[bot.id] = [bot.specialty, bot.responsibility].compactMap { $0 }.joined(separator: " ")
+                }
+                proposed = AgentTaskStore.suggestedTeam(for: source, eligible: Set(ready.keys), specialties: specialties)
+            } else { reloadLinks() }
         }
         .onChange(of: agent.records.map(\.id)) { _, _ in reloadLinks() }
         .onChange(of: agent.reviewLinksRevision) { _, _ in reloadLinks() }
-        .sheet(item: $approval) { plan in
-            NavigationStack {
-                List {
-                    Section(plan.mode.rawValue) { Text(plan.excerpt).textSelection(.enabled) }
-                    Section("Gem en kopi hos hver AI") {
-                        ForEach(plan.targets.indices, id: \.self) { i in
-                            let target = plan.targets[i]
-                            Text((plan.names[target.owner] ?? "AI") + " · " + AgentTaskStore.role(plan.mode, index: i).rawValue)
-                            Text("iPhone · " + target.model).font(.caption)
-                        }
-                        if let model = plan.summaryModel {
-                            Text("Hver vurdering og det viste uddrag kopieres også til " + (plan.names[source.owner] ?? "afsenderen") + " til ét samlet svar på iPhone med " + model + ".")
-                        }
-                        Text("Hvis du sletter det oprindelige svar, bevares hver selvstændig kopi.")
-                        Button("Godkend og start på iPhone") {
-                            guard children.isEmpty else { return }
-                            do {
-                                _ = try agent.startReviews(from: source, text: plan.excerpt, mode: plan.mode, targets: plan.targets, names: plan.names, summaryModel: plan.summaryModel)
-                                children = plan.targets
-                                reloadLinks()
-                                errorText = nil
-                            } catch { errorText = error.localizedDescription }
-                            approval = nil
+        .sheet(item: $approval) { plan in reviewSheet(plan) }
+    }
+
+    private func reviewSheet(_ plan: Approval) -> some View {
+        NavigationStack {
+            List {
+                Section(plan.mode.rawValue) {
+                    Text("Version \((plan.source.revision ?? 0) + 1) · \(plan.targets.count) \(plan.targets.count == 1 ? "modtager" : "modtagere")")
+                }
+                Section("Gem en kopi hos hver AI") {
+                    ForEach(plan.targets.indices, id: \.self) { i in
+                        let target = plan.targets[i]
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text((plan.names[target.owner] ?? "AI") + " · " + target.role(in: plan.mode, index: i).rawValue)
+                                .font(.headline)
+                            Text("iPhone · " + target.model).font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: target.excerpt ?? plan.excerpt).textSelection(.enabled)
                         }
                     }
-                }.navigationTitle("Tjek uddraget").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuller") { approval = nil } } }
+                    if let model = plan.summaryModel {
+                        Text("Alle viste uddrag og vurderinger kopieres også til " + (plan.names[plan.source.owner] ?? "afsenderen") + " til ét samlet svar på iPhone med " + model + ".")
+                    }
+                    Text("Hvis du sletter det oprindelige svar, bevares hver selvstændig kopi.")
+                    Button("Godkend og start på iPhone") {
+                        guard children.isEmpty else { return }
+                        do {
+                            _ = try agent.startReviews(from: plan.source, text: plan.excerpt, mode: plan.mode, targets: plan.targets, names: plan.names, summaryModel: plan.summaryModel)
+                            children = plan.targets
+                            reloadLinks()
+                            errorText = nil
+                        } catch { errorText = error.localizedDescription }
+                        approval = nil
+                    }
+                }
+            }.navigationTitle("Tjek delingen").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuller") { approval = nil } } }
+        }
+    }
+}
+
+@MainActor private struct PhoneQueueEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @State private var problem: String?
+    let save: (String) throws -> Void
+    init(initial: String, save: @escaping (String) throws -> Void) {
+        _text = State(initialValue: initial)
+        self.save = save
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Besked i kø") {
+                    TextField("Hvad skal jeg gøre?", text: $text, axis: .vertical)
+                        .lineLimit(3...10)
+                    Text("Senere trin bevares og får det nye resultat. Hvis køen allerede er rykket videre, gemmes ændringen ikke.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let problem { Text(problem).foregroundStyle(.secondary) }
+                }
+            }
+            .navigationTitle("Ret besked")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Gem") {
+                        do { try save(text); dismiss() }
+                        catch { problem = error.localizedDescription }
+                    }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.unicodeScalars.count > 2000)
+                }
             }
         }
+    }
+}
+
+@MainActor private struct PhoneRouteProgress: View {
+    let task: AgentRecord
+    private func describe(_ phase: AgentRecord.Stage.Phase) -> (String, String) {
+        switch phase {
+        case .suggested: return ("Foreslået", "circle.dotted")
+        case .waiting: return (task.state == .awaitingApproval ? "Afventer dit ja" : "Venter", "clock")
+        case .running: return ("I gang", "ellipsis.circle")
+        case .verified: return ("Udført", "checkmark.circle.fill")
+        case .paused: return ("På pause", "pause.circle")
+        case .unconfirmed: return ("Ikke bekræftet", "exclamationmark.circle")
+        }
+    }
+    var body: some View {
+        DisclosureGroup("Arbejdsplan") {
+            if let plan = task.workPlan {
+                Text(plan.planSource == "model" ? "Planlægning · modellens forslag" : "Trin fra opgavens krav")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let check = plan.completionCheck {
+                    Text(verbatim: "Mål · " + check).font(.subheadline)
+                }
+            }
+            let delivered = Set(task.deliverySteps.map(\.id))
+            ForEach(task.workTimeline) { stage in
+                let status = describe(stage.phase)
+                let title = PhoneAgentTools.specs.first(where: { $0.name == stage.name })?.title ?? stage.name
+                Label {
+                    VStack(alignment: .leading) {
+                        Text(title)
+                        Text(stage.role + " · " + status.0).font(.caption).foregroundStyle(.secondary)
+                        if delivered.contains(stage.id) {
+                            Label("Brugt i resultatet", systemImage: "link")
+                                .font(.caption.weight(.medium))
+                        }
+                    }
+                } icon: { Image(systemName: status.1) }
+                .accessibilityElement(children: .combine)
+            }
+            if task.hasUncertainChange {
+                Label("Udfaldet er ukendt. Kontrollér handlingen, før den gentages.", systemImage: "exclamationmark.triangle")
+            } else if task.state == .completed {
+                VStack(alignment: .leading, spacing: 6) {
+                    if task.deletedResults.contains(where: { task.deliveryEvidence?.contains($0) == true }) {
+                        Label("En del af grundlaget er slettet", systemImage: "minus.circle")
+                    } else if task.resultsChecked {
+                        Label("Udførte trin har kvitteringer", systemImage: "checkmark.shield")
+                    }
+                    if task.reviewedResult == true {
+                        Label("Modellen har også gennemgået indholdet", systemImage: "text.magnifyingglass")
+                    }
+                    if let file = task.deliveredDocumentID, delivered.contains(file.uuidString) {
+                        Label("Dokumentet er gemt og læst tilbage", systemImage: "doc.badge.checkmark")
+                    }
+                }.font(.footnote).accessibilityElement(children: .combine)
+            }
+            Text("Rollerne er trin i samme opgave. En kvittering viser, hvad et værktøj har gjort.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+@MainActor private struct PhoneStepActions: View {
+    let task: AgentRecord
+    private struct Pick {
+        let seen: AgentRecord
+        let text: String
+    }
+    @State private var picked: Pick?
+    @State private var problem: String?
+    var body: some View {
+        Group {
+            if let question = task.openQuestion {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Vælg et svar eller skriv selv i opgaven").font(.caption).foregroundStyle(.secondary)
+                    ForEach(question.options, id: \.self) { value in
+                        Button { picked = Pick(seen: task, text: value) } label: {
+                            Text(verbatim: value).multilineTextAlignment(.leading).frame(minHeight: 32)
+                        }.buttonStyle(.bordered)
+                    }
+                    if let cloud = task.cloudProvider { Text("Fortsætter via " + cloud).font(.caption) }
+                }
+                .confirmationDialog("Brug svaret i denne opgave?",
+                    isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } }),
+                    titleVisibility: .visible, presenting: picked) { snapshot in
+                    Button("Brug svaret") { submit(snapshot.seen, .choice(snapshot.text)) }
+                    Button("Annuller", role: .cancel) {}
+                } message: { snapshot in
+                    Text(verbatim: snapshot.text + "\nSvaret giver ingen ny tilladelse.")
+                }
+            } else if task.state == .needsHelp || task.state == .paused,
+                      let call = task.retryableRead(using: PhoneAgentToolAccess.catalog(owner: task.owner)) {
+                Button("Prøv kun det fejlede opslag igen", systemImage: "arrow.clockwise") {
+                    submit(task, .retry(call.id))
+                }.buttonStyle(.bordered)
+            }
+            if let problem { Text(problem).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+    private func submit(_ snapshot: AgentRecord, _ action: AgentTaskStore.Recovery) {
+        do { try PhoneAgentCoordinator.shared.continueStep(snapshot, action: action); problem = nil }
+        catch { problem = error.localizedDescription }
     }
 }
 
@@ -1159,21 +1936,74 @@ import UIKit
     let task: AgentRecord
     let item: AgentNextMessage
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
-    @State private var removing = false
-    @State private var trim: UUID?
+    private enum QueueChange {
+        case all
+        case tail(UUID)
+        case step(AgentNextMessage.FollowingEdit)
+
+        var title: String {
+            switch self {
+            case .all: "Fjern alle ventende beskeder i denne kø?"
+            case .tail: "Fjern dette og alle efterfølgende trin?"
+            case .step(.remove): "Fjern kun dette trin?"
+            case .step(.move): "Flyt det ventende trin?"
+            }
+        }
+
+        var verb: String {
+            switch self {
+            case .all: "Fjern kø"
+            case .tail: "Fjern herfra"
+            case .step(.remove): "Fjern trin"
+            case .step(.move): "Flyt trin"
+            }
+        }
+
+        var role: ButtonRole? {
+            if case .step(.move) = self { return nil }
+            return .destructive
+        }
+
+        var detail: String {
+            switch self {
+            case .all, .tail:
+                "Opgaven og færdige resultater bevares."
+            case .step:
+                "Ventende trin bruger svaret fra det foregående trin i den nye rækkefølge. Færdige resultater bevares."
+            }
+        }
+    }
+
+    private struct QueueConfirmation {
+        let change: QueueChange
+        let seen: AgentNextMessage
+    }
+
+    private struct QueueDraft: Identifiable {
+        let id: UUID
+        let seen: AgentNextMessage
+        let text: String
+    }
+    @State private var editing: QueueDraft?
+    @State private var confirmation: QueueConfirmation?
     @State private var next = ""
     @State private var errorText: String?
+
+    private var steps: [AgentNextMessage.Step] { item.following ?? [] }
     var body: some View {
         Section(item.kind == .correction ? "Gemt rettelse" : "Næste opgave i kø") {
-            Label("1 · " + item.text, systemImage: "arrow.right.circle").textSelection(.enabled)
-            ForEach(Array((item.following ?? []).enumerated()), id: \.element.id) { index, step in
-                HStack {
-                    Label("\(index + 2) · " + step.text, systemImage: "arrow.turn.down.right").textSelection(.enabled)
-                    Spacer()
-                    Button("Fjern herfra", systemImage: "minus.circle", role: .destructive) { trim = step.id }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless)
-                        .accessibilityLabel("Fjern fra trin \(index + 2) og frem")
-                }
+            HStack {
+                Label("1 · " + item.text, systemImage: "arrow.right.circle").textSelection(.enabled)
+                Spacer()
+                Button {
+                    editing = .init(id: item.id, seen: item, text: item.text)
+                } label: {
+                    Label("Redigér første besked", systemImage: "pencil").labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                }.buttonStyle(.borderless).disabled(task.hasUncertainChange)
+            }
+            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                stepRow(step, index: index)
             }
             if item.count < 8 && !task.hasUncertainChange {
                 TextField("Hvad skal ske med sidste svar?", text: $next, axis: .vertical)
@@ -1182,7 +2012,6 @@ import UIKit
                     do { try agent.appendStep(item, text: next); next = ""; errorText = nil }
                     catch { errorText = error.localizedDescription }
                 }.disabled(next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if let errorText { Text(errorText).font(.footnote) }
             }
             Text("Hvert trin bruger kun det foregående svar som arbejdsgrundlag. Samme AI og model. Nye handlinger kræver deres egne godkendelser.").font(.caption)
             if let provider = task.cloudProvider { Label("Cloud · " + provider, systemImage: "cloud") }
@@ -1196,15 +2025,67 @@ import UIKit
                 }
             }
             if let notice = agent.notice { Text(notice).font(.footnote) }
-            Button("Fjern hele køen", role: .destructive) { removing = true }
-                .confirmationDialog("Fjern alle ventende beskeder i denne kø? Selve opgaven og færdige resultater bevares.", isPresented: $removing, titleVisibility: .visible) {
-                    Button("Fjern kø", role: .destructive) { agent.discardMessage(item) }
+            if let errorText { Text(errorText).font(.footnote) }
+            Button("Fjern hele køen", role: .destructive) { confirm(.all) }
+        }
+        .sheet(item: $editing) { draft in
+            PhoneQueueEditor(initial: draft.text) { value in
+                try agent.editQueueText(draft.seen, step: draft.id, text: value)
+            }
+        }
+        .confirmationDialog(confirmation?.change.title ?? "Redigér køen",
+                            isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+                            titleVisibility: .visible, presenting: confirmation) { action in
+            Button(action.change.verb, role: action.change.role) { apply(action) }
+            Button("Annuller", role: .cancel) {}
+        } message: { action in
+            Text(action.change.detail)
+        }
+    }
+
+    private func confirm(_ change: QueueChange) {
+        confirmation = QueueConfirmation(change: change, seen: item)
+    }
+
+    private func stepRow(_ step: AgentNextMessage.Step, index: Int) -> some View {
+        HStack {
+            Label("\(index + 2) · " + step.text, systemImage: "arrow.turn.down.right").textSelection(.enabled)
+            Spacer()
+            Menu {
+                Button("Ret besked", systemImage: "pencil") {
+                    editing = .init(id: step.id, seen: item, text: step.text)
+                }.disabled(task.hasUncertainChange)
+                if index > 0 {
+                    Button("Flyt op", systemImage: "arrow.up") {
+                        confirm(.step(.move(step.id, to: steps[index - 1].id)))
+                    }
                 }
-                .confirmationDialog("Fjern dette trin og alle ventende trin efter det? Tidligere trin bevares.",
-                                    isPresented: Binding(get: { trim != nil }, set: { if !$0 { trim = nil } }),
-                                    titleVisibility: .visible, presenting: trim) { step in
-                    Button("Fjern herfra", role: .destructive) { agent.removeSteps(item, startingAt: step) }
+                if index + 1 < steps.count {
+                    Button("Flyt ned", systemImage: "arrow.down") {
+                        confirm(.step(.move(step.id, to: steps[index + 1].id)))
+                    }
                 }
+                Button("Fjern kun dette trin", systemImage: "minus.circle", role: .destructive) {
+                    confirm(.step(.remove(step.id)))
+                }
+                if index + 1 < steps.count {
+                    Button("Fjern herfra", systemImage: "trash", role: .destructive) { confirm(.tail(step.id)) }
+                }
+            } label: {
+                Label("Redigér trin \(index + 2)", systemImage: "ellipsis.circle")
+                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    private func apply(_ action: QueueConfirmation) {
+        errorText = nil
+        switch action.change {
+        case .all: agent.discardMessage(action.seen)
+        case .tail(let id): agent.removeSteps(action.seen, startingAt: id)
+        case .step(let edit):
+            do { try agent.editFollowing(action.seen, change: edit) }
+            catch { errorText = error.localizedDescription }
         }
     }
 }
@@ -1228,9 +2109,9 @@ import UIKit
                         Label(item.file, systemImage: "doc.text").font(.caption.bold())
                         Text(item.source).textSelection(.enabled)
                         if canEdit && [.needsHelp, .completed, .paused].contains(task.state) {
-                            Button("Ret beløbet", systemImage: "pencil") {
-                                edit(item.name + " · ")
-                            }.disabled(item.name.isEmpty)
+                            Button("Skriv en rettelse", systemImage: "pencil") {
+                                edit("")
+                            }
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -1269,48 +2150,135 @@ import UIKit
     }
 }
 
+@MainActor private struct PhoneReviewRows: View {
+    let source: AgentRecord
+    let links: [AgentTaskStore.ReviewReceipt]
+    let remove: ((UUID) -> Void)?
+    @ObservedObject private var agent = PhoneAgentCoordinator.shared
+    @State private var problem: String?
+
+    private var current: AgentRecord? {
+        agent.records.first { $0.id == source.id && $0.owner == source.owner }
+    }
+
+    private func resume(_ child: AgentRecord, ticket: UUID, summary: Bool) {
+        do {
+            guard let latest = current, let link = try agent.reviewReceipts(for: latest).first(where: { $0.id == ticket }),
+                  link.revision == (latest.revision ?? 0), latest.deletedResults.isEmpty, !latest.hasUncertainChange
+            else { throw PhoneAgentError.missing }
+            let owners = Set(agent.reviewOptions(for: latest).keys)
+            let allowed = summary ? link.teamSummary(in: agent.records, from: latest, permittedOwners: owners)
+                                  : link.visibleReview(in: agent.records, from: latest, permittedOwners: owners)
+            guard allowed == child, child.state == .paused, owners.contains(child.owner),
+                  PhoneModels.readyTextModel(for: child.owner) == child.model,
+                  agent.queuedMessages[child.id] == nil else {
+                throw PhoneAgentError.invalid("Vurderingen, modellen eller adgangen er ændret. Åbn opgaven hos den valgte AI.")
+            }
+            problem = nil
+            agent.resume(child.id)
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func status(_ task: AgentRecord) -> (String, String) {
+        switch task.state {
+        case .queued: ("I kø", "clock")
+        case .running: ("Arbejder", "ellipsis.circle")
+        case .paused: ("På pause", "pause.circle")
+        case .awaitingApproval: ("Afventer godkendelse", "hand.raised")
+        case .needsHelp: ("Kræver svar", "questionmark.circle")
+        case .completed: ("Færdig", "checkmark.circle.fill")
+        }
+    }
+
+    @ViewBuilder private func contribution(_ task: AgentRecord, link: AgentTaskStore.ReviewReceipt,
+                                            name: String, summary: Bool, canResume: Bool) -> some View {
+        let state = status(task)
+        NavigationLink {
+            PhoneReviewDestination(source: source, ticket: link.id, summary: summary)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(name + " · " + (summary ? "Holdets svar" : link.mode.rawValue)).font(.headline)
+                Label(state.0, systemImage: state.1).font(.subheadline)
+                Text(task.message).font(.caption).foregroundStyle(.secondary)
+                if remove == nil && !task.answer.isEmpty {
+                    Text(verbatim: task.answer).lineLimit(summary ? nil : 6)
+                }
+            }
+        }
+        if task.state == .paused && canResume {
+            Button("Fortsæt hos " + name, systemImage: "play.circle") {
+                resume(task, ticket: link.id, summary: summary)
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    var body: some View {
+        if let source = current, let first = links.first {
+            let names = agent.reviewOptions(for: source)
+            let owners = Set(names.keys)
+            let sameVersion = first.revision == (source.revision ?? 0) && source.deletedResults.isEmpty && !source.hasUncertainChange
+            if !sameVersion {
+                Label("Kun version \(first.revision + 1). Ændringer deles ikke automatisk.", systemImage: "clock.arrow.circlepath")
+                    .font(.footnote)
+            } else if first.batchID != nil {
+                if let progress = first.teamProgress(in: agent.records, from: source, links: links, permittedOwners: owners) {
+                    ProgressView(value: Double(progress.ready), total: Double(progress.total)) {
+                        Text("\(progress.ready) af \(progress.total) vurderinger klar")
+                    }
+                    if progress.ready == progress.total,
+                       let child = first.visibleReview(in: agent.records, from: source, permittedOwners: owners) {
+                        Button("Fortsæt fælles svar") { agent.completeTeam(child, manual: true) }.buttonStyle(.borderless)
+                    }
+                } else if first.awaitingTeam {
+                    Text("Holdet afventer alle godkendte bidrag. Tjek adgangen hos hver AI.").font(.footnote)
+                }
+            }
+            ForEach(links) { link in
+                if let name = names[link.recipient],
+                   let task = link.visibleReview(in: agent.records, from: source, permittedOwners: owners) {
+                    contribution(task, link: link, name: name, summary: false, canResume: sameVersion)
+                } else { Text("Vurderingen er ikke tilgængelig her.") }
+                if let remove {
+                    Button("Fjern genvej", role: .destructive) { remove(link.id) }.buttonStyle(.borderless)
+                }
+            }
+            if let summary = first.teamSummary(in: agent.records, from: source, permittedOwners: owners),
+               let name = names[summary.owner] {
+                contribution(summary, link: first, name: name, summary: true, canResume: sameVersion)
+            }
+            if let problem { Text(problem).font(.footnote) }
+            if first.batchID != nil, let notice = agent.notice { Text(notice).font(.footnote) }
+        } else { Text("Delingen er ikke længere tilgængelig her.") }
+    }
+}
+
 @MainActor private struct PhoneReviewHistory: View {
     let source: AgentRecord
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
     @Binding var reviews: [AgentTaskStore.ReviewReceipt]
     @State private var removing: UUID?
     @State private var problem: String?
+    private struct Batch: Identifiable {
+        let id: UUID
+        let links: [AgentTaskStore.ReviewReceipt]
+    }
+    private var batches: [Batch] {
+        let byBatch = Dictionary(grouping: reviews, by: { $0.batchID ?? $0.id })
+        var seen = Set<UUID>()
+        return reviews.compactMap { link in
+            let key = link.batchID ?? link.id
+            guard seen.insert(key).inserted, let members = byBatch[key] else { return nil }
+            return Batch(id: key, links: members)
+        }
+    }
+
     var body: some View {
         Group {
-            if !reviews.isEmpty {
-                let allowed = agent.reviewOptions(for: source)
-                let owners = Set(allowed.keys)
-                Section("Ekstra øjne · tidligere delinger") {
-                    ForEach(reviews) { review in
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let name = allowed[review.recipient],
-                               let task = review.visibleReview(in: agent.records, from: source, permittedOwners: owners) {
-                                NavigationLink {
-                                    PhoneReviewDestination(source: source, ticket: review.id, summary: false)
-                                } label: {
-                                    VStack(alignment: .leading) {
-                                        Text(name + " · " + review.mode.rawValue).font(.headline)
-                                        Text(task.message).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                                if review.awaitingTeam && task.state == .completed && review.revision == (source.revision ?? 0) {
-                                    Button("Fortsæt fælles svar") { agent.completeTeam(task, manual: true) }.buttonStyle(.borderless)
-                                    if let message = agent.notice { Text(message).font(.footnote) }
-                                }
-                            } else {
-                                Text("Vurderingen er ikke tilgængelig her.")
-                            }
-                            if review.teamSummary(in: agent.records, from: source, permittedOwners: owners) != nil {
-                                NavigationLink("Se dette holds svar") {
-                                    PhoneReviewDestination(source: source, ticket: review.id, summary: true)
-                                }
-                            }
-                            if review.revision != (source.revision ?? 0) || !source.deletedResults.isEmpty {
-                                Label("Gælder kun version \(review.revision + 1). Ændringer deles ikke automatisk.", systemImage: "clock.arrow.circlepath")
-                                    .font(.footnote)
-                            } else { Text("Version \(review.revision + 1)").font(.caption) }
-                            Button("Fjern genvej", role: .destructive) { removing = review.id }.buttonStyle(.borderless)
-                        }
+            ForEach(batches) { batch in
+                if let first = batch.links.first {
+                    let title = first.batchID == nil ? "Ekstra øjne" : "Hold · " + String(batch.id.uuidString.prefix(6))
+                    Section(title + " · version \(first.revision + 1)") {
+                        PhoneReviewRows(source: source, links: batch.links, remove: { removing = $0 })
                     }
                 }
             }
@@ -1386,11 +2354,101 @@ import UIKit
     }
 }
 
+/// Only verified source rows can produce an edit. No model-supplied action,
+/// account or file path is accepted from a chat bubble.
+@MainActor private struct PhonePriceActions: View {
+    let task: AgentRecord
+    @ObservedObject private var agent = PhoneAgentCoordinator.shared
+    @State private var selected: AgentCostEvidence.Breakdown?
+    @State private var editing: AgentRecord?
+    @State private var amount = ""
+    @State private var issue: String?
+    @State private var busy = false
+
+    var body: some View {
+        let rows = AgentCostEvidence.breakdown(in: task)
+        if !rows.isEmpty {
+            DisclosureGroup("Se totaler og ret fragt") {
+                ForEach(rows) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(verbatim: item.name).bold()
+                            Spacer(minLength: 4)
+                            Text(item.amount).monospacedDigit()
+                        }
+                        if item.lowest { Label("Laveste total", systemImage: "checkmark.circle") }
+                        Text(item.calculation).font(.footnote.monospacedDigit())
+                        Text(verbatim: item.file).font(.caption).foregroundStyle(.secondary)
+                        if let previous = item.previous { Text("Tidligere total · " + previous).font(.caption) }
+                        if agent.queuedMessages[task.id] == nil, item.canEditDelivery {
+                            Button {
+                                amount = ""; issue = nil; editing = task; selected = item
+                            } label: {
+                                Label("Ret fragt", systemImage: "pencil").frame(minHeight: 44)
+                            }.buttonStyle(.borderless)
+                            .accessibilityLabel("Ret fragt for " + item.name)
+                        }
+                    }.padding(.vertical, 6)
+                }
+            }
+            .sheet(item: $selected) { row in
+                NavigationStack {
+                    Form {
+                        Section("Tilbud") {
+                            Text(verbatim: row.name).bold()
+                            Text(row.calculation)
+                            Text(verbatim: row.file).font(.footnote)
+                        }
+                        Section("Ny fragt i danske kroner") {
+                            TextField("Fx 49,95", text: $amount).keyboardType(.decimalPad)
+                            if let original = editing,
+                               original == task, agent.queuedMessages[original.id] == nil {
+                                if let change = AgentCostEvidence.deliveryEdit(in: original, id: row.id, amount: amount) {
+                                    Text(verbatim: "Ny fragt · \(amount) DKK")
+                                    Button("Beregn igen") {
+                                        guard !busy else { return }
+                                        busy = true
+                                        Task {
+                                            defer { busy = false }
+                                            do {
+                                                guard agent.queuedMessages[original.id] == nil else {
+                                                    issue = "Der er en anden rettelse i kø. Åbn opgaven først."
+                                                    return
+                                                }
+                                                try await agent.clarify(original, text: change, model: original.model)
+                                                selected = nil
+                                            } catch { issue = error.localizedDescription }
+                                        }
+                                    }
+                                } else if !amount.isEmpty {
+                                    Text("Skriv kun fragtbeløbet med højst to decimaler.")
+                                }
+                            } else if !busy {
+                                Text("Opgaven er ændret. Luk og åbn den nyeste udgave.")
+                            }
+                            if busy { ProgressView("Opdaterer opgaven") }
+                            if let issue { Text(issue).foregroundStyle(.red) }
+                        }
+                    }
+                    .disabled(busy)
+                    .navigationTitle("Ret fragt")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Luk") { selected = nil }.disabled(busy) }
+                    }
+                }.interactiveDismissDisabled(busy)
+            }
+        }
+    }
+}
+
 @MainActor struct PhoneAgentTurnStatus: View {
     let id: UUID
     let owner: UUID
     let fallback: String
     var liveAnswer = true
+    var privatePresentation = false
+    var separateTaskButton = false
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
     @State private var show = false
     var body: some View {
@@ -1398,25 +2456,50 @@ import UIKit
             VStack(alignment: .leading, spacing: 10) {
                 if liveAnswer {
                     if !task.answer.isEmpty {
-                        ChatTranscriptView(reply: task.answer)
+                        ChatTranscriptView(reply: task.answer, privatePresentation: privatePresentation,
+                                           streaming: task.state == .running)
                         if task.state == .completed, owner != VillageBot.lumiID, task.deletedResults.isEmpty, !task.hasUncertainChange {
                             PhoneCanvasButton(task: task)
                         }
                     }
                     else if task.chatResult != task.message, task.state == .needsHelp || task.state == .paused {
-                        ChatTranscriptView(reply: task.chatResult)
+                        ChatTranscriptView(reply: task.chatResult, privatePresentation: privatePresentation)
                     }
                     PhoneTaskPageResult(task: task, owner: owner)
-                } else if !fallback.isEmpty { ChatTranscriptView(reply: fallback) }
-                Button { show = true } label: {
-                    Label(task.message, systemImage: task.state == .awaitingApproval ? "hand.raised" : "checklist")
-                        .frame(minHeight: 44)
-                }.buttonStyle(.plain)
-                Text("Senest registreret " + task.updated.formatted()).font(.caption).foregroundStyle(.secondary)
+                    PhoneWebEvidenceList(task: task, owner: owner)
+                    if !task.stages.isEmpty && (task.state != .completed || task.stages.count > 1) {
+                        PhoneRouteProgress(task: task)
+                    }
+                    if (task.state == .completed || task.state == .needsHelp),
+                       (task.hasSharedFile == true || task.receipts.contains(where: { $0.tool == "workspace_read" && $0.verified })),
+                       task.readOnlyTurn != true, task.deletedResults.isEmpty,
+                       !task.hasUncertainChange, task.isSharedExcerpt != true {
+                        PhonePriceActions(task: task)
+                    }
+                } else if !fallback.isEmpty { ChatTranscriptView(reply: fallback, privatePresentation: privatePresentation) }
+                if separateTaskButton {
+                    if task.state != .completed || task.answer.isEmpty {
+                        Text(task.message).font(.subheadline.weight(.medium))
+                            .accessibilityAddTraits(.updatesFrequently)
+                    }
+                } else {
+                    Button { show = true } label: {
+                        Label(task.message, systemImage: task.state == .awaitingApproval ? "hand.raised" : "checklist")
+                            .frame(minHeight: 44)
+                    }.buttonStyle(.plain)
+                }
+                if liveAnswer, agent.queuedMessages[id]?.kind != .correction {
+                    PhoneStepActions(task: task)
+                }
+                if !separateTaskButton || task.state != .completed {
+                    Text("Senest registreret " + task.updated.formatted()).font(.caption).foregroundStyle(.secondary)
+                }
             }.sheet(isPresented: $show) {
                 NavigationStack { PhoneAgentTaskDetail(id: id, owner: owner).toolbar { Button("Luk") { show = false } } }
             }
-        } else { Text(fallback.isEmpty ? "Opgaven er slettet fra denne telefon." : fallback) }
+        } else if !fallback.isEmpty {
+            ChatTranscriptView(reply: fallback, privatePresentation: privatePresentation)
+        } else { Text("Opgaven er slettet fra denne telefon.") }
     }
 }
 
@@ -1518,16 +2601,110 @@ import UIKit
     }
 }
 
-private struct PhoneSharedDocumentCitations: View {
-    let hits: [AgentSharedDocumentSearch.Hit]
+/// GrokBot research pattern. Surface source reads and saved memory beside the task answer.
+@MainActor private struct PhoneTaskProvenance: View {
+    let task: AgentRecord
+    let owner: UUID
+    let facts: [AgentFact]
+    let ownedTaskIDs: Set<UUID>
+
     var body: some View {
-        if !hits.isEmpty {
-            Section("Fund i opgavens dokumenter") {
-                ForEach(hits) { hit in
-                    DisclosureGroup(hit.title) {
-                        Text(hit.excerpt).textSelection(.enabled)
+        let receipts = task.evidenceReceipts(owner: owner)
+        let hits = AgentSharedDocumentSearch.verifiedHits(in: task, taskID: task.id, owner: owner)
+        let memories = task.owner == owner ? task.currentMemoryInputs : []
+        if !receipts.isEmpty || !hits.isEmpty || !memories.isEmpty {
+            Section {
+                DisclosureGroup("Det brugte jeg") {
+                    Text("Her kan du se, hvad værktøjerne fandt i denne revision, og hvilken gemt hukommelse der indgik i forespørgslen.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(hits) { hit in
+                        DisclosureGroup(hit.title) {
+                            Text(verbatim: hit.excerpt).textSelection(.enabled)
+                        }
+                    }
+                    ForEach(receipts) { receipt in
+                        receiptDetails(receipt)
+                    }
+                    if !memories.isEmpty {
+                        DisclosureGroup("Gemt hukommelse") {
+                            ForEach(memories.indices, id: \.self) { index in
+                                let input = memories[index]
+                                if let fact = facts.first(where: {
+                                    $0.id == input.id && $0.version == input.version && ownedTaskIDs.contains($0.taskID)
+                                }) {
+                                    Text(verbatim: fact.text).textSelection(.enabled)
+                                } else {
+                                    Text("Oplysningen er ændret eller glemt.").foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    private func receiptDetails(_ receipt: AgentReceipt) -> some View {
+        let title = PhoneAgentTools.specs.first(where: { $0.name == receipt.tool })?.title ?? receipt.tool
+        return DisclosureGroup(title) {
+            Text(verbatim: receipt.output).textSelection(.enabled)
+            PhoneReceiptLinks(task: task, receipt: receipt)
+        }
+    }
+}
+
+@MainActor private struct PhoneReceiptLinks: View {
+    let task: AgentRecord
+    let receipt: AgentReceipt
+
+    var body: some View {
+        let read = AgentWebEvidence.readURL(receipt, in: task)
+        let rawLinks = receipt.tool == "web_read" ? [read].compactMap { $0 } : receipt.sourceURLs ?? []
+        let links = Array(Set(rawLinks)).sorted().compactMap(AssistantWatchRequest.url)
+        if !links.isEmpty {
+            if receipt.tool == "web_search" { Text("Fundet i søgningen").font(.caption) }
+            if read != nil { Text("Side læst").font(.caption) }
+            ForEach(links, id: \.self) { url in
+                Link(destination: url) {
+                    Label(url.absoluteString, systemImage: "link").lineLimit(2)
+                }
+            }
+        }
+    }
+}
+
+@MainActor private struct PhoneWebEvidenceList: View {
+    let task: AgentRecord
+    let owner: UUID
+
+    var body: some View {
+        if task.currentReceipts.contains(where: { $0.tool == "web_search" || $0.tool == "web_read" }) {
+            let evidence = AgentWebEvidence(task: task, owner: owner)
+            let read = evidence.read.compactMap(AssistantWatchRequest.url)
+            let found = evidence.foundOnly.compactMap(AssistantWatchRequest.url)
+            if !read.isEmpty || !found.isEmpty {
+                DisclosureGroup("Webkilder · \(read.count) læst · \(found.count) kun fundet") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !read.isEmpty {
+                            Text("Læst i dette svar · kan være uddrag").font(.caption)
+                            links(read)
+                        }
+                        if !found.isEmpty {
+                            Text("Kun fundet · siderne er ikke læst i dette svar").font(.caption)
+                            links(found)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.footnote)
+            }
+        }
+    }
+
+    private func links(_ sources: [URL]) -> some View {
+        ForEach(sources, id: \.self) { url in
+            Link(destination: url) {
+                Label(url.absoluteString, systemImage: "link").lineLimit(2)
             }
         }
     }

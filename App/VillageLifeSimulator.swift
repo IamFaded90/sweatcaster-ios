@@ -12,6 +12,158 @@ final class VillageLifeSimulator: ObservableObject {
     @Published private(set) var paused = false
     @Published var filmMode = true
     @Published private(set) var chronicle = VillageChronicle()
+    @Published private(set) var living = LivingVillage()
+    private var saveHouseholds: ((VillageHouseholds, Bool) -> Void)?
+    private var lastEncounterCheck = Date.distantPast
+
+    /// Reload only after a successful read of the complete profile list.
+    func loadHouseholds(_ snapshot: VillageHouseholds, now: Date = .now,
+                        save: @escaping (VillageHouseholds, Bool) -> Void) {
+        guard !isDemoClock else { return }
+        saveHouseholds = save
+        var model = snapshot.residents
+        model.sync(bots.filter { !$0.isVillageOnly && UUID(uuidString: $0.id) != nil }, now: now)
+        living = model
+        projectResidents(now: now, places: snapshot.places)
+        checkpointResidents(immediately: model != snapshot.residents)
+    }
+
+    func detachHouseholds() {
+        saveHouseholds = nil
+        living = LivingVillage()
+        lastEncounterCheck = .distantPast
+        projectResidents(now: .now)
+    }
+
+    private func checkpointResidents(immediately: Bool) {
+        guard !isDemoClock, let saveHouseholds else { return }
+        var snapshot = VillageHouseholds(residents: living)
+        for bot in bots where bot.isVillageOnly && living.people[bot.id] != nil {
+            snapshot.places[bot.id] = .init(room: bot.zoneID, needs: bot.needs)
+        }
+        saveHouseholds(snapshot, immediately)
+    }
+
+    private func projectResidents(now: Date, places: [String: VillageHouseholds.Place] = [:]) {
+        let deleted = Set(bots.filter { $0.isVillageOnly && living.people[$0.id] == nil }.map(\.id))
+        var projected = bots.filter { !deleted.contains($0.id) }
+        if !deleted.isEmpty {
+            for id in deleted {
+                walkStartedAt[id] = nil
+                cafeEndsAt[id] = nil
+                restEndsAt[id] = nil
+                practiceEndsAt[id] = nil
+                speechClearAt[id] = nil
+            }
+            cafeReservations = cafeReservations.filter { deleted.isDisjoint(with: $0.key) }
+            cafePairCooldowns = cafePairCooldowns.filter { deleted.isDisjoint(with: $0.key) }
+            interruptedVisits = interruptedVisits.filter { !deleted.contains($0.key) && !deleted.contains($0.value) }
+            activeEvents.removeAll { !deleted.isDisjoint(with: $0.botIDs) }
+            for i in projected.indices {
+                if let friend = projected[i].cafePartnerID, deleted.contains(friend) {
+                    cafeEndsAt[projected[i].id] = nil
+                    projected[i].cafePartnerID = nil
+                    if projected[i].activity == .talk {
+                        projected[i].pose = .idle
+                        projected[i].activity = .idle
+                        projected[i].speechHint = nil
+                    }
+                }
+            }
+        }
+        let current = Set(projected.map(\.id))
+        for person in living.people.values.sorted(by: { $0.id < $1.id })
+        where person.isLocal && !current.contains(person.id) {
+            let role: VillageArchetype = switch person.trait {
+            case .caring, .quiet: .care
+            case .creative: .creative
+            case .bully, .prankster: .playful
+            case .curious: .logic
+            }
+            let parent = projected.first { person.parents.contains($0.id) }
+            let place = places[person.id]
+            let room = place?.room ?? parent?.zoneID ?? .cafe
+            projected.append(VillageLifeBot(
+                id: person.id, displayName: person.name, archetype: role, spriteID: person.sprite,
+                zoneID: room, activity: .idle, pose: .idle, needs: place?.needs ?? .balanced,
+                destinationZoneID: nil, pathProgress: 0, speechHint: nil, carrying: nil,
+                lastEventID: nil, customSprite: nil, linkedAgentID: nil, updatedAt: now,
+                arrivedAt: stampNow(now)
+            ))
+        }
+        for i in projected.indices {
+            let id = projected[i].id
+            let person = living.people[id]
+            projected[i].residentAge = person?.age
+            projected[i].residentTrait = person?.trait.rawValue
+            projected[i].residentReaction = living.reaction(for: id, now: now)
+        }
+        if projected != bots { bots = projected }
+    }
+
+    @discardableResult
+    func addResident(name: String, trait: LivingVillage.Trait, sprite: String, now: Date = .now) -> String? {
+        guard !isDemoClock, saveHouseholds != nil,
+              let id = living.add(name: name, trait: trait, sprite: sprite, now: now) else { return nil }
+        projectResidents(now: now)
+        checkpointResidents(immediately: true)
+        return id
+    }
+
+    func removeResident(_ id: String) {
+        guard !isDemoClock, living.people[id]?.isLocal == true else { return }
+        living.remove(id)
+        projectResidents(now: .now)
+        checkpointResidents(immediately: true)
+    }
+
+    func resetResidents() {
+        guard !isDemoClock, saveHouseholds != nil else { return }
+        var fresh = LivingVillage()
+        fresh.sync(bots.filter { !$0.isVillageOnly && UUID(uuidString: $0.id) != nil }, now: .now)
+        living = fresh
+        lastEncounterCheck = .distantPast
+        projectResidents(now: .now)
+        checkpointResidents(immediately: true)
+    }
+
+    func setFamilies(_ enabled: Bool) {
+        guard !isDemoClock, saveHouseholds != nil else { return }
+        living.autoFamilies = enabled
+        checkpointResidents(immediately: true)
+    }
+
+    @discardableResult
+    func usePower(_ power: LivingVillage.Power, on id: String, now: Date = .now) -> Bool {
+        guard !paused, !isDemoClock, saveHouseholds != nil, living.use(power, on: id, now: now) else { return false }
+        projectResidents(now: now)
+        lastDecision = .distantPast
+        checkpointResidents(immediately: true)
+        return true
+    }
+
+    private func advanceHouseholds(now: Date) {
+        guard !isDemoClock, saveHouseholds != nil, now.timeIntervalSince(lastEncounterCheck) >= 8 else { return }
+        lastEncounterCheck = now
+        let prior = living.stories.first?.id
+        living.advance(now: now, bots: bots)
+        projectResidents(now: now)
+        checkpointResidents(immediately: prior != living.stories.first?.id)
+    }
+
+    // Family walks and hobbies fit around work, sleep, gifts and social needs.
+    private func socialDestination(_ bot: VillageLifeBot, others: [VillageLifeBot], now: Date) -> VillageZoneID? {
+        guard let person = living.people[bot.id], chronicle.residents[bot.id]?.activeGift == nil else { return nil }
+        if let gathering = VillageZoneID.allCases.first(where: { chronicle.gatheringActive($0) }) { return gathering }
+        if let invitation = VillageZoneID.allCases.first(where: { chronicle.invitation(at: $0) != nil }) { return invitation }
+        if person.isChild, person.age < 9,
+           let parent = others.first(where: { person.parents.contains($0.id) && !$0.pcJobRunning && $0.phoneTaskState != "running" }) {
+            return parent.destinationZoneID ?? parent.zoneID
+        }
+        if !bot.isVillageOnly && Int(now.timeIntervalSinceReferenceDate / 50).isMultiple(of: 3) { return nil }
+        return living.preferredZone(for: bot.id, now: now)
+    }
+
     private var birthDates: [UUID: Date] = [:]
     private var reconciledDay: Date?
 
@@ -23,7 +175,7 @@ final class VillageLifeSimulator: ObservableObject {
     }
 
     private func updateAges(_ now: Date) {
-        chronicle.reconcile(bots.map(\.id), births: birthDates, now: now, demo: isDemoClock, calendar: calendar)
+        chronicle.reconcile(bots.filter { !$0.isVillageOnly }.map(\.id), births: birthDates, now: now, demo: isDemoClock, calendar: calendar)
         reconciledDay = now
     }
 
@@ -43,7 +195,7 @@ final class VillageLifeSimulator: ObservableObject {
     @discardableResult
     func community(_ action: CommunityAction, at place: VillageZoneID, now: Date = .now) -> Bool {
         guard !paused, !bots.isEmpty,
-              bots.allSatisfy({ isDemoClock == (UUID(uuidString: $0.id) == nil) }) else { return false }
+              bots.allSatisfy({ $0.isVillageOnly || isDemoClock == (UUID(uuidString: $0.id) == nil) }) else { return false }
         let changed: Bool
         switch action {
         case .invite: changed = chronicle.invite(to: place, now: now)
@@ -61,6 +213,11 @@ final class VillageLifeSimulator: ObservableObject {
             $0.id == id && ($0.pcJobRunning || $0.phoneTaskState == AgentRecord.State.running.rawValue)
         }
     }
+
+    private func isWaitingForInterruptedVisit(_ bot: VillageLifeBot) -> Bool {
+        interruptedVisits[bot.id] != nil && postponed(bot) != nil
+    }
+
     func planDescription(for bot: VillageLifeBot) -> String {
         if bot.phoneTaskState == AgentRecord.State.running.rawValue { return "Arbejder på en rigtig opgave." }
         if bot.pcJobRunning { return "Arbejder på PC’en." }
@@ -233,6 +390,7 @@ final class VillageLifeSimulator: ObservableObject {
     }
 
     func resetDemo() {
+        detachHouseholds()
         let now = Date.now
         var date = calendar.dateComponents([.year, .month, .day], from: now)
         date.hour = 9; date.minute = 0; date.second = 0
@@ -281,7 +439,11 @@ final class VillageLifeSimulator: ObservableObject {
                 interruptLocalSessions(botIndex: i, bots: &next)
                 cancelWalk(&next[i])
                 next[i].activity = .work; next[i].pose = .work
-            } else if wasWorking { next[i].activity = .idle; next[i].pose = .idle }
+            } else if wasWorking {
+                next[i].activity = .idle
+                next[i].pose = .idle
+                lastDecision = .distantPast
+            }
         }
         if next != bots { bots = next }
     }
@@ -311,6 +473,7 @@ final class VillageLifeSimulator: ObservableObject {
                 bot.customSprite = nil
                 next.append(bot)
             }
+            next.append(contentsOf: bots.filter { $0.isVillageOnly })
             if next != bots {
                 let ids = Set(next.map(\.id))
                 for i in next.indices {
@@ -409,6 +572,7 @@ final class VillageLifeSimulator: ObservableObject {
 
     func setDemoClock(_ enabled: Bool, at now: Date = .now) {
         guard isDemoClock != enabled else { return }
+        if enabled { detachHouseholds() }
         isDemoClock = enabled
         if !enabled {
             virtualClock = now
@@ -481,6 +645,7 @@ final class VillageLifeSimulator: ObservableObject {
                 continue
             }
             if wasRunning {
+                lastDecision = .distantPast
                 next[i].pcJobRunning = false
                 next[i].pcJobZone = nil
                 next[i].pcLiveLabel = nil
@@ -509,20 +674,16 @@ final class VillageLifeSimulator: ObservableObject {
     func observeJobs(_ jobs: [VillageBotJobActivity], botID: UUID, targetID: String) {
         let id = botID.uuidString
         let scope = targetID + ":" + id
-        let previous = jobHistory[scope]
-        var history = previous ?? []
-        var seen = Set(history)
-        for job in jobs.reversed() where job.status == .completed || job.status == .failed {
-            guard seen.insert(job.id).inserted else { continue }
-            history.append(job.id)
-            guard previous != nil, let i = bots.firstIndex(where: { $0.id == id }) else { continue }
+        let update = VillageJobHistory.reconcile(jobs, previous: jobHistory[scope])
+        jobHistory[scope] = update.history
+        guard let i = bots.firstIndex(where: { $0.id == id }) else { return }
+        for job in update.arrivals {
             let key = job.status == .completed ? "work_finished" : "stuck_on_task"
             let now = stampNow()
             say(&bots[i], key, now: now)
             pushEvent(eventID: key, botIDs: [id], zone: bots[i].zoneID, speech: key,
                       duration: job.status == .completed ? 10 : 12, banner: VillageCopy.speech(key), now: now)
         }
-        jobHistory[scope] = Array(history.suffix(160))
     }
 
     func recordFileShare(source: UUID, recipient: UUID, copyID: UUID, targetID: String) {
@@ -610,6 +771,7 @@ final class VillageLifeSimulator: ObservableObject {
     }
 
     private func applyAgent(_ bots: inout [VillageLifeBot], agent: V2Hub.Agent) {
+        guard !agent.id.lowercased().hasPrefix("local-life-") else { return }
         let zoneFromRoom = VillageZoneID.fromHubRoom(agent.room_id)
         let running = agent.recent_quests.first(where: { $0.state == .running })
         let queued = agent.recent_quests.contains(where: { $0.state == .queued })
@@ -728,6 +890,7 @@ final class VillageLifeSimulator: ObservableObject {
         if let partnerID = bots[idx].cafePartnerID,
            let j = bots.firstIndex(where: { $0.id == partnerID }) {
             interruptedVisits[partnerID] = id
+            lastDecision = .distantPast
             cafeReservations[Set([id, partnerID])] = nil
             bots[j].cafePartnerID = nil
             cafeEndsAt[bots[j].id] = nil
@@ -784,6 +947,7 @@ final class VillageLifeSimulator: ObservableObject {
         pruneEvents(now: now)
         maybeDayNightHints(now: now)
 
+        advanceHouseholds(now: now)
         if now.timeIntervalSince(lastDecision) >= decisionEvery {
             lastDecision = now
             decideAll(now: now, clockHour: clockHour, reduceMotion: reduceMotion)
@@ -908,7 +1072,7 @@ final class VillageLifeSimulator: ObservableObject {
         if night && bot.needs.energy < 0.80 { return .sleep }
         if night {
             // Rested residents can still walk home without pretending to be tired.
-            return chronicle.residents[bot.id] != nil && !bot.pcJobQueued ? .sleep : bot.zoneID
+            return (bot.isVillageOnly || chronicle.residents[bot.id] != nil) && !bot.pcJobQueued ? .sleep : bot.zoneID
         }
 
         // 5. Soft rest
@@ -918,13 +1082,15 @@ final class VillageLifeSimulator: ObservableObject {
         }
 
         // If a task interrupted a mutual visit, free the other resident for a break.
-        if !bot.pcJobQueued, interruptedVisits[bot.id] != nil, postponed(bot) != nil,
+        if !bot.pcJobQueued, isWaitingForInterruptedVisit(bot),
            now >= bot.restBonusReadyAt, bot.zoneID != .sleep { return .sleep }
 
         // 6. Cafe social
         if bot.needs.social <= 0.40 {
             // A resident can visit the café alone but shouldn't wait forever if
             // the others are busy. An actual meeting still needs two free bots.
+            if bot.zoneID == .cafe, bot.isVillageOnly, canLeave(bot, now: now),
+               let outing = socialDestination(bot, others: others, now: now) { return outing }
             if bot.zoneID == .cafe, let destination = chronicle.outing(bot, others: others, hour: clockHour) { return destination }
             return .cafe
         }
@@ -939,6 +1105,7 @@ final class VillageLifeSimulator: ObservableObject {
             return bot.zoneID == bot.archetype.workZone ? bot.zoneID : bot.archetype.workZone
         }
 
+        if let social = socialDestination(bot, others: others, now: now) { return social }
         if let outing = chronicle.outing(bot, others: others, hour: clockHour) { return outing }
 
         // 8. Practice / work window
@@ -1121,6 +1288,7 @@ final class VillageLifeSimulator: ObservableObject {
                 && !bot.pcJobRunning && !bot.pcJobQueued && !bot.localPractice && bot.phoneTaskState != AgentRecord.State.running.rawValue
                 && bot.activity != .sleep && bot.activity != .talk && bot.activity != .rest
                 && bot.cafePartnerID == nil && bot.destinationZoneID == nil
+                && !isWaitingForInterruptedVisit(bot)
                 && now >= bot.cafeCooldownUntil
                 && (chronicle.feastActive || bot.zoneID == .cafe || canLeave(bot, now: now))
                 && (!isPauseWindow(clockHour) || bot.needs.energy >= 0.65)
@@ -1133,8 +1301,11 @@ final class VillageLifeSimulator: ObservableObject {
                 return now >= (cafePairCooldowns[pair] ?? .distantPast) ||
                     (chronicle.feastActive && now >= bots[a].cafeCooldownUntil && now >= bots[i].cafeCooldownUntil)
             }
-            let preferred = bestFriends[bots[a].id] ?? interruptedVisits[bots[a].id]
-                ?? chronicle.companion(bots[a], among: bots)
+            let residentID = bots[a].id
+            let waitingPartner = partners.first { interruptedVisits[bots[$0].id] == residentID }
+            let family = living.people[residentID]?.partnerID
+            let preferred = interruptedVisits[residentID] ?? waitingPartner.map { bots[$0].id }
+                ?? bestFriends[residentID] ?? family ?? chronicle.companion(bots[a], among: bots)
             guard let b = partners.first(where: { bots[$0].id == preferred }) ?? partners.first else {
                 continue
             }

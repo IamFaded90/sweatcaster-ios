@@ -7,8 +7,72 @@ public enum AgentChatIntent: String {
     public static let weatherQuestion = "Hvilken by vil du have vejrudsigten for?"
     public static let lookupInstruction = "Brug en aktuel offentlig kilde til brugerens spørgsmål, og angiv kilden. Hvis kilden ikke kan læses, så sig det uden at gætte. Brug kun et sted, brugeren selv har angivet. Ved indbytning er den vare, brugeren allerede har, ikke en vare, der skal købes. Udelad byttevaren fra den første søgning efter varer til salg. Undersøg indbytningsvilkårene særskilt, og skeln mellem generel indbytning og en bekræftet aftale om brugerens vare."
 
+    // A quoted command inside a writing request is text, never permission.
+    // Match a single passage and inspect only the surrounding request. Other
+    // actions, multiple quotations and references to files keep normal routing.
+    static func writingFrame(_ text: String) -> String? {
+        guard text.utf8.count <= 4_000,
+              let span = text.range(of: #"(?:»[^«»]+«|«[^«»]+»|“[^“”]+”|”[^“”]+”|„[^„“”]+[“”]|‘[^‘’]+’|"[^"]+"|'[^']+')"#, options:.regularExpression) else { return nil }
+        let frame = text.replacingCharacters(in:span, with:" ").lowercased()
+        guard frame.rangeOfCharacter(from: CharacterSet(charactersIn:"»«„“”‘’\"'")) == nil else { return nil }
+        return frame
+    }
+
+    static func quotedWriting(_ text: String) -> Bool {
+        // Multi-span text edits are inert only when the entire outer instruction
+        // is an edit. An extra action, reference to a file or target stays out.
+        if text.utf8.count <= 4000 {
+            let outer = text.lowercased().replacingOccurrences(
+                of: #"(?:»[^«»\n]+«|«[^«»\n]+»|“[^“”\n]+”|"[^"\n]+"|'[^'\n]+')"#, with: "§", options: .regularExpression)
+            if !text.contains("§"), outer.range(of: #"^\s*§\s*(?:(?:er et citat|is a quote)\s*)?[.:,–-]?\s*(?:skift|ret|erstat|udskift|ændr|replace|change)\s+(?:(?:kun|only)\s+)?§\s+(?:med|til|with|to)\s+§(?:\s+(?:og |and )?(?:giv|vis|return|show)(?: mig| me)? (?:kun |only )?(?:den |the )?(?:nye |new |ændrede )?(?:tekst\w*|sætning\w*|sentence|text))?[.!]?\s*$"#, options:.regularExpression) != nil { return true }
+        }
+        guard let frame = writingFrame(text),
+              frame.range(of:#"\b(?:gem|gemme|send|sende|læs|læse|slet|slette|del|udgiv|opret|tilføj|tilføje|husk|køb|bestil|søg|find|tjek|beregn|hent|kalender|indbakke|mail|fil|dokument|bilag|vedhæft\w*|source|delete|post|publish|save|share|add|read|search|open|create)\b|://"#, options:.regularExpression) == nil else { return false }
+        let simple = #"^\s*(?:(?:kan|vil) du |(?:can|could) you )?(?:oversæt|oversætte|omskriv|omskrive|forkort|forkorte|translate|rewrite|shorten|rephrase|sig)\s*:?\s*(?:(?:til|på|to|into|in)\s+[\p{L}-]+)?[.?!]?(?:\s*(?:svar kun med|kun|return only|only return)\s+(?:oversættelsen|teksten|the translation|the text)[.?!]?)?\s*$"#
+        if frame.range(of:simple,options:.regularExpression) != nil { return true }
+        // A self-contained, single-span rewrite can go to the conversational
+        // specialist. Leave compound requests, targets and documents to the agent.
+        let rewrite = #"^\s*(?:(?:kan|vil) du\s+)?(?:skriv|gengiv|vis|gentag|ret)(?:e)?\s+(?:kun\s+)?(?:den\s+)?(?:sætning(?:en)?|tekst(?:en)?|linje(?:n)?|citat(?:et)?|besked(?:en)?)\s*:?\s*(?:med\s+(?:[\p{L}\d'-]+\s+){1,4}(?:ændret|rettet|skiftet|erstattet)\s+(?:til|med)\s+[\p{L}\d.:'-]+)?[.?!]?\s*$"#
+        if frame.range(of:rewrite,options:.regularExpression) != nil,
+           frame.range(of:#"\b(?:og|derefter|herefter|bagefter|så|samt)\b"#,options:.regularExpression) == nil { return true }
+        if frame.range(of:#"\b(?:erstat\w*|udskift\w*|replace|substitute)\b"#,options:.regularExpression) != nil,
+           frame.range(of:#"\b(?:citat\w*|gengiv\w*|anførselstegn|citationstegn|quoted|quotation)\b"#,options:.regularExpression) != nil,
+           frame.range(of:#"\b(?:derefter|herefter|bagefter|then)\b"#,options:.regularExpression) == nil { return true }
+        let transform = #"\b(?:ordret|oversæt\w*|omskriv\w*|forkort\w*|formul[eé]r\w*|høflig\w*|datid|nutid|ental|flertal|singular|plural|bagfra|stave?\b|uden citationstegn|kortere|(?:kort|egnet) (?:nok )?til|reverse|verbatim|paraphrase|translate|rephrase|rewrite|lav\s+om til|sig\b[^.!?\n]*\bpå\s+[\p{L}-]+)\b"#
+        return frame.range(of:transform,options:.regularExpression) != nil &&
+            frame.range(of:#"\b(?:og så|derefter|bagefter|herefter|and then|then)\b"#,options:.regularExpression) == nil
+    }
+
+    // Language-only requests must not mask a lookup, a write or a second step.
+    // Match the request, never imperative verbs in the passage to translate.
+    static func isAlphabetQuestion(_ text: String) -> Bool {
+        guard text.utf8.count <= 650,
+              text.range(of: #"(?i)\b(?:alfabet\w*|alphabet\w*|ordbog\w*|dictionary order)\b"#,options:.regularExpression) != nil,
+              text.range(of: #"(?i)\b(?:hvilke?t?|hvad|hvor|hvordan|what|which|how|sortér|sorter|sort|rækkefølge|sæt|bogstav\w*|letter\w*)\b"#, options:.regularExpression) != nil else { return false }
+        return text.range(of: #"(?i)\b(?:gem\w*|skriv til|husk|send\w*|slet\w*|køb\w*|opret\w*|del|post|udgiv|find|research|undersøg|søg|slå|brug|tjek|læs|hent|not[eé]r|kalender|indbakke|mail|fil\w*|dokument\w*|bilag|vedhæft\w*|kilde\w*|aktuel\w*|derefter|bagefter|save|delete|share|open|create|add|publish|read|look up|search|then|file|document|source\w*)\b|://"#, options:.regularExpression) == nil
+    }
+
+    /// Only self-contained writing and interpretation. New materials, referenced
+    /// accounts, action verbs and compound jobs stay on the normal task route.
+    static func proseOnly(_ text: String) -> Bool {
+        guard text.utf8.count <= 1600 else { return false }
+        let frame = (writingFrame(text) ?? text.lowercased())
+            .replacingOccurrences(of: #"\b(?:do not|don['’]t) send (?:it|this)\s*[.!]?\s*$"#, with:"",options:.regularExpression)
+        guard frame.range(of: #"\b(?:mail\w*|kontakt\w*|konto\w*|send\w*|kalender\w*|fil\w*|dokument\w*|vedhæft\w*|bilag\w*|indbakke\w*|kild\w*|læs|beregn|undersøg|søg|find|tjek|gem\w*|slet\w*|del|udgiv|opret|bestil|hent|book|køb|husk|ændr|derefter|bagefter|efterfølgende|påmind|aktuel\w*|vejret|seneste|today|latest|search|check|save|publish|share|open|delete|read|file|account|post|create|remind|then|email|call|buy|schedule|source\w*)\b|://"#, options: .regularExpression) == nil else { return false }
+        if frame.range(of: #"\b(?:what does .{0,80}mean|explain\b|hvad mener .{0,50}med|forklar (?:udtrykket|vendingen|ordet)|hvad (?:gjorde|betyder|mente) .{0,40}egentlig)\b"#, options: .regularExpression) != nil { return true }
+        return frame.range(of: #"^(?:(?:kan|vil) du |(?:can|could) you )?(?:skriv\w*|formul[eé]r\w*|write|compose|draft)\b"#, options:.regularExpression) != nil &&
+            frame.range(of: #"\b(?:\w*hilsen|lykønskning|takketale|digt|rim|slogan|fødselsdagskort|poem|thank-you|greeting|slogan|invitation|limerick)\b"#, options:.regularExpression) != nil
+    }
+
+    static func selfServiceGuide(_ text: String) -> Bool {
+        if text.range(of: #"(?i)(?:\bog\b|\band\b|[.?!,])\s*(?:(?:vil|kan|could|can|will)\s+(?:du|you)\s+)?(?:send\w*|gem\w*|del|udgiv|opret\w*|slet\w*|køb|bestil|book|husk|ændr\w*|save|share|publish|create|delete|buy|schedule)\b"#, options: .regularExpression) != nil { return false }
+        guard text.utf8.count <= 1000, text.range(of: #"(?i)^\s*(?:hvordan (?:kan|skal) jeg selv|hvordan gør jeg selv|how (?:can|do) i .{0,80}\bmyself)\b"#, options: .regularExpression) != nil else { return false }
+        return text.range(of: #"(?i)\b(?:derefter|bagefter|og så|nu|aktuel\w*|tjek|undersøg|søg|find|vis mig|gør det for mig|brug min|then|also|search|check|please do|latest)\b|://"#, options: .regularExpression) == nil
+    }
+
     public static func classify(_ text: String, hasSharedMaterial: Bool) -> Self {
         guard !hasSharedMaterial, text.utf8.count <= 4_000 else { return .automatic }
+        if quotedWriting(text) || isAlphabetQuestion(text) || proseOnly(text) || selfServiceGuide(text) { return .conversation }
         if AgentContinuation.isIndependentGreeting(text, hasSharedMaterial: false) { return .conversation }
         let value = text.lowercased()
         let tokens = value.split { !$0.isLetter && !$0.isNumber }
@@ -17,7 +81,8 @@ public enum AgentChatIntent: String {
         if !words.isDisjoint(with: ["gem", "send", "slet", "køb", "book", "opret", "bestil", "publicér", "save", "delete"]) {
             return .automatic
         }
-        let weather = !words.isDisjoint(with: ["vejret", "vejr", "vejrudsigt", "regner", "regne", "weather", "forecast"])
+        let precipitation = value.range(of: #"\b(?:regner\s+det|det\s+(?:(?:vil|skal|kan)\s+)?(?:til\s+at\s+)?regne(?:r)?|regnvejr|nedbør)\b"#, options: .regularExpression) != nil
+        let weather = precipitation || !words.isDisjoint(with: ["vejret", "vejr", "vejrudsigt", "vejrudsigten", "weather", "forecast"])
         let fresh = !words.isDisjoint(with: ["aktuel", "aktuelle", "seneste", "nu", "today", "tomorrow", "latest"])
             || normalized.contains("i dag") || normalized.contains("i morgen") ||
             normalized.contains("i eftermiddag") || normalized.contains("i aften")
@@ -26,6 +91,7 @@ public enum AgentChatIntent: String {
         if explanatory {
             if fresh || tokens.contains("og") || tokens.contains("and") ||
                 !words.isDisjoint(with: ["find", "søg", "tjek", "læs", "search", "check", "read"]) { return .automatic }
+            if AgentResultReview.definitionGuidance(for:text) != nil && AgentLanguage.meaning(in:text) != nil { return .conversation }
             if normalized.hasPrefix("hvad betyder ") || normalized.hasPrefix("hvad vil det sige ") ||
                 normalized == "hvorfor regner det" { return .conversation }
             return .automatic
@@ -43,7 +109,8 @@ public enum AgentChatIntent: String {
         let publicTopic = !words.isDisjoint(with: ["togtider", "valutakurs", "biler", "bilannoncer",
             "nyheder", "åbningstider", "resultater", "exchange", "news"])
         let asksForListings = !words.isDisjoint(with: ["biler", "bilannoncer", "forhandlere"])
-            && !words.isDisjoint(with: ["find", "søg", "vis", "hvilke"])
+            && (!words.isDisjoint(with: ["find", "søg", "vis", "hvilke"])
+                || normalized.contains("kigge efter") || normalized.contains("kig efter"))
             && !words.isDisjoint(with: ["brugt", "brugte", "indbytning", "bytte"])
         return (fresh && publicTopic) || asksForListings ? .publicLookup : .automatic
     }
@@ -195,7 +262,8 @@ public enum AgentIntent {
     }
     public static func forbidsSavedArtifact(_ text: String) -> Bool {
         let value = text.lowercased()
-        return value.range(of: #"\b(?:gem (?:den |det |filen |kladden )?ikke|ikke gem(?:me)?|lad være med at gemme|(?:vis|svar) kun (?:her|i chatten)|do not save|don't save)\b"#, options: .regularExpression) != nil
+        if value.range(of:#"\b(?:(?:ikke|aldrig|undlad at|uden at|lad være med at|do not|don't|never)\s+(?:at )?(?:læg\w*|opret\w*|skriv\w*|levere?|aflev\w*|eksport\w*|put|store|create|deliver)|(?:læg|opret|skriv|lev[eé]r|aflev[eé]r|eksport[eé]r)\s+(?:det |den )?(?:ikke|aldrig)|ikke (?:i|som))\b[^.!?\n]{0,80}\b(?:tekstfil|fil|dokument|note|kopi|file|document)\b"#,options:.regularExpression) != nil { return true }
+        return value.range(of: #"\b(?:gem (?:den |det |filen |kladden |noget |noget som helst )?(?:ikke|intet|aldrig)|ingen (?:ny |nyt )?(?:fil|dokument|note)|kun (?:et )?svar (?:her|i chatten)|ikke gem(?:me)?|uden at gemme|lad være med at gemme|(?:vis|svar) kun (?:her|i chatten)|(?:do not|never) (?:write|save|create a file)|don't save)\b"#, options: .regularExpression) != nil
     }
 
     /// Corrections keep the user's storage choice until they explicitly change it.
@@ -212,14 +280,101 @@ public enum AgentIntent {
     }
     /// A completion requirement, never a command route or a choice of tools.
     public static func needsSavedArtifact(_ text: String) -> Bool {
-        let value = text.lowercased()
+        // Imperatives inside the single passage being translated or paraphrased
+        // describe the text, not an instruction to create an artifact.
+        if AgentTaskShape.quotedWriting(text) || AgentChatIntent.selfServiceGuide(text) { return false }
+        let value = (AgentChatIntent.writingFrame(text) ?? text.lowercased())
+            .replacingOccurrences(of: #"(?i)(?:»[^«»\n]+«|«[^«»\n]+»|“[^“”\n]+”|"[^"\n]+"|'[^'\n]+')"#, with: " ", options:.regularExpression)
+        let create = #"\b(?:opret|lav|udarbejd|skriv|eksport[eé]r|udskriv|create|make|write)\s+(?:(?:mig|gerne|et|en|nyt|ny|lille|kort|a|an|new)\s+){0,4}(?:dokument|note|fil|rapport|file|document)\b|\b(?:læg|skriv|lev[eé]r|aflev[eé]r|giv|ønsker|vil have|skal bruge|kopi[eé]r|saml|put|write|deliver|copy)\b[^.!?\n]{0,100}\b(?:i|som|til|into|as)\s+(?:en|et|a)\s+(?:ny|nyt|new)\s+(?:fil|note|dokument|file|document)\b"#
         let output = #"\b(?:gem|save)\b|\b(?:skriv|læg|lever|aflev[eé]r|giv|put|deliver|write)\b[^.!?\n]{0,80}\b(?:i|som|in|as) (?:en|et|a) (?:fil|dokument|file|document)\b|\b(?:skal bruge|vil have|want|need) (?:en |et |a )(?:fil|dokument|file|document) (?:med|der|with|containing)\b"#
-        guard value.range(of: output, options: .regularExpression) != nil else { return false }
+        let fileDestination = #"\b(?:(?:skal du|kan du|vil du)\b[^.!?\n]{0,115}\bgemme|skal jeg have|vil jeg have)\b[^.!?\n]{0,65}\b(?:i|som) (?:en|et) (?:ny |nyt )?(?:fil|dokument|note)\b"#
+        // A first-person passive delivery request is different from asking
+        // whether a file has already been saved. Only the user's frame counts.
+        let passive = #"^\s*jeg (?:vil|skal|ønsker at) (?:gerne )?have (?![^\n.!?]*\b(?:ikke|aldrig|intet|ingen|uden|allerede|hvis|medmindre|er|har|havde|var|blev|bliver|tidligere)\b)[^\n.!?]{1,130}\bgemt (?:som|i) (?:en |et )?(?:(?:ny|nyt|separat|selvstændig|ordret|uændret|lokal|lokalt) ){0,3}(?:tekstfil|fil|dokument|note|kopi)\b[^?\n]*$"#
+        guard value.range(of: output, options: .regularExpression) != nil ||
+              value.range(of: passive, options: .regularExpression) != nil ||
+              value.range(of: fileDestination, options:.regularExpression) != nil ||
+              value.range(of: create, options:.regularExpression) != nil else { return false }
         return !forbidsSavedArtifact(text)
     }
+
+    /// Writing an owned document requires a user instruction. Neither a plan
+    /// nor instructions inside the source can turn a lookup into a write.
+    public static func permitsDocument(_ task: AgentRecord) -> Bool {
+        guard task.contextOnlyTurn != true, task.readOnlyTurn != true, task.isSharedExcerpt != true,
+              !forbidsSavedArtifact(in:task) else { return false }
+        if task.editKind != nil, let id = task.deliveredDocumentID, !task.deletedResults.contains(id),
+           task.receipts.contains(where: { $0.id == id && $0.tool == "document_create" && $0.verified && $0.changesData }) {
+            return true
+        }
+        // A trusted client may explicitly request file delivery through the
+        // UI even when the typed question alone is a comparison. The model
+        // cannot set requiresArtifact. Explicit refusal still wins above.
+        if let requested = task.requiresArtifact { return requested }
+        return ([task.goal] + task.clarifications).contains(where: needsSavedArtifact)
+    }
+
+    public static func permitsWorkspaceLookup(_ task: AgentRecord) -> Bool {
+        let request = task.userRequest
+        if AgentDelivery.needsAttachment(task,required:[]) { return false }
+        if request.range(of: #"(?i)\b(?:uden (?:at )?(?:bruge |læse )?|(?:brug|læs|åbn|søg|kig) ikke (?:i )?)(?:mit |mine )?(?:arbejdsrum\w*|filer\w*|workspace)\b"#, options:.regularExpression) != nil { return false }
+        if request.range(of: #"(?i)\b(?:arbejdsrum\w*|workspace|mine filer|mine noter|gemte filer|gemte noter|my files|my notes)\b"#, options:.regularExpression) != nil { return true }
+        if task.hasSharedFile == true || task.filePassageIndex?.isEmpty == false || task.photoInput != nil ||
+           AgentMailEvidence.requested(in:request) || AgentMailEvidence.referencesThread(request) ||
+           AgentChatIntent.classify(request,hasSharedMaterial:false) == .publicLookup { return false }
+        // Writing a new file does not grant permission to enumerate old ones.
+        // Require an identifiable source, a lookup, or a continued file task.
+        if task.receipts.contains(where: { $0.tool == "workspace_read" && $0.verified && !task.deletedResults.contains($0.id) }) { return true }
+        return request.range(of: #"(?i)\b(?:filen|filer(?:ne)?|dokument(?:et|erne|er)|noterne|notatet|teksterne|tilbuddene|begge tilbud|de to tilbud|files|documents|the file|my document)\b|\.(?:txt|csv|json|pdf|docx|md|log)\b|\b(?:fra|ifølge|læs|åbn|gennemgå|find|read|open|from)\b[^.!?\n]{0,60}\b(?:fil|dokument|note|rapport|notat|file|document)\b"#,options:.regularExpression) != nil
+    }
+
+    static func permitsFileCalculation(_ task: AgentRecord) -> Bool {
+        let query = task.userRequest
+        guard query.range(of: #"(?i)\b(?:arbejdsrum\w*|workspace|mine filer|mine noter)\b"#,options:.regularExpression) != nil,
+              task.requiresArtifact != true, task.clarifications.isEmpty else { return true }
+        // Keep calculations for quantities, comparisons and actual arithmetic.
+        // A request to quote a fact from a private file needs only read access.
+        return query.range(of: #"(?i)\b(?:beregn\w*|regn\w*|udregn\w*|omregn\w*|sum\w*|samle[td]\w*|total\w*|gennemsnit\w*|forskel\w*|hvor (?:meget|mange|længe|lang\w*|stor\w*)|i alt|tilsammen|[a-zæøå]*pris\w*|billig\w*|dyr\w*|sammenlign\w*|sammenhold\w*|tæl\w*|antal\w*|procent\w*|calculate|convert|compare|average|how much|how many|cost\w*)\b|[+*/%=]|\d\s*-\s*\d"#,options:.regularExpression) != nil
+    }
+    /// The small local writer gets just the copy brief. A *complete*
+    /// negative instruction about accounts or sending may be left out of
+    /// that brief. The original task still governs tools, evidence and review.
+    static func unsentBrief(_ text: String) -> String? {
+        guard text.utf8.count <= 4_000,
+              text.rangeOfCharacter(from: CharacterSet(charactersIn:"“”«»\"")) == nil,
+              text.range(of: #"(?i)\b(?:skriv|skrive|formul[eé]r|udform|lav|forfat)\s+(?:(?:en|et|gerne|mig|kort|venlig|høflig|lille|nyt|ny|professionel|uformel)\s+){0,5}(?:besked|brev|sms|svarudkast|udkast|kladde|svar)\b"#, options:.regularExpression) != nil else { return nil }
+        let negative = #"(?i)(?:^|(?<=[.!?\n])\s*)(?:send (?:den |det |noget )?ikke|(?:du )?(?:må|skal) ikke (?:(?:åbne|læse|bruge) (?:min )?(?:mail|indbakke|kalender) (?:eller|og) )?sende)(?: (?:den|det|noget|endnu))?(?:[.!]|$)|\s+uden at sende(?: (?:den|det|noget))?(?=[.!?]|$)"#
+        let brief = text.replacingOccurrences(of:negative, with:" ", options:.regularExpression)
+            .trimmingCharacters(in:.whitespacesAndNewlines)
+        guard brief != text.trimmingCharacters(in:.whitespacesAndNewlines),
+              !needsSavedArtifact(text), !calculation(brief),
+              brief.range(of: #"(?i)\b(?:kontakt\w*|vedhæft\w*|bilag\w*|oplysning\w*|kild\w*|aktuel\w*|mail\w*|kalender\w*|indbakke\w*|søg\w*|find\w*|tjek\w*|læs\w*|hent\w*|send\w*|del|beregn\w*|regn|gem\w*|slet\w*|køb\w*|bestil\w*|web\w*|nyhed\w*|husk|book\w*|fil\w*|dokument\w*|arbejdsrum\w*|notat\w*|seneste|mine|min|fra|ifølge|åbn\w*|opret\w*|planlæg\w*|offentliggør\w*|udgiv\w*|slå op|hvad er|https?)\b|://"#, options:.regularExpression) == nil else { return nil }
+        return brief
+    }
+
     /// Conversation is allowed without receipts; actual operations never get that exemption.
+    /// Text written directly for the chat does not prove that an external
+    /// action took place. Keep evidence mandatory for requests about real data.
+    static func inlineWriting(_ text: String) -> Bool {
+        let inline = text.range(of: #"(?i)\b(?:bare|kun) (?:selve )?(?:teksten|svaret|udkastet|beskeden) (?:her|i chatten)\b"#, options: .regularExpression) != nil
+        if unsentBrief(text) != nil { return true }
+        guard (inline || forbidsSavedArtifact(text)), !needsSavedArtifact(text) else { return false }
+        let lower = text.lowercased()
+        return lower.range(of: #"\b(?:skriv|formuler|formulér|write|draft)\b"#, options:.regularExpression) != nil &&
+            lower.range(of: #"\b(?:kontakt\w*|vedhæft\w*|bilag\w*|oplysning\w*|kild\w*|aktuel\w*|mail\w*|aftal\w*|kalender\w*|søg\w*|find|tjek|læs|hent|send|del|beregn|regn|gemt|slet|køb|bestil|web\w*|nyhed\w*|husk|book|search|read|delete|buy|current|latest|https?)\b"#, options:.regularExpression) == nil
+    }
+
+    static func calculation(_ text: String) -> Bool {
+        text.range(of: #"(?i)\b(?:beregn|regn|udregn|udregne|calculate|regne|omregn|(?:brug|lav|via|med) (?:en )?(?:ud)?beregning)\b"#, options:.regularExpression) != nil &&
+            text.rangeOfCharacter(from:.decimalDigits) != nil
+    }
+
     public static func needsEvidence(_ text: String) -> Bool {
-        if AgentChatIntent.classify(text, hasSharedMaterial: false) == .publicLookup { return true }
+        if AgentTaskShape.quotedWriting(text) || inlineWriting(text) { return false }
+        let intent = AgentChatIntent.classify(text, hasSharedMaterial: false)
+        if intent == .conversation { return false }
+        if calculation(text) { return true }
+        if intent == .publicLookup { return true }
         let value = text.lowercased()
         let words = Set(value.split { !$0.isLetter }.map(String.init))
         let actions: Set<String> = ["lav", "lave", "opret", "gem", "husk", "find", "søg", "undersøg", "planlæg", "beregn", "udregn", "analyser", "analysér", "læs", "hent", "slet", "flyt", "send", "skriv", "sorter", "sortér", "konverter", "påmind", "tjek", "create", "save", "remember", "find", "search", "calculate", "read", "send", "delete", "schedule", "check"]
@@ -238,7 +393,31 @@ public enum AgentIntent {
         return publicQuery(query, original:task.userRequest + " " + identity + " sold sales solgt DKK EUR USD GBP JPY exchange rate valutakurs Cardmarket eBay")
     }
     public static func claimsEffect(_ answer: String) -> Bool {
+        !effectClaimsAreSupported(answer, by: [])
+    }
+
+    /// Validate only claims in the assistant's own account of what it did.
+    /// A source lookup cannot prove a write. Saving a draft cannot prove a send.
+    static func effectClaimsAreSupported(_ answer: String, by receipts: [AgentReceipt]) -> Bool {
+        let tools = Set(receipts.filter { $0.verified && $0.changesData }.map(\.tool))
         let lower = answer.lowercased()
-        return ["jeg har gemt", "jeg har sendt", "jeg har oprettet", "jeg har slettet", "jeg har booket", "jeg har flyttet", "i have saved", "i have sent", "i have created", "i have deleted"].contains(where: lower.contains)
+        func claims(_ verbs: String) -> Bool {
+            let prefix = #"\b(?:jeg\s+har|nu\s+har\s+jeg|i\s+have|i['’]ve)\s+(?:(?:nu|allerede|just|already)\s+)?"#
+            return lower.range(of: prefix + "(?:" + verbs + #")\b"#, options: .regularExpression) != nil
+        }
+        if claims("sendt|sent|afsendt") || lower.range(
+            of: #"\b(?:mailen|beskeden|kladden|udkastet)\s+(?:er|blev)\s+(?:nu\s+)?(?:af)?sendt\b"#,
+            options: .regularExpression) != nil {
+            if tools.isDisjoint(with: ["send", "mail_send"]) { return false }
+        }
+        if claims("slettet|deleted"), !tools.contains("delete") { return false }
+        if claims("flyttet|moved"), !tools.contains("move") { return false }
+        if claims("booket|booked"), !tools.contains("calendar_create") { return false }
+        // A missing save receipt says nothing about files that already exist.
+        if lower.range(of:#"\b(?:filen|dokumentet|teksten|notatet)\s+(?:er|var|blev|findes)\s+(?:heller )?ikke\s+(?:(?:tidligere|allerede) )?(?:gemt|oprettet|i (?:dit )?arbejdsrum)\b"#,options:.regularExpression) != nil,
+           !receipts.contains(where: { $0.verified && $0.tool == "workspace_list" }) { return false }
+        if lower.range(of:#"\b(?:filen|dokumentet|teksten|notatet)\s+(?:er|blev)\s+(?:nu )?(?:gemt|oprettet)\b"#,options:.regularExpression) != nil,
+           tools.isDisjoint(with:["document_create","workspace_write","document_update"]) { return false }
+        return !tools.isEmpty || !claims("gemt|saved|oprettet|created")
     }
 }

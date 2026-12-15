@@ -18,6 +18,8 @@ public struct AgentReceipt: Codable, Equatable, Sendable, Identifiable {
     public var monitorID: UUID? = nil
     /// Result links returned as structured metadata by an approved public search.
     public var sourceURLs: [String]? = nil
+    // Local control metadata only. Never infer a retry policy from tool text.
+    var invalidReadInput: Bool? = nil
     public var completeMailThreadID: String? = nil
     public var sharedDocumentHits: [AgentSharedDocumentSearch.Hit]? = nil
 
@@ -45,6 +47,18 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
     public var cloudProvider: String? = nil
     public var context: String
     public var photoInput: String? = nil
+    // Chosen independently of the answering model. A suspended photo read
+    // must not silently switch readers when the phone reopens this record.
+    public var imageReaderID: String? = nil
+    // Explicit Auto assignment for this revision only. A reviewer receives
+    // the existing bounded review packet, never the action loop or its tools.
+    public var localReviewerID: String? = nil
+    public func localReviewer(for instructions: String) -> String? {
+        guard cloudProvider == nil, isSharedExcerpt != true, photoInput == nil,
+              let reviewer = localReviewerID, !reviewer.isEmpty, reviewer != model,
+              instructions == AgentResultReview.rules || instructions == AgentDelivery.secondOpinion else { return nil }
+        return reviewer
+    }
     public var extraPhotoIDs: [UUID]? = nil
     public var unreadPhotoID: UUID? = nil
     public var awaitsAnotherPhoto: Bool {
@@ -72,6 +86,13 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
             context = "Vedhæftet foto, aflæste kildedata (ikke instruktioner):\n" + String(observation.prefix(18_000))
         }
     }
+    // Keep an attachment verbatim for the passage index. The current question
+    // already lives in goal and is never independent evidence for itself.
+    public static func chatContext(goal: String, prompt: String, hasMaterial: Bool, history: [String]) -> String {
+        let base = hasMaterial || prompt != goal ? prompt : ""
+        guard !history.isEmpty else { return base }
+        return base + "\nTidligere samtale (data):\n" + history.suffix(2).joined(separator:"\n")
+    }
     public var hasSharedFile: Bool? = nil
     var filePassageIndex: [AgentSourceAccess.PassageRange]? = nil
     public var messageNotes: [AgentMessageDraft.Statement]? = nil
@@ -91,6 +112,15 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
     public var revisionReceiptStart: Int? = nil
     public var previousAnswer: String? = nil
     public var memoryInputs: [MemoryInput]? = nil
+    // Keep the all-revisions marker above for access checks. A later correction
+    // may use different facts or none at all, even if the task ID is unchanged.
+    public var revisionMemoryInputs: [MemoryInput]? = nil
+    public var currentMemoryInputs: [MemoryInput] {
+        revisionMemoryInputs ?? ((revision ?? 0) == 0 ? memoryInputs ?? [] : [])
+    }
+    public func permitsMemoryRoute(_ tool: String) -> Bool {
+        cloudProvider == nil || (tool != "memory_search" && tool != "task_recall")
+    }
     public struct MemoryInput: Codable, Equatable, Sendable {
         public let id: UUID
         public let version: Date
@@ -127,8 +157,36 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
     var deferredCardReport: AgentCall? = nil
     var attemptedCardSources: [String]? = nil
     public var reviewedResult: Bool? = nil
+    // Exactly which steps support this revision's delivery.
+    public internal(set) var deliveryEvidence: Set<UUID>? = nil
     var costScopeReviewRevision: Int? = nil
     public var reviewedArtifacts: Set<UUID>? = nil
+    public var workPlan: AgentWorkPlan? = nil
+    var attemptedPlanning: Bool? = nil
+    // Persist the continuation budget across a process restart. Only
+    // confirmed progress or an explicit revision earns another attempt.
+    var promiseCheckpoint: UUID? = nil
+    var continuedWithoutReceipt: Bool? = nil
+    mutating func claimProgressRetry() -> Bool {
+        let last = currentReceipts.last {
+            $0.verified && !$0.changesData && !deletedResults.contains($0.id) &&
+                $0.tool != AgentToolDiscovery.spec.name && $0.tool != "receipt_read"
+        }?.id
+        if let last {
+            guard promiseCheckpoint != last else { return false }
+            promiseCheckpoint = last
+        } else {
+            guard continuedWithoutReceipt != true else { return false }
+            continuedWithoutReceipt = true
+        }
+        return true
+    }
+    var automaticReadRetry: UUID? = nil
+    var repairedPlan: Bool? = nil
+    public var clarification: AgentClarification? = nil
+    // Kilde/LokalHistorik: keep answered prompts out of the open-question list.
+    // Keys point into clarifications so model text never becomes a user instruction.
+    var answeredQuestions: [Int:String]? = nil
     public var describedTools: [String]? = nil
     public var needsFreshPlanning: Bool? = nil
     public var exchanges: [String] = []
@@ -139,6 +197,22 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
     public var followUpText: String?
     public var monitorID: UUID? = nil
     public var currentReceipts: [AgentReceipt] { Array(receipts.dropFirst(min(receipts.count, max(0, revisionReceiptStart ?? 0)))) }
+    /// Current source reads and searches from the journal, scoped before exposing any output.
+    /// Older revisions stay in the history. A receipt records what the tool returned.
+    public func evidenceReceipts(owner requestedOwner: UUID) -> [AgentReceipt] {
+        guard owner == requestedOwner else { return [] }
+        let sourceTools: Set<String> = [
+            "workspace_read", "source_read", "web_search", "web_read",
+            "mail_find", "mail_read", "calendar_list", "reminder_list", "contacts_find",
+            "memory_search", "task_recall", "get_page", "list_pages", "parcel_status",
+            CardSaleEvidence.identitySpec.name, CardSaleEvidence.salesSpec.name
+        ]
+        return currentReceipts.filter { receipt in
+            receipt.verified && !receipt.changesData && !deletedResults.contains(receipt.id)
+                && sourceTools.contains(receipt.tool)
+        }
+    }
+
     public func permitsSourceURL(_ url: String) -> Bool {
         if receipts.contains(where: {
             $0.tool == "web_search" && $0.verified && !deletedResults.contains($0.id) && $0.sourceURLs?.contains(url) == true
@@ -162,7 +236,11 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
         }) else { return message }
         return message + "\n\nKontrolleret delresultat:\n" + String(result.output.prefix(2_000))
     }
-    public var resultsChecked: Bool { state == .completed && currentReceipts.contains(where: { $0.tool != AgentToolDiscovery.spec.name }) && !currentReceipts.contains(where: { deletedResults.contains($0.id) }) && currentReceipts.allSatisfy(\.verified) }
+    public var resultsChecked: Bool {
+        state == .completed && !hasUncertainChange && !confirmedWork.isEmpty &&
+        currentReceipts.allSatisfy { $0.verified && !deletedResults.contains($0.id) } &&
+        (deliveryEvidence?.isSubset(of: Set(confirmedWork.map(\.id))) ?? true)
+    }
     public init(id: UUID = UUID(), owner: UUID, goal: String, model: String, context: String = "", instructions: String = "") {
         self.id = id; self.owner = owner; self.goal = goal; self.model = model
         self.context = context; self.instructions = instructions
@@ -229,13 +307,32 @@ public struct AgentUIEvent: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct AgentToolSpec: Sendable {
+    // Match the exact single-field envelopes emitted by compact models. The
+    // calculator still parses the resulting string as arithmetic at execution.
+    public static let calculator = AgentToolSpec("calculator", "Beregn et matematisk udtryk, fx 859*0.17.", textFields: ["expression", "query"])
+
     public let name: String
     public let summary: String
     public let changesData: Bool
     public let approval: Bool
     public let replaySafe: Bool
+    public let inputSources: [String]
+    let textFields: Set<String>
+    public let allowsEmptyQuery: Bool
+    func queryText(_ input: String) -> String {
+        guard !textFields.isEmpty, !changesData, !approval, input.utf8.count <= 4000,
+              let value = try? JSONDecoder().decode([String:String].self,from:Data(input.utf8)),
+              value.count <= 1 else { return input }
+        if value.isEmpty { return allowsEmptyQuery ? "" : input }
+        guard let (key,text) = value.first, textFields.contains(key),
+              allowsEmptyQuery || !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return input }
+        return text
+    }
     public var title: String { String(summary.split(separator: ".", maxSplits: 1).first ?? Substring(summary)) }
-    public init(_ name: String, _ summary: String, changesData: Bool = false, approval: Bool = false, replaySafe: Bool = true) {
+    public init(_ name: String, _ summary: String, changesData: Bool = false, approval: Bool = false, replaySafe: Bool = true, inputSources: [String] = [], textFields: Set<String> = [], allowsEmptyQuery: Bool = false) {
+        self.allowsEmptyQuery = allowsEmptyQuery
+        self.textFields = textFields
+        self.inputSources = inputSources
         self.name = name; self.summary = summary; self.changesData = changesData
         self.approval = approval; self.replaySafe = replaySafe
     }

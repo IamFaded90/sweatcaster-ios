@@ -45,7 +45,6 @@ extension AgentPhoneChat {
         agentShortcut("Dit kreative hold", icon: "paintbrush.pointed") { interactiveTool = .creative(nil) }
         agentShortcut("Tag dig af en returvare", icon: "shippingbox.and.arrow.backward") { interactiveTool = .taskJourney }
         agentShortcut("Gør min aften god", icon: "moon.stars") { interactiveTool = .evening(.init()) }
-        agentShortcut("Spil et mysterium", icon: "moon.stars") { interactiveTool = .mystery }
         ForEach(AgentMilestone.allCases) { kind in
             agentShortcut(kind.title, icon: kind.icon) { startAgentAction(.milestone(kind), prompt: kind.title) }
         }

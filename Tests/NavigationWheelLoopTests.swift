@@ -2,6 +2,17 @@ import XCTest
 @testable import SweatCaster
 
 final class NavigationWheelLoopTests: XCTestCase {
+    func testFixedTabsKeepMediaAndForgetMissingRoutes() {
+        let available = ["Notes", "Continue", "Music", "Entertainment", "Brain", "more"]
+        XCTAssertEqual(NavigationWheelLoop.fixedRoutes(available: available, pinned: [], home: "Brain"),
+                       ["Brain","Notes","Continue","create","more"])
+        let pins = ["oldBot", "Brain", "more", "Music", "Entertainment", "Music"]
+        XCTAssertEqual(NavigationWheelLoop.fixedRoutes(available: available, pinned: pins, home: "Brain"),
+                       ["Brain","Notes","Music","Entertainment","more"])
+        XCTAssertEqual(NavigationWheelLoop.fixedRoutes(available: available, pinned: ["Continue","Music","Notes"], home: "Brain"),
+                       ["Brain","Continue","Music","Notes","more"])
+    }
+
     private let ids = ["chat", "private", "home", "village", "film", "music"]
 
     func testAllModesKeepSelectionAndPinsAndRejectStaleRoutes() {

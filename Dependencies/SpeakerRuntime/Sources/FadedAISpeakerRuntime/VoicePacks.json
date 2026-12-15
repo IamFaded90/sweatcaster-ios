@@ -1,0 +1,717 @@
+{
+  "supertonic": {
+    "repository": "FluidInference/supertonic-3-coreml",
+    "revision": "2b5b939dfa1bca362c5212dcafeb8aadde90b1bc",
+    "prefix": "",
+    "files": [
+      {
+        "name": "DurationPredictor_v2.mlmodelc/analytics/coremldata.bin",
+        "size": 243,
+        "hash": "d8bfa7996e1b4c0e26c9c1edc3861f28726bbd30f74d4a7519e69ef78c1b2d1c"
+      },
+      {
+        "name": "DurationPredictor_v2.mlmodelc/coremldata.bin",
+        "size": 426,
+        "hash": "f4f1630670632dd149787fb6ea4f934ab915c390a88d87a4e825ca58f041b4b2"
+      },
+      {
+        "name": "DurationPredictor_v2.mlmodelc/model.mil",
+        "size": 105229,
+        "hash": "0b73a6a022dc31a198c17e2edca1538f8414885b"
+      },
+      {
+        "name": "DurationPredictor_v2.mlmodelc/weights/weight.bin",
+        "size": 1797952,
+        "hash": "7f709c544087966d6b2538ac50b7a4014d6e1049e21d713cf3bc71c4c5b9307c"
+      },
+      {
+        "name": "LICENSE",
+        "size": 15007,
+        "hash": "1e2cbe6cef94c8cdf3ed1fcebc0f5317ca7ad5a1"
+      },
+      {
+        "name": "TextEncoder_v2.mlmodelc/analytics/coremldata.bin",
+        "size": 243,
+        "hash": "973b90afda5d837c037cef2dcbbda275f005eeeb55f2712ca6fbcfa68220f5b5"
+      },
+      {
+        "name": "TextEncoder_v2.mlmodelc/coremldata.bin",
+        "size": 432,
+        "hash": "c1177e3e03cc4130e5dca18eb007f20573bf95d3938abf62ab2d3470b04cbe7f"
+      },
+      {
+        "name": "TextEncoder_v2.mlmodelc/model.mil",
+        "size": 158547,
+        "hash": "26a3afd70795027bf7d7df32acddba93e33953f5"
+      },
+      {
+        "name": "TextEncoder_v2.mlmodelc/weights/weight.bin",
+        "size": 18022016,
+        "hash": "7c7afa5d02426a8a363c9cef0e27ce64a5c57a67d1a59f60aac0ac58ffb9877f"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L128_int6.mlmodelc/analytics/coremldata.bin",
+        "size": 243,
+        "hash": "13cece5dc645c542ec2b26a45d9d4d1a417511eadcef491d265edfdad160fb7b"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L128_int6.mlmodelc/coremldata.bin",
+        "size": 553,
+        "hash": "e0e863f61bb384f8db2de50948dbdc391357945af6bce6deb327460cbe6625a7"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L128_int6.mlmodelc/model.mil",
+        "size": 373429,
+        "hash": "18ce83410024c1422caa0a4eb51754a423d6376f"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L128_int6.mlmodelc/weights/weight.bin",
+        "size": 48101120,
+        "hash": "72b5e863e923e8dd37071f9bcc2cb17f7e42b4565306bbf9169f5b7ba9b43935"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L256_int6.mlmodelc/analytics/coremldata.bin",
+        "size": 243,
+        "hash": "c8457c157a24300793d4aec77935799b323576549630c285eb5427052e9d5eb6"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L256_int6.mlmodelc/coremldata.bin",
+        "size": 553,
+        "hash": "c4d18f2b1f6404bae4cc39af4538ba9cd170c0e8c5ae32f86d29e45f614348ae"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L256_int6.mlmodelc/model.mil",
+        "size": 373648,
+        "hash": "e75671e648506d6d0333006775ba6c66153b1a90"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L256_int6.mlmodelc/weights/weight.bin",
+        "size": 48102208,
+        "hash": "c420cab08b8d875652e366c2e9a9cdcc3d5845ba4f2a944330fc7d6ede4bbb2e"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L512_int6.mlmodelc/analytics/coremldata.bin",
+        "size": 243,
+        "hash": "5c3d417a90199c4605339174c82196a1157d455966f35c70f8ce6859c95fac9c"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L512_int6.mlmodelc/coremldata.bin",
+        "size": 553,
+        "hash": "e13b27d31d2c0b3e8875500d5b4dfe254ad4c447e854a0e053045eba86c1b656"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L512_int6.mlmodelc/model.mil",
+        "size": 373648,
+        "hash": "a685f98811bbf9d8ca2c3b1fc0cc4763e7762447"
+      },
+      {
+        "name": "VectorEstimatorVariants/VectorEstimator_v2_L512_int6.mlmodelc/weights/weight.bin",
+        "size": 48103232,
+        "hash": "005d553c70f2b19969c8968eb7aceb411de7d83cc8a7778e78435d9b39ce2ff0"
+      },
+      {
+        "name": "Vocoder.mlmodelc/analytics/coremldata.bin",
+        "size": 243,
+        "hash": "4fe1b825137629a96dc58a1339bc4ece32041b755f99d638f21a153f2e7faed6"
+      },
+      {
+        "name": "Vocoder.mlmodelc/coremldata.bin",
+        "size": 388,
+        "hash": "dbf54fc98879ee1c9a213452e16d09367f3c34ad489b175bcae7ef5f74f8d121"
+      },
+      {
+        "name": "Vocoder.mlmodelc/model.mil",
+        "size": 75626,
+        "hash": "34a4ffeca5ce8725b9f0cd2a55b061ade408cc81"
+      },
+      {
+        "name": "Vocoder.mlmodelc/weights/weight.bin",
+        "size": 50672512,
+        "hash": "b45e4c17a45cc4de30dcedae9f662548aa35f8f9763632c342b8bbef3089fcee"
+      },
+      {
+        "name": "tts.json",
+        "size": 8253,
+        "hash": "28575b0793c92607a0f0a292550df9bd17709a79"
+      },
+      {
+        "name": "unicode_indexer.json",
+        "size": 277676,
+        "hash": "3aaf4d33024aff0be455633c24b3636b3a810150"
+      },
+      {
+        "name": "voice_styles/F1.json",
+        "size": 292046,
+        "hash": "421365f307ed1535d8da16845031d0e9fa3e60c5"
+      },
+      {
+        "name": "voice_styles/F2.json",
+        "size": 292423,
+        "hash": "b09a3a433df8a4856d1d7d64736a56ddf37a4ea3"
+      },
+      {
+        "name": "voice_styles/F3.json",
+        "size": 290794,
+        "hash": "a366f94c77c4b440404071f1a52bed3ccf83a5ff"
+      },
+      {
+        "name": "voice_styles/F4.json",
+        "size": 291808,
+        "hash": "39c78a52795320c6101b7eaf984c0e2352fbdc18"
+      },
+      {
+        "name": "voice_styles/F5.json",
+        "size": 291479,
+        "hash": "06983f8816ad00a8eeb7efd37a33d457587e16f8"
+      },
+      {
+        "name": "voice_styles/M1.json",
+        "size": 291748,
+        "hash": "bddfff85a7c4c140c11620bd7005d86681dccdac"
+      },
+      {
+        "name": "voice_styles/M2.json",
+        "size": 292055,
+        "hash": "602ff6c4d6d48cdb71c37461f7c175d71fe8b34b"
+      },
+      {
+        "name": "voice_styles/M3.json",
+        "size": 290198,
+        "hash": "000b60436b77619b933fdc33628ad737595e6794"
+      },
+      {
+        "name": "voice_styles/M4.json",
+        "size": 291522,
+        "hash": "aae253ae81185fa06a6469c3f1cdff04ed121ddf"
+      },
+      {
+        "name": "voice_styles/M5.json",
+        "size": 291469,
+        "hash": "0536b252698830f8536c077edcb94e1ce4768ab6"
+      }
+    ],
+    "voices": [
+      "F1",
+      "F2",
+      "F3",
+      "F4",
+      "F5",
+      "M1",
+      "M2",
+      "M3",
+      "M4",
+      "M5"
+    ]
+  },
+  "plapre": {
+    "repository": "42futures/plapre-pico-coreml",
+    "revision": "5e10176a9edce39b150c659e3f73da1c2d819d74",
+    "prefix": "",
+    "files": [
+      {
+        "name": "KanadeDecoder.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+        "size": 199364,
+        "hash": "ee0b31302fb2709b2ad5cde88ed77e8dde6170f4b711a03835b1ee1b17fb60d1"
+      },
+      {
+        "name": "KanadeDecoder.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+        "size": 364989440,
+        "hash": "62bc709a567546e34ab6ca1bb10ff5ed1ad3aabc70a46b06fd0e690fc8b4847b"
+      },
+      {
+        "name": "KanadeDecoder.mlpackage/Manifest.json",
+        "size": 617,
+        "hash": "a7ca92a31786231a39ab39f39e16d12d06481957"
+      },
+      {
+        "name": "PlaprePico_int8.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+        "size": 986129,
+        "hash": "7dd7913ab08a8436f8be1d66604de5af00494f3e7c6512590e002678417dc1ee"
+      },
+      {
+        "name": "PlaprePico_int8.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+        "size": 118726916,
+        "hash": "0f3f2ba6cb15545f208241e0c8e3bc148167ee252c6d25029ef0b36c795f48f9"
+      },
+      {
+        "name": "PlaprePico_int8.mlpackage/Manifest.json",
+        "size": 617,
+        "hash": "a0a974fa7f49cd3528cff824505ff5fe8e1d0711"
+      },
+      {
+        "name": "Vocoder.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+        "size": 1298631,
+        "hash": "982ea75647bdbbcec542f1b19b739ac2620e115e75a27a05e5c6eb9794422c41"
+      },
+      {
+        "name": "Vocoder.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+        "size": 85215120,
+        "hash": "2f1b0ee1106eb66c74b00639159b27c910123caa778ffb2b7b4ece2eb88a180c"
+      },
+      {
+        "name": "Vocoder.mlpackage/Manifest.json",
+        "size": 617,
+        "hash": "adc53ad73f2ad32bd0560e28d2d96c07d79d986a"
+      },
+      {
+        "name": "rope_cos.npy",
+        "size": 65664,
+        "hash": "ec4e0e0d915f53c7b1e11a86e98c84a1cf1590c003a3d252ea85aef969902695"
+      },
+      {
+        "name": "rope_sin.npy",
+        "size": 65664,
+        "hash": "caa4ecff352b8d9143fb02969390eed82a45eba8caa873dbe373f3798b6ae7ac"
+      },
+      {
+        "name": "speakers.json",
+        "size": 13422,
+        "hash": "6dc06af6feeb96e613219d2d1ad8e0c9976375ab"
+      },
+      {
+        "name": "tokenizer.json",
+        "size": 2962493,
+        "hash": "f43dfa611e42bb1cc1503267776080b7940dda2c"
+      }
+    ],
+    "voices": [
+      "ask",
+      "ida",
+      "kaj",
+      "liv",
+      "tor"
+    ]
+  },
+  "pocket": {
+    "repository": "FluidInference/pocket-tts-coreml",
+    "revision": "c2e998e269e4d4b51f74061faddb8450cd8f9a9a",
+    "prefix": "v4/english_18m_2026-10/",
+    "files": [
+      {
+        "name": "arch.json",
+        "size": 643,
+        "hash": "4abb2b5557ecb70e712177b5ddd9f7b9fba271ac"
+      },
+      {
+        "name": "constants_bin/alba.safetensors",
+        "size": 4163992,
+        "hash": "87e935203ba6a410acaa4f8c60f530052dfa9bd30242c2766535925dfce6646c"
+      },
+      {
+        "name": "constants_bin/anna.safetensors",
+        "size": 5081496,
+        "hash": "80045f7eee5f8d73ff31431c2eb818b6184c741f8b30532afb3c6844b143db3e"
+      },
+      {
+        "name": "constants_bin/azelma.safetensors",
+        "size": 4786584,
+        "hash": "4c1eee0eb417cee0e8ea2509270645ce8c2f7f92c795a828eda963c999e38dea"
+      },
+      {
+        "name": "constants_bin/bill_boerst.safetensors",
+        "size": 4360600,
+        "hash": "de8cbccb4dca50f46a74e3d326dda934997125357a89fd1ef69e3847ec194c61"
+      },
+      {
+        "name": "constants_bin/bos_before_voice.bin",
+        "size": 2048,
+        "hash": "77ee7c422f4c695a17d3a9ed2f053e8efd49872ffb843944e1c6e7063cc9b42b"
+      },
+      {
+        "name": "constants_bin/bos_emb.bin",
+        "size": 128,
+        "hash": "6cbc61b64ce31a1c3bf9755d5c96ebcea61c5ad48d229be21c33f9469617f7fc"
+      },
+      {
+        "name": "constants_bin/caro_davy.safetensors",
+        "size": 3377560,
+        "hash": "b8c33f733b4257311bf2ac7ba232660d19e4c810c0c7536b16ba220383965ad6"
+      },
+      {
+        "name": "constants_bin/charles.safetensors",
+        "size": 4131224,
+        "hash": "1a110237bb69c5f83254dee9ae5bbbdbf5b0747b75fbaa3971302e08bf658fda"
+      },
+      {
+        "name": "constants_bin/cosette.safetensors",
+        "size": 4163992,
+        "hash": "503830c6c7909ad1b8597153745d7f00c57852405a6da4f82819365d5f58f69d"
+      },
+      {
+        "name": "constants_bin/daan.safetensors",
+        "size": 2591120,
+        "hash": "66643cba9543cb17c9440e8f58221ffa811ad592e55146b12b6c44e15fc895ac"
+      },
+      {
+        "name": "constants_bin/eponine.safetensors",
+        "size": 4622744,
+        "hash": "eed7b2294b3e593a1ea780d2941df10015d43178b86f4fb8f95d3a9c66dead8f"
+      },
+      {
+        "name": "constants_bin/estelle.safetensors",
+        "size": 5048728,
+        "hash": "dcbf4f3db8fbb7dfde866956a7220978fbbc8e030698420924d9f19bd8ddcb2e"
+      },
+      {
+        "name": "constants_bin/eve.safetensors",
+        "size": 4098456,
+        "hash": "339a71455fee13d43cad8b3de61bd502a9fdbec9d20db5fea258eaac35634ab1"
+      },
+      {
+        "name": "constants_bin/fantine.safetensors",
+        "size": 4295064,
+        "hash": "8d62b84eb682b9e02ac69fc42a571f0417d52c9a0175aea7182e65e4cf8dac1e"
+      },
+      {
+        "name": "constants_bin/george.safetensors",
+        "size": 3934616,
+        "hash": "5d61a33c90fd09a9941c3f37988c09db885e0e2f604f7fe8698719325177b4bf"
+      },
+      {
+        "name": "constants_bin/giovanni.safetensors",
+        "size": 2754960,
+        "hash": "ba96de1758387f99a82cdf6fe3fc2a163955e654f2486a926f8c0dfd20b270a0"
+      },
+      {
+        "name": "constants_bin/jane.safetensors",
+        "size": 4884888,
+        "hash": "870b27d226373fa6f34e776084d5195c93fc622fd0f51c12eaee9b0e5b8bf63f"
+      },
+      {
+        "name": "constants_bin/javert.safetensors",
+        "size": 4098456,
+        "hash": "657271e39be7595ae358443d57b0b8151a16549fb791cdb758a96b45de2078dd"
+      },
+      {
+        "name": "constants_bin/jean.safetensors",
+        "size": 4065688,
+        "hash": "daeafbf1774575660e8f6614f148c935d4f215673a3d149abad5a73871a77951"
+      },
+      {
+        "name": "constants_bin/juergen.safetensors",
+        "size": 4065688,
+        "hash": "da96e5a3ecfaa187dfa113ce3bbf3b07ce20016f783569fe608946b97ea23236"
+      },
+      {
+        "name": "constants_bin/lola.safetensors",
+        "size": 3639704,
+        "hash": "f39b3d491c96de998ec2a12f1240f9ca0965a6a0c28f86a083ff2880d29e0fd1"
+      },
+      {
+        "name": "constants_bin/marius.safetensors",
+        "size": 4163992,
+        "hash": "90c6b515a2addfa22f433957a9566a147d678f4f237ae8613dc24781dda6c294"
+      },
+      {
+        "name": "constants_bin/mary.safetensors",
+        "size": 3967384,
+        "hash": "d5a653c5ed4f740ad032e507c9e4b60f40cd668a10bc77526e6c720c2fded774"
+      },
+      {
+        "name": "constants_bin/michael.safetensors",
+        "size": 4753816,
+        "hash": "cce7a2bb1e25eee5f857fcb2e4cfeb8a82be8cbb0ec686043230dff2cebbee29"
+      },
+      {
+        "name": "constants_bin/paul.safetensors",
+        "size": 4557208,
+        "hash": "a0eee212894340dffaefba5d6d1156f9e5085dce37d7205f359a1d0d51ede45c"
+      },
+      {
+        "name": "constants_bin/peter_yearsley.safetensors",
+        "size": 2427280,
+        "hash": "38459132aa9d1904d1c852876887da5c73a13866d873339e84b498c8c379bc78"
+      },
+      {
+        "name": "constants_bin/rafael.safetensors",
+        "size": 4163992,
+        "hash": "92e39a2b7519492c3a06755fe018f7ef535e9e825afe2e559524470a138125c9"
+      },
+      {
+        "name": "constants_bin/speaker_proj_weight.bin",
+        "size": 65536,
+        "hash": "c81ec8bde6159703944e01c09ab8f75e20dfa5be0208a732c88422b1e1473e04"
+      },
+      {
+        "name": "constants_bin/stuart_bell.safetensors",
+        "size": 3377560,
+        "hash": "a865e475714777a75f522251d828631938e1bc22068707a8b64d5cc36ec70a01"
+      },
+      {
+        "name": "constants_bin/text_embed_table.bin",
+        "size": 8194048,
+        "hash": "2906708cbb0aa86d0af0a16fc37709160c11e9371258efd600e1e6932b240309"
+      },
+      {
+        "name": "constants_bin/tokenizer.model",
+        "size": 59339,
+        "hash": "d461765ae179566678c93091c5fa6f2984c31bbe990bf1aa62d92c64d91bc3f6"
+      },
+      {
+        "name": "constants_bin/vera.safetensors",
+        "size": 4458904,
+        "hash": "9f8b48cda17072b69271b78db125c58efc3031b9cb87079254047df9892a3385"
+      },
+      {
+        "name": "mimi_decoder.mlmodelc/analytics/coremldata.bin",
+        "size": 243,
+        "hash": "3f3259df1cb1b78bb4bd4a8befa146ecb90c26e96bc3ffbd687cc15f99fe3377"
+      },
+      {
+        "name": "mimi_decoder.mlmodelc/coremldata.bin",
+        "size": 4968,
+        "hash": "63cf56e9855d91a74ee38ce7156eb4f9c1c18f37becd2a61585b73c9993dfab4"
+      },
+      {
+        "name": "mimi_decoder.mlmodelc/model.mil",
+        "size": 306570,
+        "hash": "0a110aa109ae6c72168c56b6a8c61c62e562dd40"
+      },
+      {
+        "name": "mimi_decoder.mlmodelc/weights/weight.bin",
+        "size": 10701824,
+        "hash": "0932409c366f805f480ebdd032fe3bc21ee7162e4b8a4c8648c4846d3ccdfab9"
+      },
+      {
+        "name": "pocket_state.json",
+        "size": 5467,
+        "hash": "690c956b45c27b4c2c42661c9352665cfbcc8e0c"
+      },
+      {
+        "name": "pocket_state.mlmodelc/analytics/coremldata.bin",
+        "size": 243,
+        "hash": "ceda494333965746796bed52c120bebed112b3320838537e6c05b923687cdc79"
+      },
+      {
+        "name": "pocket_state.mlmodelc/coremldata.bin",
+        "size": 8562,
+        "hash": "dfbcd18394f6b0038e716279776d6f9067f5e0adc9f699265571129128956de1"
+      },
+      {
+        "name": "pocket_state.mlmodelc/model.mil",
+        "size": 1356621,
+        "hash": "4729b06681293ffcf7fc754e44eb11fea5490791"
+      },
+      {
+        "name": "pocket_state.mlmodelc/weights/weight.bin",
+        "size": 32419200,
+        "hash": "695b30878d1fb3786e39dfc859704ddc870376b277e65cc9a7e4fc4353e1f30a"
+      }
+    ],
+    "voices": [
+      "alba",
+      "anna",
+      "azelma",
+      "bill_boerst",
+      "caro_davy",
+      "charles",
+      "cosette",
+      "daan",
+      "eponine",
+      "estelle",
+      "eve",
+      "fantine",
+      "george",
+      "giovanni",
+      "jane",
+      "javert",
+      "jean",
+      "juergen",
+      "lola",
+      "marius",
+      "mary",
+      "michael",
+      "paul",
+      "peter_yearsley",
+      "rafael",
+      "stuart_bell",
+      "vera"
+    ]
+  },
+  "phonon": {
+    "repository": "FluidInference/pocket-tts-coreml",
+    "revision": "c2e998e269e4d4b51f74061faddb8450cd8f9a9a",
+    "prefix": "phonon/phonon-31m-en/",
+    "files": [
+      {
+        "name": "LICENSE",
+        "size": 11357,
+        "hash": "261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64"
+      },
+      {
+        "name": "arch.json",
+        "size": 811,
+        "hash": "9eac1fcecb043d8bb553b9811390777bf0bd6a43"
+      },
+      {
+        "name": "constants_bin/bos_emb.bin",
+        "size": 128,
+        "hash": "1010476e005ac8b08a2fb3d73d853327148d818ec09e4df99611840233081fac"
+      },
+      {
+        "name": "constants_bin/default.safetensors",
+        "size": 3073840,
+        "hash": "97e27eac43ac5b9e789db9a4789e2d1c80205bee59db9f51161309b53a3cc5eb"
+      },
+      {
+        "name": "constants_bin/en_us_Easton.safetensors",
+        "size": 3073840,
+        "hash": "9bf671faf8d513bf30ef40118709182061130581aec6afa31f3ea6706f61e748"
+      },
+      {
+        "name": "constants_bin/en_us_Zoey.safetensors",
+        "size": 3073840,
+        "hash": "4a51147a22b68b377b2dddcdb1e0b9a0985208eb4534da004ba3ae3f2f7b2856"
+      },
+      {
+        "name": "constants_bin/input_bias.bin",
+        "size": 2048,
+        "hash": "413a43837805c4c2aecb37743799c7773b21a7decd9edd5d3c065600846a3871"
+      },
+      {
+        "name": "constants_bin/speaker_proj_weight.bin",
+        "size": 1048576,
+        "hash": "0f5d6b5433ce622fcb9b93885c5cab82ba1537ef6cea60de56a811f2b6f1c79c"
+      },
+      {
+        "name": "constants_bin/text_embed_table.bin",
+        "size": 8194048,
+        "hash": "4a41cf481b98ddad78ec6f50dda7eca2a5033ea75cd1fa54d7381231d65818e7"
+      },
+      {
+        "name": "constants_bin/tokenizer.json",
+        "size": 277967,
+        "hash": "70d39980cb2154bd364dbed8424b1343923a03e2"
+      },
+      {
+        "name": "constants_bin/tokenizer.model",
+        "size": 65045,
+        "hash": "82e4572006d64d483317074c22c368e87779640b6f3a9dcd07b7caae32b030ce"
+      },
+      {
+        "name": "mimi_decoder.mlmodelc/analytics/coremldata.bin",
+        "size": 243,
+        "hash": "12f9e3aea28056a789b9a35c7ffcb6eeb53a607d8358998c1d25a41fdc49ee17"
+      },
+      {
+        "name": "mimi_decoder.mlmodelc/coremldata.bin",
+        "size": 1852,
+        "hash": "89525846d461c4dbc7a593c9719bfee18a7284b8d11f464d8860f37199dc875a"
+      },
+      {
+        "name": "mimi_decoder.mlmodelc/model.mil",
+        "size": 95070,
+        "hash": "7a8257fd1383bdd25fd493708a0d9605ed49b234"
+      },
+      {
+        "name": "mimi_decoder.mlmodelc/weights/weight.bin",
+        "size": 44897216,
+        "hash": "fc998dd13becc51a05e74b2f7efd4bc0f05defafdc6baefe0a424ee6f7427e5a"
+      },
+      {
+        "name": "pocket_state.json",
+        "size": 2918,
+        "hash": "81dec973102a2455c55334905ab714acffd936f1"
+      },
+      {
+        "name": "pocket_state.mlmodelc/analytics/coremldata.bin",
+        "size": 243,
+        "hash": "931c1ec027815fbcfd55c4757a3d21c3c46ad12586a366ec24b16ed64e8439ef"
+      },
+      {
+        "name": "pocket_state.mlmodelc/coremldata.bin",
+        "size": 4771,
+        "hash": "10091f1e21e7be6ad7be9f7509697b8ff075cdce3806f2eef3f582f5d45556c2"
+      },
+      {
+        "name": "pocket_state.mlmodelc/model.mil",
+        "size": 744313,
+        "hash": "c0456488bd0ea57550d57bc917ee4fa8608ffa04"
+      },
+      {
+        "name": "pocket_state.mlmodelc/weights/weight.bin",
+        "size": 79068864,
+        "hash": "cbe7fe8d1843021a9ad2995fda682ef85f949290ef65a58b8976b2c2e2a64502"
+      },
+      {
+        "name": "voices/default.safetensors",
+        "size": 256208,
+        "hash": "26960233b94ae69ab00a3580bd7c283f1c9dbaed513c653191360a3d0d676da5"
+      },
+      {
+        "name": "voices/en_us_Delia.safetensors",
+        "size": 256208,
+        "hash": "896122da57b3e7f83886f1c009b9b537cbf63c04e4cc592d72dd935622c3cb77"
+      },
+      {
+        "name": "voices/en_us_Easton.safetensors",
+        "size": 256208,
+        "hash": "3fb875c9b120b314d7dac804812aeaf50f5d0c6e3a8be798951b792483078cd1"
+      },
+      {
+        "name": "voices/en_us_Everly.safetensors",
+        "size": 256208,
+        "hash": "64c37adead347b6b4c5acfc3e5883341bcdcd94538a146e521a1f9ec0fad1d6b"
+      },
+      {
+        "name": "voices/en_us_Hadley.safetensors",
+        "size": 256208,
+        "hash": "4c5e11a691dfe73d6dc307cf83cfb00df8c866cbdbf4e128561adddfbdd0820d"
+      },
+      {
+        "name": "voices/en_us_Harper.safetensors",
+        "size": 256208,
+        "hash": "44bbecc069b7c1872ba548ceddde8064ff674feed9989313191449fce72d2a08"
+      },
+      {
+        "name": "voices/en_us_Juniper.safetensors",
+        "size": 256208,
+        "hash": "c79e69a6f8228c6e31dd5ae9e573a79ab23abfc0d9140f62e57e123f10a41822"
+      },
+      {
+        "name": "voices/en_us_Micah.safetensors",
+        "size": 256208,
+        "hash": "b32ba16219f3908461dcdeddd2aa9bf4e85a46fa165065b30a6e022476231684"
+      },
+      {
+        "name": "voices/en_us_Miles.safetensors",
+        "size": 256208,
+        "hash": "eb0e61e9354e1fa7c1647530ff0c5ce4ea6f96fa65729594e443765208fe761e"
+      },
+      {
+        "name": "voices/en_us_Preston.safetensors",
+        "size": 256208,
+        "hash": "e3448287e6555990069383a6e0bc3f3a27baa6be69b30e28844d6d569f3239c4"
+      },
+      {
+        "name": "voices/en_us_Russell.safetensors",
+        "size": 256208,
+        "hash": "4f87038dbd52f1304be60288769c422d4335b78f14af6342341a4824e4e06231"
+      },
+      {
+        "name": "voices/en_us_Trevor.safetensors",
+        "size": 256208,
+        "hash": "831bd36e9bda1a0471cb02ae281aefdcec403ba5e5abf73f0c240304c2e7a722"
+      },
+      {
+        "name": "voices/en_us_Zoey.safetensors",
+        "size": 256208,
+        "hash": "d867f9f751360f32540c0cfb32055f95b607e51f1b023b429edd739de2ad04ef"
+      }
+    ],
+    "voices": [
+      "en_us_Delia",
+      "en_us_Easton",
+      "en_us_Everly",
+      "en_us_Hadley",
+      "en_us_Harper",
+      "en_us_Juniper",
+      "en_us_Micah",
+      "en_us_Miles",
+      "en_us_Preston",
+      "en_us_Russell",
+      "en_us_Trevor",
+      "en_us_Zoey"
+    ]
+  }
+}

@@ -27,14 +27,18 @@ struct VillageSimulationSnapshot: Codable, Equatable {
     var socialHistory: [String]?
     var paused: Bool?
     var chronicle: VillageChronicle?
+    // Optional for snapshots written before family life was added.
+    var households: VillageHouseholds?
 
     init(states: [UUID: BotSimulationState], jobHistory: [String: [UUID]]? = nil,
-         socialHistory: [String]? = nil, paused: Bool? = nil, chronicle: VillageChronicle? = nil) {
+         socialHistory: [String]? = nil, paused: Bool? = nil, chronicle: VillageChronicle? = nil,
+         households: VillageHouseholds? = nil) {
         self.states = Dictionary(uniqueKeysWithValues: states.map { ($0.key.uuidString, $0.value) })
         self.jobHistory = jobHistory
         self.socialHistory = socialHistory
         self.paused = paused
         self.chronicle = chronicle
+        self.households = households
     }
 
     func keyed() -> [UUID: BotSimulationState] {
@@ -72,6 +76,29 @@ enum VillageSeeder {
     }
 }
 
+/// The server returns the latest jobs first. Bound the input *before* diffing:
+/// otherwise older entries fall off the stored tail and look new at every poll.
+enum VillageJobHistory {
+    static func reconcile(_ jobs: [VillageBotJobActivity], previous: [UUID]?)
+        -> (history: [UUID], arrivals: [VillageBotJobActivity]) {
+        let limit = 160
+        var included = Set<UUID>()
+        var window: [VillageBotJobActivity] = []
+        for job in jobs where job.status == .completed || job.status == .failed {
+            guard included.insert(job.id).inserted else { continue }
+            window.append(job)
+            if window.count == limit { break }
+        }
+        let older = previous ?? []
+        let remembered = Set(older)
+        let ordered = window.reversed()
+        let history = older.filter { !included.contains($0) } + ordered.map(\.id)
+        // The first successful poll establishes a baseline without retroactive awards.
+        let arrivals = previous == nil ? [] : ordered.filter { !remembered.contains($0.id) }
+        return (Array(history.suffix(limit)), arrivals)
+    }
+}
+
 @MainActor @Observable final class SimulationEngine {
     static let shared = SimulationEngine(
         repository: MigratedAppData.shared,
@@ -86,14 +113,26 @@ enum VillageSeeder {
     private var conversations: [UUID: Set<UUID>] = [:]
     var chattingBots: Set<UUID> { Set(conversations.values.joined()) }
     var readError: String?
+    // Alerts can clear readError. Keep the write barrier until decoding succeeds.
+    private(set) var unreadableSnapshot = false
     var tickInterval: Duration = .seconds(60)
     var calendar = Calendar.current
     var clock: () -> Date = { Date.now }
     var runsLoop = true
     private(set) var chronicle = VillageChronicle()
+    private(set) var households = VillageHouseholds()
+
+    // Explicit edits including deletion must be durable even while the clock is paused.
+    func captureHouseholds(_ changed: VillageHouseholds, immediately: Bool) {
+        guard !unreadableSnapshot else { return }
+        guard changed != households else { return }
+        households = changed
+        if immediately { persist() }
+    }
     private var villageVisible = false
     private var lastScenePersist = Date.distantPast
     func setVillageVisible(_ visible: Bool) {
+        guard !unreadableSnapshot else { return }
         guard villageVisible != visible else { return }
         villageVisible = visible; lastTick = clock()
         if visible { startLoopIfNeeded() }
@@ -133,20 +172,32 @@ enum VillageSeeder {
         self.clock = clock
         self.runsLoop = runsLoop
         self.lastTick = clock()
+        restoreSnapshot()
+    }
+
+    private func restoreSnapshot() {
         if let data = store.load() {
             do {
                 let snapshot = try JSONDecoder().decode(VillageSimulationSnapshot.self, from: data)
                 states = snapshot.keyed()
                 chronicle = snapshot.chronicle ?? VillageChronicle()
+                households = snapshot.households ?? VillageHouseholds()
                 jobHistory = snapshot.jobHistory ?? [:]
                 socialHistory = Array((snapshot.socialHistory ?? []).suffix(500))
                 isPaused = snapshot.paused ?? false
+                unreadableSnapshot = false
+                readError = nil
+            } catch {
+                unreadableSnapshot = true
+                readError = "Din gemte landsby kunne ikke læses. Dine data er bevaret."
+                AppDiagnostics.record(error)
             }
-            catch { AppDiagnostics.record(error) }
         }
     }
 
     func handle(_ phase: ScenePhase) {
+        if unreadableSnapshot, case .active = phase { restoreSnapshot() }
+        guard !unreadableSnapshot else { return }
         switch phase {
         case .background:
             isRunning = false
@@ -192,6 +243,7 @@ enum VillageSeeder {
     }
 
     func setPaused(_ paused: Bool) {
+        guard !unreadableSnapshot else { return }
         guard paused != isPaused else { return }
         lastTick = clock()
         isPaused = paused
@@ -231,21 +283,14 @@ enum VillageSeeder {
 
         let scope = botID.uuidString + ":" + targetID
         let previous = jobHistory[scope]
-        var history = previous ?? []
-        var seen = Set(history)
-        for job in jobs.reversed() {
-            guard job.status == .completed || job.status == .failed, seen.insert(job.id).inserted else { continue }
-            history.append(job.id)
-            // On the first connection, remember completed jobs without awarding old activity.
-            if previous != nil {
-                if job.status == .completed { registerJobFinished(botID) }
-                else { registerJobFailed(botID) }
-            }
+        let update = VillageJobHistory.reconcile(jobs, previous: previous)
+        guard previous != update.history else { return }
+        jobHistory[scope] = update.history
+        for job in update.arrivals {
+            if job.status == .completed { registerJobFinished(botID) }
+            else { registerJobFailed(botID) }
         }
-        if previous != history {
-            jobHistory[scope] = Array(history.suffix(160))
-            persist()
-        }
+        persist()
     }
 
     func registerChat(with botID: UUID, eventID: UUID? = nil) {
@@ -304,9 +349,10 @@ enum VillageSeeder {
     }
 
     private func persist() {
+        guard !unreadableSnapshot else { return }
         do {
             store.save(try JSONEncoder().encode(
-                VillageSimulationSnapshot(states: states, jobHistory: jobHistory, socialHistory: socialHistory, paused: isPaused, chronicle: chronicle)
+                VillageSimulationSnapshot(states: states, jobHistory: jobHistory, socialHistory: socialHistory, paused: isPaused, chronicle: chronicle, households: households)
             ))
             lastScenePersist = clock()
         }

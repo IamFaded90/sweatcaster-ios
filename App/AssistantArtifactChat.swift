@@ -90,7 +90,7 @@ extension AgentPhoneChat {
 }
 
 extension ChatView {
-    func handleWorkingRevision(_ message: String, route: ResolvedRoute) -> Bool {
+    func handleWorkingRevision(_ message: String, route: ResolvedRoute, explicit: Bool) -> Bool {
         guard !demo, task == nil, stagedPhoto == nil, attachedNote == nil, attachedQuote == nil,
               let context = workingContext(for: route.source),
               imageRevision == nil || context.kind == .image,
@@ -135,19 +135,32 @@ extension ChatView {
                 return true
             }
             let selected = try AssistantTextArtifacts.read(context, owner: preferenceOwnerID)
+            let dispatch: PhoneDispatch
+            if case .edit = intent {
+                guard let choice = phoneDispatch(route, explicit: explicit, text: message, agent: true)
+                else { return true }
+                dispatch = choice
+            } else {
+                // Comparing or restoring a version is local file work. Do not
+                // credit it to a language model that never ran.
+                dispatch = PhoneDispatch(route: route, role: nil)
+            }
             let provider: AgentReplyDriver.Provider
             let model: String
-            if route.source == .phone { provider = .phone; model = route.modelID ?? phoneModel }
+            if route.source == .phone { provider = .phone; model = dispatch.route.modelID ?? phoneModel }
             else if route.source == .pc, let pc = api as? LiveAPI { provider = .computer(pc); model = route.modelID ?? pcDefaultModelID }
             else if route.source.location == .cloud, route.source != .grok, let id = route.modelID {
                 provider = .chatCloud(route.source, api as? LiveAPI); model = id
             }
             else { throw APIError.offline }
-            let turn = ChatTurn(prompt: message, createdAt: .now)
+            let owner = preferenceOwnerID
+            let turn = ChatTurn(prompt: message, createdAt: .now, agentOwnerID: owner)
             turns.append(turn); draft = ""; savedDraft = ""; composerFocused = false
+            inFlightAutoRoute = dispatch.route.automatic
             task = Task { @MainActor in
-                defer { task = nil; status = nil; save() }
+                defer { task = nil; status = nil; inFlightAutoRoute = nil; save() }
                 do {
+                    guard owner == preferenceOwnerID else { throw CancellationError() }
                     let text: String
                     switch intent {
                     case .previous: text = try AssistantTextArtifacts.restorePrevious(selected)
@@ -157,11 +170,21 @@ extension ChatView {
                     case .edit(let instruction):
                         text = try await AssistantTextArtifacts.revise(selected, instruction: instruction,
                             provider: provider, model: model, instructions: "Svar på brugerens sprog.\n"
-                                + AgentChatPreferences.instructions(for: preferenceOwnerID, question: message)) { status = $0 }
+                                + AgentChatPreferences.instructions(for: owner, question: message)) { status = $0 }
                     }
                     try Task.checkCancellation()
-                    if let index = turnIndex(turn.id) { turns[index].reply = text; turns[index].source = route.source.rawValue; turns[index].replyModelID = model }
+                    if let index = turnIndex(turn.id) {
+                        turns[index].reply = text
+                        if case .edit = intent {
+                            turns[index].source = route.source == .phone ? "Telefon" : route.source.rawValue
+                            turns[index].replyModelID = model
+                            recordPhoneOutcome(dispatch, index: index)
+                        } else {
+                            turns[index].source = "Lokalt"
+                        }
+                    }
                 } catch {
+                    recordPhoneFailure(dispatch, turnID: turn.id, error: error)
                     if draft.isEmpty { draft = message; savedDraft = message }
                     if let index = turnIndex(turn.id) { turns[index].notice = Task.isCancelled ? "Stoppet. Originalen er bevaret." : error.localizedDescription }
                 }

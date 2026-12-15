@@ -38,7 +38,40 @@ enum AssistantPreferenceSemantics {
     static func temporary(_ value: String) -> Bool {
         contains(value, #"\b(?:kun (?:denne gang|i (?:dette|det her) svar)|bare (?:denne gang|i dette svar)|just this once|for this (?:reply|answer) only)\b"#)
     }
-    static func directCorrection(_ value: String) -> Bool {
-        !temporary(value) && contains(value, #"^(?:svar|skriv|tal|forklar)(?: mig)? (?:mere direkte|kortere|længere|mere udførligt|i punktform|i punkter|uden emojis|med emojis)[.! ]*$"#)
+    /// Honor the temporary correction this turn even when an older wish
+    /// conflicts with it. Never use this relaxed form for persistence.
+    static func styleForTurn(_ message: String) -> String? {
+        guard message.count <= 140 else { return nil }
+        let once = #"(?:(?:kun|bare) )?(?:denne gang|i (?:dette|det her) svar)"#
+        let request = message.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"^"# + once + #"[,: ]+|[, ]+"# + once + #"[.?! ]*$"#,
+                                  with: "", options: .regularExpression)
+        return suggestedStyle(request)
+    }
+
+    static func sensitive(_ value: String) -> Bool {
+        contains(value, #"\b(?:adgangskode\w*|password\w*|kodeord\w*|pinkode\w*|api[- ]?(?:key|nøgle)\w*|cpr\w*|token|secret)\b"#)
+    }
+    /// Strictly recognized style phrases only. Never copy a prompt, condition,
+    /// quotation, date, name, model reply or source text into a proposed rule.
+    static func suggestedStyle(_ message: String) -> String? {
+        guard (1...96).contains(message.count), !message.contains(where: \.isNewline) else { return nil }
+        var text = message.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "?.! "))
+        text = text.replacingOccurrences(of: #"^(?:nej,? |kan du |vil du |du skal )?(?:gerne |lige )?(?:(?:svar|skriv|tal|snak|forklar)(?:e)? (?:til mig |mig |det |den )?|gør(?:e)? (?:det |den |svaret |dit svar )?)?(?:lidt )?"#,
+                                         with: "", options: .regularExpression)
+            .replacingOccurrences(of: #",? tak$"#, with: "", options: .regularExpression)
+        switch text {
+        case "kort", "kortere", "mere kortfattet": return "Svar kort"
+        case "længere", "udførligt", "mere udførligt", "mere detaljeret": return "Svar udførligt"
+        case "direkte", "mere direkte", "uden omsvøb": return "Svar direkte"
+        case "i punktform", "i punkter", "som punktliste": return "Svar i punktform"
+        case "i sammenhængende tekst", "uden punkter": return "Svar i sammenhængende tekst"
+        case "uden emoji", "uden emojis", "ingen emojis": return "Svar uden emojis"
+        case "med emoji", "med emojis": return "Svar med emojis"
+        case "på dansk", "dansk": return "Svar på dansk"
+        case "på engelsk", "engelsk": return "Svar på engelsk"
+        default: return nil
+        }
     }
 }

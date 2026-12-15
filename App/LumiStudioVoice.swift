@@ -39,7 +39,7 @@ extension LumiStudio {
             HStack {
                 Picker("Svar på", selection: $language) {
                     Text("Dansk").tag("da-DK")
-                    Text("English").tag("en-US")
+                    Text("Engelsk (USA)").tag("en-US")
                 }
                 .disabled(dictation.active)
                 Spacer()

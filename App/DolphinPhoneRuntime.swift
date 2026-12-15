@@ -69,6 +69,7 @@ enum DolphinPhoneRuntime {
         guard hasLocalFiles else { return }
         let marker = try LocalFileStore.safeWriteURL(folder.appending(path: ".model-removal"), within: storageRoot)
         try FileManager.default.removeItem(at: marker.deletingLastPathComponent())
+        PhoneSpecialistRouter.forgetModel(modelID)
     }
 
     @MainActor static func install(progress: @escaping (Double) -> Void) async throws {

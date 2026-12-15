@@ -443,8 +443,9 @@ extension OfflineStudio {
     }
 
     private func continueStudioImage(_ file: URL) {
-        guard let data = studioThumbnail(file, maxPixelSize: 768)?.jpegData(compressionQuality: 0.9),
-              acceptStudioImageDrop([data]) else { return }
+        guard let data = studioThumbnail(file, maxPixelSize: 768)?.jpegData(compressionQuality: 0.9) else { return }
+        let photo = privateImages[file].map { StudioEditingPhoto(bytes: $0, preview: data) }
+        guard acceptStudioImageDrop(data, editingPhoto: photo) else { return }
         if !privateSession { studioImageRoute = .phone }
         studioPage = .images
         Task { @MainActor in
@@ -530,6 +531,7 @@ extension OfflineStudio {
         studioSeed = nil
         tagsDraft = ""
         basePhoto = nil
+        attachedEditingPhoto = nil
         setReferenceImage(nil)
     }
     func storePrivateImage(_ data: Data, for file: URL) throws {

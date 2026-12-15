@@ -81,6 +81,7 @@ struct FadedNavigationWheel: View {
     let homeID: String
     let reduceMotion: Bool
     var surfaceTint: Color? = nil
+    @Binding var showsTabs: Bool
     let open: (String) -> Void
     @Environment(\.fadedPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -93,12 +94,13 @@ struct FadedNavigationWheel: View {
     @ScaledMetric(relativeTo: .caption) private var itemWidth: CGFloat = 92
     @ScaledMetric(relativeTo: .caption) private var itemHeight: CGFloat = 64
     @State private var centeredPosition: NavigationWheelLoop.Position?
-    @State private var showsTabs = false
+    @AppStorage("fadedai.navigation.fixed.v1") private var fixed = true
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var pendingTabID: String?
     @State private var tabSearch = ""
 
     private var still: Bool { reduceMotion || systemReduceMotion }
-    private var dockShape: RoundedRectangle { RoundedRectangle(cornerRadius: 28, style: .continuous) }
+    private var dockShape: RoundedRectangle { RoundedRectangle(cornerRadius: fixed ? 34 : 28, style: .continuous) }
     private var usesOpaqueSurface: Bool { reduceTransparency || contrast == .increased }
     private var selectionAccent: Color {
         palette.isDark ? FadedBrand.sky : Color(red: 0.10, green: 0.34, blue: 0.65)
@@ -137,8 +139,53 @@ struct FadedNavigationWheel: View {
         .listRowBackground(palette.card)
     }
 
+    private var fixedItems: [FadedWheelItem] {
+        let home = FadedWheelItem(id: homeID, title: "Hjem", icon: "house")
+        let defaults = [FadedWheelItem(id: "Notes", title: "Chat", icon: "bubble.left.and.bubble.right"),
+                        FadedWheelItem(id: "Continue", title: "Arbejde", icon: "tray.full"),
+                        FadedWheelItem(id: "create", title: "Skab", icon: "sparkles")]
+        let all = [home] + defaults + items
+        let ids = NavigationWheelLoop.fixedRoutes(available: items.map(\.id), pinned: pinnedIDs, home: homeID)
+        return ids.compactMap { id in all.first { $0.id == id } }
+    }
+
+    private var quickDock: some View {
+        let destinations = fixedItems
+        let active = destinations.contains { $0.id == selectedID } ? selectedID : "more"
+        return HStack(spacing: 1) {
+            ForEach(destinations) { item in
+                let selected = active == item.id
+                Button { open(item.id) } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: item.icon).font(.system(size: 21, weight: .medium))
+                            .symbolVariant(selected ? .fill : .none).frame(height: 24)
+                        if !textSize.isAccessibilitySize {
+                            Text(item.title).font(.caption.weight(.semibold))
+                                .lineLimit(1).minimumScaleFactor(0.74).dynamicTypeSize(...DynamicTypeSize.xLarge)
+                        }
+                    }
+                    .foregroundStyle(selected ? palette.onIris : palette.text)
+                    .frame(maxWidth: .infinity, minHeight: 55)
+                    .background { if selected {
+                        Capsule().fill(palette.iris)
+                            .overlay { if !usesOpaqueSurface && palette.theme == .faded {
+                                Capsule().fill(FadedBrand.gradient)
+                                    .overlay { Capsule().strokeBorder(FadedBrand.glint, lineWidth: 1) }
+                            } }
+                    } }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel(item.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .contextMenu { Button("Alle faner", systemImage: "square.grid.2x2") { tabSearch = ""; showsTabs = true } }
+            }
+        }.padding(.vertical, 5).padding(.horizontal, 1)
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
+        Group {
+          if fixed { quickDock } else {
+          HStack(spacing: 0) {
             Button { tabSearch = ""; showsTabs = true } label: {
                 Image(systemName: "square.grid.2x2")
                     .font(.subheadline.weight(.semibold))
@@ -153,6 +200,8 @@ struct FadedNavigationWheel: View {
             }
             .frame(height: itemHeight + 12)
             nextButton
+          }
+          }
         }
         .foregroundStyle(palette.text)
         .padding(.horizontal, 4)
@@ -168,7 +217,7 @@ struct FadedNavigationWheel: View {
             setImmediately(NavigationWheelLoop.center(id, in: ids))
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Fanehjul")
+        .accessibilityLabel(fixed ? "Faner" : "Fanehjul")
         .sensoryFeedback(.selection, trigger: selectedID) { old, new in haptics && old != new }
         .sheet(isPresented: $showsTabs, onDismiss: openPendingTab) { tabsSheet }
     }
@@ -179,7 +228,8 @@ struct FadedNavigationWheel: View {
                 .overlay { dockShape.strokeBorder(palette.border) }
         } else if #available(iOS 26.0, *) {
             let tint = surfaceTint ?? palette.card
-            Color.clear.glassEffect(.regular.tint(tint.opacity(palette.isDark ? 0.28 : 0.14)), in: dockShape)
+            Color.clear.glassEffect(.regular.tint(tint.opacity(palette.isDark ? 0.42 : 0.14)), in: dockShape)
+                .overlay { if palette.isDark { dockShape.strokeBorder(FadedBrand.glint, lineWidth: 0.8) } }
         } else {
             dockShape.fill(.regularMaterial)
                 .overlay { dockShape.fill((surfaceTint ?? palette.card).opacity(palette.isDark ? 0.35 : 0.28)) }
@@ -194,7 +244,14 @@ struct FadedNavigationWheel: View {
         let unpinned = matches.filter { !pinnedIDs.contains($0.id) }
         return NavigationStack {
             List {
-                if query.isEmpty { layoutSection }
+                if query.isEmpty {
+                    Section {
+                        Toggle("Faste faner", isOn: $fixed)
+                    } footer: {
+                        Text(fixed ? "Fastgør op til tre genveje. De erstatter først Skab, så Arbejde og til sidst Chat. Alle findes stadig under Mere." : "Fanehjulet bruger din gemte rækkefølge.")
+                    }
+                    if !fixed { layoutSection }
+                }
                 if matches.isEmpty {
                     ContentUnavailableView.search(text: query)
                         .listRowBackground(Color.clear)
@@ -212,13 +269,14 @@ struct FadedNavigationWheel: View {
                     } header: {
                         if !pinned.isEmpty { Text("Flere faner") }
                     } footer: {
-                        if query.isEmpty { Text("Fastgør op til tre faner. De ligger lige efter Hjem i hjulet.") }
+                        if query.isEmpty && !fixed { Text("Fastgør op til tre faner. De ligger lige efter Hjem i hjulet.") }
                     }
                 }
             }
             .scrollContentBackground(.hidden)
             .background { FadedBackground() }
             .navigationTitle("Alle faner")
+            .onDisappear { tabSearch = "" }
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $tabSearch, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find en fane")
             .toolbarBackground(.hidden, for: .navigationBar)

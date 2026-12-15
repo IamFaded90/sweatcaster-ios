@@ -6,6 +6,9 @@ import SwiftUI
     @State private var refresh = 0
     @State private var measuring = false
     @State private var showModels = false
+    @State private var hasGameSaves = false
+    @State private var confirmGameCleanup = false
+    @State private var gameCleanupError = false
     @State private var selectedBot: VillageBot?
     @State private var memories: [MemoryRow] = []
     @State private var notice: String?
@@ -43,6 +46,27 @@ import SwiftUI
                     Button("Åbn modeller og downloads", systemImage: "arrow.down.circle") { showModels = true }
                     Text("Lagerplads giver plads til flere filer. Hvor store modeller der kan køre, afhænger stadig af RAM.")
                         .font(.footnote).foregroundStyle(.secondary)
+                }
+                if hasGameSaves {
+                    Section("Tidligere spil i Landsbyen") {
+                        Button("Slet gemte mysteriespil", role: .destructive) { confirmGameCleanup = true }
+                            .confirmationDialog("Slet gemte mysteriespil?", isPresented: $confirmGameCleanup, titleVisibility: .visible) {
+                                Button("Slet gemte mysteriespil", role: .destructive) {
+                                    do {
+                                        try LegacyVillageGameData().deleteSavedGames()
+                                        UserDefaults.standard.removeObject(forKey: "village.mystery.autoRead.v1")
+                                        gameCleanupError = false
+                                    } catch { gameCleanupError = true }
+                                    refresh += 1
+                                }
+                                Button("Annuller", role: .cancel) {}
+                            } message: {
+                                Text("Kun fremskridt og oplæsningsvalget i de gamle mysterier fjernes. Landsbyen, beboerne og deres arbejdsrum bevares.")
+                            }
+                        if gameCleanupError {
+                            Text("Nogle gemte spil kunne ikke slettes. Prøv igen.").font(.footnote)
+                        }
+                    }
                 }
                 Section("Det, agenterne husker") {
                     Text("Gem dine ønsker og noter hos den enkelte agent. Den slår relevante oplysninger op i senere samtaler, også med en lokal model og uden PC. Det træner ikke selve AI-modellen på ny.")
@@ -89,6 +113,8 @@ import SwiftUI
     private func measure() async {
         measuring = true
         defer { measuring = false }
+        hasGameSaves = LegacyVillageGameData().hasSavedGames
+            || UserDefaults.standard.object(forKey: "village.mystery.autoRead.v1") != nil
         loadMemories()
         let roots = [URL.documentsDirectory, URL.applicationSupportDirectory]
         let work = Task.detached(priority: .utility) { PhoneStorage.scan(roots: roots) }

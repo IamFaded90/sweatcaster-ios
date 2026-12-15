@@ -12,7 +12,6 @@ extension Home {
         AnyView(view).sheet(isPresented: $showEvening) {
             EveningPlanView { kind in showEvening = false; openEvening(kind) }
         }
-        .sheet(isPresented: $showMystery) { VillageMysteryView() }
         .sheet(isPresented: $showCreativeHub) { CreativeHubView() }
         .modifier(CaseTrackerSync(api: studioAPI))
         .sheet(isPresented: $showPersonalSearch, onDismiss: {

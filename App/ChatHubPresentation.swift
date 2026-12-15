@@ -3,6 +3,76 @@ import PhoneAgentCore
 import SwiftUI
 import UIKit
 
+// Adapted from Kilde/SwiftUI/AgentPicker.swift. The two paths are intentional:
+// selecting an AI starts a clean workspace, voice opens that bot's own chat.
+@MainActor private struct ChatAgentSelection: View {
+    let bots: [VillageBot]
+    let selected: UUID?
+    let hasMaterial: Bool
+    let select: (UUID) -> Void
+    let talk: (UUID) -> Void
+    @State private var query = ""
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
+
+    private var matches: [VillageBot] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? bots : bots.filter { $0.name.localizedStandardContains(term) }
+    }
+
+    private func label(for bot: VillageBot) -> String {
+        bots.contains { $0.id != bot.id && $0.name == bot.name }
+            ? "\(bot.name) · \(bot.id.uuidString.prefix(6))" : bot.name
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text(hasMaterial ? "Fjern vedhæftninger, før du skifter AI." :
+                        "Når du vælger en anden AI, starter en ny samtale. Din nuværende kladde bliver hos den oprindelige AI.")
+                        .font(.footnote).foregroundStyle(palette.secondary)
+                    ForEach(matches) { bot in
+                        HStack(spacing: 8) {
+                            Button { select(bot.id) } label: {
+                                HStack(spacing: 10) {
+                                    if bot.id == ChatView.mainPreferenceOwnerID {
+                                        FadedArtwork(.mark).frame(width: 36, height: 36)
+                                    } else {
+                                        VillageBotAvatar(bot: bot, size: 36, radius: 18)
+                                    }
+                                    Text(label(for: bot)).multilineTextAlignment(.leading)
+                                    Spacer()
+                                    if bot.id == selected { Image(systemName: "checkmark").foregroundStyle(palette.iris) }
+                                }.frame(minHeight: 44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(hasMaterial && selected != nil && selected != bot.id)
+                            .accessibilityAddTraits(bot.id == selected ? .isSelected : [])
+                            if bot.id != ChatView.mainPreferenceOwnerID {
+                                Button { talk(bot.id) } label: {
+                                    Image(systemName: "phone").frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Åbn stemmesamtale med \(label(for: bot))")
+                            }
+                        }
+                    }
+                    if matches.isEmpty { Text("Ingen AI matcher din søgning.") }
+                } footer: {
+                    Text("Telefonknappen åbner AI’ens egen samtale. Vælg Stemme → Start håndfri samtale, når du er klar til at tale.")
+                }
+            }
+            .scrollContentBackground(.hidden).background { FadedBackground() }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Søg efter AI")
+            .navigationTitle("Vælg AI").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
 enum ChatHubDestination: String, CaseIterable, Identifiable {
     case home, music, film, images, video, agents, village
     var id: Self { self }
@@ -77,7 +147,7 @@ extension ChatView {
         }.padding(16).foregroundStyle(palette.text)
     }
 
-    private var chatOwners: [VillageBot] {
+    var chatOwners: [VillageBot] {
         let main = VillageBot(id: Self.mainPreferenceOwnerID, name: "FadedAI")
         return [main] + VillageBot.list(from: MigratedAppData.shared.villageBots).filter { $0.id != main.id }
     }
@@ -89,9 +159,11 @@ extension ChatView {
     }
 
     private func selectChatOwner(_ owner: UUID) {
-        guard task == nil, !photoImportBusy, chatOwners.contains(where: { $0.id == owner }) else { return }
+        guard task == nil, !photoImportBusy, !dictation.active,
+              chatOwners.contains(where: { $0.id == owner }) else { return }
         let changed = needsOwnerChoice || owner != preferenceOwnerID
         if changed {
+            compactLocalHistory = false
             documentImportTask?.cancel(); documentImportTask = nil; removeChatDocument()
             attachedNote = nil; attachedQuote = nil; stagedPhoto = nil; imageRevision = nil
             recentPickedPhotos = []; sourceExcerpt = nil; phonePromptCache = PhonePromptCache()
@@ -106,9 +178,8 @@ extension ChatView {
         VStack(alignment: .leading) {
             Text(needsOwnerChoice ? "Vælg, hvilken AI der skal fortsætte denne samtale." :
                     "Den tidligere AI findes ikke længere. Vælg, hvem der skal svare fremover.")
-            Menu("Vælg AI", systemImage: "person.crop.circle") {
-                ForEach(chatOwners) { bot in Button(bot.name) { selectChatOwner(bot.id) } }
-            }
+            Button("Vælg AI", systemImage: "person.crop.circle") { showConversationAgents = true }
+                .frame(minHeight: 44)
         }.padding()
     }
 
@@ -119,29 +190,75 @@ extension ChatView {
             if let selected {
                 HStack {
                     Text("Opgaver til").foregroundStyle(palette.secondary)
-                    Picker("Vælg agent", selection: Binding(get: { selected.id }, set: selectChatOwner)) {
-                        ForEach(bots) { Text($0.name).tag($0.id) }
-                    }.pickerStyle(.menu).disabled(task != nil || photoImportBusy)
+                    Button {
+                        showConversationAgents = true
+                    } label: {
+                        let duplicated = bots.contains { $0.id != selected.id && $0.name == selected.name }
+                        Label(duplicated ? selected.name + " · " + String(selected.id.uuidString.prefix(6)) : selected.name,
+                              systemImage: "chevron.down")
+                            .lineLimit(1).frame(minHeight: 44)
+                    }.disabled(task != nil || photoImportBusy || dictation.active)
                     Spacer()
-                    if !demo {
-                        Menu {
-                            Button("iPhone", systemImage: "iphone") { agentUsesPC = false }
-                            Button("PC", systemImage: "desktopcomputer") { agentUsesPC = true }
-                        } label: {
-                            Label(agentUsesPC ? "PC" : "iPhone", systemImage: agentUsesPC ? "desktopcomputer" : "iphone")
-                                .font(.subheadline).frame(minHeight: 44)
-                        }.accessibilityLabel("Vælg enhed til agentopgaver")
-                    }
                 }.padding(.horizontal, 16)
-                BotComputerView(bot: selected, roster: bots,
-                                api: agentUsesPC ? api as? LiveAPI : nil,
-                                initialPrompt: draft)
+                BotComputerView(bot: selected, roster: bots, api: api as? LiveAPI,
+                                demo: demo, startsOnPhone: true, offeredDraft: draft)
                     .id(selected.id)
             } else {
                 chooseChatOwner
                 Spacer()
             }
         }
+    }
+
+    var hasComposerMaterial: Bool {
+        attachedNote != nil || attachedDocument != nil || attachedQuote != nil || stagedPhoto != nil ||
+        imageRevision != nil || photoImportBusy || documentImportTask != nil
+    }
+
+    var conversationAgentTitle: some View {
+        let title = agentMode ? "Agenter" : selectedTaskAgent.flatMap { id in
+            chatOwners.first { $0.id == id }?.name
+        } ?? "Chat"
+        return Button {
+            composerFocused = false
+            showConversationAgents = true
+        } label: {
+            HStack(spacing: 5) {
+                Text(title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                if !demo { Image(systemName: "chevron.down").font(.caption.bold()).accessibilityHidden(true) }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(demo || task != nil || dictation.active || photoImportBusy || documentImportTask != nil)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityHint(demo ? "" : "Vælg AI eller åbn en håndfri samtale.")
+    }
+
+    var conversationAgentPicker: some View {
+        ChatAgentSelection(bots: chatOwners, selected: ownerNeedsSelection ? nil : preferenceOwnerID,
+                           hasMaterial: hasComposerMaterial) { id in
+            guard task == nil, !dictation.active, !photoImportBusy, documentImportTask == nil,
+                  chatOwners.contains(where: { $0.id == id }) else { return }
+            if !ownerNeedsSelection && id != preferenceOwnerID {
+                guard !hasComposerMaterial else { return }
+                let session = SavedAgentSession(id: UUID(), turns: [], toolSteps: [], pending: false,
+                                                routeChoice: routeChoice, activeOwnerID: id)
+                guard switchConversation(to: session) else { return }
+            } else { selectChatOwner(id) }
+            showConversationAgents = false
+        } talk: { id in
+            requestedVoiceBot = id
+            showConversationAgents = false
+        }
+    }
+
+    func openRequestedVoiceChat() {
+        defer { requestedVoiceBot = nil }
+        guard !demo, let id = requestedVoiceBot, id != Self.mainPreferenceOwnerID,
+              task == nil, !dictation.active, let bot = chatOwners.first(where: { $0.id == id }) else { return }
+        stopChatSpeech()
+        voiceConversationBot = bot
     }
 
     func pickChatPhoto(_ item: PhotosPickerItem?) async {
@@ -157,15 +274,29 @@ extension ChatView {
             guard let input = try await item.loadTransferable(type: StudioPhotoInput.self) else { throw APIError.input }
             try Task.checkCancellation()
             guard session == sessionID, owner == preferenceOwnerID, !ownerNeedsSelection else { return }
-            stageChatPhoto(input.data)
+            stagePreparedChatPhoto(input.data)
         } catch {
             if !Task.isCancelled { chatNotice = "Billedet kunne ikke åbnes. Prøv et andet foto." }
         }
     }
 
     func stageChatPhoto(_ data: Data) {
-        guard task == nil, data.count <= 20_000_000, let preview = UIImage(data: data) else {
-            chatNotice = "Vælg et billede under 20 MB."; return
+        guard task == nil, !photoImportBusy else { return }
+        guard data.count <= 20_000_000 else { chatNotice = "Vælg et billede under 20 MB."; return }
+        let session = sessionID, owner = preferenceOwnerID
+        photoImportBusy = true
+        Task { @MainActor in
+            defer { photoImportBusy = false }
+            let fitted = await Task.detached(priority: .userInitiated) { StudioPhotoInput.downsample(data) }.value
+            guard session == sessionID, owner == preferenceOwnerID, !ownerNeedsSelection else { return }
+            guard let fitted else { chatNotice = "Billedet kunne ikke klargøres. Prøv et andet foto."; return }
+            stagePreparedChatPhoto(fitted)
+        }
+    }
+
+    private func stagePreparedChatPhoto(_ data: Data) {
+        guard task == nil, let preview = UIImage(data: data) else {
+            chatNotice = "Billedet kunne ikke klargøres. Prøv et andet foto."; return
         }
         let photo = DroppedPhoto(data: data, preview: preview)
         stagedPhoto = photo

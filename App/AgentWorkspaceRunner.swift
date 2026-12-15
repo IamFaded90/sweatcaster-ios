@@ -8,6 +8,12 @@ import SwiftUI
     private static var instances: [UUID: Reference] = [:]
     static let changed = Notification.Name("FadedAI.AgentWorkspaceChanged")
 
+    /// A read-only view must not start a runner or trigger journal recovery.
+    static func activeJob(for botID: UUID) -> UUID? {
+        let runner = instances[botID]?.runner
+        return runner?.active ?? runner?.localJobID
+    }
+
     static func shared(for botID: UUID) -> AgentWorkspaceRunner {
         if let runner = instances[botID]?.runner { return runner }
         instances = instances.filter { $0.value.runner != nil }
@@ -17,11 +23,35 @@ import SwiftUI
     }
 
     static func pauseForBackground() {
-        for reference in instances.values { reference.runner?.pause() }
+        for reference in instances.values {
+            reference.runner?.pause()
+            reference.runner?.stopLocal?()
+        }
     }
     @Published private(set) var snapshot = AgentWorkspace.Snapshot()
     @Published var notice: String?
     @Published private(set) var active: UUID?
+    @Published private(set) var localJobID: UUID?
+    private var stopLocal: (() -> Void)?
+
+    /// Retained by the active code task. Opening this bot in another view
+    /// reuses the runner instead of recovering its live guest as interrupted.
+    func trackLocal(_ id: UUID, onStop: @escaping () -> Void) {
+        stopLocal = onStop
+        localJobID = id
+        refresh()
+    }
+
+    func stopLocalJob(_ id: UUID) {
+        if localJobID == id { stopLocal?() }
+    }
+
+    func finishLocal(_ id: UUID) {
+        guard localJobID == id else { return }
+        stopLocal = nil
+        localJobID = nil
+        refresh()
+    }
     @Published private(set) var screen = AgentComputerScreen()
     @Published private(set) var screenJobID: UUID?
     let storage: AgentWorkspace
@@ -49,8 +79,48 @@ import SwiftUI
         task?.cancel()
         if screen.phase.active { screen.phase = .stopped }
     }
+    func stopComputer(_ job: AgentWorkspace.Job, api: LiveAPI?) {
+        guard task == nil, job.kind == .computer,
+              [.checking, .waitingForPC].contains(job.state),
+              snapshot.jobs.contains(job) else {
+            notice = "Opgavens status har ændret sig. Kontrollér det seneste svar, før du stopper."
+            return
+        }
+        guard job.submitted else {
+            change {
+                try storage.update(job.id) {
+                    guard $0 == job else { throw AgentWorkspace.Failure.invalid }
+                    $0.state = .paused
+                    $0.result = "Opgaven er sat på pause her og er ikke sendt til PC’en."
+                }
+            }
+            return
+        }
+        guard let api, job.pcID == api.queueTargetID else {
+            notice = "Forbind den samme PC for at stoppe opgaven. Den kan stadig køre."
+            return
+        }
+        active = job.id
+        task = Task {
+            defer { active = nil; task = nil; refresh() }
+            do {
+                let client = BotComputerClient(api: api, botID: storage.botID)
+                let id = job.remoteID ?? job.id
+                guard let seen = try await client.receipt(id), seen.belongs(to: id, prompt: job.prompt),
+                      try storage.load().jobs.contains(job) else { throw AgentWorkspace.Failure.invalid }
+                try Task.checkCancellation()
+                let response = seen.status.canCancel ? try await client.cancel(id) : seen
+                guard response.belongs(to: id, prompt: job.prompt) else { throw AgentWorkspace.Failure.invalid }
+                try accept(response, local: job.id)
+                notice = response.status == .cancelled ? "PC’en har bekræftet stoppet." :
+                    "PC’en svarede med status »\(response.status.title)«."
+            } catch {
+                notice = "PC’en har ikke bekræftet stoppet. Kontrollér status, når forbindelsen er klar."
+            }
+        }
+    }
     func run(_ id: UUID, bot: VillageBot, api: LiveAPI?, model: String) {
-        guard task == nil, let job = snapshot.jobs.first(where: { $0.id == id }),
+        guard storage.botID == bot.id, task == nil, let job = snapshot.jobs.first(where: { $0.id == id }),
               job.state != .completed, job.state != .cancelled, job.kind != .shortcut, job.kind != .localCode, job.kind != .browser else { return }
         active = id
         screenJobID = id
@@ -58,7 +128,12 @@ import SwiftUI
         task = Task {
             defer { task = nil; active = nil; refresh() }
             do {
+                guard storage.botID == bot.id else { throw AgentWorkspace.Failure.invalid }
                 if job.kind == .computer { try await computer(job, bot: bot, api: api); return }
+                try PhoneAgentToolAccess.require("document_create", owner: bot.id)
+                if job.inputFileID != nil || job.secondFileID != nil {
+                    try PhoneAgentToolAccess.require("workspace_read", owner: bot.id)
+                }
                 try storage.update(id) { $0.state = .running; $0.result = "Klargør opgaven…" }
                 refresh()
                 let result: String
@@ -77,7 +152,7 @@ import SwiftUI
                 } else if job.kind == .research {
                     screen.text = "Søger på nettet efter: " + job.prompt
                     try storage.update(id) { $0.result = "Finder og læser webkilder…" }; refresh()
-                    let research = try await AgentInternetTools.research(query: job.prompt, api: job.phoneOnly == true ? nil : api)
+                    let research = try await AgentInternetTools.research(query: job.prompt, api: job.phoneOnly == true ? nil : api, phoneOwner: bot.id)
                     result = research.context + "\n\nKilder:\n" + research.sources.map { "\($0.title) — \($0.url.absoluteString)" }.joined(separator: "\n")
                 } else {
                     guard PhoneModels.isReady(model) else { throw PhoneModelError.emptyResponse }
@@ -107,6 +182,10 @@ import SwiftUI
                 try Task.checkCancellation()
                 guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PhoneModelError.emptyResponse }
                 screen.phase = .checking
+                try PhoneAgentToolAccess.require("document_create", owner: bot.id)
+                if job.inputFileID != nil || job.secondFileID != nil {
+                    try PhoneAgentToolAccess.require("workspace_read", owner: bot.id)
+                }
                 try storage.complete(id, text: result, name: String(job.prompt.prefix(65)) + ".md", reminders: reminders)
                 screen.text = AgentComputerScreen.visibleText(result)
                 screen.phase = .completed
@@ -152,9 +231,20 @@ import SwiftUI
     }
 
     private func computer(_ job: AgentWorkspace.Job, bot: VillageBot, api: LiveAPI?) async throws {
+        guard storage.botID == bot.id, job.kind == .computer, try storage.load().jobs.contains(job) else {
+            throw AgentWorkspace.Failure.invalid
+        }
         guard let api, job.pcID == nil || job.pcID == api.queueTargetID else {
-            try storage.update(job.id) { $0.state = .waitingForPC; $0.result = "Forbind den PC, opgaven blev oprettet til." }
+            try storage.update(job.id) {
+                $0.state = .waitingForPC
+                $0.result = job.pcID == nil ? "Kladde på iPhone. Vælg Send til tilsluttet PC, når den er forbundet." :
+                    "Forbind den PC, opgaven blev oprettet til."
+            }
             return
+        }
+        if job.pcID == nil {
+            guard !job.submitted else { throw AgentWorkspace.Failure.invalid }
+            try storage.update(job.id) { $0.pcID = api.queueTargetID }
         }
         let client = BotComputerClient(api: api, botID: bot.id)
         do { _ = try await api.health() }
@@ -166,14 +256,16 @@ import SwiftUI
         if job.submitted {
             // The PC contract uses requestID as the job ID, including when its response was lost.
             let id = job.remoteID ?? job.id
-            guard let remote = try await client.jobs().first(where: { $0.id == id }) else {
+            guard let remote = try await client.receipt(id) else {
                 try storage.update(job.id) { $0.state = .checking; $0.result = "PC’en viser endnu ingen kvittering for denne opgave. Den bliver ikke sendt igen automatisk." }
                 return
             }
-            guard remote.prompt == job.prompt.trimmingCharacters(in: .whitespacesAndNewlines) else { throw AgentWorkspace.Failure.invalid }
+            guard remote.belongs(to: id, prompt: job.prompt) else { throw AgentWorkspace.Failure.invalid }
             try storage.update(job.id) { $0.remoteID = remote.id }
-            try await accept(remote, local: job.id, client: client)
+            try accept(remote, local: job.id)
         } else {
+            try PhoneAgentToolAccess.require("document_create", owner: bot.id)
+            if job.inputFileID != nil { try PhoneAgentToolAccess.require("workspace_read", owner: bot.id) }
             let input = try storage.inputText(for: job)
             let status = try await client.status()
             guard status.taskContext == true || input.isEmpty else {
@@ -187,6 +279,9 @@ import SwiftUI
                 }
             }
             try Task.checkCancellation()
+            try PhoneAgentToolAccess.require("document_create", owner: bot.id)
+            if job.inputFileID != nil { try PhoneAgentToolAccess.require("workspace_read", owner: bot.id) }
+            guard try storage.inputText(for: job) == input else { throw AgentWorkspace.Failure.invalid }
             // Persist before the request: a crash cannot turn an uncertain write into an automatic retry.
             try storage.update(job.id) { $0.state = .checking; $0.submitted = true; $0.pcID = api.queueTargetID; $0.inputSnapshot = input; $0.review = nil }
             refresh()
@@ -196,15 +291,20 @@ import SwiftUI
                     ? AgentWorkspace.excerpt(OfflineStudio.companionInstructions(for: bot), maximumBytes: 5_800) : nil,
                 webSearch: false)
             try storage.update(job.id) { $0.remoteID = remote.id }
-            try await accept(remote, local: job.id, client: client)
+            try accept(remote, local: job.id)
         }
     }
 
-    private func accept(_ remote: BotComputerJob, local: UUID, client: BotComputerClient) async throws {
+    private func accept(_ remote: BotComputerJob, local: UUID) throws {
         if remote.status == .completed {
-            let result: String
-            if let file = remote.fileID { result = try await client.file(file) }
-            else { result = remote.result ?? "PC’en har meldt opgaven færdig uden en tekstfil." }
+            guard let result = remote.report else {
+                try storage.update(local) {
+                    $0.state = .failed
+                    $0.result = "PC’en meldte opgaven færdig uden et resultat. Kontrollér den på PC’en. Der er ikke oprettet en fil."
+                }
+                return
+            }
+            try PhoneAgentToolAccess.require("document_create", owner: storage.botID)
             try storage.complete(local, text: result, name: String(remote.prompt.prefix(65)) + ".md")
         } else {
             try storage.update(local) {

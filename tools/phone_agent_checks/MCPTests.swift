@@ -3,6 +3,33 @@ import Foundation
 import PhoneAgentCore
 
 @MainActor final class MCPTests: XCTestCase {
+    func testTypedCalendarOffsetRetainsExactCallAndRejectsMismatchedReceipt() async throws {
+        let task = AgentRecord(owner: UUID(), goal: "Tjek dato", model: "local")
+        let call = AgentCall(tool: "date", input: "-2")
+        let specs = [AgentToolSpec("date", "Dato")]
+        let result = try await PhoneAgentMCP.call(call, task: task, specs: specs) { sent, _ in
+            XCTAssertEqual(sent, call)
+            return .init(call: sent, output: "OK", verified: true)
+        }
+        XCTAssertEqual(result.id, call.id)
+        do {
+            _ = try await PhoneAgentMCP.call(call, task: task, specs: specs) { _, _ in
+                .init(call: .init(tool: "date", input: "-2"), output: "OK", verified: true)
+            }
+            XCTFail("Accepted another call's result")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("andet trin")) }
+    }
+    func testInvalidArgumentsStayOutsideExecutor() async throws {
+        let task = AgentRecord(owner: UUID(), goal: "Tjek dato", model: "local")
+        for (name, value) in [("date", "i morgen"), ("web_read", "file:///private.txt"), ("calculator", "")] {
+            do {
+                _ = try await PhoneAgentMCP.call(.init(tool: name, input: value), task: task, specs: [.init(name, "Local")]) { _, _ in
+                    XCTFail("Malformed argument reached the tool"); throw PhoneAgentError.missing
+                }
+                XCTFail("Malformed input accepted")
+            } catch { }
+        }
+    }
     func testRealSDKInitializationDiscoveryCallAndReceipt() async throws {
         let task = AgentRecord(owner: UUID(), goal: "Calculate", model: "local")
         let call = AgentCall(tool: "calculator", input: "2+2")

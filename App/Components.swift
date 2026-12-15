@@ -1,4 +1,44 @@
 import SwiftUI
+import UIKit
+
+/// FadedAI's existing app-icon silhouette, drawn at the size of the label.
+struct FadedArtwork: View {
+    enum Glyph { case mark }
+    init(_ glyph: Glyph) {}
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private struct Monogram: Shape {
+        func path(in rect: CGRect) -> Path {
+            let width = min(rect.width, rect.height * 0.94) * 0.84
+            let height = width / 0.94
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: rect.midX + (x - 0.5) * width, y: rect.midY + (y - 0.5) * height)
+            }
+            var p = Path()
+            p.move(to: point(0, 1))
+            p.addLine(to: point(0, 0.13))
+            p.addLine(to: point(0.125, 0))
+            p.addLine(to: point(1, 0))
+            p.addLine(to: point(0.79, 0.20))
+            p.addLine(to: point(0.23, 0.20))
+            p.addLine(to: point(0.23, 0.37))
+            p.addLine(to: point(0.81, 0.37))
+            p.addLine(to: point(0.62, 0.56))
+            p.addLine(to: point(0.23, 0.56))
+            p.addLine(to: point(0.23, 0.79))
+            p.closeSubpath()
+            return p
+        }
+    }
+
+    var body: some View {
+        Monogram()
+            .fill(LinearGradient(colors: contrast == .increased ? [palette.text, palette.text] : [palette.cyan, palette.iris],
+                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+            .accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
 
 private struct FadedGlassSurface: ViewModifier {
     let radius: CGFloat
@@ -25,16 +65,25 @@ private struct FadedGlassSurface: ViewModifier {
             }
                 .overlay { shape.strokeBorder(border ?? palette.border).allowsHitTesting(false) }
         } else if #available(iOS 26.0, *) {
-            let glassTint = tint ?? (palette.isDark ? nil : palette.card)
-            let glass = Glass.regular.tint(glassTint?.opacity(palette.isDark ? 0.18 : 0.16))
+            let glassTint = tint ?? palette.card
+            let glass = Glass.regular.tint(glassTint.opacity(palette.isDark ? 0.32 : 0.16))
                 .interactive(interactive && !reduceMotion && !calmMotion)
             content.glassEffect(glass, in: shape)
-                .overlay { if let border { shape.strokeBorder(border).allowsHitTesting(false) } }
+                .overlay {
+                    if let border { shape.strokeBorder(border).allowsHitTesting(false) }
+                    else if palette.isDark { shape.strokeBorder(FadedBrand.glint, lineWidth: 0.8).allowsHitTesting(false) }
+                }
         } else {
             content.background { FadedContentMaterial(radius: radius, tint: tint ?? palette.raised) }
                 .overlay { shape.strokeBorder(border ?? palette.border).allowsHitTesting(false) }
         }
     }
+}
+
+extension FadedBrand {
+    static let glint = LinearGradient(colors: [Color.white.opacity(0.19), Color.white.opacity(0.04),
+                                               Color.white.opacity(0.08), Color.white.opacity(0.12)],
+                                      startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
 struct FadedContentMaterial: View {
@@ -52,7 +101,12 @@ struct FadedContentMaterial: View {
                     .overlay { shape.fill(tint) }
             } else {
                 shape.fill(.thinMaterial)
-                    .overlay { shape.fill(tint.opacity(palette.isDark ? 0.48 : 0.65)) }
+                    .overlay { shape.fill(tint.opacity(palette.isDark ? 0.60 : 0.65)) }
+                    .overlay {
+                        if palette.isDark {
+                            shape.fill(LinearGradient(colors: [Color.white.opacity(0.025), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        }
+                    }
             }
         }
         .allowsHitTesting(false)
@@ -309,7 +363,7 @@ struct FadedButtonStyle: ButtonStyle {
     private var destructive: Bool { kind == .destructive }
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: primary ? FadedRadius.primary : FadedRadius.small, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: primary ? 25 : FadedRadius.small, style: .continuous)
         let fill = enabled && primary ? palette.actionFill : palette.raised
         let text = !enabled ? palette.secondary : primary ? FadedBrand.actionText : destructive ? palette.coralText : palette.text
         let label = configuration.label
@@ -340,6 +394,7 @@ struct FadedButtonStyle: ButtonStyle {
             label.fadedGlassSurface(interactive: true)
         } else if enabled && primary && palette.theme == .faded && contrast != .increased {
             label.background(FadedBrand.gradient, in: shape)
+                .overlay { shape.strokeBorder(FadedBrand.glint).allowsHitTesting(false) }
         } else {
             label.background(fill, in: shape)
                 .overlay { shape.strokeBorder(destructive && enabled ? palette.coral : palette.border).allowsHitTesting(false) }

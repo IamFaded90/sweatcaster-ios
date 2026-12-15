@@ -2,12 +2,17 @@ import Foundation
 import Security
 import SwiftUI
 
-enum NvidiaKey {
-    private static let query: [String: Any] = [
+// The raw values and account are existing Keychain identities, not display
+// strings. No migration, cross-provider search or persistent in-memory cache.
+enum PhoneProviderKey: String {
+    case nvidia = "FadedAI NVIDIA"
+    case openRouter = "FadedAI OpenRouter"
+
+    private var query: [String: Any] { [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "FadedAI NVIDIA", kSecAttrAccount as String: "phone"
-    ]
-    static func load() -> String? {
+        kSecAttrService as String: rawValue, kSecAttrAccount as String: "phone"
+    ] }
+    func load() -> String? {
         var request = query
         request[kSecReturnData as String] = true
         var item: CFTypeRef?
@@ -15,7 +20,7 @@ enum NvidiaKey {
               let data = item as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
-    static func save(_ key: String) throws {
+    func save(_ key: String) throws {
         let value = Data(key.utf8)
         let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: value] as CFDictionary)
         if status == errSecSuccess { return }
@@ -25,12 +30,12 @@ enum NvidiaKey {
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw APIError.storage }
     }
-    static func remove() { SecItemDelete(query as CFDictionary) }
+    func remove() { SecItemDelete(query as CFDictionary) }
 }
 
 @MainActor final class NvidiaCloudAccount: ObservableObject {
     static let shared = NvidiaCloudAccount()
-    @Published private(set) var enabled = NvidiaKey.load() != nil
+    @Published private(set) var enabled = PhoneProviderKey.nvidia.load() != nil
     @Published private(set) var models = UserDefaults.standard.stringArray(forKey: "fadedai.nvidia.models.v1") ?? []
 
     @Published var rerankPublicSources = UserDefaults.standard.bool(forKey: "fadedai.nvidia.rerank-public") {
@@ -38,11 +43,12 @@ enum NvidiaKey {
     }
 
     func refresh() async throws {
-        guard let key = NvidiaKey.load() else { throw APIError.input }
+        guard let key = PhoneProviderKey.nvidia.load() else { throw APIError.input }
         try await install(key, refreshing: true)
     }
 
     func install(_ key: String, refreshing: Bool = false) async throws {
+        let attempt = ConnectionLedger.shared.begin(.nvidia)
         guard key.hasPrefix("nvapi-"), key.count > 20, key.count < 1024,
               !key.contains(where: { $0.isWhitespace }) else { throw APIError.input }
         let result = try await NvidiaCloud.request(path: "models", key: key)
@@ -52,20 +58,26 @@ enum NvidiaKey {
             throw ComposioCloudError.unavailable("NVIDIA viser ingen af de understøttede chatmodeller for denne nøgle.")
         }
         try Task.checkCancellation()
+        try ConnectionLedger.shared.validate(.nvidia, attempt)
         if refreshing {
-            guard NvidiaKey.load() == key else { throw CancellationError() }
+            guard PhoneProviderKey.nvidia.load() == key else { throw CancellationError() }
         } else {
-            try NvidiaKey.save(key)
+            let changed = PhoneProviderKey.nvidia.load() != key
+            try PhoneProviderKey.nvidia.save(key)
+            if changed { rerankPublicSources = false }
         }
         UserDefaults.standard.set(choices, forKey: "fadedai.nvidia.models.v1")
         models = choices
         enabled = true
+        ConnectionLedger.shared.record(refreshing ? .checked : .installed, for: .nvidia)
     }
 
     func remove() {
-        NvidiaKey.remove()
-        enabled = NvidiaKey.load() != nil
+        ConnectionLedger.shared.begin(.nvidia)
+        PhoneProviderKey.nvidia.remove()
+        enabled = PhoneProviderKey.nvidia.load() != nil
         if !enabled {
+            ConnectionLedger.shared.record(.forget, for: .nvidia)
             rerankPublicSources = false
             models = []
             UserDefaults.standard.removeObject(forKey: "fadedai.nvidia.models.v1")
@@ -156,7 +168,7 @@ enum NvidiaCloud {
 
     static func translateToDanish(_ text: String, from language: String) async throws -> String {
         guard ["en", "de", "sv", "no"].contains(language), !text.isEmpty,
-              text.unicodeScalars.count <= 500, let key = NvidiaKey.load() else { throw APIError.input }
+              text.unicodeScalars.count <= 500, let key = PhoneProviderKey.nvidia.load() else { throw APIError.input }
         let result = try await request(path: "chat/completions", key: key, body: [
             "model": translationModel, "stream": false, "temperature": 0, "top_p": 0.9, "max_tokens": 512,
             "messages": [["role": "system", "content": language + "-da"], ["role": "user", "content": text]]
@@ -171,7 +183,7 @@ enum NvidiaCloud {
     }
 
     static func generateImage(prompt: String) async throws -> Data {
-        guard !prompt.isEmpty, prompt.count <= 2_000, let key = NvidiaKey.load() else { throw APIError.input }
+        guard !prompt.isEmpty, prompt.count <= 2_000, let key = PhoneProviderKey.nvidia.load() else { throw APIError.input }
         let result = try await request(path: "image", key: key, body: [
             "prompt": prompt, "width": 1024, "height": 1024, "samples": 1, "steps": 24
         ])
@@ -191,7 +203,7 @@ enum NvidiaCloud {
 
     static func rerank(query: String, excerpts: [String]) async throws -> [Int] {
         let original = Array(excerpts.indices)
-        guard (2...5).contains(excerpts.count), let key = NvidiaKey.load() else { return original }
+        guard (2...5).contains(excerpts.count), let key = PhoneProviderKey.nvidia.load() else { return original }
         let result = try await request(path: "rerank", key: key, body: [
             "model": rerankModel, "query": ["text": query], "truncate": "END",
             "passages": excerpts.map { ["text": String($0.prefix(1_200))] }
@@ -203,7 +215,7 @@ enum NvidiaCloud {
     }
 
     static func reply(model: String, messages: [[String: String]]) async throws -> String {
-        guard preferredModels.contains(model), let key = NvidiaKey.load() else {
+        guard preferredModels.contains(model), let key = PhoneProviderKey.nvidia.load() else {
             throw ComposioCloudError.unavailable("Forbind NVIDIA under chatindstillinger først.")
         }
         var body: [String: Any] = [
@@ -215,6 +227,9 @@ enum NvidiaCloud {
               let message = choices.first?["message"] as? [String: Any],
               let text = message["content"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ComposioCloudError.invalidResponse
+        }
+        await MainActor.run {
+            if PhoneProviderKey.nvidia.load() == key { ConnectionLedger.shared.record(.used, for: .nvidia) }
         }
         return text
     }
@@ -270,9 +285,11 @@ enum NvidiaCloud {
                         Task {
                             defer { busy = false }
                             do {
+                                let transfer = ConnectionLedger.shared.begin(.nvidia)
                                 struct Credential: Decodable { let key: String }
                                 let value: Credential = try await api.moduleJSON("composio/nvidia-phone-connection",
                                     upload: Data("{}".utf8), timeout: 10, maximumBytes: 1500)
+                                try ConnectionLedger.shared.validate(.nvidia, transfer)
                                 try await account.install(value.key)
                                 notice = "NVIDIA er forbundet på telefonen."
                             } catch { notice = error.localizedDescription }
@@ -296,7 +313,10 @@ enum NvidiaCloud {
                 if busy { ProgressView("Tjekker NVIDIA…") }
                 if let notice { FadedDetailText(notice) }
                 if account.enabled {
-                    Button("Fjern NVIDIA fra telefonen", role: .destructive) { account.remove() }
+                    RemoveConnectionButton(service: .nvidia) {
+                        account.remove()
+                        notice = account.enabled ? "Nøglen kunne ikke fjernes." : "Nøglen er fjernet fra telefonen."
+                    }
                         .disabled(busy).frame(minHeight: 44)
                 }
             }

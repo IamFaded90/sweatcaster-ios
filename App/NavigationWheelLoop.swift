@@ -1,6 +1,15 @@
 /// Repeated positions let the viewport return to an identical middle copy at rest.
 /// The route ID remains unchanged, so scrolling never opens a destination by itself.
 enum NavigationWheelLoop {
+    /// Same stable route IDs as the wheel. Missing Code Bot tabs must never take
+    /// the place of a visible tab. Home and the complete library always survive.
+    static func fixedRoutes(available: [String], pinned: [String], home: String) -> [String] {
+        var seen = Set([home, "more", "create"])
+        let pins = Array(pinned.filter { available.contains($0) && seen.insert($0).inserted }.prefix(3))
+        let regular = ["Notes", "Continue", "create"].filter { !pins.contains($0) }
+        return [home] + Array(regular.prefix(3 - pins.count)) + pins + ["more"]
+    }
+
     enum Layout: String, CaseIterable, Identifiable {
         case original = "Standard"
         case daily = "Hverdag"

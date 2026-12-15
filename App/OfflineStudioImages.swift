@@ -120,9 +120,9 @@ extension OfflineStudio {
                 TextField(privateSession && baseImage != nil ? "Hvad vil du ændre?" : "Beskriv dit billede…", text: $imagePrompt, axis: .vertical)
                     .lineLimit(1...(privateSession && imagePromptFocused ? 3 : 5))
                     .frame(minHeight: 44).focused($imagePromptFocused)
-                    .dropDestination(for: StudioPhotoInput.self) { items, _ in
-                        guard request.isPrivate || request.route != .pc else { return false }
-                        return acceptStudioImageDrop(items.map(\.data))
+                    .dropDestination(for: StudioEditingPhoto.self) { items, _ in
+                        guard request.isPrivate || request.route != .pc, let first = items.first else { return false }
+                        return acceptStudioImageDrop(first.preview, editingPhoto: request.isPrivate ? first : nil)
                     }
                 studioEditorButton(forImage: true)
             }
@@ -147,6 +147,25 @@ extension OfflineStudio {
             return nil
         }
         if let reason = request.referencePairBlocker { return reason }
+        if request.route == .phone, request.referenceMask != nil {
+            guard let photo = request.maskPhoto, let original = photo.original, let size = photo.geometry,
+                  photo.preview == request.sourceImage else {
+                return "Vælg et enkelt foto igen under Billeder. Markering kræver højst 16 megapixel og 8.192 px på hver led."
+            }
+            if let model = StudioImageModel(rawValue: request.model) {
+                let canvas = StudioReferenceMode.dimensions(width: size.width, height: size.height, edge: model.renderSize)
+                if size.frame(inWidth: canvas.width, height: canvas.height) == nil {
+                    return "Fotoet er for smalt til en præcis markering. Vælg et mindre aflangt foto."
+                }
+            }
+            let running = generatingImages ? activeImageRequest?.maskPhoto?.original?.count ?? 0 : 0
+            let held = pendingImages.reduce(running) {
+                $0 + ($1.maskPhoto?.original?.count ?? 0)
+            }
+            if held + original.count > StudioMaskGeometry.maximumEncodedBytes {
+                return "Vent til en redigering er færdig, før du lægger flere originaler i kø."
+            }
+        }
         let modelReady = isImageModelReady(request.model)
         if request.isPrivate && request.route == .pc {
             if privateImagePC == nil { return "Forbind PC’en, eller vælg en iPhone-model." }
@@ -431,11 +450,10 @@ extension OfflineStudio {
         return task == nil
     }
 
-    func acceptStudioImageDrop(_ items: [Data]) -> Bool {
-        guard sessionUnlocked, task == nil || generatingImages,
-              let first = items.first, let decoded = StudioPhotoInput.downsample(first) else { return false }
+    func acceptStudioImageDrop(_ preview: Data, editingPhoto: StudioEditingPhoto?) -> Bool {
+        guard sessionUnlocked, task == nil || generatingImages, !preview.isEmpty else { return false }
         basePhoto = nil
-        setReferenceImage(decoded)
+        setReferenceImage(preview, editingPhoto: editingPhoto)
         status = "Bruger dit billede som base…"
         return true
     }
@@ -565,13 +583,14 @@ extension OfflineStudio {
         let usesNegative = (usesPhoneOptions || privateSession) && !(privateSession && route == .pc && pcModel.isFlux)
         let negative = usesNegative ? negativeImagePrompt.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let lora = usesPhoneOptions && (privateSession || useLoRA) ? installedLoRA ?? "" : ""
+        let mask = privateSession && reference != nil && useReferenceMask ? referenceMask : nil
         return StudioImageRequest(
             model: model, route: route, pcModel: pcModel, prompt: prompt,
             negative: negative, lora: lora, count: 1,
             seed: usesPhoneOptions || privateSession ? studioSeed : nil, sourceImage: usesPhoneOptions || privateSession || route == .nvidia ? reference : nil,
             secondReference: second,
             referenceMode: imageRevision != nil ? .edit : privateSession && reference != nil ? sessionPreferences.referenceMode : nil,
-            referenceMask: privateSession && reference != nil && useReferenceMask ? referenceMask : nil,
+            referenceMask: mask, maskPhoto: route == .phone && mask != nil ? baseEditingPhoto : nil,
             isPrivate: privateSession, autoSave: autoSaveStudioPhotos && !privateSession,
             botID: selectedPrivateBot?.id, allowPCFallback: !privateSession && allowPCFallback
         )
@@ -598,12 +617,17 @@ extension OfflineStudio {
             while !pendingImages.isEmpty {
                 try Task.checkCancellation()
                 let next = pendingImages.removeFirst()
+                // The lock screen only learns that public work exists, never the request.
+                let ticket = !privateSession && !next.isPrivate && next.botID != VillageBot.lumiID
+                    ? PublicImageWork.shared.begin() : nil
+                defer { if let ticket { PublicImageWork.shared.end(ticket) } }
                 activeImageRequest = next
                 imagePhase = .preparing
                 imageActualRoute = ""
                 let previousResults = batchImageURLs
                 do {
                     try await generateQueuedImages(next)
+                    activeImageRequest = nil
                     continue
                 }
                 catch StudioImageInterruption.battery {

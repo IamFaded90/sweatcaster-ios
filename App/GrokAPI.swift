@@ -131,6 +131,9 @@ enum GrokAPI {
             throw GrokFailure.invalidResponse
         }
         guard !output.isEmpty else { throw GrokFailure.invalidResponse }
+        await MainActor.run {
+            if (try? CloudModelKey.load()) == key { ConnectionLedger.shared.record(.used, for: .grok) }
+        }
         await receive(redacted(output, key: key, streaming: false))
         guard let id = parser.reportedModelID, redacted(id, key: key, streaming: false) == id else { return nil }
         return id

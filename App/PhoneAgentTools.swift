@@ -8,7 +8,7 @@ import UserNotifications
     static let specs: [AgentToolSpec] = [
         AgentToolDiscovery.spec,
         .init("date", "Dato/klokkeslæt. input: helt antal dage fra nu, fx 0 eller 1."),
-        .init("calculator", "Beregn et udtryk, fx 859*0.17."),
+        AgentToolSpec.calculator,
         AgentSourceAccess.listSpec, AgentSourceAccess.readSpec, AgentSourceAccess.sourceSpec, AgentSharedDocumentSearch.spec,
         .init("receipt_read", "Læs en hel kvittering fra samme opgave. input JSON: id (UUID), offset (tegnposition som streng, fx 0). Brug ved store kilder og tidligere resultater."),
         .init("document_create", "Gem et nyt dokument. input: tekst, eller JSON med text og valgfri title. Manglende titel dannes fra opgaven. Originaler bevares.", changesData: true),
@@ -19,25 +19,27 @@ import UserNotifications
         .init("reminder_list", "Læs uafsluttede påmindelser. input: søgeord eller tom tekst."),
         .init("contacts_find", "Find en kontakt på iPhone. input: personens navn."),
         .init("mail_find", "Find mails i den tilsluttede Gmail via telefonens internet. input: søgeord."),
-        .init("mail_read", "Læs én mail med dens id, eller læs en hel mailtråd med thread:<id> fra mail_find. Læs separat vedhæftede filer via source_read."),
-        .init("calendar_create", "Opret kalenderaftale. input JSON: title, start, end (ISO8601), location samt calendarID, sourceID, calendarName, sourceName fra calendar_list. Kontoen indgår i godkendelsen.", changesData: true, approval: true),
-        .init("reminder_create", "Opret påmindelse. input JSON: title, due (ISO8601) samt calendarID, sourceID, calendarName, sourceName fra reminder_list. Kontoen indgår i godkendelsen.", changesData: true, approval: true),
-        .init("web_search", "Find offentlige kilder via telefonens internet. input: søgeord fra brugerens opgave."),
-        .init("web_read", "Læs en offentlig salgsside/kilde. input: præcis HTTPS-URL fra web_search eller brugerens opgave. Login omgås ikke."),
+        .init("mail_read", "Læs én mail med dens id, eller læs en hel mailtråd med thread:<id> fra mail_find. Læs separat vedhæftede filer via source_read.", inputSources: ["mail_find"]),
+        .init("calendar_create", "Opret kalenderaftale. input JSON: title, start, end (ISO8601), location samt calendarID, sourceID, calendarName, sourceName fra calendar_list. Kontoen indgår i godkendelsen.", changesData: true, approval: true, inputSources: ["calendar_list"]),
+        .init("reminder_create", "Opret påmindelse. input JSON: title, due (ISO8601) samt calendarID, sourceID, calendarName, sourceName fra reminder_list. Kontoen indgår i godkendelsen.", changesData: true, approval: true, inputSources: ["reminder_list"]),
+        .init("web_search", "Find offentlige kilder via telefonens internet. input: søgeord fra brugerens opgave.", textFields: ["query","search"]),
+        .init("web_read", "Læs en offentlig salgsside/kilde. input: præcis HTTPS-URL fra web_search eller brugerens opgave. Login omgås ikke.", inputSources: ["web_search"], textFields: ["url"]),
         CardSaleEvidence.identitySpec, CardSaleEvidence.salesSpec,
         .init("parcel_status", "Find Proshop-ordre/PostNord-status i godkendt mail. input JSON: order eller tracking. Ingen varsler aktiveres. Brug id fra opgaven eller billedets tekst; spørg ved flere pakker."),
-        .init("parcel_follow", "Følg en kontrolleret forsendelse. input JSON: receiptID (parcel_status-kvittering), trackingID, accountID. Varsel kræver dit ja.", changesData: true, approval: true),
-        .init("run_javascript", "Bearbejd data lokalt. input JSON: name, code (JavaScript), input eller fileID. Ingen net/systemadgang.", changesData: true),
+        .init("parcel_follow", "Følg en kontrolleret forsendelse. input JSON: receiptID (parcel_status-kvittering), trackingID, accountID. Varsel kræver dit ja.", changesData: true, approval: true, inputSources: ["parcel_status"]),
+        .init("run_javascript", "Bearbejd data lokalt og gem som ny fil. Input JSON: name, code (JavaScript), input eller fileID fra workspace_list. Ingen net/systemadgang.", changesData: true),
         .init("follow_up", "Gem opfølgning og lokal notifikation. input JSON: date (ISO8601), text. Fortsættes i appen.", changesData: true, approval: true)
     ] + AssistantPageTools.specs
     /// Reject malformed calls before the durable 'executing' checkpoint or an approval prompt.
     static func validate(_ call: AgentCall, task: AgentRecord) throws {
+        guard task.permitsMemoryRoute(call.tool) else { throw PhoneAgentError.invalid("Vælg iPhone for at læse privat hukommelse eller tidligere opgaver.") }
         guard PhoneAgentToolAccess.allowed(call.tool, owner: task.owner) else { throw PhoneAgentError.invalid("Dette værktøj er slået fra for denne bot. Ret adgangen i dens iPhone-computer.") }
         if AssistantPageTools.names.contains(call.tool) { try AssistantPageTools.validate(call, task: task); return }
         switch call.tool {
         case "source_search":
             _ = try AgentSharedDocumentSearch.Request.decode(call.input)
         case "document_create":
+            guard AgentIntent.permitsDocument(task) else { throw PhoneAgentError.invalid("Der er ikke bestilt en fil i denne opgave.") }
             _ = try AgentDocumentInput.decode(call.input)
         case "calendar_create", "reminder_create", "follow_up":
             let fields = try object(call.input)
@@ -53,12 +55,11 @@ import UserNotifications
             }
         case "memory_remember":
             guard !call.input.isEmpty, call.input.count <= 1_200 else { throw PhoneAgentError.tooLarge }
-            guard task.userRequest.range(of: #"\b(husk|remember)\b"#, options: [.regularExpression, .caseInsensitive]) != nil else {
-                throw PhoneAgentError.invalid("Gem kun varig hukommelse, når brugeren beder om at huske det. Opgavens resultat gemmes allerede.")
+            guard AgentMemoryReview.permitsDirectWrite(call.input, task: task) else {
+                throw PhoneAgentError.invalid("Gem kun det præcise udsagn, som brugeren selv har bedt om at huske.")
             }
         case "run_javascript":
-            _ = try AssistantScriptRequest.decode(call.input)
-            guard AssistantScriptRequest.authorized(task.userRequest) else { throw PhoneAgentError.invalid("Opgaven beder ikke om at beregne eller bearbejde data.") }
+            try AssistantScriptExecution.validate(AssistantScriptRequest.decode(call.input), task: task)
         case "web_search":
             guard publicSearch(call.input, task: task) else { throw PhoneAgentError.invalid("Brug kun offentlige søgeord fra brugerens opgave eller det aflæste kort.") }
         case "web_read":
@@ -81,13 +82,17 @@ import UserNotifications
             }
         default: break
         }
+        try PhoneServiceAccess.require(call, task: task)
     }
     static func execute(_ call: AgentCall, task: AgentRecord, store: AgentTaskStore) async throws -> AgentReceipt {
+        guard task.permitsMemoryRoute(call.tool) else { throw PhoneAgentError.invalid("Opgaven kan kun læse lokal hukommelse på iPhone.") }
         guard PhoneAgentToolAccess.allowed(call.tool, owner: task.owner) else { throw PhoneAgentError.invalid("Adgangen til værktøjet er ændret. Intet nyt kald blev udført.") }
+        try Task.checkCancellation()
+        try PhoneServiceAccess.require(call, task: task)
         if AssistantPageTools.names.contains(call.tool) {
             return try await AssistantPageTools.execute(call, task: task)
         }
-        if call.tool == "mail_find" || call.tool == "mail_read" { try validate(call, task: task) }
+        if ["mail_find", "mail_read", "run_javascript", "web_read", "memory_remember", "document_create"].contains(call.tool) { try validate(call, task: task) }
         let workspace = AgentWorkspace(botID: task.owner)
         func receipt(_ text: String, checked: Bool = true) -> AgentReceipt {
             .init(call: call, output: text, verified: checked, changesData: specs.first { $0.name == call.tool }?.changesData ?? false)
@@ -95,8 +100,8 @@ import UserNotifications
         switch call.tool {
         case "tool_help":
             let recipe = AgentSkillLibrary.Recipe.selected(in: task.goal)
-            let allowed = PhoneAgentToolAccess.catalog(owner: task.owner).filter { recipe?.permittedTools.contains($0.name) ?? true }
-            return receipt(try AgentToolDiscovery.describe(call.input, allowed: allowed))
+            let available = PhoneAgentToolAccess.taskCatalog(task, recipe: recipe)
+            return receipt(try AgentToolDiscovery.describe(call.input, allowed: AgentToolDiscovery.scoped(available, for: task)))
         case "date":
             guard let days = Int(call.input), (-3650...3650).contains(days),
                   let date = Calendar.current.date(byAdding: .day, value: days, to: .now) else { throw PhoneAgentError.invalid("Ugyldigt antal dage.") }
@@ -105,8 +110,21 @@ import UserNotifications
             guard let result = AgentLocalTool.calculate(call.input) else { throw PhoneAgentError.invalid("Regnestykket kunne ikke beregnes.") }
             return receipt(String(result))
         case "workspace_list":
-            let files = try workspace.load().files.filter { call.input.isEmpty || $0.name.localizedCaseInsensitiveContains(call.input) || $0.text.localizedCaseInsensitiveContains(call.input) }
-            return receipt(files.isEmpty ? "Ingen filer matcher." : files.prefix(15).map { AgentSourceAccess.fileEntry(id: $0.id, name: $0.name) }.joined(separator: "\n"))
+            let readContent = PhoneAgentToolAccess.allowed("workspace_read", owner: task.owner)
+            let allFiles = try workspace.load().files
+            let files = allFiles.filter {
+                call.input.isEmpty || $0.name.localizedCaseInsensitiveContains(call.input) ||
+                    (readContent && $0.text.localizedCaseInsensitiveContains(call.input))
+            }
+            if !files.isEmpty {
+                return receipt(files.prefix(15).map { AgentSourceAccess.fileEntry(id: $0.id, name: $0.name) }.joined(separator: "\n"))
+            }
+            let matches = AgentWorkspaceSearch.fallback(query: call.input, names: allFiles.map(\.name))
+            guard !matches.isEmpty else { return receipt("Ingen filer matcher.") }
+            let suggestions = matches.map { index in
+                AgentSourceAccess.fileEntry(id: allFiles[index].id, name: allFiles[index].name)
+            }
+            return receipt("Mulige filnavne · ingen præcise træffere. Kontrollér navnet før brug.\n" + suggestions.joined(separator: "\n"))
         case "workspace_read":
             guard let id = UUID(uuidString: call.input), let file = try workspace.load().files.first(where: { $0.id == id }) else { throw PhoneAgentError.missing }
             return receipt("Fil \(file.id) · \(file.name)\n" + String(file.text.prefix(10_000)) + (file.text.count > 10_000 ? "\n[Uddrag; resten er ikke læst]" : ""))
@@ -126,6 +144,7 @@ import UserNotifications
             let fields = try object(call.input)
             guard let id = fields["id"].flatMap(UUID.init(uuidString:)), !task.deletedResults.contains(id),
                   let previous = task.receipts.first(where: { $0.id == id && $0.verified && $0.tool != AgentToolDiscovery.spec.name && $0.tool != "receipt_read" }),
+                  PhoneAgentToolAccess.allowed(previous.tool, owner: task.owner),
                   let offset = Int(fields["offset"] ?? "0"), offset >= 0, offset <= previous.output.count else { throw PhoneAgentError.missing }
             return receipt("Kildedata fra \(id), position \(offset) af \(previous.output.count):\n" + String(previous.output.dropFirst(offset).prefix(4_000)))
         case "document_create":
@@ -156,6 +175,8 @@ import UserNotifications
             guard let days = Int(call.input), (-365...365).contains(days), let date = Calendar.current.date(byAdding: .day, value: days, to: .now) else { throw PhoneAgentError.invalid("Vælg en dag inden for et år.") }
             let events = EKEventStore()
             guard try await events.requestFullAccessToEvents() else { throw PhoneAgentError.invalid("Kalenderadgang mangler. Giv adgang i iPhone-indstillinger.") }
+            try Task.checkCancellation()
+            try PhoneServiceAccess.require(call, task: task)
             let snapshot = AgentDestination.Snapshot(summary: String(AgentTodayOverview.calendarSummary(for: date).prefix(2_000)), destinations: destinations(events, type: .event))
             return receipt(String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self))
         case "calendar_create":
@@ -168,44 +189,58 @@ import UserNotifications
         case "reminder_list":
             let events = EKEventStore()
             guard try await events.requestFullAccessToReminders() else { throw PhoneAgentError.invalid("Påmindelsesadgang mangler.") }
+            try Task.checkCancellation()
+            try PhoneServiceAccess.require(call, task: task)
             let predicate = events.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
             let found: [String]? = await withCheckedContinuation { continuation in
                 events.fetchReminders(matching: predicate) { reminders in
                     continuation.resume(returning: reminders.map { list in list.filter { call.input.isEmpty || ($0.title ?? "").localizedCaseInsensitiveContains(call.input) }.prefix(25).map { "\($0.title ?? "") · \($0.dueDateComponents?.date?.formatted() ?? "Uden frist")" } })
                 }
             }
+            try Task.checkCancellation()
+            try PhoneServiceAccess.require(call, task: task)
             guard let found else { throw PhoneAgentError.invalid("Påmindelser kunne ikke læses.") }
             let snapshot = AgentDestination.Snapshot(summary: String((found.isEmpty ? "Ingen uafsluttede påmindelser matcher." : found.joined(separator: "\n")).prefix(2_000)), destinations: destinations(events, type: .reminder))
             return receipt(String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self))
         case "contacts_find":
             let contacts = CNContactStore()
             guard !call.input.isEmpty, call.input.count <= 80, try await contacts.requestAccess(for: .contacts) else { throw PhoneAgentError.invalid("Vælg et navn, og giv adgang til Kontakter.") }
+            try Task.checkCancellation()
+            try PhoneServiceAccess.require(call, task: task)
             let keys: [CNKeyDescriptor] = [CNContactGivenNameKey as CNKeyDescriptor, CNContactFamilyNameKey as CNKeyDescriptor, CNContactPhoneNumbersKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor]
             let matches = try contacts.unifiedContacts(matching: CNContact.predicateForContacts(matchingName: call.input), keysToFetch: keys)
             return receipt(matches.isEmpty ? "Ingen kontakt matcher." : matches.prefix(6).map { contact in
                 "\(contact.givenName) \(contact.familyName)\n" + contact.phoneNumbers.prefix(2).map { $0.value.stringValue }.joined(separator: ", ") + "\n" + contact.emailAddresses.prefix(2).map { String($0.value) }.joined(separator: ", ")
             }.joined(separator: "\n\n"))
         case "mail_find":
-            let found = try await AgentInternetTools.phoneAgentMailSearch(query: String(call.input.prefix(500)), accountID: AgentMailEvidence.boundAccount(in: task))
+            let found = try await AgentInternetTools.phoneAgentMailSearch(query: String(call.input.prefix(500)), accountID: PhoneServiceAccess.mailbox(task))
+            try Task.checkCancellation()
             let messages = Array(found.messages.messages.prefix(8))
-            let result = AgentMailEvidence(accountID: found.accountID, messageIDs: messages.map(\.id),
+            guard Set(messages.map(\.id)).count == messages.count else {
+                throw PhoneAgentError.invalid("Flere søgeresultater har samme mail-ID. Gentag søgningen.")
+            }
+            var result = AgentMailEvidence(accountID: found.accountID, messageIDs: messages.map(\.id),
                 summary: messages.isEmpty ? "Ingen mails matcher. Prøv samme konto med et andet emneord eller afsendernavn fra brugerens besked." : String(messages.map { mail in
                     let thread = mail.threadID.map { " thread:" + $0 } ?? ""
                     return "id=" + mail.id + thread + "\n" + mail.sender + " · " + mail.subject + " · " + mail.timestamp
                 }.joined(separator: "\n\n").prefix(6_000)), threadIDs: Array(Set(messages.compactMap(\.threadID))).sorted(),
                 messageThreads: Dictionary(uniqueKeysWithValues: messages.compactMap { message in message.threadID.map { (message.id, $0) } }))
+            result.confirmPair(in: task, headers: messages.map { ($0.id, $0.sender, $0.subject) })
             return receipt(String(decoding: try JSONEncoder().encode(result), as: UTF8.self))
         case "mail_read":
             let selected = try AgentMailEvidence.selection(for: call.input, task: task)
             let account = try AgentMailEvidence.account(for: selected, task: task)
+            guard try PhoneServiceAccess.mailbox(task) == account else { throw AgentPhoneMail.Failure.changed }
             if selected.hasPrefix("thread:") {
                 let id = String(selected.dropFirst(7))
                 let thread = try await AgentInternetTools.phoneAgentThreadRead(id: id, accountID: account)
+                try Task.checkCancellation()
                 var read = receipt(thread.text)
                 if thread.complete { read.completeMailThreadID = id }
                 return read
             }
             let message = try await AgentInternetTools.phoneAgentMailRead(id: selected, accountID: account)
+            try Task.checkCancellation()
             guard message.messageID == selected else { throw PhoneAgentError.invalid("Mailens id kunne ikke kontrolleres.") }
             guard !message.text.isEmpty else { throw PhoneAgentError.invalid("Mailen indeholdt ingen læsbar tekst.") }
             return receipt(message.text)
@@ -220,20 +255,40 @@ import UserNotifications
             guard let query = CardSaleEvidence.publicSearchTerms(call.input, task:task) else {
                 throw PhoneAgentError.invalid("Søgningen indeholder oplysninger, du ikke har bedt om at søge offentligt efter. Skriv de ønskede søgeord.")
             }
+            // The provider extracts a page when given an absolute URL. Do not let
+            // web_search silently upgrade to web_read, or log a read as a search.
+            if let url = URL(string: query.trimmingCharacters(in: .whitespacesAndNewlines)),
+               url.host != nil, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                throw PhoneAgentError.invalid("Et direkte link skal åbnes med web_read, når der er adgang til det.")
+            }
             let rankWithNvidia = task.cloudProvider == ChatView.ReplySource.nvidia.rawValue
                 && NvidiaCloudAccount.shared.rerankPublicSources
-            let result = try await AgentInternetTools.research(query: query, api: nil, rankWithNvidia: rankWithNvidia)
+            let result = try await AgentInternetTools.research(query: query, api: nil, rankWithNvidia: rankWithNvidia, phoneOwner: task.owner)
             guard !result.sources.isEmpty else { throw PhoneAgentError.invalid("Søgningen gav ingen kilder, der kunne kontrolleres.") }
             var found = receipt("Søgning: \(query)\n" + result.context + "\n" + result.sources.prefix(5).map { $0.title + " " + $0.url.absoluteString }.joined(separator: "\n"))
             found.sourceURLs = result.sources.prefix(5).map { $0.url.absoluteString }
             return found
         case "web_read":
-            let result = try await AgentInternetTools.research(query: call.input, api: nil)
+            let result = try await AgentInternetTools.research(query: call.input, api: nil, phoneOwner: task.owner)
             guard result.sources.count == 1, let page = result.sources.first,
                   page.url.absoluteString == call.input, page.readPage == true else {
                 throw PhoneAgentError.invalid("Læsningen gav ikke én entydig offentlig side på den angivne adresse. Vælg en anden kilde.")
             }
-            return receipt(String(decoding: try JSONEncoder().encode(["url": call.input, "text": String(result.context.prefix(9_000))]), as: UTF8.self))
+            var pageText = String(result.context.prefix(9_000))
+            guard !pageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw PhoneAgentError.invalid("Siden gav ingen læsbar tekst.")
+            }
+            // Keep the entire JSON envelope inside AgentReceipt's character cap.
+            while !pageText.isEmpty {
+                let json = String(decoding: try JSONEncoder().encode(["url": call.input, "text": pageText]), as: UTF8.self)
+                if json.count <= 12_000 {
+                    var read = receipt(json)
+                    read.sourceURLs = [call.input]
+                    return read
+                }
+                pageText = String(pageText.prefix(pageText.count * 3 / 4))
+            }
+            throw PhoneAgentError.tooLarge
         case "card_identity":
             let identity = try CardSaleEvidence.validatedIdentity(call.input, task:task)
             return receipt(String(decoding: try JSONEncoder().encode(identity), as:UTF8.self))
@@ -241,7 +296,9 @@ import UserNotifications
             let request = try CardSaleEvidence.validatedRequest(call.input, task: task)
             return receipt(try CardSaleEvidence.report(request, task: task))
         case "parcel_status":
-            let lookup = try await AgentInternetTools.parcelEvidence(reference: parcelReference(call.input, task: task))
+            let lookup = try await AgentInternetTools.parcelEvidence(reference: parcelReference(call.input, task: task),
+                                                                      onAccount: PhoneServiceAccess.mailbox(task))
+            try Task.checkCancellation()
             guard let tracking = lookup.trackingID, let observation = lookup.observation else { throw PhoneAgentError.invalid("Ingen entydig forsendelse med dokumenteret PostNord-status. Bed om ordrenummer/pakke-ID; flere pakker må ikke gættes sammen.") }
             let fields = ["trackingID": tracking, "accountID": lookup.accountID,
                 "status": String(observation.status.rawValue), "mailTime": observation.date.formatted(.iso8601),
@@ -253,6 +310,8 @@ import UserNotifications
         case "parcel_follow":
             let fields = try object(call.input), prior = try parcelReceipt(fields, task: task)
             let lookup = try await AgentInternetTools.parcelEvidence(trackingID: prior["trackingID"]!, onAccount: prior["accountID"]!)
+            try Task.checkCancellation()
+            guard PhoneAgentToolAccess.allowed(call.tool, owner: task.owner) else { throw PhoneAgentError.missing }
             guard let baseline = lookup.observation else { throw PhoneAgentError.invalid("Status kunne ikke genkontrolleres. Ingen opfølgning blev oprettet.") }
             let message = try AssistantWatches.shared.followParcel(owner: task.owner, trackingID: prior["trackingID"]!, accountID: lookup.accountID, baseline: baseline)
             var result = receipt(message)
@@ -260,7 +319,7 @@ import UserNotifications
             return result
         case "run_javascript":
             if let previous = try workspace.load().files.first(where: { $0.id == call.id }) { return receipt("Tidligere resultat genlæst: \(previous.id)\n\(previous.text)") }
-            return receipt(try await AssistantScriptExecution.run(call.input, original: task.userRequest, workspace: workspace, id: call.id))
+            return receipt(try await AssistantScriptExecution.run(call.input, task: task, workspace: workspace, id: call.id))
         case "follow_up":
             let fields = try object(call.input), when = try date(fields, "date"), text = try required(fields, "text", max: 500)
             let notifications = UNUserNotificationCenter.current()
@@ -279,6 +338,8 @@ import UserNotifications
             if await notifications.deliveredNotifications().contains(where: { matches($0.request) }) { return saved() }
             guard when > .now else { throw PhoneAgentError.invalid("Tidspunktet er passeret, og opfølgningen kunne ikke genfindes. Vælg et nyt tidspunkt.") }
             guard try await notifications.requestAuthorization(options: [.alert, .sound]) else { throw PhoneAgentError.invalid("Tillad notifikationer, så opfølgningen kan give besked.") }
+            try Task.checkCancellation()
+            guard PhoneAgentToolAccess.allowed(call.tool, owner: task.owner) else { throw PhoneAgentError.missing }
             let content = UNMutableNotificationContent(); content.title = "Opfølgning i FadedAI"; content.body = text
             content.userInfo = ["phoneAgentTask": task.id.uuidString, "phoneAgentCall": call.id.uuidString]
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, when.timeIntervalSinceNow), repeats: false)
@@ -382,11 +443,12 @@ import UserNotifications
 
 /// Per-profile restrictions are enforced at the call boundary, not just hidden in a menu.
 @MainActor enum PhoneAgentToolAccess {
-    static let groups = ["Filer", "Hukommelse", "Kalender", "Påmindelser", "Kontakter", "Web", "Mail", "Pages"]
+    static let groups = AgentToolPolicy.groups
     static func skillCapabilities(owner: UUID) -> Set<String> {
         let names = Set(catalog(owner: owner).map(\.name))
         let required = [
             "documents": ["source_read"], "files": ["document_create"],
+            "workspace": ["workspace_list", "workspace_read"],
             "mail": ["mail_find", "mail_read"], "web": ["web_search", "web_read"],
             "calendar": ["calendar_list"], "reminders": ["reminder_list"], "contacts": ["contacts_find"],
             "pages": ["list_pages", "get_page", "create_page", "update_page"]
@@ -411,16 +473,11 @@ import UserNotifications
         }
         return method
     }
-    static func group(_ tool: String) -> String? {
-        if tool.hasPrefix("workspace") || ["document_create", "source_read", "source_search", "receipt_read", "run_javascript"].contains(tool) { return "Filer" }
-        if AssistantPageTools.names.contains(tool) { return "Pages" }
-        if tool.hasPrefix("memory") || tool == "task_recall" { return "Hukommelse" }
-        if tool.hasPrefix("calendar") { return "Kalender" }
-        if tool.hasPrefix("reminder") { return "Påmindelser" }
-        if tool == "contacts_find" { return "Kontakter" }
-        if tool.hasPrefix("web") || tool.hasPrefix("card") { return "Web" }
-        if tool.hasPrefix("mail") || tool.hasPrefix("parcel") { return "Mail" }
-        return nil
+    static func policy(owner: UUID) -> AgentToolPolicy {
+        let defaults = UserDefaults.standard
+        return AgentToolPolicy(
+            deniedGroups: Set(defaults.stringArray(forKey: "phone-agent.denied." + owner.uuidString) ?? []),
+            deniedTools: Set(defaults.stringArray(forKey: "phone-agent.denied-tools." + owner.uuidString) ?? []))
     }
     static func enabled(_ group: String, owner: UUID) -> Bool {
         !((UserDefaults.standard.stringArray(forKey: "phone-agent.denied." + owner.uuidString) ?? []).contains(group))
@@ -432,13 +489,31 @@ import UserNotifications
         UserDefaults.standard.set(denied.sorted(), forKey: key)
         if !enabled { PhoneAgentCoordinator.shared.stopOwner(owner) }
     }
-    static func allowed(_ tool: String, owner: UUID) -> Bool { group(tool).map { enabled($0, owner: owner) } ?? true }
-    static func catalog(owner: UUID) -> [AgentToolSpec] {
-        PhoneAgentTools.specs.filter { spec in
-            guard allowed(spec.name, owner: owner) else { return false }
-            if ["web_search", "web_read"].contains(spec.name) { return AgentInternetTools.phoneWebAvailable }
-            if ["mail_find", "mail_read", "parcel_status", "parcel_follow"].contains(spec.name) { return AgentInternetTools.phoneAvailable }
-            return true
+    static func setTool(_ tool: String, owner: UUID, enabled: Bool) {
+        guard AgentToolPolicy.group(tool) != nil else { return }
+        var denied = policy(owner: owner).deniedTools
+        if enabled { denied.remove(tool) } else { denied.insert(tool) }
+        UserDefaults.standard.set(denied.sorted(), forKey: "phone-agent.denied-tools." + owner.uuidString)
+        if !enabled { PhoneAgentCoordinator.shared.stopOwner(owner) }
+    }
+    static func allowed(_ tool: String, owner: UUID) -> Bool { policy(owner: owner).allows(tool) }
+    static func require(_ tool: String, owner: UUID) throws {
+        guard allowed(tool, owner: owner) else {
+            let name = PhoneAgentTools.specs.first(where: { $0.name == tool })?.title ?? tool
+            throw PhoneAgentError.invalid("Adgang mangler på iPhone. Se »\(name)« under Værktøjer og adgang.")
         }
+    }
+    static func taskCatalog(_ task: AgentRecord, recipe: AgentSkillLibrary.Recipe?) -> [AgentToolSpec] {
+        let pageTask = AgentIntent.requestsPage(task.goal) || AgentIntent.requestsPage(task.userRequest)
+            || task.calls.contains { AssistantPageTools.names.contains($0.tool) }
+        return catalog(owner: task.owner).filter { spec in
+            guard task.permitsMemoryRoute(spec.name) else { return false }
+            if let recipe { return recipe.permittedTools.contains(spec.name) }
+            return !AssistantPageTools.names.contains(spec.name) || (pageTask && task.cloudProvider == nil)
+        }
+    }
+    static func catalog(owner: UUID) -> [AgentToolSpec] {
+        policy(owner: owner).catalog(PhoneAgentTools.specs, web: AgentInternetTools.phoneWebAvailable,
+                                     mail: AgentInternetTools.phoneAvailable)
     }
 }

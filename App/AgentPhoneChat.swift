@@ -1,4 +1,5 @@
 import AVFAudio
+import PhoneAgentCore
 import SwiftUI
 import UIKit
 
@@ -17,6 +18,8 @@ import UIKit
     let api: LiveAPI?
     let startsOnPhone: Bool
     let opensAction: UUID?
+    let instagramPrompt: String?
+    let instagramPhoto: Data?
     struct SharedPhoto {
         let data: Data
         let onUse: () -> Void
@@ -68,12 +71,15 @@ import UIKit
     @State var pcPhotoNeedsLocal = false
     @State var pcRouteReload = 0
     @State var turns: [PrivateChatTurn] = []
+    @State private var transcriptReading = ChatFollowState()
     @State var draft = ""
+    @State var dayPlanRequest: DayPlan.Request?
     @State var imageRevision: ChatImageSelection?
     @State var attachedPhoto: Data?
     @State var loadingPhoto = false
     @State var sentPhotos: [UUID: Data] = [:]
     @FocusState var composerFocused: Bool
+    @State var showingComposerActions = false
     @State var notice: String?
     @State var running: Task<Void, Never>?
     @State var activePhoneTaskID: UUID?
@@ -126,11 +132,16 @@ import UIKit
     @StateObject var kokoro = ChristelPlayer()
 
     init(bot: VillageBot, api: LiveAPI? = nil, startsOnPhone: Bool = false, opensAction: UUID? = nil,
-         sharedAttachment: AgentShareAttachment? = nil, sharedPhoto: SharedPhoto? = nil, draftPreview: DraftPreview? = nil) {
+         instagramPrompt: String? = nil, instagramPhoto: Data? = nil,
+         sharedAttachment: AgentShareAttachment? = nil, sharedPhoto: SharedPhoto? = nil, draftPreview: DraftPreview? = nil,
+         showsVoiceControls: Bool = false) {
+        _showingComposerActions = State(initialValue: showsVoiceControls)
         self.bot = bot
         self.api = api
         self.startsOnPhone = startsOnPhone
         self.opensAction = opensAction
+        self.instagramPrompt = instagramPrompt
+        self.instagramPhoto = instagramPhoto
         self.sharedAttachment = sharedAttachment
         self.sharedPhoto = sharedPhoto
         self.draftPreview = draftPreview
@@ -220,7 +231,11 @@ import UIKit
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     AgentSpeakingStage(bot: bot, listening: appleDictation.active || whisper.active, thinking: running != nil, api: api)
-                    if turns.isEmpty && gmailCheck == nil {
+                    if keepHistory {
+                        AssistantJobsView(owner: bot.id, api: api,
+                                          taskID: source == .phone ? turns.last?.phoneTaskID : nil)
+                    }
+                    if turns.isEmpty && gmailCheck == nil && !composerFocused {
                         VStack(spacing: 12) {
                             VillageBotAvatar(bot: bot, size: 64, radius: 32)
                             Text("Tal med " + bot.name).font(.title2.bold())
@@ -230,34 +245,69 @@ import UIKit
                         .frame(maxWidth: .infinity).padding(.vertical, 32)
                     }
                     if let gmailCheck, gmailCheck.afterTurn == nil { gmailCard(gmailCheck) }
-                    ForEach(turns) { turn in
-                        agentChatEntry(turn)
-                        if let gmailCheck, gmailCheck.afterTurn == turn.id { gmailCard(gmailCheck) }
+                    journalTurns
+                    if !composerFocused {
+                        personalFollowUp
+                        if keepHistory, phase == .active, source == .phone, routePreference == .phone || usePhoneOnce,
+                           running == nil, pendingPrompt == nil, !handsFree, !appleDictation.active, !whisper.active,
+                           !web, !answerAsCard, imageRevision == nil, !loadingPhoto, attachedPhoto == nil, interactiveTool == nil {
+                            AgentWorkflowSuggestion(owner: bot.id, draft: $draft, limit: 1_200)
+                                .id(bot.id)
+                        }
+                    }
+                    if let notice { FadedDetailText(notice) }
+                    if needsPhoneAlternative && running == nil && !checkingPCModels && !canUsePhoneOnce {
+                        FadedDetailText("Hent en iPhone-model under Modeller og forbindelser for at svare lokalt.")
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(FadedSpacing.edge)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: turns.count) { _, _ in
-                if let openAgentAction { scroll.scrollTo(openAgentAction, anchor: .center) }
-                else { scroll.scrollTo("end", anchor: .bottom) }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .modifier(ChatTranscriptFollow(reading: $transcriptReading, proxy: scroll, bottom: "end",
+                                           session: bot.id, latest: turns.last?.id, reply: turns.last?.reply,
+                                           request: 0, jumping: false))
+            .onChange(of: gmailCheck?.id) { _, id in
+                if id != nil { transcriptReading.receivedContent() }
             }
-            .onChange(of: gmailCheck?.id) { _, _ in scroll.scrollTo("end", anchor: .bottom) }
-            .onChange(of: openAgentAction) { _, id in if let id { scroll.scrollTo(id, anchor: .center) } }
+            .onChange(of: openAgentAction) { _, id in
+                if let id {
+                    transcriptReading.browseEarlier()
+                    scroll.scrollTo(id, anchor: .center)
+                }
+            }
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: FadedSpacing.xs) {
-                    PhoneAgentLiveControls(id: activePhoneTaskID ?? turns.last?.phoneTaskID, owner: bot.id)
-                    if keepHistory, phase == .active, source == .phone, routePreference == .phone || usePhoneOnce,
-                       running == nil, pendingPrompt == nil, !handsFree, !appleDictation.active, !whisper.active,
-                       !web, !answerAsCard, imageRevision == nil, !loadingPhoto, attachedPhoto == nil, interactiveTool == nil {
-                        AgentWorkflowSuggestion(owner: bot.id, draft: $draft, limit: 1_200)
-                            .id(bot.id)
+                    if keepHistory {
+                        PhoneAgentLiveControls(id: activePhoneTaskID ?? turns.last?.phoneTaskID, owner: bot.id)
                     }
                     composer
                 }
             }
         }
+    }
+
+    private var journalTurns: some View {
+        let latest = turns.reduce(into: [UUID: UUID]()) { result, turn in
+            if keepHistory, let id = turn.phoneTaskID { result[id] = turn.id }
+        }
+        return ChatJournalRows(latest: latest) { records in
+            ForEach(turns) { turn in
+                let live = turn.phoneTaskID.flatMap { latest[$0] } == turn.id
+                let record = turn.phoneTaskID.flatMap { records[$0] }
+                agentChatEntry(presentedTurn(turn, task: live ? record : nil), liveAnswer: live)
+                if let gmailCheck, gmailCheck.afterTurn == turn.id { gmailCard(gmailCheck) }
+            }
+        }
+    }
+
+    private func presentedTurn(_ turn: PrivateChatTurn, task: AgentRecord?) -> PrivateChatTurn {
+        guard let task, keepHistory, task.owner == bot.id, task.id == turn.phoneTaskID,
+              turn.botID == nil || turn.botID == bot.id else { return turn }
+        var display = turn
+        display.reply = task.state == .completed ? task.answer : ""
+        return display
     }
 
     private var conversationScreen: some View {
@@ -345,7 +395,7 @@ import UIKit
     @ViewBuilder private func interactiveToolSheet(_ tool: AgentInteractiveTool) -> some View {
         Group {
         switch tool {
-        case .dayPlan: DayPlanView(bot: bot)
+        case .dayPlan: DayPlanView(bot: bot, request: dayPlanRequest).onDisappear { dayPlanRequest = nil }
         case .scanDocument: DocumentScanView(bot: bot, model: selectedModel)
         case .audioJournal: AudioJournalView(bot: bot, model: selectedModel)
         case .capture: CaptureReviewView(bot: bot, model: selectedModel) { receipt in addAgentAction("Fang og følg op", kind: .workflow("Kilde og opfølgning"), receipt: receipt, source: "iPhone") }
@@ -403,7 +453,6 @@ import UIKit
                 addAgentAction("Tag dig af min retursag", kind: .workflow("Retur og opfølgning"), receipt: receipt, source: "iPhone")
             }
         case .personality: AgentPersonalityView(bot: bot)
-        case .mystery: VillageMysteryView()
         case .musicMix: MusicMixView()
         case .ambience: VillageAmbienceView(scene: "village", title: "landsbyen")
         case .caseTracker:
@@ -539,6 +588,9 @@ import UIKit
                     turns = MigratedAppData.shared.regularStudioTurns().filter { $0.botID == bot.id }
                     draft = draftPreview?.text ?? MigratedAppData.shared.chatDraft(draftKey)
                     if let opensAction, turns.contains(where: { $0.id == opensAction }) { openAgentAction = opensAction }
+                    else if let instagramPrompt {
+                        _ = beginInstagram(instagramPrompt, photo: instagramPhoto, fromWorkspace: true)
+                    }
                 }
                 loaded = true
             }
@@ -660,7 +712,7 @@ import UIKit
         guard running == nil else { return }
         let photo = sentPhotos[turn.id]
         guard cleanDraft.isEmpty || cleanDraft == turn.prompt,
-              !loadingPhoto, attachedPhoto == nil || attachedPhoto == photo,
+              taskFileImport == nil, !loadingPhoto, attachedPhoto == nil || attachedPhoto == photo,
               nextDocument == nil, imageRevision == nil else {
             notice = "Send din nuværende kladde, eller fjern de vedhæftede filer, før du redigerer en tidligere besked."
             return
@@ -671,7 +723,7 @@ import UIKit
     }
 
     private var canRetryTurn: Bool {
-        running == nil && cleanDraft.isEmpty && !loadingPhoto && attachedPhoto == nil
+        running == nil && taskFileImport == nil && cleanDraft.isEmpty && !loadingPhoto && attachedPhoto == nil
             && nextDocument == nil && imageRevision == nil
     }
 

@@ -2,6 +2,21 @@ import XCTest
 @testable import SweatCaster
 
 final class AssistantResultCheckTests: XCTestCase {
+    func testSceneBoundaryCannotRequestPastTheLastFrame() throws {
+        XCTAssertNil(AssistantResultCheck.frameTime(.nan, duration: 8))
+        XCTAssertNil(AssistantResultCheck.frameTime(3, duration: 0))
+        XCTAssertEqual(AssistantResultCheck.frameTime(-2, duration: 3), 0)
+        XCTAssertEqual(AssistantResultCheck.frameTime(1.7, duration: 3), 1.7)
+        XCTAssertLessThan(try XCTUnwrap(AssistantResultCheck.frameTime(9, duration: 8)), 8)
+    }
+    func testGeneratedImageMustBeCompleteDecodableAndBounded() {
+        XCTAssertTrue(AssistantResultCheck.image(width: 1536, height: 768, complete: true, preview: true).accepted)
+        XCTAssertFalse(AssistantResultCheck.image(width: 1024, height: 0, complete: true, preview: true).accepted)
+        XCTAssertFalse(AssistantResultCheck.image(width: .max, height: .max, complete: true, preview: true).accepted)
+        XCTAssertFalse(AssistantResultCheck.image(width: 1, height: 1, complete: true, preview: true).accepted)
+        XCTAssertFalse(AssistantResultCheck.image(width: 512, height: 512, complete: false, preview: true).accepted)
+        XCTAssertFalse(AssistantResultCheck.image(width: 512, height: 512, complete: true, preview: false).accepted)
+    }
     func testClaimsOfCompletionDoNotMakeMissingMediaPass() {
         XCTAssertFalse(AssistantResultCheck.media(bytes: 0, duration: 30, hasTrack: false).accepted)
         XCTAssertFalse(AssistantResultCheck.media(bytes: 2_000, duration: .nan, hasTrack: true).accepted)

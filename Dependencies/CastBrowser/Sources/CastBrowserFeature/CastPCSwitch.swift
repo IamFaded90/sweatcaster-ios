@@ -108,7 +108,7 @@ extension CastAppModel {
     }
 }
 
-private extension FilmReceiverFrame.Source {
+extension FilmReceiverFrame.Source {
     func matchesCastReceiver(_ other: Self) -> Bool {
         session == other.session && mediaID == other.mediaID && itemID == other.itemID &&
             title == other.title && contentID == other.contentID

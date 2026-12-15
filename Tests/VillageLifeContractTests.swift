@@ -396,7 +396,7 @@ final class VillageLifeContractTests: XCTestCase {
         let offset = restored.offset(zoom: 2, frame: CGSize(width: 240, height: 390))
         XCTAssertEqual(offset.width, pan.width * 0.75, accuracy: 0.001)
         XCTAssertEqual(offset.height, pan.height * 0.75, accuracy: 0.001)
-        XCTAssertEqual(restored.offset(zoom: 1, frame: frame), .zero)
+        XCTAssertEqual(restored.offset(zoom: 1, frame: frame).width, 0, accuracy: 0.001)
         for invalid in ["", "nan,0.5", "-1,2", "0.5,0.5,0.5", "0.5,"] {
             XCTAssertNil(VillageCamera.Focus(rawValue: invalid))
         }
@@ -404,7 +404,7 @@ final class VillageLifeContractTests: XCTestCase {
 
     func testVillageMapPanStopsAtPaintedEdgesAndMovesImmediatelyAfterResizing() {
         let frame = CGSize(width: 320, height: 420)
-        let artwork = VillageMapLayout.imageRect(in: frame)
+        let artwork = VillageCamera.worldSize(for: frame)
         let corner = VillageCamera.Focus(offset: CGSize(width: 900, height: 900), zoom: 2, frame: frame)
         let edge = corner.offset(zoom: 2, frame: frame)
         XCTAssertEqual(edge.width, artwork.width - frame.width / 2, accuracy: 0.001)
@@ -415,8 +415,10 @@ final class VillageLifeContractTests: XCTestCase {
         XCTAssertEqual(nudged.height, visible.height - 5, accuracy: 0.001)
         let wide = CGSize(width: 844, height: 390)
         let landscape = corner.offset(zoom: 2, frame: wide, adding: CGSize(width: 200, height: 0))
-        XCTAssertEqual(landscape.width, 0)
-        XCTAssertEqual(VillageCamera.Focus(offset: edge, zoom: 1, frame: frame), .center)
+        XCTAssertEqual(landscape.width, wide.width / 2, accuracy: 0.001)
+        let native = VillageCamera.Focus(offset: edge, zoom: 1, frame: frame)
+        XCTAssertEqual(native.offset(zoom: 1, frame: frame).height, (artwork.height - frame.height) / 2, accuracy: 0.001)
+        XCTAssertEqual(native.offset(zoom: 1, frame: frame).width, 0, accuracy: 0.001)
         XCTAssertEqual(VillageCamera.Focus(offset: edge, zoom: 2, frame: .zero), .center)
         XCTAssertEqual(VillageCamera.clampZoom(.infinity), 1)
     }
@@ -500,5 +502,456 @@ extension VillageLifeContractTests {
         XCTAssertEqual(Set(life.bots.map(\.id)), ["adam", "eva"])
         life.mergeLocalProfiles(profiles, keepDemoFounders: false)
         XCTAssertEqual(life.bots.map(\.id), profiles.map { $0.id.uuidString })
+    }
+}
+
+
+final class LivingVillageEngineTests: XCTestCase {
+    // All interactions use an explicit clock, independent of the simulator and of wall time.
+    private func time(_ day: Int = 0, _ seconds: Int = 0) -> Date {
+        let calendar = Calendar(identifier: .gregorian)
+        let start = calendar.date(from: DateComponents(year: 2026, month: 1, day: 5, hour: 12))!
+        return calendar.date(byAdding: .day, value: day, to: start)!.addingTimeInterval(TimeInterval(seconds))
+    }
+
+    private func bot(_ id: String, zone: VillageZoneID = .cafe) -> VillageLifeBot {
+        VillageLifeBot(id: id, displayName: "Resident \(id)", archetype: .logic, spriteID: "milo",
+                       zoneID: zone, activity: .idle, pose: .idle, needs: .balanced,
+                       destinationZoneID: nil, pathProgress: 0, speechHint: nil, carrying: nil,
+                       lastEventID: nil, customSprite: nil, linkedAgentID: nil, updatedAt: time())
+    }
+
+    private func neighbors(_ village: inout LivingVillage, first: LivingVillage.Trait = .caring,
+                           second: LivingVillage.Trait = .curious) throws -> (String, String) {
+        let a = try XCTUnwrap(village.add(name: "Tilde", trait: first, sprite: "iris", now: time()))
+        let b = try XCTUnwrap(village.add(name: "Johan", trait: second, sprite: "milo", now: time()))
+        return (a, b)
+    }
+
+    private func visits(_ village: inout LivingVillage, _ a: String, _ b: String,
+                        day: Int, count: Int) {
+        for index in 0..<count {
+            village.advance(now: time(day, index * 40), bots: [bot(a), bot(b)])
+        }
+    }
+
+    private func family(_ village: inout LivingVillage) throws -> (String, String, String) {
+        let (a, b) = try neighbors(&village)
+        visits(&village, a, b, day: 0, count: 4)
+        visits(&village, a, b, day: 1, count: 1)
+        visits(&village, a, b, day: 3, count: 1)
+        let child = try XCTUnwrap(village.people.values.first(where: { $0.isChild }))
+        return (a, b, child.id)
+    }
+
+    private func restored(_ village: LivingVillage) throws -> LivingVillage {
+        try JSONDecoder().decode(LivingVillage.self, from: JSONEncoder().encode(village))
+    }
+
+    func testOnlyAvailableResidentsInTheSameZoneMeet() throws {
+        var village = LivingVillage()
+        let (a, b) = try neighbors(&village)
+        let inactive: [(inout VillageLifeBot) -> Void] = [
+            { $0.zoneID = .video },
+            { $0.activity = .walk },
+            { $0.destinationZoneID = .research },
+            { $0.activity = .sleep },
+            { $0.pcJobQueued = true },
+            { $0.pcJobRunning = true },
+            { $0.phoneTaskState = "running" },
+            { $0.cafePartnerID = "elsewhere" }
+        ]
+        for (index, change) in inactive.enumerated() {
+            var unavailable = bot(b)
+            change(&unavailable)
+            village.advance(now: time(0, index * 40), bots: [bot(a), unavailable])
+            XCTAssertEqual(village.bond(a, b), 0, "Ineligible fixture \(index)")
+        }
+        let before = village.stories
+        village.advance(now: time(0, 360), bots: [bot(a), bot(a), bot("absent")])
+        XCTAssertEqual(village.stories, before)
+        village.advance(now: time(0, 400), bots: [bot(b), bot(a)])
+        XCTAssertEqual(village.bond(a, b), 15)
+        XCTAssertEqual(village.bond(a, b), village.bond(b, a))
+        XCTAssertEqual(village.people[a]?.growth, 4)
+        XCTAssertEqual(village.people[b]?.growth, 4)
+        XCTAssertEqual(village.stories.first?.symbol, village.reaction(for: b, now: time(0, 417)))
+        XCTAssertNil(village.reaction(for: a, now: time(0, 418)))
+    }
+
+    func testMeetingCooldownSurvivesRestorationAndLimitsOnePeerPerResident() throws {
+        var village = LivingVillage()
+        let (a, b) = try neighbors(&village)
+        let c = try XCTUnwrap(village.add(name: "Rune", trait: .creative, sprite: "atlas", now: time()))
+        village.advance(now: time(), bots: [bot(b), bot(c), bot(a)])
+        XCTAssertEqual(village.people.values.filter { $0.growth > 0 }.count, 2)
+        XCTAssertEqual(village.bond(a, b), 15)
+        let snapshot = village
+        village = try restored(village)
+        village.advance(now: time(), bots: [bot(a), bot(b)])
+        village.advance(now: time(0, -40), bots: [bot(a), bot(b)])
+        XCTAssertEqual(village, snapshot)
+        village.advance(now: time(0, 24), bots: [bot(a), bot(b)])
+        XCTAssertEqual(village.bond(a, b), 15)
+        village.advance(now: time(0, 32), bots: [bot(a), bot(b)])
+        XCTAssertEqual(village.bond(a, b), 30)
+        XCTAssertEqual(village.stories.first?.symbol, "person.2.fill")
+    }
+
+    func testBullyConflictMediationAndLearnedBehaviour() throws {
+        var village = LivingVillage()
+        let (a, b) = try neighbors(&village, first: .bully, second: .quiet)
+        XCTAssertFalse(village.use(.mediate, on: a, now: time()))
+        village.advance(now: time(), bots: [bot(a), bot(b)])
+        XCTAssertEqual(village.bond(a, b), -18)
+        XCTAssertEqual(village.reaction(for: a, now: time()), "cloud.bolt.fill")
+        XCTAssertTrue(village.use(.mediate, on: b, now: time(0, 1)))
+        XCTAssertEqual(village.bond(a, b), 7)
+        XCTAssertEqual(village.people[a]?.growth, 6)
+        XCTAssertFalse(village.use(.mediate, on: b, now: time(0, 2)))
+        for index in 1...3 { village.advance(now: time(0, index * 40), bots: [bot(a), bot(b)]) }
+        XCTAssertEqual(village.reaction(for: b, now: time(0, 120)), "cloud.bolt.fill")
+        let hurt = village.bond(a, b)
+        village.advance(now: time(0, 160), bots: [bot(a), bot(b)])
+        XCTAssertEqual(village.bond(a, b), hurt + 25)
+        XCTAssertEqual(village.people[a]?.trait, .prankster)
+        XCTAssertEqual(village.reaction(for: b, now: time(0, 160)), LivingVillage.Power.mediate.symbol)
+    }
+
+    func testPowersAndPersonalInterestsAffectChoices() throws {
+        var village = LivingVillage()
+        let (a, b) = try neighbors(&village, first: .creative, second: .quiet)
+        let choices = (0..<6).map { village.preferredZone(for: b, now: time(0, $0 * 75)) }
+        XCTAssertGreaterThanOrEqual(choices.filter { $0 == .sleep }.count, 3)
+        XCTAssertTrue(choices.contains(.cafe))
+        XCTAssertTrue(village.use(.encourage, on: a, now: time()))
+        XCTAssertTrue(village.use(.inspire, on: a, now: time()))
+        XCTAssertTrue(village.use(.inspire, on: b, now: time()))
+        XCTAssertEqual(village.people[a]?.growth, 15)
+        XCTAssertEqual(village.preferredZone(for: a, now: time(0, 119)), .research)
+        XCTAssertEqual(village.preferredZone(for: b, now: time(0, 119)), .video)
+        let normal = (0..<6).map { village.preferredZone(for: b, now: time(0, 450 + $0 * 75)) }
+        XCTAssertEqual(normal, choices)
+        XCTAssertFalse(village.use(.encourage, on: "missing", now: time()))
+        XCTAssertNil(village.preferredZone(for: "missing", now: time()))
+    }
+
+    func testNoSameDayPairingAndNoBirthWhileFamiliesDisabled() throws {
+        var village = LivingVillage()
+        let (a, b) = try neighbors(&village)
+        visits(&village, a, b, day: 0, count: 10)
+        XCTAssertEqual(village.bond(a, b), 100)
+        XCTAssertNil(village.people[a]?.partnerID)
+        village.autoFamilies = false
+        visits(&village, a, b, day: 1, count: 2)
+        XCTAssertNil(village.people[b]?.partnerID)
+        village.autoFamilies = true
+        visits(&village, a, b, day: 2, count: 1)
+        XCTAssertEqual(village.people[a]?.partnerID, b)
+        XCTAssertEqual(village.people[b]?.partnerID, a)
+        visits(&village, a, b, day: 3, count: 1)
+        XCTAssertEqual(village.people.count, 2)
+        village.autoFamilies = false
+        village = try restored(village)
+        visits(&village, a, b, day: 7, count: 3)
+        XCTAssertEqual(village.people.count, 2)
+        XCTAssertEqual(village.people[b]?.partnerID, a)
+    }
+
+    func testInheritanceMaturityAndFamilySize() throws {
+        var village = LivingVillage()
+        let (a, b, c) = try family(&village)
+        let newborn = try XCTUnwrap(village.people[c])
+        XCTAssertEqual(newborn.age, 0)
+        XCTAssertEqual(newborn.generation, 2)
+        XCTAssertEqual(Set(newborn.parents), Set([a, b]))
+        XCTAssertTrue(newborn.isLocal)
+        XCTAssertTrue([LivingVillage.Trait.caring, .curious].contains(newborn.trait))
+        XCTAssertTrue(["milo", "iris"].contains(newborn.sprite))
+        visits(&village, a, b, day: 4, count: 2)
+        XCTAssertEqual(village.people.count, 3)
+        visits(&village, a, b, day: 5, count: 1)
+        XCTAssertEqual(village.people.count, 4)
+        visits(&village, a, b, day: 8, count: 1)
+        XCTAssertEqual(village.people.count, 4)
+        XCTAssertEqual(village.people[c]?.age, 15)
+        XCTAssertEqual(village.people[c]?.isChild, true)
+        village.advance(now: time(9), bots: [])
+        XCTAssertEqual(village.people[c]?.age, 18)
+        XCTAssertEqual(village.people[c]?.isChild, false)
+        XCTAssertGreaterThan(try XCTUnwrap(village.people[c]?.growth), newborn.growth)
+        XCTAssertEqual(village.stories.first?.symbol, "birthday.cake.fill")
+    }
+
+    func testSiblingsStayRelatedAcrossDeletionAndReload() throws {
+        var village = LivingVillage()
+        let (a, b, c) = try family(&village)
+        visits(&village, a, b, day: 5, count: 1)
+        let d = try XCTUnwrap(village.people.values.first { $0.isChild && $0.id != c }?.id)
+        village.remove(a)
+        village.remove(b)
+        village = try restored(village)
+        XCTAssertEqual(village.people[c]?.parents, [])
+        XCTAssertEqual(village.people[d]?.parents, [])
+        XCTAssertFalse(village.stories.contains { $0.ids.contains(a) || $0.ids.contains(b) })
+        visits(&village, c, d, day: 11, count: 8)
+        visits(&village, c, d, day: 12, count: 6)
+        XCTAssertGreaterThanOrEqual(village.bond(c, d), 70)
+        XCTAssertNil(village.people[c]?.partnerID)
+        XCTAssertNil(village.people[d]?.partnerID)
+        XCTAssertEqual(village.people.count, 2)
+    }
+
+    func testAdultChildCannotPartnerWithSurvivingParent() throws {
+        var village = LivingVillage()
+        let (a, b, c) = try family(&village)
+        village.remove(b)
+        XCTAssertNil(village.people[a]?.partnerID)
+        XCTAssertEqual(village.people[c]?.parents, [a])
+        visits(&village, a, c, day: 10, count: 8)
+        visits(&village, a, c, day: 11, count: 5)
+        XCTAssertNil(village.people[a]?.partnerID)
+        XCTAssertNil(village.people[c]?.partnerID)
+    }
+
+    func testNextGenerationStartsFamilyOnlyWhenGrownWithUnrelatedAdult() throws {
+        var village = LivingVillage()
+        let (_, _, child) = try family(&village)
+        let neighbor = try XCTUnwrap(village.add(name: "Mikkel", trait: .caring, sprite: "atlas", now: time(4)))
+        visits(&village, neighbor, child, day: 4, count: 6)
+        visits(&village, neighbor, child, day: 8, count: 3)
+        XCTAssertNil(village.people[child]?.partnerID)
+        XCTAssertNil(village.people[neighbor]?.partnerID)
+        visits(&village, neighbor, child, day: 9, count: 1)
+        XCTAssertEqual(village.people[child]?.partnerID, neighbor)
+        visits(&village, neighbor, child, day: 11, count: 1)
+        let grandchild = try XCTUnwrap(village.people.values.first { $0.generation == 3 })
+        XCTAssertEqual(Set(grandchild.parents), Set([child, neighbor]))
+        XCTAssertTrue(grandchild.isChild)
+    }
+
+    func testCatchUpBoundedAndNeverInventsMeetingsOrBirths() throws {
+        var village = LivingVillage()
+        let (a, b) = try neighbors(&village)
+        visits(&village, a, b, day: 0, count: 6)
+        visits(&village, a, b, day: 1, count: 1)
+        let before = village
+        village.advance(now: time(3650), bots: [])
+        XCTAssertEqual(village.stories, before.stories)
+        XCTAssertEqual(village.people.count, 2)
+        XCTAssertEqual(village.bond(a, b), before.bond(a, b))
+        let ageBefore = try XCTUnwrap(before.people[a]?.age)
+        XCTAssertEqual(village.people[a]?.age, ageBefore + 30)
+        village.advance(now: time(3650, 40), bots: [])
+        XCTAssertEqual(village.people[a]?.age, ageBefore + 30)
+        village.advance(now: time(3650, 80), bots: [bot(a), bot(b)])
+        XCTAssertEqual(village.people.count, 3)
+        village.advance(now: time(3650, 120), bots: [bot(a), bot(b)])
+        XCTAssertEqual(village.people.count, 3)
+    }
+
+    func testDeterministicAcrossRosterOrderAndSaving() throws {
+        var first = LivingVillage()
+        var second = LivingVillage()
+        let bots = ["ab", "c", "a", "bc"].map { bot($0) }
+        first.sync(bots, now: time())
+        second.sync(Array(bots.reversed()), now: time())
+        XCTAssertEqual(first, second)
+        for day in 0..<12 {
+            for step in 0..<8 {
+                let date = time(day, step * 40)
+                first.advance(now: date, bots: bots)
+                second.advance(now: date, bots: Array(bots.reversed()))
+            }
+            second = try restored(second)
+            XCTAssertEqual(first, second)
+        }
+        XCTAssertEqual(Set(first.stories.map(\.id)).count, first.stories.count)
+        XCTAssertFalse(first.stories.isEmpty)
+    }
+
+    func testProfileSyncPurgesReferencesWithoutErasingLocalResidents() throws {
+        var village = LivingVillage()
+        let profileID = "legacy-profile-to-purge"
+        var saved = bot(profileID)
+        saved.displayName = "DeletedProfileName"
+        village.sync([saved, saved], now: time())
+        XCTAssertEqual(village.people.count, 1)
+        XCTAssertEqual(village.people[profileID]?.isLocal, false)
+        XCTAssertEqual(village.people[profileID]?.sprite, saved.spriteID)
+        let local = try XCTUnwrap(village.add(name: "Mikkel", trait: .caring, sprite: "atlas", now: time()))
+        visits(&village, profileID, local, day: 0, count: 5)
+        visits(&village, profileID, local, day: 1, count: 1)
+        visits(&village, profileID, local, day: 3, count: 1)
+        let child = try XCTUnwrap(village.people.values.first(where: { $0.isChild }))
+        village.sync([], now: time(4))
+        village = try restored(village)
+        XCTAssertEqual(village.people.count, 2)
+        XCTAssertNil(village.people[profileID])
+        XCTAssertNil(village.people[local]?.partnerID)
+        XCTAssertEqual(village.people[child.id]?.parents, [local])
+        XCTAssertEqual(village.bond(local, profileID), 0)
+        let data = String(decoding: try JSONEncoder().encode(village), as: UTF8.self)
+        XCTAssertFalse(data.contains(profileID))
+        XCTAssertFalse(data.contains(saved.displayName))
+        village.remove(local)
+        village.remove(local)
+        XCTAssertEqual(village.people[child.id]?.parents, [])
+        XCTAssertEqual(village.people.count, 1)
+    }
+
+    func testCapacityGrowthStoryLimitAndFreshIdentityAfterRemoval() throws {
+        var village = LivingVillage()
+        XCTAssertNil(village.add(name: "  \n", trait: .caring, sprite: "adam", now: time()))
+        let id = try XCTUnwrap(village.add(name: String(repeating: "ø", count: 55),
+                                           trait: .caring, sprite: "adam", now: time()))
+        XCTAssertEqual(village.people[id]?.name.count, 40)
+        XCTAssertTrue(id.hasPrefix("local-life-"))
+        for index in 1..<24 {
+            XCTAssertNotNil(village.add(name: "Local \(index)", trait: .quiet, sprite: "iris", now: time()))
+        }
+        XCTAssertFalse(village.canAdd)
+        XCTAssertNil(village.add(name: "Extra", trait: .quiet, sprite: "iris", now: time()))
+        for index in 1...65 { village.use(.encourage, on: id, now: time(0, index)) }
+        XCTAssertEqual(village.people[id]?.growth, 100)
+        XCTAssertEqual(village.stories.count, 48)
+        XCTAssertEqual(village.stories.first?.date, time(0, 65))
+        XCTAssertEqual(village.stories.last?.date, time(0, 18))
+        village.remove(id)
+        XCTAssertTrue(village.canAdd)
+        XCTAssertNil(village.reaction(for: id, now: time(0, 66)))
+        XCTAssertTrue(village.stories.isEmpty)
+        let replacement = try XCTUnwrap(village.add(name: "Extra", trait: .quiet, sprite: "iris", now: time(0, 67)))
+        XCTAssertNotEqual(id, replacement)
+        XCTAssertFalse(village.canAdd)
+    }
+}
+
+
+final class LivingVillageIntegrationTests: XCTestCase {
+    @MainActor
+    func testLifeRoundTripAndDeletion() async throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let life = VillageLifeSimulator(isDemoClock: false, now: start)
+        let bot = VillageBot(name: "Vera", specialty: "Research")
+        life.mergeLocalProfiles([bot], keepDemoFounders: false)
+        var saved = VillageHouseholds()
+        life.loadHouseholds(saved, now: start) { saved = $0; _ = $1 }
+        life.useChronicle(VillageChronicle(), births: [:], at: start)
+        let id = try XCTUnwrap(life.addResident(name: "Lille Knud", trait: .bully, sprite: "milo", now: start))
+        XCTAssertTrue(life.bots.contains { $0.id == id && $0.residentTrait == "bully" && $0.linkedAgentID == nil })
+        XCTAssertNotNil(saved.places[id])
+        XCTAssertNil(UUID(uuidString: id))
+        XCTAssertTrue(life.usePower(.inspire, on: id, now: start))
+        XCTAssertEqual(life.living.preferredZone(for: id, now: start), .video)
+        life.setFamilies(false)
+        life.mergeLocalProfiles([bot], keepDemoFounders: false)
+        XCTAssertEqual(life.bots.count, 2)
+        XCTAssertTrue(life.community(.invite, at: .cafe, now: start))
+        let snapshot = VillageSimulationSnapshot(states: [:], chronicle: life.chronicle, households: saved)
+        let data = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(VillageSimulationSnapshot.self, from: data)
+        let restored = VillageLifeSimulator(isDemoClock: false, now: start)
+        restored.mergeLocalProfiles([bot], keepDemoFounders: false)
+        restored.loadHouseholds(try XCTUnwrap(decoded.households), now: start) { saved = $0; _ = $1 }
+        restored.useChronicle(try XCTUnwrap(decoded.chronicle), births: [:], at: start)
+        XCTAssertEqual(restored.living.people[id]?.growth, 5)
+        XCTAssertFalse(restored.living.autoFamilies)
+        restored.removeResident(bot.id.uuidString)
+        XCTAssertEqual(restored.bots.count, 2)
+        restored.setPaused(true, at: start)
+        restored.removeResident(id)
+        XCTAssertNil(saved.places[id])
+        XCTAssertNil(saved.residents.people[id])
+        XCTAssertFalse(restored.bots.contains { $0.id == id })
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(saved), as: UTF8.self).contains("Lille Knud"))
+        XCTAssertNil(restored.chronicle.residents[id])
+        XCTAssertNotNil(restored.addResident(name: "Lille Knud", trait: .quiet, sprite: "noah", now: start))
+        restored.resetResidents()
+        XCTAssertEqual(restored.bots.map(\.id), [bot.id.uuidString])
+        XCTAssertTrue(saved.residents.stories.isEmpty)
+        XCTAssertTrue(saved.places.isEmpty)
+        XCTAssertNotNil(restored.chronicle.residents[bot.id.uuidString])
+    }
+
+    @MainActor
+    func testMeetingsUseClockPauseAndDemoIsolation() async throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let life = VillageLifeSimulator(isDemoClock: false, now: start)
+        life.mergeLocalProfiles([], keepDemoFounders: false)
+        var saved = VillageHouseholds()
+        life.loadHouseholds(saved, now: start) { saved = $0; _ = $1 }
+        let one = try XCTUnwrap(life.addResident(name: "Bølle", trait: .bully, sprite: "milo", now: start))
+        let two = try XCTUnwrap(life.addResident(name: "Nabo", trait: .quiet, sprite: "eva", now: start))
+        life.tick(now: start, hour: 10, reduceMotion: false)
+        XCTAssertLessThan(life.living.bond(one, two), 0)
+        XCTAssertEqual(life.bots.first { $0.id == two }?.residentReaction, "cloud.bolt.fill")
+        life.setPaused(true, at: start)
+        let frozen = life.living
+        life.tick(now: start.addingTimeInterval(80), hour: 10, reduceMotion: false)
+        XCTAssertEqual(life.living, frozen)
+        XCTAssertFalse(life.usePower(.mediate, on: one))
+        life.setPaused(false, at: start.addingTimeInterval(81))
+        XCTAssertTrue(life.usePower(.mediate, on: one, now: start.addingTimeInterval(82)))
+        XCTAssertGreaterThan(life.living.bond(one, two), 0)
+        let result = saved
+        life.resetDemo()
+        XCTAssertNil(life.addResident(name: "Demo", trait: .quiet, sprite: "adam"))
+        XCTAssertTrue(life.living.people.isEmpty)
+        XCTAssertEqual(result, saved)
+    }
+
+    func testOldSaveWithoutHouseholdsStillLoads() throws {
+        let oldData = Data(#"{"states":{},"paused":true}"#.utf8)
+        let result = try JSONDecoder().decode(VillageSimulationSnapshot.self, from: oldData)
+        XCTAssertEqual(result.paused, true)
+        XCTAssertNil(result.households)
+    }
+
+    @MainActor
+    func testCrowdedMapRespectsRealWorkAndReload() async throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let life = VillageLifeSimulator(isDemoClock: false, now: start)
+        let worker = VillageBot(name: "Vera", specialty: "Research")
+        life.mergeLocalProfiles([worker], keepDemoFounders: false)
+        var saved = VillageHouseholds()
+        life.loadHouseholds(saved, now: start) { saved = $0; _ = $1 }
+        life.useChronicle(VillageChronicle(), births: [:], at: start)
+        var busy = try XCTUnwrap(life.bots.first)
+        busy.pcJobRunning = true
+        busy.pcJobZone = .research
+        life.replaceBotForTesting(busy)
+        let traits = LivingVillage.Trait.allCases
+        for n in 1...23 {
+            let id = life.addResident(name: "Nabo \(n)", trait: traits[n % traits.count], sprite: "milo", now: start)
+            XCTAssertNotNil(id)
+        }
+        XCTAssertFalse(life.living.canAdd)
+        var visited = Set<VillageZoneID>()
+        var walks = 0
+        for second in 0...360 {
+            let now = start.addingTimeInterval(Double(second))
+            life.tick(now: now, hour: 10, reduceMotion: false)
+            let current = try XCTUnwrap(life.bots.first { $0.id == worker.id.uuidString })
+            XCTAssertTrue(current.pcJobRunning)
+            XCTAssertEqual(current.zoneID, .research)
+            XCTAssertNil(current.cafePartnerID)
+            XCTAssertEqual(Set(life.bots.map(\.id)).count, 24)
+            for bot in life.bots where bot.isVillageOnly {
+                visited.insert(bot.zoneID)
+                if bot.destinationZoneID != nil { walks += 1 }
+            }
+        }
+        XCTAssertEqual(visited.count, 4)
+        XCTAssertGreaterThan(walks, 0)
+        XCTAssertTrue(saved.residents.stories.contains { $0.ids.count > 1 })
+        XCTAssertFalse(saved.residents.stories.contains { $0.ids.contains(worker.id.uuidString) })
+        XCTAssertEqual(saved.places.count, 23)
+        let id = try XCTUnwrap(life.bots.first(where: { $0.isVillageOnly })?.id)
+        life.removeResident(id)
+        XCTAssertFalse(life.bots.contains { $0.cafePartnerID == id })
+        XCTAssertEqual(saved.places.count, 22)
+        let data = try JSONEncoder().encode(saved)
+        XCTAssertEqual(try JSONDecoder().decode(VillageHouseholds.self, from: data), saved)
     }
 }

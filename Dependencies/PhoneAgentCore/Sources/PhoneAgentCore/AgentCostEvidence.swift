@@ -6,6 +6,7 @@ public enum AgentCostEvidence {
     public static let scopeRules = """
         Du er kontrollør. Er der ekstra krav i opgaven, som rapporten om leverede priser IKKE opfylder?
         Appen læser filerne, kontrollerer beregningerne og gemmer teksten i feltet file som en lokal fil, hvis du godkender indholdet. Der bestilles, købes og sendes intet. Du skal ikke selv gemme noget.
+        Seneste rettelse gælder foran en ældre værdi for samme felt. Et tidligere fragtbeløb, der er erstattet af et nyt, er ikke et manglende krav. Andre krav står stadig ved magt.
         Dækket: fil, opdatering af fragt, totaler i danske kroner, sammenligning og valg af tilbud ud fra laveste samlede pris. "Laveste leverede pris" betyder en begrundet anbefaling af det tilbud, der koster mindst inklusive fragt. Et forbud mod køb eller bestilling er overholdt.
         Hvis kun dette ønskes, svar {"complete":true,"missing":[]}.
         Hvis der kræves mere, fx garanti, andre kriterier, gruppering, prisgrænse, modtager, bestemt format, tid, oversættelse, ekstern handling eller bevarelse af tidligere særlig tekst, svar {"complete":false,"missing":["kort ordret citat af det ekstra krav"]}.
@@ -14,7 +15,8 @@ public enum AgentCostEvidence {
 
     @MainActor static func coversRequest(_ task: AgentRecord, report: String, model: PhoneAgentLoop.Model) async throws -> Bool {
         struct Verdict: Decodable { let complete: Bool; let missing: [String] }
-        let payload = ["request": task.goal, "corrections": task.clarifications.joined(separator: "\n"), "file": report]
+        let payload = ["request": task.goal, "earlier": task.clarifications.dropLast().joined(separator: "\n"),
+                       "latestOverride": task.clarifications.last ?? "", "file": report]
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         guard data.count <= 8_000 else { return false }
         let raw = try await model(String(decoding: data, as: UTF8.self), scopeRules)
@@ -50,6 +52,17 @@ public enum AgentCostEvidence {
     struct Comparison {
         let quotes: [Quote]
         var unresolvedCorrection: String? = nil
+
+        func editableDeliveries(in task: AgentRecord) -> Set<UUID> {
+            guard unresolvedCorrection == nil, !task.hasUncertainChange, task.pending == nil,
+                  task.deletedResults.isEmpty else { return [] }
+            if task.state == .needsHelp, question == task.message,
+               let next = quotes.first(where: { $0.shipping == nil && !$0.bundledDelivery }) {
+                return [next.fileID]
+            }
+            guard task.state == .completed, question == nil else { return [] }
+            return Set(quotes.filter { !$0.bundledDelivery }.map(\.fileID))
+        }
 
         var question: String? {
             if let unresolvedCorrection { return unresolvedCorrection }
@@ -118,18 +131,30 @@ public enum AgentCostEvidence {
                 }
                 return !conflictingTotal && lines.contains { AgentCostEvidence.amounts($0).contains(quote.total!) }
             }
-            let winnerCue = #"(?:billigst\w*|billigere|lavest\w*|anbefal\w*|vælg|bedst\w*\s+(?:pris|køb|valg))"#
+            let winnerCue = #"(?:billigst\w*|billigere|lavest\w*|anbefal\w*|vælg(?:er)?|bedst\w*\s+(?:pris|køb|valg))"#
             func recommends(_ quote: Quote) -> Bool {
                 let label = AgentCostEvidence.namePattern(quote.label)
                 let before = label + #"(?:\s*\([^)]{1,35}\))?(?:['’]s)?\s+(?:(?:er|har|giver|bliver|tilbyder|tilbud|det|den|mest)\s+){0,4}"# + winnerCue
                 let after = winnerCue + #"(?:\s+(?:leverede?|pris|prisvalg|valg|tilbud|er|fra|at|jeg|derfor|vælge|levere[ts]?)){0,4}\s*[:=–-]?\s+"# + label
+                let decision = #"\b(?:valget|valget\s+falder\s+på|vinder(?:en)?|mit\s+valg|min\s+anbefaling|gå\s+med|til\s+fordel\s+for)\s*(?:er\s+|bliver\s+|[:–-]\s*)?"# + label
                 return segments.contains { line in
                     !AgentCostEvidence.has(line, #"\b(hvis|forudsat|ikke|ikke nødvendigvis)\b"#)
-                        && (AgentCostEvidence.has(line, before) || AgentCostEvidence.has(line, after))
+                        && (AgentCostEvidence.has(line, before) || AgentCostEvidence.has(line, after) ||
+                            AgentCostEvidence.has(line, decision))
                 }
             }
+            // A later correct verdict cannot cancel out a false comparison in
+            // the same document. Check the nearest amounts on each side.
+            let inverted = segments.contains { line in
+                guard let comparison = line.range(of: #"\b(?:lavere|mindre|billigere|højere|større|dyrere)\s+end\b"#, options: .regularExpression),
+                      let lhs = AgentCostEvidence.amounts(String(line[..<comparison.lowerBound])).last,
+                      let rhs = AgentCostEvidence.amounts(String(line[comparison.upperBound...])).first,
+                      quotes.contains(where: { $0.total == lhs }), quotes.contains(where: { $0.total == rhs }) else { return false }
+                let less = AgentCostEvidence.has(String(line[comparison]), #"lavere|mindre|billigere"#)
+                return less ? lhs >= rhs : lhs <= rhs
+            }
             let winners = quotes.filter { $0.total == lowest }
-            guard totalsSupported, winners.allSatisfy(recommends),
+            guard !inverted, totalsSupported, winners.allSatisfy(recommends),
                   !quotes.filter({ $0.total != lowest }).contains(where: recommends) else {
                 return "Kontrollér filer og seneste brugerrettelse. Forkert eller uklar pris/anbefaling i udkastet. Brug disse kontrollerede linjer i leverancen og bevar øvrige krav:\n" + summary
             }
@@ -147,6 +172,7 @@ public enum AgentCostEvidence {
         public let previous: String?
         public let correction: String?
         public let lowest: Bool
+        public let canEditDelivery: Bool
     }
 
     /// The inspector reads the same numbers as the verifier. A line from the
@@ -155,6 +181,7 @@ public enum AgentCostEvidence {
         guard unreadSources(in: task) == nil, let comparison = comparison(in: task),
               comparison.unresolvedCorrection == nil else { return [] }
         let minimum = comparison.question == nil ? comparison.quotes.compactMap(\.total).min() : nil
+        let editable = comparison.editableDeliveries(in: task)
         return comparison.quotes.map { quote in
             let sum = quote.total.map { format($0) + " DKK" } ?? "Fragt mangler"
             let equation: String
@@ -165,8 +192,32 @@ public enum AgentCostEvidence {
             return Breakdown(id: quote.fileID, name: quote.label, file: quote.filename, source: quote.sourceText,
                              calculation: quote.explanation + equation, amount: sum,
                              previous: quote.priorTotal.flatMap { $0 == quote.total ? nil : format($0) + " DKK" },
-                             correction: quote.correction, lowest: minimum != nil && quote.total == minimum)
+                             correction: quote.correction, lowest: minimum != nil && quote.total == minimum,
+                             canEditDelivery: editable.contains(quote.fileID))
         }
+    }
+
+    /// An edit is a normal clarification, bound to the same verified file on
+    /// every replay. Never copy untrusted names or excerpts into the request.
+    public static func deliveryEdit(in task: AgentRecord, id: UUID, amount: String) -> String? {
+        guard let value = deliveryAmount(amount.trimmingCharacters(in: .whitespaces)) else { return nil }
+        let text = deliveryEditPrefix + id.uuidString + "] til " + format(value) + " DKK."
+        guard AgentContinuation.explicitCostUpdate(text, previous: task, hasSharedMaterial: false)?.relation == .revise else { return nil }
+        return text
+    }
+
+    private static let deliveryEditPrefix = "Ret kun fragten for tilbud ["
+
+    private static func deliveryAmount(_ text: String) -> Decimal? {
+        guard text.wholeMatch(of: #/[0-9]{1,10}(?:[,.][0-9]{1,2})?/#) != nil else { return nil }
+        return Decimal(string: text.replacingOccurrences(of: ",", with: "."), locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private static func deliveryTarget(_ text: String, quotes: [Quote]) -> (index: Int, amount: Decimal)? {
+        guard let match = text.dropFirst(deliveryEditPrefix.count).wholeMatch(of: #/([0-9A-F-]{36})\] til ([0-9,]+) DKK\./#),
+              let id = UUID(uuidString: String(match.1)), let value = deliveryAmount(String(match.2)),
+              let index = quotes.firstIndex(where: { $0.fileID == id }), !quotes[index].bundledDelivery else { return nil }
+        return (index, value)
     }
 
     static func relevant(to task: AgentRecord) -> Bool {
@@ -274,6 +325,16 @@ public enum AgentCostEvidence {
         for correction in task.clarifications {
             // Only a correction naming one source and the monetary delivery field
             // may replace that source's cost. Ambiguity goes back to normal planning.
+            if correction.hasPrefix(deliveryEditPrefix) {
+                // A missing or replaced source must not fall through to matching
+                // arbitrary words in a filename, or to the only missing price.
+                guard unresolved == nil, let target = deliveryTarget(correction, quotes: quotes),
+                      !task.deletedResults.contains(quotes[target.index].fileID) else { return nil }
+                quotes[target.index].priorTotal = quotes[target.index].total
+                quotes[target.index].shipping = target.amount
+                quotes[target.index].correction = correction
+                continue
+            }
             let values = amounts(correction)
             if let reply = rateReply(correction), usedRates.contains(reply.unit) { continue }
             if let index = deliveryField(in: correction, quotes: quotes, allowBare: true),
@@ -345,6 +406,10 @@ public enum AgentCostEvidence {
         if task.state == .needsHelp, let question = missingRate(in: task), question == task.message,
            let rate = rateReply(text), question.hasSuffix("pr. " + rate.unit.uppercased() + ".") { return true }
         guard let comparison = comparison(in: task), comparison.unresolvedCorrection == nil else { return false }
+        if text.hasPrefix(deliveryEditPrefix) {
+            guard let target = deliveryTarget(text, quotes: comparison.quotes) else { return false }
+            return comparison.editableDeliveries(in: task).contains(comparison.quotes[target.index].fileID)
+        }
         let open = task.state == .needsHelp && comparison.question == task.message
         guard open || task.state == .completed,
               let index = deliveryField(in: text, quotes: comparison.quotes, allowBare: open) else { return false }

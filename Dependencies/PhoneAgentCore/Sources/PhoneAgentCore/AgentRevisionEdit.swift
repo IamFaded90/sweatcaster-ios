@@ -85,7 +85,9 @@ public enum AgentRevisionEdit {
             return source + "\n\n" + clause
         }
         guard kind == .change, let instruction = affirmativeEdit(request) else { return nil }
-        return literalReplacement(source:source, request:instruction) ?? singleTimeChange(source:source, request:instruction)
+        return explicitSubstitution(source:source, request:request)
+            ?? literalReplacement(source:source, request:instruction)
+            ?? singleTimeChange(source:source, request:instruction)
     }
 
     static func apply(_ raw: String, source: String, request: String, kind: Kind) throws -> String {
@@ -139,7 +141,7 @@ public enum AgentRevisionEdit {
         guard request.range(of:#"(?i)\b(?:medmindre|kun hvis|only if|unless)\b"#,options:.regularExpression) == nil else { return nil }
         let clauses = request.replacingOccurrences(of:#"[.!?;](?=\s+|$)"#,with:"\n",options:.regularExpression)
             .replacingOccurrences(of:#"(?i),\s*(?:men|but)\s+"#,with:"\n",options:.regularExpression)
-        let verb = #"(?:ret|skift|ændr|erstat|tilføj|nævn|præcis[eé]r|fjern|slet|brug|vælg|skriv|forkort|gør|change|replace|remove|delete|add|use|make)"#
+        let verb = #"(?:ret|skift|ændr|erstat|byt|udskift|tilføj|nævn|præcis[eé]r|fjern|slet|brug|vælg|skriv|forkort|gør|change|replace|remove|delete|add|use|make)"#
         let forbidden = #"(?i)\b"# + verb + #"\s+(?:(?:den|det|gerne|dog)\s+){0,2}(?:ikke|aldrig)\b|\b(?:ikke|aldrig|not|never|don't|don’t)\s+(?:(?:at|ever|to)\s+)?"# + verb + #"\b|\b(?:er|bliver|må|skal|is|should|must|will)\s+(?:ikke|not)\b"#
         let permitted = clauses.components(separatedBy:.newlines).filter {
             $0.range(of:forbidden,options:.regularExpression) == nil
@@ -152,6 +154,100 @@ public enum AgentRevisionEdit {
     // language a proposed edit still has to pass targeted validation below.
     private static let forwardLead = #"(?i)(?:\b(?:ret|skift|ændr|skifter|ændres|opdat[eé]r|change|switch|set)\b(?:\s+[\p{L}-]+){0,5}\s+(?:fra|from)|(?:^|[.!?:]\s*)(?:fra|from)|\b(?:ret|skift|ændr|erstat|udskift|replace|change))\s+"#
     private static let reverseLead = #"(?i)(?:^\s*|:\s*|\b(?:bliver|er|brug|vælg|skriv|skal være|use|choose|should be|is|will be)\s+)"#
+
+    // These rules are intentionally anchored to a single owner instruction.
+    // Ignore only a trailing preserve/save convention, never an arbitrary clause,
+    // a conditional, an example, a second change or an external action.
+    private static func editClause(_ message: String) -> String? {
+        guard message.utf8.count <= 2_000,
+              message.range(of: #"(?i)\b(?:ikke|aldrig|ingen|hvis|medmindre|ellers|eller|not|never|unless|if)\b"#,
+                            options: .regularExpression) == nil else { return nil }
+        var text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A save qualifier describes the same local revision. Accept only a
+        // closed set of version/preservation forms, never a path or recipient.
+        let version = #"(?:(?:den nye|en ny) version|(?:(?:den|det|dokumentet|teksten|rettelsen) )?(?:(?:i (?:samme|den samme) fil|i (?:samme|det samme) dokument) )?som en ny version)"#
+        let save = #"gem(?:\s+(?:igen|"# + version + #"|rettelsen(?: uden andre ændringer)?|(?:med )?resten uændret))?"#
+        let suffix = #"(?i)(?:[.!;]\s+|\s+og\s+)(?:(?:bevar|behold)\s+resten(?:\s+(?:ordret|uændret))?(?:\s+og\s+gem(?:\s+en\s+ny\s+version)?)?|alt andet som før|"# + save + #")[.!]?$"#
+        for _ in 0..<2 {
+            if let range = text.range(of: suffix, options: .regularExpression) { text.removeSubrange(range) }
+        }
+        return text
+    }
+
+    private static func fields(_ pattern: String, _ text: String) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: "(?i)^" + pattern + #"[.!]?$"#),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in:text)) else { return nil }
+        return (1..<match.numberOfRanges).map { i in
+            Range(match.range(at:i), in:text).map { String(text[$0]) } ?? ""
+        }
+    }
+
+    // Both operands must be supplied by the owner. Never infer a replacement
+    // by treating the word preceding "med" as the search expression.
+    static func explicitSubstitution(source: String, request: String) -> String? {
+        guard let clause = editClause(request) else { return nil }
+        let value = #"([«“"\x60][^«»“”"\x60\n]{1,160}[»”"\x60]|[\p{L}\p{M}\p{N}_]+(?:[.:/-][\p{L}\p{M}\p{N}_]+)*)"#
+        let named = #"(?:(?:kan|vil) du (?:lige )?)?(?:byt(?:te)?|udskift(?:e)?|erstat(?:te)?)\s+(?:(?:kun|blot|udelukkende)\s+)?(?:(?:navnet|ordet|koden|nummeret|betegnelsen|udtrykket|teksten)\s+)?"#
+        let old, new: String
+        let label: String?
+        var requiresClockLabel = false
+        let directional = #"(?:(?:kan|vil) du (?:lige )?)?(?:ret(?:te)?|skift(?:e)?|ændr(?:e)?)\s+(?:kun|blot|udelukkende)\s+"#
+        // "Ret kun tiden til 09.30" names a field, not the literal word
+        // "tiden". For a bare "til" require quoted text or matching values.
+        func literalPair() -> [String]? {
+            guard let pair = fields(directional + value + #"\s+til\s+"# + value, clause) else { return nil }
+            let weekday = #"(?:mandag|tirsdag|onsdag|torsdag|fredag|lørdag|søndag)"#
+            if pair[0].first.map({ "«“\"\u{60}".contains($0) }) == true ||
+                pair.allSatisfy({ $0.first?.isUppercase == true && $0.allSatisfy(\.isLetter) }) ||
+                pair.allSatisfy({ fields(weekday, $0) != nil }) ||
+                pair.allSatisfy({ $0.allSatisfy(\.isNumber) }) ||
+                pair.allSatisfy({ fields(#"(?:[01]?\d|2[0-3])[:.][0-5]\d"#, $0) != nil }) {
+                return pair
+            }
+            return nil
+        }
+        if let pair = fields(named + value + #"\s+(?:ud med|med|til)\s+"# + value, clause)
+            ?? fields(directional + value + #"\s+ud med\s+"# + value, clause)
+            ?? literalPair() {
+            let marks = CharacterSet(charactersIn:"«»“”\"\u{60}")
+            old = pair[0].trimmingCharacters(in: marks)
+            new = pair[1].trimmingCharacters(in: marks)
+            label = nil
+        } else if let pair = fields(#"(?:nu er det|det er nu|det skal være|der skal stå)\s+"# + value + #"\s+i stedet for\s+"# + value +
+                                    #"(?:[.;]\s+(?:bevar|behold) (dagen|ugedagen|tidspunktet|datoen)(?: fra (?:sidste|forrige) rettelse)?)?"#, clause) {
+            let marks = CharacterSet(charactersIn:"«»“”\"\u{60}")
+            new = pair[0].trimmingCharacters(in:marks)
+            old = pair[1].trimmingCharacters(in:marks)
+            if !pair[2].isEmpty {
+                // Only a proper-name substitution can be independent of a
+                // concurrent request to keep a calendar field as it was.
+                guard [old,new].allSatisfy({ word in
+                    word.first?.isUppercase == true && word.allSatisfy(\.isLetter) &&
+                        word.range(of: #"(?i)(?:dag|day)$"#,options:.regularExpression) == nil
+                }) else { return nil }
+            }
+            label = nil
+        } else if let pair = fields(#"(?:gem (?:igen )?med )?(?:tiden|tidspunktet|klokkeslættet) ((?:[01]?\d|2[0-3])[:.][0-5]\d) i stedet for ((?:[01]?\d|2[0-3])[:.][0-5]\d)"#, clause) {
+            new = pair[0]; old = pair[1]; label = nil; requiresClockLabel = true
+        } else if let parts = fields(#"(?:(?:det er|og så|nu)\s+)?([\p{L}]+)\s+(\d+)\s+i stedet for\s+(\d+)"#, clause) {
+            label = parts[0]; new = parts[1]; old = parts[2]
+        } else { return nil }
+        guard old != new, !old.isEmpty, !new.isEmpty,
+              let range = source.range(of:old,options:.caseInsensitive),
+              range == source.range(of:old,options:[.caseInsensitive,.backwards]) else { return nil }
+        let boundaries = Set(tokenRanges(source).flatMap { [$0.lowerBound,$0.upperBound] })
+        guard boundaries.contains(range.lowerBound), boundaries.contains(range.upperBound) else { return nil }
+        if requiresClockLabel, old.contains("."),
+           source[..<range.lowerBound].suffix(35).range(of:#"(?i)\b(?:kl\.?|klokken|tidspunkt(?:et)?(?: er)?)\s*$"#,
+                                                      options:.regularExpression) == nil { return nil }
+        if let label {
+            let prefix = source[..<range.lowerBound]
+            guard prefix.range(of: #"(?i)\b"# + NSRegularExpression.escapedPattern(for:label) + #"\h+$"#,
+                               options:.regularExpression) != nil else { return nil }
+        }
+        return source.replacingCharacters(in: range, with: new)
+    }
+
     private static func literalReplacement(source: String, request: String) -> String? {
         let value = #"([«“"\x60][^«»“”"\x60\n]{1,160}[»”"\x60]|[\p{L}\p{M}\p{N}_]+(?:[.:/-][\p{L}\p{M}\p{N}_]+)*)"#
         let end = #"(?=\s*(?:[.!?;](?=\s|$)|$))"#
@@ -214,9 +310,75 @@ public enum AgentRevisionEdit {
 
     // Work in complete tokens, with all whitespace and punctuation retained. A time,
     // decimal or identifier cannot be changed by proposing only a slice of it.
-    private static let tokenPattern = try! NSRegularExpression(pattern: #"[0-9]+(?:[.:,/-][0-9]+)+|[\p{L}\p{M}\p{N}_]+|\s+|."#)
+    private static let tokenPattern = try! NSRegularExpression(pattern: #"[0-9]+(?:[.:,/-][0-9]+)+|[\p{L}\p{M}\p{N}_]+(?:[-/][\p{L}\p{M}\p{N}_]+)*|\s+|."#)
     private static func tokenRanges(_ text: String) -> [Range<String.Index>] {
         tokenPattern.matches(in: text, range: NSRange(text.startIndex..., in:text)).compactMap { Range($0.range, in:text) }
+    }
+
+    // A suggested single-token delta needs an independently checked link to
+    // its source field. Like-looking codes, colours or proper nouns alone
+    // are not permission to change a different occurrence.
+    private static func identifiedValue(_ old: String, _ new: String, source: String, request: String) -> Bool {
+        guard let clause = editClause(request), old != new, tokenRanges(new).count == 1,
+              let range = source.range(of:old,options:.literal),
+              range == source.range(of:old,options:[.literal,.backwards]),
+              tokenRanges(source).contains(range) else { return false }
+        let before = String(source[..<range.lowerBound].suffix(96))
+        let after = String(source[range.upperBound...].prefix(96))
+        let value = NSRegularExpression.escapedPattern(for:new)
+        func count(_ pattern: String) -> Int {
+            guard let regex = try? NSRegularExpression(pattern:pattern,options:.caseInsensitive) else { return 0 }
+            return regex.numberOfMatches(in: source, range:NSRange(source.startIndex...,in:source))
+        }
+        let identifier = #"([a-z]{1,14}[-_]?)\d{1,15}"#
+        let change = #"(?:ret|ændr|skift|just[eé]r|opdat[eé]r)(?: kun| blot| udelukkende)?"#
+        let idField = #"(?:[\p{L}-]*(?:nummer(?:et)?|kode(?:n)?|reference(?:n)?|nr)|(?:[\p{L}]+-)?id)"#
+        if let from = fields(identifier, old), let to = fields(identifier, new), from == to,
+           fields(#"(?:(?:det|den) (?:korrekte|rigtige|nye) "# + idField + #" er|der skal stå|"# + change + " " + idField + #" til)\s+"# + value + #"(?: i stedet)?"#, clause) != nil {
+            if let label = before.range(of: #"(?i)\b"# + idField + #"(?=\h*[:=]?\h*$)"#, options:.regularExpression),
+               clause.range(of: #"(?i)\b"# + idField + #"\b"#, options:.regularExpression) != nil {
+                func stem(_ word: String) -> String {
+                    word.lowercased().replacingOccurrences(of:#"(nummer)et$|(kode|reference)n$"#,with:"$1$2",options:.regularExpression)
+                }
+                let expected = stem(String(before[label]))
+                guard words(clause).contains(where:{ stem($0) == expected }) else { return false }
+            }
+            return count(#"\b"# + identifier + #"\b"#) == 1
+        }
+        if old.allSatisfy(\.isNumber), new.allSatisfy(\.isNumber),
+           let parts = fields(#"(?:der er |det er |der skal være )?"# + value + #" ([\p{L}]+)(?: (?:på|i|pr\.) (?:en |et )?([\p{L}]+))?[.!;]\s+"# + change + #" (?:antallet|antal|mængden)"#, clause) {
+            if !parts[1].isEmpty {
+                let container = #"\b"# + NSRegularExpression.escapedPattern(for:parts[1]) + #"\b"#
+                guard count(container) == 1,
+                      before.range(of:"(?i)" + container + #"[^.;!?\n]*$"#, options:.regularExpression) != nil ||
+                      after.range(of:#"(?i)^[^.;!?\n]*"# + container, options:.regularExpression) != nil else { return false }
+            }
+            let unit = #"\h+"# + NSRegularExpression.escapedPattern(for: parts[0]) + #"\b"#
+            return after.range(of:"(?i)^" + unit,options:.regularExpression) != nil && count(#"\b\d+"# + unit) == 1
+        }
+        if let parts = fields(change + #" farven på ([\p{L}]+) til "# + value, clause) {
+            let colour = #"(?:sort|hvid|grøn|rød|gul|brun|grå|blå|orange|lilla|rosa|pink|violet|turkis|beige)(?:t|e|te)?"#
+            guard fields(colour, old) != nil, fields(colour, new) != nil,
+                  let noun = after.split(whereSeparator:{ !$0.isLetter }).first, after.first?.isWhitespace == true else { return false }
+            let word = NSRegularExpression.escapedPattern(for:String(noun))
+            return fields(word + #"(?:n|t|en|et|ne|ene)?"#, parts[0]) != nil && count(#"\b"# + colour + #"\h+"# + word + #"\b"#) == 1
+        }
+        if let parts = fields(#"([\p{L}]+) hedder (?:nu )?"# + value, clause),
+           old.first?.isUppercase == true, new.first?.isUppercase == true,
+           let field = before.split(whereSeparator:{ !$0.isLetter }).last {
+            let word = NSRegularExpression.escapedPattern(for:String(field))
+            return fields(word + #"(?:n|t|en|et)?"#, parts[0]) != nil &&
+                before.range(of: #"(?i)\b"# + word + #"\h+$"#, options:.regularExpression) != nil &&
+                count(#"\b"# + word + #"\b"#) == 1
+        }
+        if fields(#"(?:(?:det var |det er )?"# + value + #",? (?:der )?skal stå som land|"# + change + #" landet til "# + value + ")", clause) != nil,
+           before.range(of:#"(?i)\b(?:i|fra|til|land(?:et)?(?: er)?:?)\h+$"#,options:.regularExpression) != nil {
+            let locale = Locale(identifier: "da_DK")
+            let countries = Set(Locale.Region.isoRegions.compactMap { locale.localizedString(forRegionCode:$0.identifier) })
+            return countries.contains(old) && countries.contains(new) &&
+                tokenRanges(source).filter { countries.contains(String(source[$0])) }.count == 1
+        }
+        return false
     }
 
     private static func targeted(_ patch: Patch, range: Range<String.Index>, source: String, request: String) -> Bool {
@@ -254,6 +416,8 @@ public enum AgentRevisionEdit {
             return contains(removed) && user.range(of: #"(?i)\b(?:fjern|slet|udelad|remove|delete|omit)\s+(?:(?:ordet|teksten|the word)\s+)?[«“"]?"# + phrase, options:.regularExpression) != nil
         }
         guard contains(inserted) else { return false }
+        if old.joined() == removed, new.joined() == inserted,
+           identifiedValue(removed, inserted, source:source, request:request) { return true }
         if contains(removed) {
             // A unique patch anchor does not imply a unique field: both start and end
             // can be Thursday. Don't trust the model to resolve an ambiguous value.

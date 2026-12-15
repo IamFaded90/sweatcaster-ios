@@ -19,6 +19,9 @@ struct ChatView: View {
 
     struct AgentTaskDraft: Identifiable {
         let id = UUID()
+        let session: UUID
+        let owner: UUID
+        let turn: UUID
         let text: String
     }
 
@@ -48,6 +51,7 @@ struct ChatView: View {
     let initialSearch: String
     private let preferPhone: Bool
     private let embedded: Bool
+    @Binding private var focusRequest: Bool
     private let newConversationRequest: UUID?
     private let onConsumeNewConversation: (() -> Void)?
     let openBots: (() -> Void)?
@@ -59,8 +63,8 @@ struct ChatView: View {
     @Environment(\.scenePhase) var chatScenePhase
     @State private var chatPortraitIndex = 0
     @State var showHistory = false
+    @State private var confirmsClearChat = false
     @State var agentMode = false
-    @State var agentUsesPC = false
     @State var selectedTaskAgent: UUID?
     @State var needsOwnerChoice = false
     @State var showSongStudio = false
@@ -74,14 +78,22 @@ struct ChatView: View {
     @State var showChatCamera = false
     @State var capturedPhotoData: Data?
     @State var showChatSettings = false
+    @State var showServiceCenter = false
+    @State var showConversationAgents = false
+    @State var requestedVoiceBot: UUID?
+    @State var voiceConversationBot: VillageBot?
+    @State var showContextBudget = false
+    @State var compactLocalHistory = false
+    @State var chatShelf: [UUID: ChatShelfMark] = [:]
     @State private var handledNewConversation: UUID?
     @State var sessionID = UUID()
     @State var phonePromptCache = PhonePromptCache()
     @State var draft = ""
+    @State var dayPlanRequest: DayPlan.Request?
+    @State var instagramRequest: ChatInstagramHandoff?
     @AppStorage var savedDraft: String
     @State var turns: [ChatTurn] = []
     @State var status: String?
-    @State var streamedText = ""
     @State var responseDuration: (turnID: UUID, seconds: Int)?
     @State var task: Task<Void, Never>?
     @State var activePhoneTaskID: UUID?
@@ -129,7 +141,8 @@ struct ChatView: View {
     @State var archivedSessions: [SavedAgentSession] = []
     @State var favoritesOnly = false
     @State var scrollRequest = 0
-    @State private var messageJumpID: UUID?
+    @State var messageJump: ChatHistoryMatch.ID?
+    @State private var transcriptReading = ChatFollowState()
     @State var showComposerTools = false
     @State var showEverydayTools = false
     @State var agentTaskDraft: AgentTaskDraft?
@@ -198,6 +211,7 @@ struct ChatView: View {
     ]
     var chatPortraitName: String { Self.chatPortraits[chatPortraitIndex] }
     private var rotatesChatPortrait: Bool {
+        chatVisible && showHistory && chatSearch.isEmpty && !composerFocused && task == nil &&
         chatScenePhase == .active && !reduceMotion && !calmMotion
     }
 
@@ -206,7 +220,8 @@ struct ChatView: View {
          pcTargetAddress: String? = nil, pcQueueTargetID: String? = nil,
          pcConnectionError: APIError? = nil, reconnectPC: (() -> Void)? = nil,
          initialSearch: String = "", openPrivateStudio: (() -> Void)? = nil, preferPhone: Bool = false,
-         embedded: Bool = false, newConversationRequest: UUID? = nil, onConsumeNewConversation: (() -> Void)? = nil,
+         embedded: Bool = false, focusRequest: Binding<Bool> = .constant(false),
+         newConversationRequest: UUID? = nil, onConsumeNewConversation: (() -> Void)? = nil,
          openBots: (() -> Void)? = nil, onConsumeSearch: (() -> Void)? = nil, onConsumePhonePreference: (() -> Void)? = nil,
          onComposerFocusChange: ((Bool) -> Void)? = nil,
          openDestination: ((ChatHubDestination) -> Void)? = nil) {
@@ -226,6 +241,7 @@ struct ChatView: View {
         self.initialSearch = FadedSearchIndex.boundedQuery(initialSearch)
         self.preferPhone = preferPhone
         self.embedded = embedded
+        _focusRequest = focusRequest
         self.newConversationRequest = newConversationRequest
         self.onConsumeNewConversation = onConsumeNewConversation
         self.openBots = openBots
@@ -248,6 +264,12 @@ struct ChatView: View {
         }
         .tint(palette.isDark ? palette.lime : palette.text)
         .sheet(isPresented: $showPhoneModelSetup) { PhoneModelsView() }
+        .sheet(item: $dayPlanRequest) { request in
+            DayPlanDestination(owner: preferenceOwnerID, request: request)
+        }
+        .sheet(item: $instagramRequest) { request in
+            instagramHandoff(request)
+        }
         .sheet(isPresented: $showPCModelSetup, onDismiss: { Task { await loadModels() } }) {
             NavigationStack {
                 PCModelsView(api: api as? LiveAPI) { model in
@@ -264,6 +286,21 @@ struct ChatView: View {
             }
         }
         .sheet(isPresented: $showChatSettings) { chatSettingsSheet }
+        .sheet(isPresented: $showServiceCenter) {
+            NavigationStack {
+                ConnectionsView(title: "Forbindelser", showServices: true, pcAPI: api as? LiveAPI)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Luk") { showServiceCenter = false }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: $showConversationAgents, onDismiss: openRequestedVoiceChat) { conversationAgentPicker }
+        .sheet(item: $voiceConversationBot) { bot in
+            AgentPhoneChat(bot: bot, api: api as? LiveAPI, startsOnPhone: true, showsVoiceControls: true)
+        }
+        .sheet(isPresented: $showContextBudget) { historyBudgetSheet }
         .sheet(isPresented: $showCloudConnections) {
             NavigationStack {
                 MobileCloudConnections(api: api as? LiveAPI)
@@ -282,7 +319,7 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showComposerTools, onDismiss: finishComposerTools) { composerToolsSheet }
         .sheet(item: $agentTaskDraft) { input in
-            agentHandoff(input.text)
+            agentHandoff(input)
         }
         .sheet(isPresented: $showEverydayTools) {
             NavigationStack {
@@ -297,7 +334,7 @@ struct ChatView: View {
         .sheet(item: $droppedPhoto) { photo in
             LocalImageAnalysisView(data: photo.data, onChooseNote: attachPhotoExcerpt, api: api as? LiveAPI)
         }
-        .onChange(of: sessionID) { imageRevision = nil; stagedPhoto = nil; sentPhotos = [:]; messageJumpID = nil; recentPickedPhotos = [] }
+        .onChange(of: sessionID) { instagramRequest = nil; imageRevision = nil; stagedPhoto = nil; sentPhotos = [:]; recentPickedPhotos = [] }
         .onChange(of: stagedPhoto != nil) { _, attached in if attached { imageRevision = nil } }
         .onChange(of: agentMode) { composerFocused = false }
         .task(id: removedTurns.last?.turn.id) { await expireUndo() }
@@ -348,7 +385,7 @@ struct ChatView: View {
             .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.25), value: showHistory)
         }
         .background {
-            FadedBackground()
+            FadedBackground(variant: .conversation)
         }
     }
 
@@ -363,56 +400,78 @@ struct ChatView: View {
             .disabled(task != nil || dictation.active)
             .onChange(of: agentMode) { showHistory = false }
             ChatSidebarView(query: $chatSearch, mascot: chatPortraitName, sessions: historySessions, selectedID: sessionID,
-                            isBusy: task != nil, activeTurns: turns) {
+                            isBusy: task != nil || dictation.active, owner: preferenceOwnerID,
+                            marks: chatShelf, changeMark: changeShelfMark, activeTurns: agentScopedTurns) {
                 let previous = sessionID
                 newConversation()
                 if sessionID != previous { agentMode = false; showHistory = false }
-            } select: { session in
-                if openConversation(session) { agentMode = false; showHistory = false }
-            } jumpToTurn: { id in
+            } select: { session, turnID in
+                guard openConversation(session) else { return }
                 agentMode = false
-                favoritesOnly = false
                 showHistory = false
-                messageJumpID = id
+                if let turnID { jumpToHistoryMessage(turnID) }
+            } jumpToTurn: { id in
+                jumpToHistoryMessage(id)
             }
             chatSidebarDestinations
         }
+    }
+
+    private func jumpToHistoryMessage(_ id: UUID) {
+        guard task == nil, turns.contains(where: { $0.id == id }) else { return }
+        agentMode = false
+        favoritesOnly = false
+        showHistory = false
+        transcriptReading.browseEarlier()
+        messageJump = .init(session: sessionID, turn: id)
     }
 
     private func chatContent(userBubbleWidth: CGFloat, wide: Bool, compactHeight: Bool) -> some View {
         ScrollViewReader { proxy in
             let column = chatColumn(userBubbleWidth: userBubbleWidth, wide: wide,
                                     compactHeight: compactHeight, proxy: proxy)
-            observeChatEvents(column, proxy: proxy)
+            observeChatEvents(column)
         }
     }
 
-    private func transcriptScroll(userBubbleWidth: CGFloat) -> some View {
+    private func transcriptScroll(userBubbleWidth: CGFloat, proxy: ScrollViewProxy) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FadedSpacing.section) {
                 if !outboxEntries.isEmpty { outboxPanel.id("chat-outbox") }
                 if turns.isEmpty && task == nil {
-                    chatWelcome
+                    if !composerFocused { chatWelcome }
                 } else if favoritesOnly && !turns.contains(where: { $0.favorite == true }) && task == nil {
                     FadedEmptyState(icon: "star", title: "Ingen favoritter i samtalen",
                                     detail: "Markér et svar som favorit via menuen ved svaret.",
                                     actionTitle: "Vis alle beskeder") { favoritesOnly = false }
                 }
                 transcriptRows(userBubbleWidth: userBubbleWidth)
-                chatAgentActivity
+                if !demo, chatVisible, chatScenePhase == .active, loaded, task == nil, !voiceMode, !dictation.active,
+                   !showComposerTools, imageRevision == nil, stagedPhoto == nil, documentImportTask == nil,
+                   preferenceOwnerID != VillageBot.lumiID, effectiveReplySource == .phone {
+                    AgentWorkflowSuggestion(owner: preferenceOwnerID, draft: $draft, limit: 2_000)
+                        .id(preferenceOwnerID)
+                }
+                // Registered work has its own live journal. A finished request can
+                // still be waiting for approval, an answer or a safe restart.
+                if activePhoneTaskID == nil && turns.last?.phoneTaskID == nil { chatAgentActivity }
                 if let sourceExcerpt {
                     DisclosureGroup("Lokal reference · Notes") {
                         Text(sourceExcerpt)
                         Text("Fundet på telefonen. Referencen blev ikke sendt til PC’en.").font(.caption)
                     }
                 }
+                if !ownerNeedsSelection { chatSetupNotices }
                 Color.clear.frame(height: 1).id("chat-bottom")
             }
             .padding(FadedSpacing.edge)
         }
         .scrollDismissesKeyboard(.interactively)
-        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(turns.isEmpty && task == nil ? .center : .bottom, for: .alignment)
+        .modifier(ChatTranscriptFollow(reading: $transcriptReading, proxy: proxy, bottom: "chat-bottom",
+                                       session: sessionID, latest: turns.last?.id, reply: turns.last?.reply,
+                                       request: scrollRequest, jumping: messageJump != nil))
     }
 
     private func chatColumn(userBubbleWidth: CGFloat, wide: Bool, compactHeight: Bool,
@@ -421,6 +480,7 @@ struct ChatView: View {
         let column = VStack(spacing: 0) {
             if !compactEditing {
                 chatHeading(wide: wide) {
+                    transcriptReading.browseEarlier()
                     withAnimation(reduceMotion || calmMotion ? nil : .easeOut(duration: 0.2)) {
                         proxy.scrollTo("chat-outbox", anchor: .top)
                     }
@@ -432,17 +492,12 @@ struct ChatView: View {
             if agentMode {
                 chatAgentWorkspace
             } else {
-                transcriptScroll(userBubbleWidth: userBubbleWidth)
+                transcriptScroll(userBubbleWidth: userBubbleWidth, proxy: proxy)
                 if ownerNeedsSelection { chooseChatOwner }
                 else {
-                    if !demo && !compactEditing {
-                        PhoneAgentLiveControls(id: activePhoneTaskID ?? agentScopedTurns.last?.phoneTaskID, owner: preferenceOwnerID)
-                        if chatVisible, chatScenePhase == .active, loaded, task == nil, !voiceMode, !dictation.active,
-                           !showComposerTools, imageRevision == nil, stagedPhoto == nil, documentImportTask == nil,
-                           preferenceOwnerID != VillageBot.lumiID, effectiveReplySource == .phone {
-                            AgentWorkflowSuggestion(owner: preferenceOwnerID, draft: $draft, limit: 2_000)
-                                .id(preferenceOwnerID)
-                        }
+                    if !demo, let id = activePhoneTaskID ?? turns.last?.phoneTaskID,
+                       !favoritesOnly || turns.last?.favorite == true {
+                        PhoneAgentLiveControls(id: id, owner: preferenceOwnerID)
                     }
                     composer(compact: compactEditing, showHistoryShortcut: !wide).layoutPriority(1)
                 }
@@ -463,23 +518,27 @@ struct ChatView: View {
             }
             .onChange(of: composerFocused) { _, focused in
                 onComposerFocusChange?(focused)
-                if focused { scrollChat(proxy) }
             }
-            .onChange(of: turns.count) { scrollChat(proxy) }
-            .onChange(of: streamedText) { scrollChat(proxy) }
-            .onChange(of: scrollRequest) { scrollChat(proxy) }
-            .task(id: messageJumpID) {
-                guard let id = messageJumpID else { return }
+            .task(id: focusRequest) {
+                guard embedded && focusRequest else { return }
                 await Task.yield()
-                guard !Task.isCancelled, messageJumpID == id else { return }
+                guard !Task.isCancelled, focusRequest else { return }
+                focusRequest = false
+                if !showHistory && !ownerNeedsSelection { composerFocused = true }
+            }
+            .task(id: messageJump) {
+                guard let target = messageJump else { return }
+                await Task.yield()
+                guard !Task.isCancelled, messageJump == target else { return }
+                defer { messageJump = nil }
+                guard sessionID == target.session, turns.contains(where: { $0.id == target.turn }) else { return }
                 withAnimation(reduceMotion || calmMotion ? nil : .easeOut(duration: 0.2)) {
-                    proxy.scrollTo(id, anchor: .top)
+                    proxy.scrollTo(target.turn, anchor: .top)
                 }
-                messageJumpID = nil
             }
     }
 
-    private func observeChatEvents<Content: View>(_ content: Content, proxy: ScrollViewProxy) -> some View {
+    private func observeChatEvents<Content: View>(_ content: Content) -> some View {
         let lifecycle = content
             .onChange(of: effectiveReplySource) {
                 phonePromptCache = PhonePromptCache()
@@ -493,15 +552,22 @@ struct ChatView: View {
                 }
             }
             .onChange(of: phoneModel) { phonePromptCache = PhonePromptCache() }
-            .onChange(of: draft) { _, value in if loaded { savedDraft = value } }
+            .task(id: draft) { @MainActor in
+                guard loaded, draft != savedDraft else { return }
+                let pendingDraft = draft
+                do { try await Task.sleep(for: .milliseconds(350)) }
+                catch { return }
+                guard !Task.isCancelled, draft == pendingDraft, savedDraft != pendingDraft else { return }
+                savedDraft = pendingDraft
+            }
             .onAppear {
                 chatVisible = true
                 ChatScreenWake.hold(wakeID, whileReplying: chatScenePhase == .active && task != nil)
                 prepareConversation()
                 consumeEntryRequests()
-                scrollChat(proxy)
             }
             .onDisappear {
+                if loaded, savedDraft != draft { savedDraft = draft }
                 chatVisible = false
                 documentImportTask?.cancel()
                 phonePromptCache = PhonePromptCache()
@@ -526,6 +592,7 @@ struct ChatView: View {
             }
             .onChange(of: chatScenePhase) { _, phase in
                 ChatScreenWake.hold(wakeID, whileReplying: chatVisible && phase == .active && task != nil)
+                if phase == .background, loaded, savedDraft != draft { savedDraft = draft }
                 if phase == .background { phonePromptCache = PhonePromptCache(); dictation.stop(); stopChatSpeech() }
             }
             .onReceive(NotificationCenter.default.publisher(for: PCChatOutbox.didChange)) { _ in reloadOutbox() }
@@ -567,6 +634,7 @@ struct ChatView: View {
     private func consumeEntryRequests() {
         guard loaded else { return }
         if !initialSearch.isEmpty {
+            composerFocused = false
             chatSearch = initialSearch
             refreshHistorySessions()
             showHistory = true
@@ -585,16 +653,34 @@ struct ChatView: View {
     }
 
     private func chatHeading(wide: Bool, revealOutbox: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: FadedSpacing.xs) {
-                if !wide {
-                    headerButton("Åbn sidemenu", icon: "line.3.horizontal", action: openChatHistory)
-                        .fadedGlassSurface().accessibilityIdentifier("open-chat-history")
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    if !wide {
+                        headerButton("Åbn sidemenu", icon: "line.3.horizontal", action: openChatHistory)
+                            .fadedGlassSurface(radius: 22).accessibilityIdentifier("open-chat-history")
+                    } else if !agentMode {
+                        headerButton("Chatindstillinger", icon: "slider.horizontal.3", action: openComposerSettings)
+                            .fadedGlassSurface(radius: 22)
+                    }
+                    if !demo && !ownerNeedsSelection && !composerFocused {
+                        PinnedPhoneResult(owner: preferenceOwnerID, compact: true).id(preferenceOwnerID)
+                    }
+                }.frame(width: 92, alignment: .leading)
+                conversationAgentTitle
+                HStack(spacing: 0) {
+                    if !agentMode, openPrivateStudio != nil {
+                        headerButton("Privat chat", icon: "lock", action: goToPrivateStudio)
+                            .disabled(task != nil)
+                    }
+                    if agentMode {
+                        headerButton("Chatindstillinger", icon: "slider.horizontal.3", action: openComposerSettings)
+                    } else {
+                        conversationMenu
+                    }
                 }
-                Spacer(minLength: FadedSpacing.xs)
-                Text(agentMode ? "Agenter" : "Chat").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: FadedSpacing.xs)
-                headerButton("Chatindstillinger", icon: "slider.horizontal.3", action: openComposerSettings)
+                .fadedGlassSurface(radius: 22, border: palette.border)
+                .frame(width: 92, alignment: .trailing)
             }
             if !composerFocused {
                 if !outboxEntries.isEmpty {
@@ -610,10 +696,127 @@ struct ChatView: View {
         .foregroundStyle(palette.text)
     }
 
+    private var conversationMenu: some View {
+        Menu {
+            Button("Ny chat", systemImage: "square.and.pencil", action: newConversation)
+                .disabled(task != nil || dictation.active)
+            Button("Chatindstillinger", systemImage: "slider.horizontal.3", action: openComposerSettings)
+            if !demo {
+                Button("Forbindelser", systemImage: "link") {
+                    composerFocused = false
+                    showServiceCenter = true
+                }
+                if effectiveReplySource == .phone && !ownerNeedsSelection {
+                    Button("Samtalens kontekst", systemImage: "chart.pie") {
+                        composerFocused = false
+                        showContextBudget = true
+                    }
+                }
+                Button("AI og håndfri samtale", systemImage: "person.wave.2") {
+                    composerFocused = false
+                    showConversationAgents = true
+                }.disabled(task != nil || dictation.active || photoImportBusy)
+            }
+            Divider()
+            Button("Ryd chat", systemImage: "trash", role: .destructive) {
+                composerFocused = false
+                confirmsClearChat = true
+            }
+            .disabled(task != nil || !outboxEntries.isEmpty || (turns.isEmpty && draft.isEmpty))
+        } label: {
+            Image(systemName: "square.and.pencil")
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Chatmenu, forbindelser og indstillinger")
+        .confirmationDialog("Ryd denne chat?", isPresented: $confirmsClearChat, titleVisibility: .visible) {
+            Button("Ryd chat", role: .destructive, action: clearCurrentChat)
+            Button("Annuller", role: .cancel) {}
+        } message: {
+            Text("Beskeder og kladden i denne chat slettes. Andre samtaler, gemte opgaver og modeller bevares.")
+        }
+    }
+
     func openChatHistory() {
         composerFocused = false
         refreshHistorySessions()
         showHistory = true
     }
 
+}
+
+/// Share follow intent between the two conversation surfaces. Text changes
+/// mark unread replies. Only a layout change or an explicit jump needs a scroll.
+@MainActor struct ChatTranscriptFollow: ViewModifier {
+    @Binding var reading: ChatFollowState
+    let proxy: ScrollViewProxy
+    let bottom: String
+    let session: UUID
+    let latest: UUID?
+    let reply: String?
+    let request: Int
+    let jumping: Bool
+    @State private var pending: Task<Void, Never>?
+
+    private struct Metrics: Equatable {
+        let near: Bool
+        let height: CGFloat
+        let viewport: CGFloat
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Metrics.self) { geometry in
+                Metrics(near: geometry.contentSize.height - geometry.visibleRect.maxY < 90,
+                        height: geometry.contentSize.height, viewport: geometry.visibleRect.height)
+            } action: { previous, current in
+                if previous.near != current.near { reading.measure(nearBottom: current.near) }
+                if previous.height != current.height || previous.viewport != current.viewport { schedule() }
+            }
+            .onScrollPhaseChange { _, phase in
+                let touching = phase == .tracking || phase == .interacting || phase == .decelerating
+                if touching { cancel() }
+                reading.interaction(touching)
+            }
+            .onChange(of: session) { if !jumping { jump() } }
+            .onChange(of: request) { if !jumping { jump() } }
+            .onChange(of: latest) {
+                if latest == nil { reading.jumpToLatest() }
+                else if !jumping { reading.receivedContent(); schedule() }
+            }
+            .onChange(of: reply) {
+                if !jumping && !reading.followsLatest && !reading.hasUnread { reading.receivedContent() }
+            }
+            .overlay(alignment: .bottom) {
+                if !reading.followsLatest && latest != nil {
+                    Button(reading.hasUnread ? "Nyt svar" : "Seneste besked", systemImage: "arrow.down", action: jump)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14).frame(minHeight: 44)
+                        .buttonStyle(.plain)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(12)
+                }
+            }
+            .onDisappear { cancel() }
+    }
+
+    private func cancel() {
+        pending?.cancel()
+        pending = nil
+    }
+
+    private func jump() {
+        reading.jumpToLatest()
+        schedule()
+    }
+
+    private func schedule() {
+        guard !jumping, latest != nil, reading.permitsAutomaticScroll, pending == nil else { return }
+        pending = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
+            guard !Task.isCancelled else { return }
+            pending = nil
+            guard reading.permitsAutomaticScroll else { return }
+            proxy.scrollTo(bottom, anchor: .bottom)
+        }
+    }
 }

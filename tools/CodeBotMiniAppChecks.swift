@@ -12,6 +12,18 @@ import Foundation
         precondition(first.page == page && second.page == page)
         precondition(first.id != second.id && first.wheelID != second.wheelID)
 
+        let old = CodeBotTab(id: first.id, page: .init(title: "Test", summary: "Test",
+            html: "<body>\n<script>const key='é';</script></body>"))
+        let changed = CodeBotTab(id: old.id, page: .init(title: "Test", summary: "Test",
+            html: "<body>\n<script>const key='e\u{301}';</script></body>"))
+        let revision = CodeBotInstalledTab(changed, replacing: CodeBotInstalledTab(old))
+        let review = CodeBotTabComparison(old.page, changed.page)
+        precondition(old != changed && revision.recovery == old)
+        precondition(review.summary == "Ændret · kode" && review.firstLine == 2)
+        precondition(review.before.utf8.elementsEqual("é".utf8) && review.after.utf8.elementsEqual("e\u{301}".utf8))
+        precondition(CodeBotInstalledTab(changed, replacing: revision).recovery == old)
+        print("PASS: literal Unicode source changes retain recovery and appear in revision review")
+
         let wrongVersion = encoded.replacingOccurrences(of: "\"version\":1", with: "\"version\":2")
         do {
             _ = try CodeBotMiniAppPackage.importTab(Data(wrongVersion.utf8))

@@ -166,7 +166,7 @@ enum TeamActionPanel: String, Identifiable {
         var sources: [AgentWebSources.Source] = []
         if let query = TeamChatPolicy.webQuery(prompt) {
             if let first = members.first { stage(first.id, first.name + " søger på nettet") }
-            let research = try await AgentInternetTools.research(query: query, api: api)
+            let research = try await AgentInternetTools.research(query: query, api: api, phoneOwner: members.first?.id)
             sources = Array(research.sources.filter(\.isWeb).prefix(4))
             guard !sources.isEmpty, !research.context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw TeamRound.Failure.noSources

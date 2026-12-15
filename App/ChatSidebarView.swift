@@ -12,48 +12,111 @@ struct ChatSidebarView: View {
     let sessions: [SavedAgentSession]
     let selectedID: UUID
     let isBusy: Bool
+    let owner: UUID
+    let marks: [UUID: ChatShelfMark]
+    let changeMark: (UUID, ChatShelfAction) -> Void
+    @State private var showArchive = false
+    private var visibleSessions: [SavedAgentSession] {
+        sessions.filter { (marks[$0.id]?.archived == true) == showArchive }
+    }
+    private struct ShelfRow: Identifiable {
+        let session: SavedAgentSession
+        let summary: ChatShelfSummary
+        var id: UUID { session.id }
+    }
+    private func grouped(_ sessions: [SavedAgentSession]) -> [ChatShelfSummary.Group: [ShelfRow]] {
+        let calendar = Calendar.current
+        let now = Date()
+        let today = calendar.dateInterval(of: .day, for: now)
+        let weekStart = calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: now))
+        let rows = sessions.map { session in
+            ShelfRow(session: session, summary: .scan(session.turns, bookmark: marks[session.id]?.bookmark) {
+                ($0.id, $0.createdAt, $0.favorite == true)
+            })
+        }
+        return Dictionary(grouping: rows, by: {
+            $0.summary.group(pinned: marks[$0.id]?.pinned == true, today: today, weekStart: weekStart)
+        }).mapValues { group in
+            group.sorted { ($0.summary.latest ?? .distantPast) > ($1.summary.latest ?? .distantPast) }
+        }
+    }
+    @State private var found: [ChatHistoryMatch] = []
+    @State private var foundFor: SearchScope? = nil
+    private struct SearchScope: Equatable, Sendable {
+        let text: String
+        let owner, session: UUID
+        let included: [UUID]
+        let inArchive: Bool
+        let last: UUID?
+        let count: Int
+        let busy: Bool
+    }
     let activeTurns: [ChatTurn]
     let newChat: () -> Void
-    let select: (SavedAgentSession) -> Void
+    let select: (SavedAgentSession, UUID?) -> Void
     let jumpToTurn: (UUID) -> Void
 
     var body: some View {
+        let visible = visibleSessions
+        let key = SearchScope(text: searchText, owner: owner, session: selectedID,
+                              included: searchText.isEmpty ? [] : visible.map(\.id), inArchive: showArchive,
+                              last: activeTurns.last?.id, count: activeTurns.count, busy: isBusy)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FadedSpacing.m) {
                 historyHeader
+                Picker("Samtaleliste", selection: $showArchive) {
+                    Text("Samtaler").tag(false)
+                    Text("Arkiv").tag(true)
+                }.pickerStyle(.segmented)
                 searchField
-                let rows = visibleSessions
-                if rows.isEmpty {
-                    if searchText.isEmpty {
-                        historyEmptyState(icon: "bubble.left.and.bubble.right", title: "Ingen samtaler endnu",
-                                          detail: "Dine samtaler og kladder kommer frem her.")
-                    } else {
-                        historyEmptyState(icon: "magnifyingglass", title: "Ingen samtaler fundet",
-                                          detail: "Prøv et andet ord.")
-                    }
-                } else if searchText.isEmpty {
-                    messageIndex
-                    let favorites = rows.filter { $0.turns.contains { $0.favorite == true } }
-                    let other = rows.filter { !$0.turns.contains { $0.favorite == true } }
-                    section("Favoritter", sessions: favorites)
-                    section("I dag", sessions: other.filter { age(of: $0) == .today })
-                    section("Seneste uge", sessions: other.filter { age(of: $0) == .week })
-                    section("Ældre", sessions: other.filter { age(of: $0) == .earlier })
+                if !key.text.isEmpty {
+                    searchResults(key)
+                } else if showArchive && visible.isEmpty {
+                    historyEmptyState(icon: "archivebox", title: "Arkivet er tomt",
+                                      detail: "Brug menuen på en samtale for at arkivere den.")
+                } else if visible.isEmpty {
+                    historyEmptyState(icon: "bubble.left.and.bubble.right", title: "Ingen samtaler endnu",
+                                      detail: "Dine samtaler og kladder kommer frem her.")
                 } else {
-                    section("Søgeresultater", sessions: rows)
+                    let groups = grouped(visible)
+                    if visible.contains(where: { $0.id == selectedID }) { messageIndex }
+                    section("Fastgjort", rows: groups[.pinned] ?? [])
+                    section("Favoritter", rows: groups[.favorite] ?? [])
+                    section("I dag", rows: groups[.today] ?? [])
+                    section("Seneste uge", rows: groups[.week] ?? [])
+                    section("Ældre", rows: groups[.earlier] ?? [])
                 }
             }
             .padding(FadedSpacing.edge)
             .frame(maxWidth: 620)
             .frame(maxWidth: .infinity)
         }
+        .task(id: key) {
+            guard !key.text.isEmpty else { found = []; foundFor = nil; return }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            let snapshot = visible.map { (id: $0.id, turns: $0.turns) }
+            let owners = Dictionary(PhoneAgentCoordinator.shared.records.map { ($0.id, $0.owner) },
+                                    uniquingKeysWith: { first, _ in first })
+            let main = ChatView.mainPreferenceOwnerID
+            let limit = FadedSearchIndex.limit
+            let work = Task.detached(priority: .userInitiated) {
+                ChatHistoryMatch.find(key.text, sessions: snapshot, owner: key.owner, legacyOwner: main,
+                                      taskOwners: owners, limit: limit)
+            }
+            let hits = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
+            guard !Task.isCancelled else { return }
+            found = hits
+            foundFor = key
+        }
         .scrollDismissesKeyboard(.interactively)
         .foregroundStyle(palette.text)
-        .background { FadedBackground() }
+        // The entire enclosing drawer already has its own FadedBackground.
     }
 
     private var historyHeader: some View {
-        VStack(alignment: .leading, spacing: FadedSpacing.m) {
+        HStack(spacing: FadedSpacing.m) {
+            Image(mascot).resizable().scaledToFill().frame(width: 44, height: 44).clipShape(Circle())
+                .accessibilityHidden(true)
             Button(action: newChat) {
                 Label("Ny samtale", systemImage: "square.and.pencil")
                     .font(FadedTypography.action)
@@ -74,7 +137,7 @@ struct ChatSidebarView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(brandGradient)
                 .accessibilityHidden(true)
-            TextField("Søg i alle samtaler", text: Binding(
+            TextField("Søg hos den valgte AI", text: Binding(
                 get: { query }, set: { query = FadedSearchIndex.boundedQuery($0) }
             ))
             .textFieldStyle(.plain)
@@ -113,8 +176,6 @@ struct ChatSidebarView: View {
         .fadedGlassSurface(radius: FadedRadius.card, border: palette.cyan.opacity(0.25))
     }
 
-    private enum Age: Equatable { case today, week, earlier }
-
     private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     @ViewBuilder private var messageIndex: some View {
@@ -133,48 +194,76 @@ struct ChatSidebarView: View {
         }
     }
 
-    private var visibleSessions: [SavedAgentSession] {
-        let sorted = sessions.sorted {
-            (date(of: $0) ?? .distantPast) > (date(of: $1) ?? .distantPast)
+    @ViewBuilder private func searchResults(_ scope: SearchScope) -> some View {
+        if foundFor != scope {
+            ProgressView("Søger i beskeder…")
+        } else if found.isEmpty {
+            historyEmptyState(icon: "magnifyingglass", title: "Ingen beskeder fundet",
+                              detail: "Prøv et andet ord eller skift AI i chatten.")
+        } else {
+            FadedSectionLabel("Beskeder hos den valgte AI")
+            ForEach(found) { hit in
+                Button {
+                    guard let session = visibleSessions.first(where: { $0.id == hit.id.session }),
+                          let turn = session.turns.first(where: { $0.id == hit.id.turn }),
+                          AgentWorkProjection.permitsHistory(owner: owner, recordedOwner: turn.agentOwnerID,
+                              taskID: turn.phoneTaskID, tasks: PhoneAgentCoordinator.shared.records,
+                              legacyOwner: ChatView.mainPreferenceOwnerID) else { return }
+                    select(session, hit.id.turn)
+                } label: {
+                    VStack(alignment: .leading, spacing: FadedSpacing.xs) {
+                        HStack {
+                            Text(hit.inReply ? "Svar" : "Dig").bold()
+                            Spacer()
+                            if let date = hit.date { Text(date, format: .dateTime.day().month().hour().minute()) }
+                            Image(systemName: "arrow.turn.down.right").accessibilityHidden(true)
+                        }
+                        .font(.caption).foregroundStyle(palette.secondary)
+                        Text(verbatim: hit.preview).lineLimit(4).multilineTextAlignment(.leading)
+                    }
+                    .padding(FadedSpacing.s)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .fadedGlassSurface(radius: FadedRadius.medium)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Gå til beskeden i samtalen")
+                .disabled(isBusy)
+            }
         }
-        let term = searchText
-        guard !term.isEmpty else { return sorted }
-        return Array(sorted.lazy.filter { session in
-            session.turns.contains { $0.prompt.localizedCaseInsensitiveContains(term) || $0.reply.localizedCaseInsensitiveContains(term) }
-        }.prefix(FadedSearchIndex.limit))
     }
 
-    private func date(of session: SavedAgentSession) -> Date? {
-        session.turns.compactMap(\.createdAt).max()
-    }
-
-    private func age(of session: SavedAgentSession) -> Age {
-        guard let date = date(of: session) else { return .earlier }
-        let calendar = Calendar.current
-        if calendar.isDateInToday(date) { return .today }
-        if let cutoff = calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: .now)), date >= cutoff { return .week }
-        return .earlier
-    }
-
-    @ViewBuilder private func section(_ title: String, sessions: [SavedAgentSession]) -> some View {
-        if !sessions.isEmpty {
+    @ViewBuilder private func section(_ title: String, rows: [ShelfRow]) -> some View {
+        if !rows.isEmpty {
             FadedSectionLabel(title).padding(.top, FadedSpacing.xs)
-            ForEach(sessions, id: \.id) { session in row(session) }
+            ForEach(rows) { item in row(item) }
         }
     }
 
-    private func row(_ session: SavedAgentSession) -> some View {
+    private func row(_ item: ShelfRow) -> some View {
+        let session = item.session
         let selected = session.id == selectedID
         let title = session.turns.first?.prompt ?? "Kladde uden titel"
-        let snippet = matchingText(in: session)
-        return Button { select(session) } label: {
+        let isBranch = session.turns.first?.branchSource != nil
+        let mark = marks[session.id] ?? ChatShelfMark()
+        let bookmark = item.summary.bookmark
+        return HStack(spacing: 4) {
+            openButton(session, summary: item.summary, title: title, selected: selected, isBranch: isBranch)
+            sessionMenu(session, mark: mark, bookmark: bookmark, title: title)
+        }
+    }
+
+    private func openButton(_ session: SavedAgentSession, summary: ChatShelfSummary, title: String, selected: Bool, isBranch: Bool) -> some View {
+        Button { select(session, nil) } label: {
             HStack(alignment: .top, spacing: FadedSpacing.s) {
-                Image(systemName: session.turns.contains { $0.favorite == true } ? "star.fill" : "bubble.left")
+                Image(systemName: summary.favorite ? "star.fill" : "bubble.left")
                     .foregroundStyle(palette.secondary).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: FadedSpacing.xs) {
-                    Text(title).font(FadedTypography.action).lineLimit(2).foregroundStyle(palette.text)
-                    if let snippet { FadedDetailText(snippet).lineLimit(2) }
-                    if let date = date(of: session) {
+                    Text(verbatim: title).font(FadedTypography.action).lineLimit(2).foregroundStyle(palette.text)
+                    if isBranch { Label("Samtalegren", systemImage: "arrow.triangle.branch").font(.caption) }
+                    if let id = session.turns.last?.phoneTaskID {
+                        ChatShelfTaskStatus(id: id, owner: session.activeOwnerID ?? owner)
+                    }
+                    if let date = summary.latest {
                         Text(date, format: .dateTime.day().month().hour().minute())
                             .font(.caption).foregroundStyle(palette.secondary)
                     }
@@ -189,17 +278,83 @@ struct ChatSidebarView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(isBusy && !selected)
+        .disabled(isBusy)
     }
 
-    private func matchingText(in session: SavedAgentSession) -> String? {
-        let term = searchText
-        guard !term.isEmpty else { return nil }
-        return session.turns.lazy.flatMap { [$0.prompt, $0.reply] }.first { $0.localizedCaseInsensitiveContains(term) }
+    private func sessionMenu(_ session: SavedAgentSession, mark: ChatShelfMark, bookmark: UUID?, title: String) -> some View {
+        Menu {
+            if let bookmark {
+                Button("Læs videre fra bogmærke", systemImage: "bookmark.fill") { select(session, bookmark) }
+            }
+            if let saved = mark.bookmark {
+                Button("Fjern bogmærke", systemImage: "bookmark.slash") { changeMark(session.id, .bookmark(saved)) }
+            }
+            if !mark.archived {
+                Button(mark.pinned ? "Frigør" : "Fastgør", systemImage: mark.pinned ? "pin.slash" : "pin") {
+                    changeMark(session.id, .pin)
+                }
+            }
+            Button(mark.archived ? "Gendan i samtaler" : "Arkivér", systemImage: mark.archived ? "arrow.uturn.backward" : "archivebox") {
+                changeMark(session.id, .archive)
+            }
+        } label: {
+            Image(systemName: bookmark == nil ? "ellipsis" : "bookmark.fill")
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Handlinger for \(String(title.prefix(50)))").disabled(isBusy)
+    }
+
+}
+
+enum ChatShelfAction { case pin, archive, bookmark(UUID) }
+
+@MainActor private struct ChatShelfTaskStatus: View {
+    let id: UUID
+    let owner: UUID
+    @ObservedObject private var coordinator = PhoneAgentCoordinator.shared
+
+    var body: some View {
+        if let record = coordinator.records.first(where: { $0.id == id && $0.owner == owner }) {
+            let title: String = switch record.state {
+            case .queued: "I kø"
+            case .running: "Arbejder"
+            case .paused: "På pause"
+            case .awaitingApproval: "Afventer godkendelse"
+            case .completed: "Opgave færdig"
+            case .needsHelp: "Kræver hjælp"
+            }
+            Text(title).font(.caption.weight(.medium))
+        }
     }
 }
 
 extension ChatView {
+    private static let chatShelfKey = "faded.chat.shelf.v1"
+
+    func changeShelfMark(_ session: UUID, _ action: ChatShelfAction) {
+        var next = chatShelf
+        ChatShelfMark.change(&next, session: session) { mark in
+            switch action {
+            case .pin: mark.togglePin()
+            case .archive: mark.toggleArchive()
+            case .bookmark(let turn): mark.toggleBookmark(turn)
+            }
+        }
+        saveChatShelf(next)
+    }
+
+    func toggleReadingMarker(_ turn: UUID) {
+        changeShelfMark(sessionID, .bookmark(turn))
+    }
+
+    private func saveChatShelf(_ next: [UUID: ChatShelfMark]) {
+        do {
+            if next.isEmpty { UserDefaults.standard.removeObject(forKey: Self.chatShelfKey) }
+            else { UserDefaults.standard.set(try JSONEncoder().encode(next), forKey: Self.chatShelfKey) }
+            chatShelf = next
+        } catch { chatNotice = "Ændringen i samtalelisten kunne ikke gemmes." }
+    }
+
     var historySessions: [SavedAgentSession] {
         let history = archivedSessions.filter { $0.id != sessionID }
         guard !turns.isEmpty || !draft.isEmpty else { return history }
@@ -208,6 +363,15 @@ extension ChatView {
 
     func refreshHistorySessions() {
         archivedSessions = ChatArchive.sessions()
+        if let data = UserDefaults.standard.data(forKey: Self.chatShelfKey),
+           let marks = try? JSONDecoder().decode([UUID: ChatShelfMark].self, from: data) {
+            var live = Set(archivedSessions.map(\.id))
+            live.insert(sessionID)
+            let kept = marks.filter { live.contains($0.key) }
+            if archivedSessions.isEmpty { chatShelf = marks }
+            else if kept.count == marks.count { chatShelf = kept }
+            else { saveChatShelf(kept) }
+        } else { chatShelf = [:] }
     }
 
     @discardableResult func openConversation(_ session: SavedAgentSession) -> Bool {
@@ -221,8 +385,30 @@ extension ChatView {
         _ = switchConversation(to: SavedAgentSession(id: UUID(), turns: [], toolSteps: [], pending: false))
     }
 
-    private func switchConversation(to session: SavedAgentSession) -> Bool {
-        guard checkpointConversation() else { return false }
+    func clearCurrentChat() {
+        guard task == nil, outboxEntries.isEmpty else { return }
+        do {
+            try MigratedAppData.shared.saveChatDraft("", sessionKey: AppStorageKeys.chatSession(sessionID.uuidString))
+            try ChatArchive.remove(sessionID)
+        } catch {
+            AppDiagnostics.record(error)
+            chatNotice = "Chatten kunne ikke ryddes. Prøv igen."
+            return
+        }
+
+        let empty = SavedAgentSession(id: UUID(), turns: [], toolSteps: [], pending: false,
+                                      routeChoice: routeChoice, activeOwnerID: preferenceOwnerID)
+        let cleared = sessionID
+        if switchConversation(to: empty, checkpoint: false) {
+            if chatShelf[cleared] != nil { saveChatShelf(chatShelf.filter { $0.key != cleared }) }
+            activePhoneTaskID = nil
+            favoritesOnly = false
+            composerFocused = false
+        }
+    }
+
+    func switchConversation(to session: SavedAgentSession, checkpoint: Bool = true) -> Bool {
+        guard !checkpoint || checkpointConversation() else { return false }
         let opened = recoverPending(session)
         let existingDraft = MigratedAppData.shared.chatDraft(AppStorageKeys.chatSession(session.id.uuidString))
         let nextDraft = existingDraft.isEmpty ? recoveredImageDraft(from: opened, wasPending: session.pending) ?? "" : existingDraft
@@ -231,6 +417,10 @@ extension ChatView {
         dictation.stop()
         stopChatSpeech()
         phonePromptCache = PhonePromptCache()
+        compactLocalHistory = false
+        activePhoneTaskID = nil
+        favoritesOnly = false
+        messageJump = nil
         sessionID = opened.id
         restoreOwner(opened)
         routeChoice = opened.routeChoice ?? initialRouteChoice

@@ -66,7 +66,7 @@ import CoreMLLLM
                     if let notice = session.notice { FadedDetailText(notice) }
                     if !session.translation.isEmpty {
                         FadedSectionLabel("Dansk")
-                        ChatTranscriptView(reply: session.translation)
+                        ChatTranscriptView(reply: session.translation, streaming: session.isRunning)
                         Button("Kopiér oversættelse", systemImage: "doc.on.doc") { UIPasteboard.general.string = session.translation }
                             .frame(minHeight: 44).disabled(session.isRunning)
                     }

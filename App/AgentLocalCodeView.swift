@@ -24,6 +24,15 @@ import SwiftUI
     @State private var notice: String?
     @State private var loaded = false
     @State private var installed = false
+    @State private var packageStored = false
+    @State private var packageChecked = false
+    @State private var packageBusy = false
+    @State private var confirmRemove = false
+    @State private var removingOutput: AgentWorkspace.File?
+    @State private var outputForChat: AgentDocument?
+    @State private var interrupted: AgentWorkspace.Job?
+    @State private var replaceScript: LocalCode.Recipe?
+    @State private var confirmRestore = false
     @State private var extraFiles: [AgentWorkspace.CodeFile] = []
     @State private var lastJob: UUID?
     @State private var draftModel = ""
@@ -33,9 +42,16 @@ import SwiftUI
     @Environment(\.dismiss) private var dismiss
     var onResult: ((AgentWorkspace.File) -> Void)?
     private var storage: AgentWorkspace { .init(botID: bot.id) }
+    private var mayRead: Bool {
+        PhoneAgentToolAccess.allowed("workspace_read", owner: bot.id)
+    }
+    private var mayWrite: Bool {
+        PhoneAgentToolAccess.allowed("document_create", owner: bot.id)
+    }
     private var inputBytes: Int { extraFiles.reduce(input.utf8.count) { $0 + $1.text.utf8.count } }
     private var canRun: Bool {
-        !busy && executor.ready && (!linux || installed) && !code.isEmpty && code.utf8.count <= 8_000 &&
+        !busy && mayWrite && executor.ready && (!linux || installed) &&
+            !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && code.utf8.count <= 8_000 &&
             !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && inputBytes <= 160_000
     }
     var body: some View {
@@ -53,8 +69,19 @@ import SwiftUI
                 if !embeddedInNavigation { Button("Luk") { stopWork(); dismiss() } }
             }
             .sheet(isPresented: $showingComputer) { computerSheet }
+            .sheet(item: $outputForChat) { document in
+                AgentPhoneChat(bot: bot, api: nil, startsOnPhone: true,
+                               sharedAttachment: .init(document: document, onUse: {}))
+            }
             .onAppear { prepareWorkspace() }
-            .task { if linux { installed = await PhoneLinuxAssets.shared.available() } }
+            .task { if linux { await refreshPackage() } }
+            .confirmationDialog("Slet denne resultatfil og dens tidligere versioner?",
+                isPresented: Binding(get: { removingOutput != nil }, set: { if !$0 { removingOutput = nil } }),
+                titleVisibility: .visible, presenting: removingOutput) { file in
+                    Button("Slet " + file.name, role: .destructive) { deleteOutput(file) }
+                } message: { _ in
+                    Text("Opgaven, koden og din oprindelige fil bevares.")
+                }
             .onChange(of: phase) { _, phase in if phase == .background { operation?.cancel(); executor.stop() } }
             .onDisappear { stopWork() }
     }
@@ -64,20 +91,18 @@ import SwiftUI
             VStack(alignment: .leading, spacing: 16) {
                 Text(linux ? "Linux på din iPhone" : "Et lille værktøj på din iPhone").font(.title2.bold())
                 Text(linux ? "Brug shell, BusyBox og Lua på en kopi af en fil. Du kan læse input.txt eller standardinput. Tekst fra standardoutput gemmes i agentens arbejdsrum." : "Bearbejd en kopi af tekst, JSON eller CSV. Koden får kun det valgte input og kan hverken bruge nettet eller ændre andre filer. Resultatet gemmes som en ny fil i agentens arbejdsrum.").font(.subheadline).foregroundStyle(.secondary)
-                if linux {
-                    if installed {
-                        Label("Linux er klar offline", systemImage: "checkmark.circle")
-                        Button("Slet Linux-pakken", role: .destructive) { manageLinux(remove: true) }.disabled(busy)
-                    } else {
-                        Button("Hent Linux til offlinebrug · 12,6 MB", systemImage: "arrow.down.circle") { manageLinux(remove: false) }.disabled(busy)
-                    }
-                }
+                if linux { linuxCard }
                 FadedSecondaryButton("Se \(bot.name)s computer", icon: "desktopcomputer") { showingComputer = true }
-                if busy || executor.screen.phase != .ready {
-                    Label(computerScreen.phase.title, systemImage: computerScreen.phase.active ? "circle.dotted" : "checkmark.circle")
+                if !packageBusy && (busy || computerScreen.phase != .ready) {
+                    Label(computerScreen.phase.title, systemImage: computerScreen.phase.symbol)
                         .font(.subheadline).accessibilityAddTraits(.updatesFrequently)
                 }
-                codeEditor
+                if !mayWrite || !mayRead {
+                    FadedDetailText(!mayWrite ? "Agenten skal have adgang til at gemme en resultatfil, før du kan køre koden." :
+                        "Agentens gemte filer kræver læseadgang. Du kan arbejde med ny tekst.")
+                    NavigationLink("Værktøjer og adgang") { PhoneToolPermissionsView(owner: bot.id) }
+                }
+                if mayRead || initialJob == nil && initialFiles.isEmpty && initialInput == nil { codeEditor }
                 if let output {
                     FadedCard { VStack(alignment: .leading, spacing: 12) {
                         Text("Resultat").font(.headline)
@@ -86,11 +111,86 @@ import SwiftUI
                             Button(sharedResult ? "Sendt til chatten" : "Brug resultatet i chatten", systemImage: "checkmark.bubble") {
                                 sharedResult = true
                                 onResult(output)
-                            }.frame(minHeight: 44).disabled(sharedResult)
+                            }.frame(minHeight: 44).disabled(sharedResult || !mayRead)
+                        } else if mayRead {
+                            Button("Åbn med \(bot.name) på iPhone", systemImage: "bubble.left") {
+                                guard mayRead, (try? storage.load().files.contains(output)) == true else {
+                                    notice = "Filen er ændret eller fjernet. Åbn arbejdsrummet igen."
+                                    return
+                                }
+                                outputForChat = AgentDocument(id: output.id, name: output.name, model: nil,
+                                    passages: [.init(page: nil, text: output.text, vector: nil)])
+                            }.frame(minHeight: 44)
                         }
+                        ShareLink(item: output.text) { Label("Del resultatet", systemImage: "square.and.arrow.up").frame(minHeight: 44) }
+                        Button("Slet resultatfil", systemImage: "trash", role: .destructive) {
+                            removingOutput = output
+                        }.frame(minHeight: 44).disabled(busy)
                     } }
                 }
             }.padding()
+        }.scrollDismissesKeyboard(.interactively)
+    }
+
+    private var linuxCard: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 10) {
+                if !packageChecked { ProgressView("Kontrollerer Linux…") }
+                else if packageBusy {
+                    ProgressView("Arbejder med Linux-pakken…")
+                    Button("Stop", systemImage: "stop.circle") { stopWork() }.frame(minHeight: 44)
+                } else {
+                    if installed {
+                        Label("Klar uden PC og internet", systemImage: "checkmark.circle").font(.headline)
+                    } else {
+                        Button(packageStored ? "Reparér Linux-pakken" : "Hent Linux til offlinebrug · 12,6 MB",
+                               systemImage: "arrow.down.circle") { manageLinux(remove: false) }
+                            .frame(minHeight: 44).disabled(busy)
+                    }
+                    if packageStored {
+                        Button(installed ? "Slet Linux-pakken" : "Slet delvis hentning",
+                               systemImage: "trash", role: .destructive) { confirmRemove = true }
+                            .frame(minHeight: 44).disabled(busy)
+                            .confirmationDialog("Slet Linux på denne iPhone?", isPresented: $confirmRemove,
+                                                titleVisibility: .visible) {
+                                Button("Slet pakken", role: .destructive) { manageLinux(remove: true) }
+                            } message: {
+                                Text("Alle dine AI’er bruger den samme Linux-pakke. Du kan hente den igen. Opgaver, kode og filer bevares.")
+                            }
+                    }
+                }
+                if let job = interrupted, mayRead {
+                    Divider()
+                    FadedDetailText("Afbrudt · " + job.prompt)
+                    Button("Hent kode og input", systemImage: "arrow.uturn.left") {
+                        confirmRestore = true
+                    }.frame(minHeight: 44).disabled(busy)
+                        .confirmationDialog("Erstat indholdet i editoren?", isPresented: $confirmRestore,
+                                            titleVisibility: .visible) {
+                            Button("Åbn gemt opgave") { restore(job) }
+                        } message: {
+                            Text("Du bevarer opgavens ID. Scriptet starter forfra på kopien, når du selv trykker Kør.")
+                        }
+                }
+                Menu("Vælg et færdigt script", systemImage: "wand.and.stars") {
+                    ForEach(LocalCode.linuxPresets, id: \.name) { preset in
+                        Button(preset.name) { replaceScript = preset }
+                    }
+                }.frame(minHeight: 44).disabled(busy)
+                    .confirmationDialog("Erstat koden i editoren?",
+                        isPresented: Binding(get: { replaceScript != nil }, set: { if !$0 { replaceScript = nil } }),
+                        titleVisibility: .visible, presenting: replaceScript) { preset in
+                            Button(preset.name) {
+                                code = preset.code; name = preset.name; lastJob = nil; output = nil
+                                executor.resetScreen()
+                                draftScreen = AgentComputerScreen()
+                                notice = "Se koden igennem og tryk Kør, når du er klar."
+                            }
+                        } message: { _ in
+                            Text("Behold dit input og brug scriptet i en ny opgave. Intet køres automatisk.")
+                        }
+                FadedDetailText("Bliv på skærmen, mens scriptet kører. Ved afbrydelse kan du åbne det gemte input og køre igen.")
+            }
         }
     }
 
@@ -111,7 +211,7 @@ import SwiftUI
                 TextEditor(text: $code).scrollContentBackground(.hidden).font(.system(.footnote, design: .monospaced))
                     .padding(10).frame(minHeight: 180).fadedGlassSurface(radius: 16).disabled(busy)
                 FadedPrimaryButton("Kør koden på kopien", icon: "play") { run() }.disabled(!canRun)
-                if busy { ProgressView("Arbejder…"); Button("Stop") { stopWork() }.frame(minHeight: 44) }
+                if busy && !packageBusy { ProgressView("Arbejder…"); Button("Stop") { stopWork() }.frame(minHeight: 44) }
                 if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             }
         }
@@ -119,7 +219,7 @@ import SwiftUI
 
     private var computerSheet: some View {
         NavigationStack {
-            AgentComputerScreenView(bot: bot, screen: computerScreen, files: files,
+            AgentComputerScreenView(bot: bot, screen: computerScreen, files: mayRead ? files : [],
                 terminal: linux && draftScreen.phase == .ready, onStop: stopComputerAction,
                 useFile: onResult)
                 .toolbar { Button("Tilbage til opgaven") { showingComputer = false } }
@@ -132,16 +232,75 @@ import SwiftUI
     }
 
     private func prepareWorkspace() {
-        files = (try? storage.load().files) ?? []
+        let runner = AgentWorkspaceRunner.shared(for: bot.id)
+        runner.refresh()
+        files = mayRead ? runner.snapshot.files : []
+        if !mayRead && (initialJob != nil || initialInput != nil || !initialFiles.isEmpty) { return }
         draftModel = PhoneModels.isReady(model) ? PhoneModels.selectionID(for: model) : PhoneModels.readyTextModel(for: bot.id)
-        guard !loaded else { return }; loaded = true; request = initial
-        if linux { code = "sort input.txt | uniq -c"; name = "Optælling"; input = "æble\npære\næble\n" }
+        guard !loaded else { return }; loaded = true
+        if let id = initialJob {
+            do {
+                let job = try storage.savedCode(id, linux: linux)
+                guard job.state != .running else {
+                    notice = "Opgaven kører allerede. Følg den fra arbejdsrummet."
+                    return
+                }
+                name = String(job.prompt.dropFirst("Lokal kode: ".count))
+                code = job.localCode ?? ""; input = job.localInput ?? ""
+                extraFiles = job.localFiles ?? []; lastJob = id
+                notice = job.state == .completed || job.state == .cancelled ?
+                    "Kør igen for at oprette en ny opgave. Den tidligere opgave bevares." :
+                    "Gennemgå koden. Den kører forfra på en kopi i samme opgave."
+            } catch { code = ""; input = ""; notice = error.localizedDescription }
+            return
+        }
+        request = initial
+        if linux, let recipe = LocalCode.linuxPresets.first {
+            code = recipe.code; name = recipe.name; input = "æble\npære\næble\n"
+            if initialJob == nil, initialInput == nil, initialRecipe == nil, initial.isEmpty, mayRead {
+                interrupted = runner.snapshot.jobs.last {
+                    $0.kind == .localCode && $0.runsLinux == true && ($0.state == .paused || $0.state == .failed)
+                }
+            }
+        }
         extraFiles = initialFiles; lastJob = initialJob
         if let initialRecipe { code = initialRecipe.code; name = initialRecipe.name }; if let initialInput { input = initialInput }
         if initialRecipe == nil && !initial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             code = ""; input = initialInput ?? ""; name = "Mit værktøj"
             if !draftModel.isEmpty { draft() }
         }
+    }
+    private func restore(_ expected: AgentWorkspace.Job) {
+        guard !busy, mayRead, expected.kind == .localCode, expected.runsLinux == true,
+              expected.state == .paused || expected.state == .failed,
+              let saved = try? storage.load().jobs.first(where: { $0.id == expected.id }),
+              saved == expected, let script = saved.localCode else {
+            notice = "Opgaven er ændret. Åbn den igen fra arbejdsrummet."
+            interrupted = nil
+            return
+        }
+        name = String(saved.prompt.dropFirst("Lokal kode: ".count))
+        code = script; input = saved.localInput ?? ""; fileID = nil
+        extraFiles = saved.localFiles ?? []; lastJob = saved.id
+        request = ""; interrupted = nil; output = nil
+        executor.resetScreen()
+        draftScreen = AgentComputerScreen()
+        notice = "Kode og input er hentet. Gennemgå dem, før du kører scriptet igen."
+    }
+
+    private func deleteOutput(_ file: AgentWorkspace.File) {
+        guard !busy, output == file else { return }
+        do {
+            try storage.removeWorkspaceFile(file)
+            if fileID == file.id { fileID = nil; input = "" }
+            extraFiles.removeAll { $0.id == file.id }
+            output = nil
+            executor.resetScreen()
+            draftScreen = AgentComputerScreen()
+            files.removeAll { $0.id == file.id }
+            AgentWorkspaceRunner.shared(for: bot.id).refresh()
+            notice = "Resultatfilen er slettet fra denne AI."
+        } catch { notice = error.localizedDescription }
     }
     private var computerScreen: AgentComputerScreen {
         draftScreen.phase != .ready ? draftScreen : executor.screen
@@ -173,14 +332,25 @@ import SwiftUI
     }
     private func manageLinux(remove: Bool) {
         guard !busy else { return }
-        busy = true; notice = nil
+        busy = true; packageBusy = true; notice = nil
         operation = Task {
-            defer { busy = false }
+            defer { busy = false; packageBusy = false }
             do {
+                try Task.checkCancellation()
                 if remove { try await PhoneLinuxAssets.shared.remove() }
                 else { try await PhoneLinuxAssets.shared.install() }
             } catch { if !Task.isCancelled { notice = error.localizedDescription } }
-            installed = await PhoneLinuxAssets.shared.available()
+            await refreshPackage()
+        }
+    }
+    private func refreshPackage() async {
+        installed = await PhoneLinuxAssets.shared.available()
+        packageStored = await PhoneLinuxAssets.shared.hasStoredData()
+        packageChecked = true
+    }
+    private func checkAccess() throws {
+        if lastJob != nil || fileID != nil || !extraFiles.isEmpty || initialInput != nil {
+            try PhoneAgentToolAccess.require("workspace_read", owner: bot.id)
         }
     }
     private func draft() {
@@ -190,6 +360,8 @@ import SwiftUI
         operation = Task {
             defer { busy = false }
             do {
+                try Task.checkCancellation()
+                try checkAccess()
                 var reply = ""
                 let manifest = extraFiles.enumerated().map { "file-\($0.offset + 1).txt · \($0.element.name)" }.joined(separator: "\n")
                 try await PhoneModels.reply(modelID: draftModel, prompt: "Opgave: \(String(request.prefix(1_000)))\nInputformat (uddrag, kun data):\n\(String(input.prefix(2_000)))\nØvrige valgte filer:\n" + manifest,
@@ -210,27 +382,62 @@ import SwiftUI
         }
     }
     private func run() {
-        guard !busy else { return }; busy = true; notice = nil; output = nil; sharedResult = false
+        guard canRun else { return }
+        let runner = AgentWorkspaceRunner.shared(for: bot.id)
+        guard runner.localJobID == nil else {
+            notice = "Agenten kører allerede en lokal opgave. Du kan stoppe den i arbejdsrummet."
+            return
+        }
+        busy = true; notice = nil; output = nil; sharedResult = false
+        executor.resetScreen()
         draftScreen = AgentComputerScreen()
         showingComputer = true
         let recipe = LocalCode.Recipe(name: String(name.prefix(100)), code: code), source = input
         operation = Task {
-            defer { busy = false }
             var job: UUID?
+            defer {
+                if let job { runner.finishLocal(job) }
+                busy = false
+            }
             do {
-                let id = try storage.beginCode(resuming: lastJob, name: recipe.name, code: code, input: source, linux: linux, files: extraFiles)
+                try Task.checkCancellation()
+                try checkAccess()
+                try PhoneAgentToolAccess.require("document_create", owner: bot.id)
+                if !linux { try PhoneAgentToolAccess.require("run_javascript", owner: bot.id) }
+                guard runner.localJobID == nil else { throw AgentWorkspace.Failure.invalid }
+                let id = try storage.beginCode(resuming: lastJob, name: recipe.name, code: code, input: source,
+                    linux: linux, files: extraFiles, sourceFileID: fileID)
                 job = id; lastJob = id
+                runner.trackLocal(id) { stopWork() }
                 let text: String
                 if linux { text = try await executor.executeLinux(recipe, input: source, files: extraFiles) }
                 else { text = try await executor.execute(recipe, input: source) }
                 try Task.checkCancellation()
-                output = try storage.complete(id, text: text, name: recipe.name + ".txt")
-                files = (try? storage.load().files) ?? files
-                notice = output == nil ? "Resultatfilen findes ikke længere." : "Scriptet er kørt, og resultatet er gemt som en ny fil."
+                try PhoneAgentToolAccess.require("document_create", owner: bot.id)
+                if fileID != nil || !extraFiles.isEmpty || initialInput != nil {
+                    try PhoneAgentToolAccess.require("workspace_read", owner: bot.id)
+                }
+                guard let saved = try storage.complete(id, text: text, name: recipe.name + ".txt") else {
+                    throw AgentWorkspace.Failure.missing
+                }
+                output = saved
+                files = mayRead ? ((try? storage.load().files) ?? []) : []
+                notice = "Scriptet er kørt. Resultatfilen er gemt og kontrolleret."
             } catch {
-                if let job { try? storage.update(job) { $0.state = Task.isCancelled ? .paused : .failed; $0.result = error.localizedDescription } }
-                notice = Task.isCancelled ? "Opgaven er stoppet. Script og input kan åbnes igen fra arbejdsrummet." : error.localizedDescription
-                if linux { installed = await PhoneLinuxAssets.shared.available() }
+                executor.finishScreen(id: executor.screen.id, error: error)
+                let stopped = Task.isCancelled || executor.screen.phase == .stopped
+                notice = stopped ? "Opgaven er stoppet." : error.localizedDescription
+                if let job {
+                    do {
+                        try storage.update(job) {
+                            guard $0.state == .running else { throw AgentWorkspace.Failure.invalid }
+                            $0.state = stopped ? .paused : .failed
+                            $0.result = stopped ? "Script og input er gemt. Start scriptet forfra på kopien." : error.localizedDescription
+                        }
+                        if stopped { notice = "Script og input kan åbnes igen fra arbejdsrummet." }
+                    } catch { notice = "Kontrollér opgaven i arbejdsrummet. " + error.localizedDescription }
+                }
+                if linux { await refreshPackage() }
             }
         }
     }
@@ -277,7 +484,7 @@ import SwiftUI
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .fadedGlassSurface(radius: 24)
             HStack {
-                Label(screen.phase.title, systemImage: screen.phase == .failed ? "exclamationmark.circle" : screen.phase.active ? "circle.dotted" : "checkmark.circle")
+                Label(screen.phase.title, systemImage: screen.phase.symbol)
                     .font(.subheadline).accessibilityAddTraits(.updatesFrequently)
                 Spacer(minLength: 0)
                 if let onStop { Button("Stop", systemImage: "stop.fill", action: onStop).frame(minHeight: 44) }

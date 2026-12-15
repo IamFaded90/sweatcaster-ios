@@ -4,7 +4,7 @@ import CastBrowserFeature
 extension AgentPhoneChat {
     var hasStandaloneAgentCommand: Bool {
         guard keepHistory else { return false }
-        return AssistantParcelWatch.Intent.parse(cleanDraft) != nil || PersonalHubRecall.command(cleanDraft) != nil || VillageMystery.command(cleanDraft)
+        return AssistantParcelWatch.Intent.parse(cleanDraft) != nil || PersonalHubRecall.command(cleanDraft) != nil
             || FilmPlaybackRequest.parse(cleanDraft) != nil
             || SongDraft.request(cleanDraft) != nil
             || ProductHunt.command(cleanDraft)

@@ -1,6 +1,7 @@
 import Foundation
 
 @MainActor final class AgentPhoneMailClient {
+    @TaskLocal static var beforeRead: (@MainActor @Sendable () throws -> Void)?
     private let cloud: ComposioCloud
     let accountID: String
     private init(cloud: ComposioCloud, accountID: String) { self.cloud = cloud; self.accountID = accountID }
@@ -31,7 +32,11 @@ import Foundation
     }
     func call(_ slug: String, _ arguments: [String: Any], pinAccount: Bool = false) async throws -> [String: Any] {
         let discovery = try await prepare(slug)
-        return try await cloud.execute(slug, arguments: arguments, discovery: discovery, accountID: pinAccount ? accountID : nil)
+        try Task.checkCancellation()
+        try Self.beforeRead?()
+        let output = try await cloud.execute(slug, arguments: arguments, discovery: discovery, accountID: pinAccount ? accountID : nil)
+        try Self.beforeRead?()
+        return output
     }
     func inboxArchiver() async throws -> (@MainActor (String) async throws -> Void) {
         let slug = "GMAIL_ADD_LABEL_TO_EMAIL"

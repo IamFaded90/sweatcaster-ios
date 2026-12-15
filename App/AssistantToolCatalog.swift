@@ -40,7 +40,7 @@ enum AssistantToolCatalog {
             }
         }
         var isHandoff: Bool { [.song, .images, .browser, .workspace].contains(self) }
-        var changesFiles: Bool { self == .saveNote }
+        var changesFiles: Bool { self == .saveNote || self == .script }
         var isLocalWorkspace: Bool {
             switch self {
             case .listFiles, .readFile, .readFiles, .saveNote: true
@@ -62,7 +62,9 @@ enum AssistantToolCatalog {
             if AssistantWorkspaceToolInput.allowsNoteWrite(query) { tools.append(.saveNote) }
             if mentionsWorkspace { tools.append(.shortcuts) }
         }
-        if workspace && AssistantScriptRequest.authorized(query) { tools += [.listFiles, .readFile, .script] }
+        if workspace && AssistantScriptRequest.authorized(query) && AssistantWorkspaceToolInput.allowsNoteWrite(query) {
+            tools.append(.script)
+        }
         if kind == .song || ["sang", "musik", "remix", "melodi", "song", "music", "job", "færdig"].contains(where: text.contains) { tools += [.song, .startSong, .jobStatus, .audioAnalysis] }
         if kind == .image || ["billed", "foto", "tegn", "photo", "image"].contains(where: text.contains) { tools += [.images] }
         if kind == .image || kind == .clip { tools += [.visualReview] }
@@ -106,7 +108,7 @@ struct AssistantToolGate {
             guard !input.contains("@"), !input.contains(":\\"), !input.contains("sk-"),
                   PublicLookupEvidence.queryUsesOnlyRequestTerms(input, request: original) else { return .needsPublicSearch }
         }
-        let key = id.rawValue + (id.changesFiles || id == .script || id == .startSong || id == .watchCreate ? "" : "\0" + input)
+        let key = id.rawValue + (id.changesFiles || id == .startSong || id == .watchCreate ? "" : "\0" + input)
         guard !seen.contains(key) else { return .duplicate }
         guard count < budget.rawValue,
               count < AssistantToolLoop.Budget.standard.rawValue || id.isLocalWorkspace else { return .limit }

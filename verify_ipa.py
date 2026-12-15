@@ -15,6 +15,7 @@ ROOT = "Payload/FadedAI.app/"
 VILLAGE = Path(__file__).resolve().parent / "App" / "Assets" / "Village"
 VILLAGE_FOLDERS = ("cubism", "final", "vrm")
 VILLAGE_REQUIRED = (
+    "layout/village.tmj",
     "cubism/harper.html",
     "cubism/lumi.html",
     "cubism/live2dcubismcore.min.js",

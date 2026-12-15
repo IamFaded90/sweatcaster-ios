@@ -57,6 +57,16 @@ enum VillageProductionArt {
         return Int(max(0, date.timeIntervalSinceReferenceDate) * 8) % 8
     }
 
+    /// Keep a reproducible cadence for each resident, even when sprites share artwork.
+    static func strideFrame(id: String, progress: Double, duration: TimeInterval) -> Int {
+        let seed = id.utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+        let offset = Int(seed & 7)
+        let rate = 7.5 + Double((seed >> 3) % 11) / 10
+        let elapsed = progress.isFinite ? max(0, min(1, progress)) : 0
+        let seconds = duration.isFinite ? max(0, min(60, duration)) : 4
+        return (offset + Int(elapsed * seconds * rate)) % 8
+    }
+
     static func frame(character: String, direction: Int, step: Int) -> UIImage? {
         let atlasName = walkAtlasName(character)
         guard let sheet = atlas[atlasName], !sheet.rows.isEmpty, sheet.maxHeight > 0 else { return nil }
@@ -73,7 +83,8 @@ enum VillageProductionArt {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
-        let result = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 128), format: format).image { _ in
+        let result = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 128), format: format).image { context in
+            context.cgContext.interpolationQuality = .none
             let scale = 104.0 / CGFloat(sheet.maxHeight)
             let width = CGFloat(rect.width) * scale
             let height = CGFloat(rect.height) * scale
@@ -130,7 +141,142 @@ enum VillageProductionArt {
     }
 }
 
+private struct VillageStrideFrameKey: EnvironmentKey {
+    static let defaultValue: Int? = nil
+}
+
+extension EnvironmentValues {
+    var villageStrideFrame: Int? {
+        get { self[VillageStrideFrameKey.self] }
+        set { self[VillageStrideFrameKey.self] = newValue }
+    }
+}
+
+/// Display-only information. The simulator owns the event lifetime.
+struct VillageResidentLook: Sendable {
+    static var conservingPower: Bool {
+        let device = ProcessInfo.processInfo
+        return device.isLowPowerModeEnabled || device.thermalState == .serious || device.thermalState == .critical
+    }
+
+    let age: Int?
+    let trait: String?
+    let reaction: String?
+    let phase: Double
+
+    init(_ bot: VillageLifeBot? = nil) {
+        age = bot?.residentAge
+        trait = bot?.residentTrait
+        let occupied = bot?.pcJobRunning == true || bot?.phoneTaskState == "running"
+            || bot?.pose == .sleep || bot?.pose == .work
+        reaction = occupied ? nil : bot?.residentReaction.flatMap { $0.isEmpty ? nil : $0 }
+        let seed = (bot?.id ?? "").utf8.reduce(0) { ($0 * 31 + Int($1)) % 101 }
+        phase = Double(seed) / 101
+    }
+
+    var scale: CGFloat {
+        switch age ?? 18 {
+        case 0...3: return 0.59
+        case 4...7: return 0.69
+        case 8...12: return 0.79
+        case 13...17: return 0.9
+        default: return 1
+        }
+    }
+
+    var greetingLift: CGFloat {
+        if trait == "quiet" { return 1.5 }
+        if trait == "prankster" { return 6 }
+        return scale < 1 ? 5 : 3
+    }
+
+    var greetingSpeed: Double {
+        switch trait {
+        case "quiet": return 7
+        case "prankster": return 18
+        case "curious": return 15
+        default: return scale < 1 ? 14 : 11
+        }
+    }
+
+    var greetingColor: Color {
+        switch trait {
+        case "creative": return Color(red: 1, green: 0.76, blue: 0.98)
+        case "caring": return Color(red: 1, green: 0.70, blue: 0.65)
+        case "prankster": return Color(red: 1, green: 0.87, blue: 0.36)
+        case "curious": return .mint
+        case "quiet": return Color(red: 0.72, green: 0.87, blue: 1)
+        default: return .white
+        }
+    }
+
+    var description: String {
+        var words = [String]()
+        if let age, (0...17).contains(age) { words.append("Barn, \(age) år") }
+        switch trait {
+        case "curious": words.append("Nysgerrig")
+        case "caring": words.append("Omsorgsfuld")
+        case "creative": words.append("Kreativ")
+        case "prankster": words.append("Drillesyg")
+        case "bully": words.append("Har tendens til at drille andre")
+        case "quiet": words.append("Stille")
+        default: break
+        }
+        if reaction != nil { words.append(reactionDescription) }
+        return words.joined(separator: ", ")
+    }
+
+    var startled: Bool {
+        guard let reaction else { return false }
+        return reaction.contains("bolt") || reaction.contains("exclamationmark")
+            || reaction.contains("frown") || reaction.contains("rain")
+    }
+
+    var affectionate: Bool { reaction?.contains("heart") == true }
+
+    var reactionDescription: String {
+        if startled { return "Reagerer på en konflikt" }
+        if affectionate { return "Viser omsorg" }
+        switch reaction {
+        case "person.2.fill": return "Venskab"
+        case "hands.clap.fill": return "Forsoning"
+        case "birthday.cake.fill": return "Fødselsdag"
+        case "figure.2.and.child.holdinghands": return "Familie"
+        case "lightbulb.fill", "paintpalette.fill": return "En ny idé"
+        case "magnifyingglass": return "Går på opdagelse"
+        case "sun.max.fill": return "Opmuntring"
+        case "theatermasks.fill": return "Drillerier"
+        case "leaf.fill": return "Finder ro"
+        case "house.fill": return "Hjemme"
+        default: return "Social begivenhed"
+        }
+    }
+
+    var reactionColor: Color {
+        if startled { return Color(red: 1, green: 0.79, blue: 0.37) }
+        if affectionate { return Color(red: 1, green: 0.60, blue: 0.71) }
+        switch reaction {
+        case "lightbulb.fill", "sun.max.fill", "sparkles", "birthday.cake.fill": return .yellow
+        case "paintpalette.fill", "theatermasks.fill": return Color(red: 0.87, green: 0.76, blue: 1)
+        default: return .mint
+        }
+    }
+}
+
+private struct VillageResidentLookKey: EnvironmentKey {
+    static let defaultValue = VillageResidentLook()
+}
+
+extension EnvironmentValues {
+    var villageResidentLook: VillageResidentLook {
+        get { self[VillageResidentLookKey.self] }
+        set { self[VillageResidentLookKey.self] = newValue }
+    }
+}
+
 struct VillageCharacterMotion: View {
+    @Environment(\.villageResidentLook) private var look
+    @Environment(\.villageStrideFrame) private var strideFrame
     let character: String
     let pose: VillageActivity
     let direction: Int
@@ -138,13 +284,17 @@ struct VillageCharacterMotion: View {
     let mouth: Double
 
     var body: some View {
-        let time = date?.timeIntervalSinceReferenceDate ?? 0
+        let time = (date?.timeIntervalSinceReferenceDate ?? 0) + look.phase * 4.2
         let moving = date != nil
+        let reacting = moving && look.reaction != nil && pose != .walk
+        let pulse = reacting ? pow(max(0, sin(time * (look.startled ? 3.6 : 2.45))), 3) : 0
+        let tilt = (look.phase > 0.5 ? 1.0 : -1.0) * pulse * (look.startled ? 5 : 2)
+        let lift = CGFloat(pulse) * (look.startled ? 0.016 : 0.032)
         let breathing = moving ? sin(time * (pose == .sleep ? 1.8 : 2.8)) : 0
         let tapping = moving && pose == .work ? sin(time * 13) : 0
         let sipping = moving && pose == .rest ? pow(max(0, sin(time * 1.2)), 8) : 0
         let nod = pose == .talk && moving ? mouth : 0
-        let step = pose == .walk ? VillageProductionArt.step(at: date) : 0
+        let step = pose == .walk ? (strideFrame ?? VillageProductionArt.step(at: date)) : 0
         GeometryReader { geometry in
             ZStack {
                 if pose == .sleep { bed(size: geometry.size) }
@@ -154,6 +304,8 @@ struct VillageCharacterMotion: View {
                             state: pose == .talk ? .speaking : pose == .work ? .thinking : pose == .rest ? .resting : .idle,
                             animate: moving, mouth: mouth,
                             character: (direction % 16 + 16) % 16 == 0 ? character : nil)
+                            .rotationEffect(.degrees(tilt), anchor: UnitPoint(x: 0.5, y: 114.0 / 128))
+                            .offset(y: -lift * geometry.size.height)
                     } else {
                         Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
                         .scaleEffect(x: pose == .sleep ? 0.72 : 1,
@@ -164,9 +316,26 @@ struct VillageCharacterMotion: View {
                     }
                 }
                 activityDetail(size: geometry.size, tapping: tapping, sipping: sipping, breathing: breathing)
+                if let reaction = look.reaction {
+                    socialMark(reaction, size: geometry.size, pulse: pulse)
+                }
             }
         }
         .accessibilityHidden(true)
+    }
+
+    private func socialMark(_ symbol: String, size: CGSize, pulse: Double) -> some View {
+        let side = min(28, max(15, size.width * 0.34))
+        return Image(systemName: symbol)
+            .font(.system(size: side * 0.57, weight: .bold))
+            .foregroundStyle(look.reactionColor)
+            .frame(width: side, height: side)
+            .background(Color(red: 0.08, green: 0.10, blue: 0.17).opacity(0.92), in: Circle())
+            .overlay { Circle().stroke(look.reactionColor.opacity(0.55), lineWidth: 1) }
+            .scaleEffect(1 + CGFloat(pulse) * (look.affectionate ? 0.16 : 0.07))
+            .offset(x: -size.width * 0.34, y: -size.height * 0.31 - CGFloat(pulse) * 2)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private func bed(size: CGSize) -> some View {
@@ -192,7 +361,7 @@ struct VillageCharacterMotion: View {
                 .font(.system(size: size.width * 0.29, weight: .bold))
                 .foregroundStyle(.cyan).shadow(color: .black, radius: 1, y: 1)
                 .offset(y: size.height * (0.12 + CGFloat(tapping) * 0.02))
-        } else if pose == .talk || mouth > 0.2 {
+        } else if (pose == .talk && look.reaction == nil) || mouth > 0.2 {
             Image(systemName: mouth > 0.2 ? "waveform" : "bubble.left.fill")
                 .font(.system(size: size.width * 0.18)).foregroundStyle(FadedBrand.mint)
                 .scaleEffect(1 + CGFloat(mouth) * 0.25)
@@ -223,6 +392,21 @@ struct VillageCharacterMotion: View {
     var showNames = false
     var figureOverrides: [String: String] = [:]
     @ObservedObject private var ambience = VillageAmbienceHub.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    @State private var conservingPower = VillageResidentLook.conservingPower
+    @State private var selectedPage = 0
+    private let pageSize = 10
+    private var pageCount: Int { max(1, (residents.count + pageSize - 1) / pageSize) }
+    private var page: Int { min(selectedPage, pageCount - 1) }
+    private var visibleResidents: [VillageLifeBot] {
+        Array(residents.dropFirst(page * pageSize).prefix(pageSize))
+    }
+
+    private var canAnimate: Bool {
+        animateResidents && scenePhase == .active && !reduceMotion && !calmMotion && !conservingPower
+    }
 
     var body: some View {
         Group {
@@ -233,7 +417,7 @@ struct VillageCharacterMotion: View {
                     .brightness(ambienceScene.map { ambience.settings($0).brightness } ?? 0)
                     .saturation(ambienceScene.map { ambience.settings($0).saturation } ?? 1)
                     .overlay { if let ambienceScene { VillageAmbienceLight(settings: ambience.settings(ambienceScene)) } }
-                    .overlay { VillageSceneAtmosphere(enabled: animateResidents) }
+                    .overlay { VillageSceneAtmosphere(enabled: canAnimate) }
                     .overlay { roomFigures }
             } else {
                 Image(systemName: "house")
@@ -244,22 +428,79 @@ struct VillageCharacterMotion: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay { if let ambienceScene { RoomWorksOverlay(scene: ambienceScene) } }
+        .overlay(alignment: .topTrailing) {
+            if pageCount > 1 { roomPager }
+        }
+        .onChange(of: pageCount) { _, _ in selectedPage = page }
+        .onChange(of: name) { _, _ in selectedPage = 0 }
+        .onChange(of: speakingID) { _, speaker in
+            if let speaker, let index = residents.firstIndex(where: { $0.id == speaker }) {
+                selectedPage = index / pageSize
+            }
+        }
         .fadedGlassSurface(radius: 18)
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
+        .accessibilityValue(onHear == nil ? roomDescription : "")
+        .onAppear { conservingPower = VillageResidentLook.conservingPower }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+            conservingPower = VillageResidentLook.conservingPower
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            conservingPower = VillageResidentLook.conservingPower
+        }
+    }
+
+    private var roomPager: some View {
+        Button {
+            selectedPage = (page + 1) % pageCount
+        } label: {
+            HStack(spacing: 5) {
+                Text("\(page + 1)/\(pageCount)").monospacedDigit()
+                Image(systemName: "chevron.right")
+            }
+            .font(.caption.bold()).foregroundStyle(.white)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(.black.opacity(0.76), in: Capsule())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, 8)
+        .accessibilityLabel("Vis næste gruppe beboere")
+        .accessibilityValue("Side \(page + 1) af \(pageCount)")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: selectedPage = (page + 1) % pageCount
+            case .decrement: selectedPage = (page + pageCount - 1) % pageCount
+            @unknown default: break
+            }
+        }
+    }
+
+    private var roomDescription: String {
+        visibleResidents.map { bot in
+            [VillageChronicle.name(bot, among: residents), VillageResidentLook(bot).description]
+                .filter { !$0.isEmpty }.joined(separator: ", ")
+        }.joined(separator: ". ")
     }
 
     @ViewBuilder private var roomFigures: some View {
         if !residents.isEmpty {
             GeometryReader { canvas in
-                let visible = Array(residents.prefix(10))
+                let visible = visibleResidents
                 ZStack {
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, bot in
                         let place = VillageRoomPlacement(index: index, count: visible.count, in: canvas.size)
-                        VillageBotSprite(bot: bot, size: place.size, animateWalk: animateResidents,
+                        let look = VillageResidentLook(bot)
+                        let figureSize = place.size * look.scale
+                        VillageBotSprite(bot: bot, size: figureSize, animateWalk: canAnimate,
                                          facing: roomFacing(bot, index: index, among: visible, size: canvas.size),
                                          character: figureOverrides[bot.id])
+                            .environment(\.villageResidentLook, look)
+                            .offset(y: (place.size - figureSize) * (114.0 / 128 - 0.5))
+                            .frame(width: place.size, height: place.size)
                             .shadow(color: .black.opacity(0.8), radius: 3, x: 1, y: 3)
                             .accessibilityHidden(true)
                             .overlay(alignment: .bottomTrailing) {
@@ -272,7 +513,8 @@ struct VillageCharacterMotion: View {
                                             .frame(minWidth: 44, minHeight: 44)
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel(active ? "Stop oplæsning" : "Hør " + bot.displayName)
+                                    .accessibilityLabel((active ? "Stop oplæsning af " : "Hør ") + VillageChronicle.name(bot, among: residents))
+                                    .accessibilityValue(look.description)
                                 }
                             }
                             .overlay(alignment: .bottom) {

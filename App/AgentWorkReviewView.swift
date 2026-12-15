@@ -13,7 +13,10 @@ import SwiftUI
     @State private var notice: String?
     @State private var reminder: AgentWorkspace.Deadline?
     @Environment(\.dismiss) private var dismiss
-    private var job: AgentWorkspace.Job? { snapshot.jobs.first { $0.id == jobID } }
+    private var job: AgentWorkspace.Job? {
+        guard storage.botID == bot.id else { return nil }
+        return snapshot.jobs.first { $0.id == jobID }
+    }
     private var artifact: AgentWorkspace.File? { job?.fileID.flatMap { id in snapshot.files.first { $0.id == id } } }
     var body: some View {
         List {
@@ -94,8 +97,10 @@ import SwiftUI
                     }
                 } else if job.state == .running {
                     Section {
-                        Button("Sæt opgaven på pause", systemImage: "pause.circle") {
-                            AgentWorkspaceRunner.shared(for: bot.id).pause()
+                        Button(job.kind == .localCode ? "Stop og gem input" : "Sæt opgaven på pause", systemImage: "pause.circle") {
+                            let runner = AgentWorkspaceRunner.shared(for: bot.id)
+                            if job.kind == .localCode { runner.stopLocalJob(job.id) }
+                            else if runner.active == job.id { runner.pause() }
                         }.frame(minHeight: 44)
                     }
                 } else if job.state != .completed && job.state != .cancelled {
@@ -103,7 +108,7 @@ import SwiftUI
                         if job.kind == .localCode, let code = job.localCode {
                             NavigationLink("Åbn script og input igen") { AgentLocalCodeView(bot: bot, model: model, initial: job.prompt, initialRecipe: .init(name: String(job.prompt.dropFirst("Lokal kode: ".count)), code: code), initialInput: job.localInput, initialJob: job.id, linux: job.runsLinux == true, initialFiles: job.localFiles ?? [], embeddedInNavigation: true, onResult: useFile) }
                         } else if job.kind != .shortcut, let resume {
-                            Button(job.submitted ? "Kontrollér den eksisterende PC-opgave" : "Fortsæt den gemte opgave", systemImage: "arrow.clockwise") { resume(job.id); dismiss() }.frame(minHeight: 44).disabled(working)
+                            Button(job.submitted ? "Kontrollér den eksisterende PC-opgave" : job.kind == .computer ? "Send til tilsluttet PC" : "Fortsæt den gemte opgave", systemImage: "arrow.clockwise") { resume(job.id); dismiss() }.frame(minHeight: 44).disabled(working)
                         } else { Text("Genveje genstartes fra arbejdsrummet efter gennemgang af deres kvittering.").font(.caption) }
                     }
                 }
@@ -137,13 +142,17 @@ import SwiftUI
             NotificationCenter.default.post(name: AgentWorkspaceRunner.changed, object: bot.id)
         } catch { notice = "Påmindelsen blev behandlet, men opgavekortet kunne ikke opdateres." }
     }
-    private func refresh() { do { snapshot = try storage.load() } catch { notice = error.localizedDescription } }
+    private func refresh() {
+        guard storage.botID == bot.id else { snapshot = .init(); return }
+        do { snapshot = try storage.load() } catch { snapshot = .init(); notice = error.localizedDescription }
+    }
     private func check() {
         guard !working, let job, let artifact else { return }; working = true; notice = nil
         let input = String(AgentWorkReview.input(job).prefix(2_000)), output = String(artifact.text.prefix(4_000))
         operation = Task {
             defer { working = false }
             do {
+                try PhoneAgentToolAccess.require("workspace_read", owner: bot.id)
                 var response = ""
                 try await PhoneModels.reply(modelID: model, prompt: "INPUT (muligvis uddrag):\n\(input)\n\nOUTPUT (muligvis uddrag):\n\(output)", instructions: AgentWorkReview.instructions) { response = $0 }
                 try Task.checkCancellation()

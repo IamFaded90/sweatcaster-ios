@@ -3,16 +3,19 @@
 
 import Foundation
 import ImageIO
+import PhoneAgentCore
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
 struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
     @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
     let turn: ChatTurn
     var photo: Data? = nil
     var taskOwner: UUID? = nil
     var liveTaskAnswer = true
+    var streaming = false
     let userBubbleWidth: CGFloat
     let accent: Color
     let attribution: String
@@ -31,55 +34,40 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
             HStack {
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: FadedSpacing.xs) {
-                    messageHeading("Dig", icon: "person.crop.circle.fill", accent: palette.text)
+                    if showsTime, let date = turn.createdAt {
+                        Text(date, format: .dateTime.hour().minute()).font(.caption).foregroundStyle(palette.secondary)
+                    }
                     if let photo { ChatPhotoPreview(data: photo) }
                     if let file = turn.attachedFileName { Label(file, systemImage: "doc.text").font(.caption).lineLimit(2) }
                     Text(turn.prompt)
-                        .foregroundStyle(FadedColors.deep)
+                        .foregroundStyle(Color.white)
                         .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(
-                            LinearGradient(colors: [Color(red: 0.80, green: 1, blue: 0.42), FadedBrand.mint],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: RoundedRectangle(cornerRadius: 18)
-                        )
+                        .background { ChatUserSurface() }
+                        .accessibilityLabel("Dig. " + turn.prompt)
                         .accessibilityAction(named: Text("Kopiér prompt")) { copyPrompt() }
                 }
                 .frame(maxWidth: userBubbleWidth, alignment: .trailing)
             }
             if !turn.reply.isEmpty || turn.phoneTaskID != nil {
-                let replyShape = RoundedRectangle(cornerRadius: 18)
                 VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                    messageHeading(attribution, icon: icon, accent: palette.isDark ? accent : palette.text)
-                    if let name = turn.imageName {
-                        ChatGeneratedImage(name: name, revise: { reviseImage(name) })
-                        if turn.imageParentName != nil {
-                            Text("Ny version · originalen ligger tidligere i chatten").font(.caption).foregroundStyle(.secondary)
-                        }
-                    } else {
-                        if let id = turn.phoneTaskID, let taskOwner { PhoneAgentTurnStatus(id: id, owner: taskOwner, fallback: turn.reply, liveAnswer: liveTaskAnswer) }
-                        else { ChatTranscriptView(reply: turn.reply) }
-                        if let readAlong { ChatReadAlong(progress: readAlong) }
-                        if showsWordCount {
-                            FadedDetailText("\(turn.reply.split(whereSeparator: \.isWhitespace).count) ord")
-                        }
-                        replyActions()
+                    HStack(spacing: 7) {
+                        FadedArtwork(.mark).frame(width: 24, height: 28)
+                        Text("FadedAI").font(.headline).accessibilityAddTraits(.isHeader)
+                        Label(attribution, systemImage: icon)
+                            .font(.caption).foregroundStyle(palette.secondary).lineLimit(2)
+                    }
+                    answerContent
+                        .padding(.leading, 14)
+                        .overlay(alignment: .leading) { ChatReplyStripe(speaking: isSpeaking) }
+                    if turn.imageName == nil {
+                        let stack = typeSize.isAccessibilitySize || userBubbleWidth < 252
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                            : AnyLayout(HStackLayout(spacing: 8))
+                        stack { answerControls }
                     }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .foregroundStyle(palette.text)
-                .background { ChatGlassSurface(radius: 18, colors: replyGradient) }
-                .overlay {
-                    if isSpeaking {
-                        replyShape.strokeBorder(accent.opacity(palette.isDark ? 0.55 : 0.7), lineWidth: 1.5)
-                            .shadow(color: accent.opacity(0.28), radius: 6)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .overlay(alignment: .leading) {
-                    Capsule().fill(accent).frame(width: 4).padding(.vertical, 8).accessibilityHidden(true)
-                }
             }
             if let notice = turn.notice {
                 FadedCard(accent: turn.source == "PC" && notice == "Venter på PC" ? accent : palette.coral) {
@@ -93,29 +81,60 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // Swift Chats chatBubbleStyle anvender brugerdefineret fyld på beskedboblen.
-    private var replyGradient: [Color] {
-        switch turn.source {
-        case "PC": [FadedBrand.pc, FadedBrand.blue]
-        case "Telefon", "iPhone": [FadedBrand.mint, Color(red: 0.64, green: 0.42, blue: 1)]
-        case "Claude", "ClaudeAI": [FadedColors.purple, .pink]
-        default: [accent, palette.raised]
+    private var answerContent: some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+            if let name = turn.imageName {
+                ChatGeneratedImage(name: name, revise: { reviseImage(name) })
+                if turn.imageParentName != nil {
+                    Text("Ny version · originalen ligger tidligere i chatten").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                if let id = turn.phoneTaskID, let taskOwner {
+                    PhoneAgentTurnStatus(id: id, owner: taskOwner, fallback: turn.reply,
+                                         liveAnswer: liveTaskAnswer, separateTaskButton: liveTaskAnswer)
+                } else {
+                    ChatTranscriptView(reply: turn.reply, streaming: streaming)
+                }
+                if let readAlong { ChatReadAlong(progress: readAlong) }
+                if showsWordCount && !streaming && !turn.reply.isEmpty {
+                    FadedDetailText("\(turn.reply.split(whereSeparator: \.isWhitespace).count) ord")
+                }
+            }
         }
     }
 
-    private func messageHeading(_ title: String, icon: String, accent: Color) -> some View {
-        HStack(spacing: FadedSpacing.s) {
-            Image(systemName: icon)
-                .frame(width: 25, height: 25)
-                .background(accent.opacity(0.12), in: Circle())
-                .accessibilityHidden(true)
-            Text(title).font(.caption.bold())
-            if showsTime, let date = turn.createdAt {
-                Text(date, format: .dateTime.hour().minute()).font(.caption)
-                    .foregroundStyle(palette.secondary)
-            }
+    @ViewBuilder private var answerControls: some View {
+        if liveTaskAnswer, let id = turn.phoneTaskID, let taskOwner {
+            ChatInlineTaskButton(id: id, owner: taskOwner)
         }
-        .foregroundStyle(accent)
+        if !turn.reply.isEmpty || isSpeaking { replyActions() }
+    }
+}
+
+struct ChatUserSurface: View {
+    var privateMode = false
+    @Environment(\.colorSchemeContrast) private var contrast
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let rich = privateMode ? Color(red: 0.36, green: 0.19, blue: 0.65) : Color(red: 0.08, green: 0.32, blue: 0.81)
+        let deep = privateMode ? Color(red: 0.16, green: 0.10, blue: 0.36) : Color(red: 0.08, green: 0.17, blue: 0.54)
+        shape.fill(LinearGradient(colors: contrast == .increased ? [deep, deep] : [rich, deep],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay {
+                shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.84), .white.opacity(0.20), .white.opacity(0.51)],
+                                                  startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+            .allowsHitTesting(false)
+    }
+}
+
+struct ChatReplyStripe: View {
+    var speaking = false
+    @Environment(\.fadedPalette) private var palette
+    var body: some View {
+        Capsule().fill(palette.iris).frame(width: speaking ? 4 : 2)
+            .shadow(color: palette.iris.opacity(0.55), radius: 3)
+            .accessibilityHidden(true).allowsHitTesting(false)
     }
 }
 
@@ -245,22 +264,58 @@ private struct ChatReadAlong: View {
     }
 }
 
+/// Read-only, owner-checked projection. Copy, speech and draft actions use the
+/// same finished text as the current bubble, even after resuming from the journal.
+@MainActor struct ChatJournalRows<Content: View>: View {
+    let latest: [UUID: UUID]
+    let render: ([UUID: AgentRecord]) -> Content
+    @ObservedObject private var coordinator = PhoneAgentCoordinator.shared
+
+    var body: some View {
+        let records = latest.isEmpty ? [:] : coordinator.records.reduce(into: [UUID: AgentRecord]()) { result, task in
+            if latest[task.id] != nil { result[task.id] = task }
+        }
+        render(records)
+    }
+}
+
 extension ChatView {
-    func scrollChat(_ proxy: ScrollViewProxy) {
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(80))
-            withAnimation(reduceMotion || calmMotion ? nil : .easeOut(duration: 0.2)) {
-                proxy.scrollTo("chat-bottom", anchor: .bottom)
+    private func presentedTurn(_ original: ChatTurn, task: AgentRecord?) -> ChatTurn {
+        guard let task, original.phoneTaskID == task.id,
+              original.agentOwnerID == nil || original.agentOwnerID == task.owner else { return original }
+        var turn = original
+        turn.reply = task.state == .completed ? task.answer : ""
+        if turn.notice == "Modtagelsen er stoppet." { turn.notice = nil }
+        return turn
+    }
+
+    func transcriptRows(userBubbleWidth: CGFloat) -> some View {
+        // Resolve once across all turns. An older favorite must not adopt a newer task answer.
+        let latest = turns.reduce(into: [UUID: UUID]()) { result, turn in
+            if let id = turn.phoneTaskID { result[id] = turn.id }
+        }
+        return ChatJournalRows(latest: latest) { records in
+            ForEach(filteredTurns) { original in
+                let live = original.phoneTaskID.flatMap { latest[$0] } == original.id
+                let record = original.phoneTaskID.flatMap { records[$0] }
+                let turn = presentedTurn(original, task: live ? record : nil)
+                transcriptRow(turn, owner: turn.agentOwnerID ?? record?.owner ?? preferenceOwnerID,
+                              live: live, userBubbleWidth: userBubbleWidth)
+                    .id(turn.id)
+                if live, let record, record.owner == preferenceOwnerID,
+                   original.agentOwnerID == nil || original.agentOwnerID == record.owner {
+                    PhoneServiceRepairLink(task: record)
+                }
             }
         }
     }
 
-    func transcriptRows(userBubbleWidth: CGFloat) -> some View {
-        ForEach(filteredTurns) { turn in
+    @ViewBuilder private func transcriptRow(_ turn: ChatTurn, owner: UUID, live: Bool, userBubbleWidth: CGFloat) -> some View {
             let reading = activeChatPlayback == .reply(turn.id)
             ChatMessageRow(
-                turn: turn, photo: sentPhotos[turn.id], taskOwner: turn.agentOwnerID ?? PhoneAgentCoordinator.shared.records.first(where: { $0.id == turn.phoneTaskID })?.owner ?? preferenceOwnerID,
-                liveTaskAnswer: turns.last(where: { $0.phoneTaskID == turn.phoneTaskID })?.id == turn.id,
+                turn: turn, photo: sentPhotos[turn.id], taskOwner: owner,
+                liveTaskAnswer: live,
+                streaming: task != nil && turns.last?.id == turn.id,
                 userBubbleWidth: userBubbleWidth, accent: replyColor(turn.source),
                 attribution: replyAttribution(for: turn), icon: sourceIcon(turn.source),
                 showsTime: aiTimestamps, showsWordCount: aiWordCount,
@@ -279,7 +334,6 @@ extension ChatView {
             )
             .contextMenu {
                 quickTurnActions(turn)
-                Button("Start ny gren") { branch(from: turn) }.disabled(task != nil || isQueued(turn))
                 Button("Slet besked", systemImage: "trash", role: .destructive) { deleteTurn(turn.id) }
                     .disabled(task != nil || isQueued(turn))
             }
@@ -290,8 +344,7 @@ extension ChatView {
                 Button("Brug som kladde") { restoreDraft(turn) }.disabled(task != nil || isQueued(turn))
                 Button("Ny gren") { branch(from: turn) }.disabled(task != nil || isQueued(turn))
             }
-            .id(turn.id)
-        }
+            styleSuggestion(for: turn)
     }
 
     @ViewBuilder private func noticeActions(_ turn: ChatTurn) -> some View {
@@ -340,9 +393,22 @@ extension ChatView {
     }
 
     private func branch(from turn: ChatTurn) {
-        let previous = sessionID
-        newConversation()
-        if sessionID != previous { restoreDraft(turn) }
+        guard task == nil, !ownerNeedsSelection, !isQueued(turn) else { return }
+        let owner = preferenceOwnerID
+        let sources = Dictionary(uniqueKeysWithValues: PhoneAgentCoordinator.shared.records
+            .filter { $0.owner == owner && $0.state == .completed }
+            .map { ($0.id, $0.cloudProvider ?? ReplySource.phone.rawValue) })
+        let snapshot = agentScopedTurns.map { $0.id == turn.id ? turn : $0 }
+        guard let text = ChatHandoff.branch(snapshot, through: turn.id, owner: owner,
+                                            taskSources: sources, local: ReplySource.phone.rawValue) else {
+            chatNotice = "Vælg et færdigt tekstsvar fra den aktive AI. Du kan også bruge beskeden som kladde."
+            return
+        }
+        let session = SavedAgentSession(id: UUID(), turns: text, toolSteps: [], pending: false,
+                                        routeChoice: routeChoice, activeOwnerID: owner)
+        guard switchConversation(to: session) else { return }
+        chatNotice = "Ny gren med \(text.count) tekstsvar. Filer og opgaver bliver i den oprindelige samtale."
+        composerFocused = true
     }
 
     private func replyColor(_ source: String?) -> Color {
@@ -355,6 +421,24 @@ extension ChatView {
         }
     }
 
+    @ViewBuilder private func styleSuggestion(for turn: ChatTurn) -> some View {
+        if !demo, task == nil, turns.last?.id == turn.id, turn.agentOwnerID == preferenceOwnerID,
+           turn.notice == nil, !turn.reply.isEmpty, turn.imageName == nil, turn.imageRequest != true,
+           turn.attachedFileName == nil, sentPhotos[turn.id] == nil, turn.branchSource == nil,
+           AssistantPreferenceSemantics.suggestedStyle(turn.prompt) != nil, !ownerNeedsSelection {
+            ChatStyleSuggestion(prompt: turn.prompt, owner: preferenceOwnerID, ownerLabel: preferenceOwnerLabel) {
+                !demo && !ownerNeedsSelection && task == nil && turns.last?.id == turn.id &&
+                    turn.agentOwnerID == preferenceOwnerID
+            }.id(turn.id)
+        }
+    }
+
+    private var preferenceOwnerLabel: String {
+        guard let selectedTaskAgent else { return "FadedAI" }
+        return VillageBot.list(from: MigratedAppData.shared.villageBots)
+            .first { $0.id == selectedTaskAgent }?.name ?? "denne AI"
+    }
+
     private func replyActions(_ turn: ChatTurn) -> some View {
         let reading = activeChatPlayback == .reply(turn.id)
         return HStack(spacing: 4) {
@@ -362,6 +446,9 @@ extension ChatView {
                 if reading { stopChatSpeech() }
                 else { speak(turn.reply, turnID: turn.id) }
             }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).disabled(dictation.active)
+            Button("Kopiér svar", systemImage: "doc.on.doc") { copyText(turn.reply) }
+                .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                .disabled(turn.reply.isEmpty)
             Menu {
                 quickTurnActions(turn)
                 Button(turn.favorite == true ? "Fjern favorit" : "Favorit",
@@ -373,17 +460,26 @@ extension ChatView {
                     setFeedback(turn.id, value: -1)
                 }
                 Button("Slet besked", systemImage: "trash", role: .destructive) { deleteTurn(turn.id) }
-                    .disabled(task != nil)
+                    .disabled(task != nil || isQueued(turn))
             } label: {
-                Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44)
+                Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
             }.accessibilityLabel("Flere handlinger for svar")
         }
     }
 
     @ViewBuilder private func quickTurnActions(_ turn: ChatTurn) -> some View {
+        let marked = chatShelf[sessionID]?.bookmark == turn.id
+        Button(marked ? "Fjern bogmærke" : "Læs videre herfra",
+               systemImage: marked ? "bookmark.slash" : "bookmark") {
+            toggleReadingMarker(turn.id)
+        }.disabled(task != nil)
         if turn.notice != nil && canRetryOnPhone(turn) {
             Button("Prøv igen på telefonen", systemImage: "arrow.clockwise") { retryOnPhone(turn) }
                 .disabled(task != nil)
+        }
+        if turn.notice == nil, turn.imageRequest != true, !turn.reply.isEmpty {
+            Button("Ny gren herfra", systemImage: "arrow.triangle.branch") { branch(from: turn) }
+                .disabled(task != nil || isQueued(turn) || ownerNeedsSelection)
         }
         Button("Redigér besked", systemImage: "square.and.pencil") { restoreDraft(turn) }
             .disabled(task != nil || isQueued(turn) || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -404,13 +500,18 @@ extension ChatView {
         }
         Button("Kopiér besked", systemImage: "doc.on.doc") { copyText(turn.prompt) }
         if !turn.reply.isEmpty {
-            if api is LiveAPI {
+            if !demo {
                 Button("Lav agentopgave af svar", systemImage: "person.crop.circle.badge.plus") {
+                    guard !ownerNeedsSelection, agentScopedTurns.contains(where: { $0.id == turn.id }) else {
+                        chatNotice = "Vælg først den AI, som svaret tilhører."
+                        return
+                    }
                     composerFocused = false
-                    agentTaskDraft = AgentTaskDraft(text: turn.reply)
+                    agentTaskDraft = AgentTaskDraft(session: sessionID, owner: preferenceOwnerID,
+                                                    turn: turn.id, text: turn.reply)
                 }.disabled(task != nil || turn.imageRequest == true)
             }
-            Button("Svar med citat", systemImage: "quote.opening") { quoteReply(turn) }.disabled(task != nil)
+            Button("Svar med citat", systemImage: "quote.opening") { quoteReply(turn) }.disabled(task != nil || attachedQuote != nil)
             Button("Kopiér svar", systemImage: "doc.on.doc") { copyText(turn.reply) }
             ShareLink(item: turn.reply) { Label("Del svar", systemImage: "square.and.arrow.up") }
             Button("Gem uddrag som note", systemImage: "note.text") { saveReplyNote(turn.reply) }
@@ -418,7 +519,7 @@ extension ChatView {
     }
 
     private func canRetryOnPhone(_ turn: ChatTurn) -> Bool {
-        !demo && turn.imageRequest != true && turn.source == "Telefon" &&
+        !demo && turn.imageRequest != true && turn.phoneTaskID == nil && turn.source == "Telefon" &&
             draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -431,6 +532,12 @@ extension ChatView {
     private func retryWithModel(_ turn: ChatTurn, route: ResolvedRoute) {
         guard task == nil, !isQueued(turn), draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               canSend(to: route, explicit: true) else { return }
+        guard !hasComposerMaterial, turn.phoneTaskID == nil, turn.attachedFileName == nil,
+              sentPhotos[turn.id] == nil, turn.permitsReplay(to: route.source.rawValue, local: ReplySource.phone.rawValue),
+              agentScopedTurns.contains(where: { $0.id == turn.id }) else {
+            chatNotice = "Kontrollér besked, AI og vedhæftninger. Vælg Redigér besked for at sende på ny."
+            return
+        }
         restoreDraft(turn)
         composerFocused = false
         send(via: route)
@@ -438,6 +545,10 @@ extension ChatView {
 
     private func restoreDraft(_ turn: ChatTurn) {
         guard task == nil else { return }
+        guard !hasComposerMaterial, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft == turn.prompt else {
+            chatNotice = "Din nuværende kladde er bevaret. Fjern den og eventuelle bilag, før du henter en anden besked."
+            return
+        }
         attachedNote = nil
         attachedQuote = nil
         draft = turn.prompt
@@ -448,7 +559,15 @@ extension ChatView {
     }
 
     private func quoteReply(_ turn: ChatTurn) {
-        guard task == nil, !turn.reply.isEmpty else { return }
+        guard task == nil, attachedQuote == nil, !turn.reply.isEmpty else { return }
+        guard agentScopedTurns.contains(where: { $0.id == turn.id }),
+              turn.permitsReplay(to: effectiveReplySource.rawValue, local: ReplySource.phone.rawValue),
+              AgentWorkProjection.permitsTaskContext(turn.phoneTaskID, owner: preferenceOwnerID,
+                    destination: effectiveReplySource == .phone ? nil : effectiveReplySource.rawValue,
+                    tasks: PhoneAgentCoordinator.shared.records) else {
+            chatNotice = "Vælg den oprindelige AI og forbindelse for at citere dette svar."
+            return
+        }
         attachedQuote = String(turn.reply.unicodeScalars.prefix(650))
         quoteDestination = effectiveReplySource
         composerFocused = true
@@ -470,7 +589,7 @@ extension ChatView {
         } catch { AppDiagnostics.record(error); chatNotice = "Noten kunne ikke gemmes." }
     }
 
-    private var filteredTurns: [ChatTurn] {
+    var filteredTurns: [ChatTurn] {
         favoritesOnly ? turns.filter { $0.favorite == true } : turns
     }
 
@@ -481,7 +600,8 @@ extension ChatView {
     }
 
     private func deleteTurn(_ id: UUID) {
-        guard task == nil, let index = turns.firstIndex(where: { $0.id == id }) else { return }
+        guard task == nil, let index = turns.firstIndex(where: { $0.id == id }), !isQueued(turns[index]) else { return }
+        if chatShelf[sessionID]?.bookmark == id { toggleReadingMarker(id) }
         removedTurns.removeAll { $0.expiresAt <= ContinuousClock.now }
         removedTurns.append(RemovedTurn(turn: turns.remove(at: index), index: index,
                                         expiresAt: ContinuousClock.now.advanced(by: .seconds(5))))
@@ -491,6 +611,17 @@ extension ChatView {
     private func setFeedback(_ id: UUID, value: Int) {
         guard let index = turns.firstIndex(where: { $0.id == id }) else { return }
         turns[index].feedback = turns[index].feedback == value ? nil : value
+        let turn = turns[index]
+        if !demo, let model = ChatHandoff.feedbackModel(turn, owner: preferenceOwnerID),
+           let raw = turn.specialistRole, let role = PhoneSpecialistRole(rawValue: raw) {
+            let eventID = "feedback-" + id.uuidString
+            if let rating = turn.feedback, PhoneSpecialistRouter.learningEnabled, PhoneModels.isReady(model) {
+                PhoneSpecialistRouter.record(role: role, modelID: model,
+                                             outcome: rating == 1 ? .helpful : .corrected, eventID: eventID)
+            } else {
+                PhoneSpecialistRouter.retract(eventID: eventID)
+            }
+        }
         save()
     }
 

@@ -16,6 +16,17 @@ struct SongVersion: Codable, Equatable {
                   record.id == id, record.parent != id else { return nil }
             return record
         }
+        /// Remove only the edit note for this ID. Parents and siblings are independent.
+        func remove(_ id: UUID) throws {
+            let file = root.appendingPathComponent(id.uuidString + ".json")
+            guard FileManager.default.fileExists(atPath: file.path) else { return }
+            let directory = try root.resourceValues(forKeys: [.isSymbolicLinkKey])
+            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard directory.isSymbolicLink != true, values.isSymbolicLink != true, values.isRegularFile == true
+            else { throw CocoaError(.fileWriteInvalidFileName) }
+            try FileManager.default.removeItem(at: file)
+        }
+
         func save(_ record: SongVersion) throws {
             guard record.id != record.parent, (1...800).contains(record.instruction.count) else { throw CocoaError(.fileWriteInvalidFileName) }
             if let previous = read(record.id) {
