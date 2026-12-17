@@ -58,6 +58,50 @@ class SimulatorProbeTests(unittest.TestCase):
         run.assert_called_once()
         cleanup.assert_not_called()
 
+    def test_build_161_slow_install_gets_five_minutes_without_restart(self):
+        def simulate(cmd, timeout=90, **kwargs):
+            if cmd[2] == "install":
+                self.assertEqual(timeout, 300)
+                if timeout <= 90:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+            return probe.MARKER if cmd[2] == "launch" else ""
+
+        with patch.object(probe, "run", side_effect=simulate) as run, patch.object(probe.subprocess, "run"):
+            probe.install_and_load(dict(self.device, state="Booted"), self.app)
+        self.assertEqual([c.args[0][2] for c in run.call_args_list], ["bootstatus", "install", "launch"])
+
+    def test_build_161_recovers_only_the_target_and_requires_fresh_proof(self):
+        timeout = subprocess.TimeoutExpired("install", 300)
+        for response in (probe.MARKER, ""):
+            with self.subTest(response=response), patch.object(
+                    probe, "run", side_effect=["", timeout, "", "", "", response]) as run, patch.object(
+                    probe.subprocess, "run") as cleanup:
+                if response:
+                    probe.install_and_load(dict(self.device, state="Booted"), self.app)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "did not confirm"):
+                        probe.install_and_load(dict(self.device, state="Booted"), self.app)
+                calls = run.call_args_list
+                self.assertEqual([c.args[0][2] for c in calls],
+                                 ["bootstatus", "install", "shutdown", "bootstatus", "install", "launch"])
+                self.assertEqual(calls[2].args[0], ["xcrun", "simctl", "shutdown", "test-simulator"])
+                self.assertEqual(calls[3].args[0], ["xcrun", "simctl", "bootstatus", "test-simulator", "-b"])
+                self.assertEqual(calls[1], calls[4])
+                cleanup.assert_called_once()
+
+    def test_failed_recovery_is_bounded_and_never_launches(self):
+        timeout = subprocess.TimeoutExpired("install", 300)
+        for recovery in ([timeout], ["", timeout], ["", "", timeout]):
+            with self.subTest(recovery=recovery), patch.object(
+                    probe, "run", side_effect=["", timeout, *recovery]) as run, patch.object(
+                    probe.subprocess, "run") as cleanup:
+                with self.assertRaises((subprocess.TimeoutExpired, RuntimeError)):
+                    probe.install_and_load(dict(self.device, state="Booted"), self.app)
+                commands = [c.args[0][2] for c in run.call_args_list]
+                self.assertEqual(commands.count("shutdown"), 1)
+                self.assertNotIn("launch", commands)
+                cleanup.assert_called_once()
+
     def test_rejected_install_does_not_launch_and_preserves_error(self):
         error = subprocess.CalledProcessError(35, "install")
         with patch.object(probe, "run", side_effect=["", error]) as run, patch.object(probe.subprocess, "run") as cleanup:

@@ -105,8 +105,8 @@ jobs:
         timeout-minutes: 150
         run: python3 tools/prepare_fastwan_native.py
       - name: Install native framework in a small simulator probe
-        # Includes two cold compilers and CoreSimulator first-boot migration.
-        timeout-minutes: 35
+        # Allow one bounded simulator restart if installing the probe stalls.
+        timeout-minutes: 55
         run: |
           set -o pipefail
           python3 tools/check_fastwan_install.py 2>&1 | tee "$RUNNER_TEMP/FadedAI-NativeInstall.log"

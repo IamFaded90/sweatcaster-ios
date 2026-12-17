@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 IDENTIFIER = "dk.fadedai.native-install-probe"
 MARKER = "FADEDAI_NATIVE_INSTALL_OK"
 BOOT_TIMEOUT = 600
+INSTALL_TIMEOUT = 300
+SHUTDOWN_TIMEOUT = 90
 COMPILE_TIMEOUT = 300
 RECEIPT_TIMEOUT = 15
 SOURCE = r'''
@@ -139,17 +141,34 @@ def verify_launch(udid):
     raise RuntimeError("Native framework probe did not confirm successful loading")
 
 
-def install_and_load(device, app):
-    udid = device["udid"]
-    start_simulator(device)
+def wait_until_ready(udid, *, recovering=False):
     try:
         run(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout=BOOT_TIMEOUT)
     except subprocess.TimeoutExpired as error:
+        if recovering:
+            raise RuntimeError("Simulator restart timed out after the stalled probe install.") from error
         raise RuntimeError(
             "Simulator startup did not finish within 10 minutes; native installation has not run."
         ) from error
+
+
+def install_and_load(device, app):
+    udid = device["udid"]
+    start_simulator(device)
+    wait_until_ready(udid)
+    install = ["xcrun", "simctl", "install", udid, app]
     try:
-        run(["xcrun", "simctl", "install", udid, app])
+        try:
+            run(install, timeout=INSTALL_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            # Build 161 stalled in both install and uninstall. Reset only the
+            # selected simulator's running services. Never erase its data.
+            print(f"Probe install timed out after {INSTALL_TIMEOUT}s. Restarting this simulator once.", flush=True)
+            run(["xcrun", "simctl", "shutdown", udid], timeout=SHUTDOWN_TIMEOUT)
+            wait_until_ready(udid, recovering=True)  # bootstatus -b also boots a stopped device.
+            # The first command may have completed without replying. Installing
+            # the same disposable probe again is safe; require a fresh receipt.
+            run(install, timeout=INSTALL_TIMEOUT)
         verify_launch(udid)
     finally:
         # Only the probe's bundle is removed, never FadedAI or another app.
