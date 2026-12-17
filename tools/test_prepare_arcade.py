@@ -27,6 +27,41 @@ class ArcadeCompatibilityTests(unittest.TestCase):
             git("checkout")
         self.assertEqual(run.call_count, 7)
 
+    @patch("prepare_arcade.time.sleep")
+    @patch("prepare_arcade.subprocess.run")
+    def test_build_162_libpng_503_alternates_only_the_transport(self, run, sleep):
+        sf = b"fatal: unable to access 'https://git.code.sf.net/p/libpng/code/': returned error: 503"
+        gh = b"fatal: unable to access 'https://github.com/pnggroup/libpng.git/': returned error: 502"
+        failures = [subprocess.CompletedProcess([], 128, stderr=err) for err in (gh, sf)]
+        run.side_effect = failures + [subprocess.CompletedProcess([], 0, stderr=b"")]
+        args = ("submodule", "update", "--init", "--depth", "1", "--recursive", "Cores/N64DeltaCore")
+        git(*args)
+        commands = [c.args[0] for c in run.call_args_list]
+        self.assertEqual(len(commands), 3)
+        self.assertEqual(commands[0], commands[2])
+        for scheme in ("git", "https"):
+            self.assertIn("url.https://github.com/pnggroup/libpng.git.insteadOf=" + scheme +
+                          "://git.code.sf.net/p/libpng/code", commands[0])
+        self.assertNotIn("pnggroup", " ".join(commands[1]))
+        self.assertIn("url.https://git.code.sf.net/p/libpng/code.insteadOf=git://git.code.sf.net/p/libpng/code",
+                      commands[1])
+        self.assertTrue(all(tuple(cmd[-len(args):]) == args for cmd in commands))
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [5, 15])
+
+    @patch("prepare_arcade.time.sleep")
+    @patch("prepare_arcade.subprocess.run")
+    def test_transient_http_errors_are_bounded_and_do_not_mask_bad_pins(self, run, sleep):
+        for error, attempts in ((b"returned error: 503", 4), (b"connection reset by peer", 4),
+                                (b"not our ref", 1), (b"returned error: 403", 1)):
+            with self.subTest(error=error):
+                run.reset_mock()
+                sleep.reset_mock()
+                run.return_value = subprocess.CompletedProcess(["git"], 128, stderr=error)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    git("submodule", "update", "--init")
+                self.assertEqual(run.call_count, attempts)
+                self.assertEqual(sleep.call_count, attempts - 1)
+
     def test_clean_checkout_and_repeat_are_identical(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

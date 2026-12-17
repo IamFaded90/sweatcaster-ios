@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   device-plan:
-    if: ${{ github.event.inputs.repackage_build_102 != 'true' && github.ref_name == 'codex/ipa-reference-preview-20261202' }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'codex/ipa-fadedai-155' && github.event.before == 'b3ec0848170bf217081f4a64eef964e82a061f5c' }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Check whether the verified device candidate has identical app sources
         id: plan
         continue-on-error: true
@@ -68,6 +68,7 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_report_xcode_errors.py' -v
           python3 -m unittest discover -s tools -p 'test_xcode_build_support.py' -v
           python3 -m unittest discover -s tools -p 'test_stop_xcode_workers.py' -v
+          python3 -m unittest discover -s tools -p 'test_prepare_arcade.py' -v
           python3 -m unittest discover -s tools -p 'test_plan_device_reuse.py' -v
           python3 -m unittest discover -s tools -p 'test_check_fastwan_install.py' -v
           python3 -m unittest discover -s tools -p 'test_wan_reference_native.py' -v
@@ -447,12 +448,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: FadedAI-device-candidate
-          run-id: 47083663336
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: recovered
+      - name: Check the exact build 161 archive before unpacking either IPA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 --max-time 480 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/17128606208/zip" \
+            --output candidate.zip
+          echo "515eb7993e30be0dad09d8b2b96f8b8191172c739cb0b97ff2ab2b211b8df2ec  candidate.zip" | sha256sum --check -
+          unzip -q candidate.zip FadedAI-unsigned.ipa FadedAI-AltStore-memory-request.ipa -d recovered
       - name: Update build numbers while preserving both verified executables
         run: |
           python3 -m unittest discover -s tools -p 'test_repackage_ipa.py' -q

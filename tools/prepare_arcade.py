@@ -53,18 +53,36 @@ def patch_compatibility(root=DEST):
                    '\t\t\t\tPRODUCT_NAME = MelonDS;\n', count=2)
 
 def git(*args, cwd=DEST):
-    command = ["git", "-c", "core.longpaths=true", "-c",
-                    "url.https://github.com/.insteadOf=git@github.com:", "-c",
-                    "url.https://git.code.sf.net/.insteadOf=git://git.code.sf.net/", *args]
+    # Both upstreams carry the exact same pinned gitlinks. Never change the
+    # submodule SHAs, switch branches, or persist rewrites in the user's Git.
+    common = ["git", "-c", "core.longpaths=true", "-c", "http.lowSpeedLimit=1",
+              "-c", "http.lowSpeedTime=90", "-c", "url.https://github.com/.insteadOf=git@github.com:"]
+    sf = "git.code.sf.net/p/libpng/code"
+    mirror = "https://github.com/pnggroup/libpng.git"
+    retryable = (b"could not resolve host", b"connection reset", b"connection timed out",
+                 b"operation too slow", b"operation timed out", b"early eof",
+                 b"remote end hung up unexpectedly", b"connection was reset",
+                 b"returned error: 429", b"returned error: 500", b"returned error: 502",
+                 b"returned error: 503", b"returned error: 504")
+    sourceforge = False
     for delay in (5, 15, 45, None):
-        result = subprocess.run(command, cwd=cwd, stderr=subprocess.PIPE)
+        urls = ["-c", f"url.https://{sf}.insteadOf=git://{sf}"] if sourceforge else [
+            "-c", f"url.{mirror}.insteadOf=git://{sf}", "-c", f"url.{mirror}.insteadOf=https://{sf}"]
+        result = subprocess.run([*common, *urls, *args], cwd=cwd, stderr=subprocess.PIPE)
         sys.stderr.write(result.stderr.decode(errors="replace"))
         if result.returncode == 0:
             return
-        if delay is None or b"could not resolve host" not in result.stderr.lower():
+        errors = result.stderr.lower()
+        if delay is None or not any(marker in errors for marker in retryable):
             result.check_returncode()
-        print(f"DNS failure during git {args[0]}; retrying in {delay}s", flush=True)
+        if args[:2] == ("submodule", "update") and any(
+                b"libpng" in line and (b"fatal:" in line or b"failed to clone" in line)
+                for line in errors.splitlines()):
+            sourceforge = not sourceforge
+            print("Retrying pinned libpng via " + ("SourceForge" if sourceforge else "GitHub"), flush=True)
+        print(f"Transient network failure during git {args[0]}, retrying in {delay}s", flush=True)
         time.sleep(delay)
+
 
 def main():
     if not (DEST / ".git").exists():

@@ -1,4 +1,4 @@
-"""Reuse build 132's verified device candidate only for this CI-only repair.
+"""Reuse build 161's verified device candidate only for this CI-only repair.
 
 Any other source change, expired artifact, or unavailable evidence chooses a full
 device build. Fresh simulator tests remain mandatory before publication.
@@ -11,18 +11,19 @@ import subprocess
 from urllib.request import Request, urlopen
 
 REPO = "IamFaded90/sweatcaster-ios"
-RUN = 47083663336
-SOURCE = "08e6dda9897ac339a4c963d8d3e655282a2c44fd"
-ARTIFACT = 15714088464
-DIGEST = "sha256:c5951b890b4be795bfae381ce69ca4536df90b7ff5f85060a91a8559410801ce"
+RUN = 50063979784
+SOURCE = "abd7bb1a1c3344bf42e84ed942b3a5a5fb48e1f0"
+ARTIFACT = 17128606208
+DIGEST = "sha256:515eb7993e30be0dad09d8b2b96f8b8191172c739cb0b97ff2ab2b211b8df2ec"
+BRANCH = "codex/ipa-fadedai-155"
 CI_ONLY = {".github/workflows/build.yml", "tools/plan_device_reuse.py",
-           "tools/test_plan_device_reuse.py", "tools/stop_xcode_workers.py",
-           "tools/test_stop_xcode_workers.py", "tools/run_xcode.py",
-           "tools/test_xcode_build_support.py"}
+           "tools/test_plan_device_reuse.py", "tools/check_fastwan_install.py",
+           "tools/test_check_fastwan_install.py", "tools/test_prepare_arcade.py",
+           "tools/prepare_arcade.py"}
 
 
 def ensure_source():
-    # checkout's shallow history may no longer include build 132 after another fix.
+    # checkout's shallow history may no longer include build 161 after another fix.
     # Fetch only the pinned commit, not all historical assets or a moving branch.
     result = subprocess.run(["git", "cat-file", "-e", SOURCE + "^{commit}"],
                             capture_output=True, timeout=20)
@@ -34,21 +35,32 @@ def ensure_source():
 def device_recipe(workflow):
     section = workflow.split("\n  build:\n", 1)[1]
     section = re.split(r"\n  [\w-]+:\n", section, maxsplit=1)[0]
-    environment = section.split("    env:\n", 1)[1].split("    steps:\n", 1)[0]
-    runner = re.search(r"^    runs-on: (.+)$", section, re.M)[1]
-    commands = re.findall(r"^        run: (.*?)(?=^      -|\Z)", section, re.M | re.S)
-    # Stopping finished compilers only affects cache preservation, not the IPA.
-    commands = [c.strip() for c in commands if not c.startswith("python3 tools/stop_xcode_workers.py ")]
-    return runner, environment.strip(), commands
+    # Even small flag, action, SDK or signing changes require fresh binaries.
+    return section.strip()
+
+
+def arcade_recipe(text):
+    # Only network handling in git() may differ. The Delta revision, cores,
+    # checkout arguments and all source patches must match the device build.
+    before, body = text.split("\ndef git(", 1)
+    return before, body.split("\ndef main():", 1)[1]
+
+
+def same_arcade_inputs():
+    path = "tools/prepare_arcade.py"
+    previous = subprocess.check_output(["git", "show", SOURCE + ":" + path], text=True, timeout=20)
+    return arcade_recipe(previous) == arcade_recipe(Path(path).read_text(encoding="utf-8"))
 
 
 def eligible(changed, run, jobs, artifacts):
     if set(changed) - CI_ONLY:
         return False
     if (run.get("id") != RUN or run.get("head_sha") != SOURCE or run.get("event") != "push"
+            or run.get("head_branch") != BRANCH or run.get("conclusion") != "failure"
             or run.get("status") != "completed" or run.get("path") != ".github/workflows/build.yml"):
         return False
-    if not any(j.get("name") == "build" and j.get("conclusion") == "success" for j in jobs):
+    if not any(j.get("name") == "build" and j.get("id") == 154341809409
+               and j.get("conclusion") == "success" for j in jobs):
         return False
     return any(a.get("id") == ARTIFACT and a.get("name") == "FadedAI-device-candidate"
                and a.get("expired") is False and a.get("digest") == DIGEST
@@ -71,11 +83,13 @@ def main():
     try:
         ensure_source()
         changed = subprocess.check_output(
-            ["git", "diff", "--name-only", SOURCE, "HEAD", "--"], text=True, timeout=20).splitlines()
+            ["git", "diff", "--no-renames", "--name-only", SOURCE, "HEAD", "--"], text=True, timeout=20).splitlines()
         original = subprocess.check_output(
             ["git", "show", SOURCE + ":.github/workflows/build.yml"], text=True, timeout=20)
         current = Path(".github/workflows/build.yml").read_text(encoding="utf-8")
-        if not (set(changed) - CI_ONLY) and device_recipe(original) == device_recipe(current):
+        if (os.environ.get("GITHUB_REF_NAME") == BRANCH and os.environ.get("GITHUB_EVENT_NAME") == "push"
+                and not (set(changed) - CI_ONLY) and device_recipe(original) == device_recipe(current)
+                and same_arcade_inputs()):
             run = api(f"actions/runs/{RUN}")
             jobs = api(f"actions/runs/{RUN}/jobs?per_page=100")["jobs"]
             artifacts = api(f"actions/runs/{RUN}/artifacts?per_page=100")["artifacts"]
@@ -84,7 +98,7 @@ def main():
         print("Previous device candidate could not be verified; selecting a full build.")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"reuse={'true' if reuse else 'false'}\n")
-    print("Reusing unchanged device binaries from build 132; fresh tests are still required."
+    print("Reusing unchanged device binaries from build 161; fresh tests are still required."
           if reuse else "Compiling the current device sources.")
 
 
