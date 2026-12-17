@@ -120,7 +120,7 @@ struct RangedSliderView: View {
                 .fill(.black.opacity(0.36))
                 .overlay {
                     Rectangle()
-                        .strokeBorder(.yellow, lineWidth: 2)
+                        .strokeBorder(Color(red: 0.81, green: 0.73, blue: 1), lineWidth: 3)
                 }
                 .frame(width: selectedWidth, height: trackHeight)
                 .position(
@@ -277,13 +277,13 @@ struct RangedSliderView: View {
 
         return ZStack {
             Rectangle()
-                .fill(.yellow)
+                .fill(Color(red: 0.81, green: 0.73, blue: 1))
                 .frame(width: handleWidth, height: height)
                 .overlay {
                     VStack(spacing: 4) {
                         ForEach(0..<3, id: \.self) { _ in
                             Capsule(style: .continuous)
-                                .fill(.background)
+                                .fill(.black.opacity(0.8))
                                 .frame(width: 2, height: 2)
                         }
                     }
@@ -312,6 +312,22 @@ struct RangedSliderView: View {
                 ? VideoEditorStrings.trimStart
                 : VideoEditorStrings.trimEnd
         )
+        .accessibilityValue(Text((isLeftThumb ? currentValue?.wrappedValue.lowerBound ?? sliderBounds.lowerBound :
+                                    currentValue?.wrappedValue.upperBound ?? sliderBounds.upperBound).formatterPreciseTimeString()))
+        .accessibilityAdjustableAction { direction in
+            guard let currentValue else { return }
+            let range = clampedRange(currentValue.wrappedValue)
+            let delta = max(0.1, resolvedStep) * (direction == .increment ? 1 : -1)
+            let allowed = isLeftThumb
+                ? RangeSliderConstraintResolver.allowedLowerBoundRange(for: range, bounds: sliderBounds, minimumDistance: minimumDistance, maximumDistance: maximumDistance)
+                : RangeSliderConstraintResolver.allowedUpperBoundRange(for: range, bounds: sliderBounds, minimumDistance: minimumDistance, maximumDistance: maximumDistance)
+            let start = isLeftThumb ? range.lowerBound : range.upperBound
+            let value = min(allowed.upperBound, max(allowed.lowerBound, start + delta))
+            guard value != start else { return }
+            onStartChange?()
+            currentValue.wrappedValue = isLeftThumb ? (value...range.upperBound) : (range.lowerBound...value)
+            onEndChange?()
+        }
     }
 
     private func clampedRange(_ range: ClosedRange<Double>) -> ClosedRange<Double> {

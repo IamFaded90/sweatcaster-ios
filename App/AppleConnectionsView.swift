@@ -71,7 +71,7 @@ struct AppleConnectionsView: View {
     }
 }
 
-private struct AppleScheduleView: View {
+struct AppleScheduleView: View {
     enum Kind {
         case calendar, reminders
         var title: String { self == .calendar ? "Kalender" : "Påmindelser" }
@@ -138,6 +138,7 @@ private struct AppleScheduleView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden).background { FadedBackground() }
         .navigationTitle(kind.title)
         .navigationBarTitleDisplayMode(.inline)
         .privacySensitive()
@@ -213,8 +214,10 @@ private struct AppleScheduleView: View {
     }
 }
 
-private struct AppleCalendarEditor: UIViewControllerRepresentable {
+struct AppleCalendarEditor: UIViewControllerRepresentable {
     let store: EKEventStore
+    var suggestedTitle: String = ""
+    var suggestedDate: Date? = nil
     let onFinish: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish) }
@@ -222,7 +225,13 @@ private struct AppleCalendarEditor: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> EKEventEditViewController {
         let controller = EKEventEditViewController()
         controller.eventStore = store
-        controller.event = EKEvent(eventStore: store)
+        let event = EKEvent(eventStore: store)
+        if !suggestedTitle.isEmpty { event.title = suggestedTitle }
+        if let date = suggestedDate {
+            event.startDate = date
+            event.endDate = date.addingTimeInterval(3600)
+        }
+        controller.event = event
         controller.editViewDelegate = context.coordinator
         return controller
     }
@@ -239,7 +248,7 @@ private struct AppleCalendarEditor: UIViewControllerRepresentable {
     }
 }
 
-private struct AppleContactView: View {
+struct AppleContactView: View {
     let onChooseNote: ((String) -> Void)?
     @State private var picking = false
     @State private var name = ""
@@ -266,6 +275,7 @@ private struct AppleContactView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden).background { FadedBackground() }
         .navigationTitle("Kontakter")
         .privacySensitive()
         .sheet(isPresented: $picking) {

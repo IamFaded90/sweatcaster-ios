@@ -7,6 +7,47 @@ import PhoneAgentCore
 @MainActor enum PhoneServiceAccess {
     private static var temporary = [AgentReadGrant]()
     static let missingMailbox = "Forbind Gmail på iPhone for at fortsætte. Ingen beskeder er læst."
+    enum MailboxIssue: CaseIterable {
+        case tools, connection, permission
+
+        var title: String {
+            switch self {
+            case .tools: return "Værktøjer og adgang"
+            case .connection: return "Forbind Gmail"
+            case .permission: return "Giv adgang til Gmail"
+            }
+        }
+        var message: String {
+            switch self {
+            case .tools: return "Mailsøgning er slået fra for denne AI. Åbn »\(title)«, og se dine valg under Mail."
+            case .connection: return "Composio er ikke sat op på denne iPhone. Tryk på »\(title)« for at forbinde kontoen. Ingen mails er læst."
+            case .permission: return "Denne AI mangler læseadgang til Gmail. Tryk på »\(title)« for at kontrollere kontoen og vælge adgang kun til denne opgave."
+            }
+        }
+        var steps: String {
+            switch self {
+            case .tools: return "Tryk på »\(title)«. Under Mail kan du tillade gruppen og vælge mailsøgning. Åbn derefter »Se opgave« og fortsæt."
+            case .connection: return "Tryk på »\(title)«. Vælg »Brug Composio-nøgle«, indtast nøglen i det sikre felt, og tryk på »Forbind«. Tilslut Gmail i Composio. Vælg derefter »Kontrollér konto« og »Kun denne opgave · fortsæt«. Del aldrig nøglen i chatten."
+            case .permission: return "Tryk på »\(title)« og så »Kontrollér konto«. Tjek, at kontoen og opgaven er de rigtige. Vælg »Kun denne opgave · fortsæt« for at give midlertidig læseadgang."
+            }
+        }
+    }
+
+    static func mailboxIssue(_ task: AgentRecord) -> MailboxIssue? {
+        guard mailboxLookup(task) else { return nil }
+        if !PhoneAgentToolAccess.allowed("mail_find", owner: task.owner) { return .tools }
+        if !AgentInternetTools.phoneAvailable { return .connection }
+        return existing(task, .gmail) == nil ? .permission : nil
+    }
+
+    static func waitingForMailbox(_ task: AgentRecord) -> Bool {
+        guard task.state == .needsHelp || task.state == .paused,
+              !task.executing, task.approved == nil,
+              task.message == missingMailbox || MailboxIssue.allCases.contains(where: {
+                  task.message == $0.message || task.message == $0.steps
+              }) else { return false }
+        return mailboxLookup(task)
+    }
     private static func key(_ owner: UUID, _ service: AgentReadService) -> String {
         "phone-agent.service-grant.v1." + owner.uuidString + "." + service.rawValue
     }
@@ -102,26 +143,24 @@ import PhoneAgentCore
         return id
     }
 
-    /// With no local Composio key the model cannot see mail_find. Offer setup
-    /// only for an explicit lookup. Never turn a mail draft or pasted thread
-    /// into a request for account access.
+    /// Only prompt for setup on a fresh, explicit lookup.
     static func mailboxLookup(_ task: AgentRecord) -> Bool {
         guard task.owner != VillageBot.lumiID, task.pending == nil, !task.hasUncertainChange,
               task.isSharedExcerpt != true, task.readOnlyTurn != true, task.contextOnlyTurn != true,
               task.hasSharedFile != true, task.photoInput == nil, task.messageNotes?.isEmpty != false,
               !task.hasIndexedFilePassages, task.receipts.isEmpty,
               task.clarifications.isEmpty, (task.revision ?? 0) == 0,
-              PhoneAgentToolAccess.allowed("mail_find", owner: task.owner),
+              AgentMailEvidence.requestsLookup(task.goal),
               let spec = PhoneAgentTools.specs.first(where: { $0.name == "mail_find" }),
               !AgentToolDiscovery.scoped([spec], for: task).isEmpty else { return false }
-        return task.goal.range(of: #"(?i)\b(?:læs|find|gennemgå|gennemse|tjek|hent|søg|åbn|read|check|fetch|search)\b"#, options: .regularExpression) != nil
+        return true
     }
 
     static func eligible(_ task: AgentRecord) -> AgentReadService? {
         guard task.state == .needsHelp || task.state == .paused,
               !task.hasUncertainChange, !task.executing, task.approved == nil,
               task.isSharedExcerpt != true, task.owner != VillageBot.lumiID else { return nil }
-        if task.message == missingMailbox && mailboxLookup(task) { return .gmail }
+        if waitingForMailbox(task), PhoneAgentToolAccess.allowed("mail_find", owner: task.owner) { return .gmail }
         guard let call = task.pending, let service = AgentReadService(tool: call.tool),
               !task.receipts.contains(where: { $0.id == call.id }),
               PhoneAgentToolAccess.allowed(call.tool, owner: task.owner) else { return nil }

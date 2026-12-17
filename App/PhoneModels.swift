@@ -8,6 +8,244 @@ import FoundationModels
 import Observation
 import UIKit
 import UserNotifications
+import CryptoKit
+
+enum SwiftletPack {
+    static let compact = CompactSwiftletPack()
+    static func supports(_ model: String) -> Bool { model == id || model == compact.id }
+    static func verifiedFolder(for model: String) -> URL? {
+        if model == id { return ready ? folder : nil }
+        if model == compact.id { return compact.ready ? compact.folder : nil }
+        return nil
+    }
+
+    static let id = "swiftlet:heretic35"
+    static let thoroughKey = "faded.swiftlet.heretic35.thorough.v1"
+    static let name = "Qwen3.6 35B A3B · Heretic"
+    static let folder = URL.applicationSupportDirectory.appendingPathComponent("SwiftletHeretic35")
+    static let staging = URL.applicationSupportDirectory.appendingPathComponent("SwiftletHeretic35.partial")
+    static var ready: Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(".verified-v1").path) }
+    static var hasFiles: Bool { [folder, staging].contains { FileManager.default.fileExists(atPath: $0.path) } }
+    @MainActor static var importing = false
+    @MainActor static func remove() throws {
+        try removeFiles(staging: staging, folder: folder)
+    }
+
+    @MainActor fileprivate static func removeFiles(staging: URL, folder: URL) throws {
+        guard !importing, !LocalCompute.isRunning, LocalCompute.queuedCount == 0 else { throw PhoneModelError.downloadBusy }
+        let fm = FileManager.default
+        for item in [staging, folder] where fm.fileExists(atPath: item.path) { try fm.removeItem(at: item) }
+    }
+
+    // jbenzaquen/Qwen3.6-35B-A3B-Uncensored-Heretic-QPack @ 15d6c8355e798f312417b460eb116f623f3b81fe
+    private static let files: [(String, Int64, String)] = [
+        ("chat_template.jinja", 11269, "94e944287ffaf8c3ed8b5840a0c92fd4ca3caefa721f4f5e31e92605e63f1ad4"),
+        ("config.json", 23644, "05c928be0c5bc0871b0638c69a0458177bc70c7eb73b4e98b4b92c2583c48378"),
+        ("generation_config.json", 226, "6416dfba22335cc3bf4925f9517a7701f4c3e286edacd3e5a9f6bda9ea5fed41"),
+        ("manifest.json", 2177, "18ec3e39a1bd937315d0bfebe948f84e59e2937f3467c93968f4cb64e27d84b2"),
+        ("model.safetensors", 1389558168, "72a1fb7a01d36dddf573d7f31863ef0720941eb22bef94ab4c8b5836cf1bdd67"),
+        ("packed_experts/layer_00.bin", 452984832, "0da99c4c74af596613ac6ceec8badb6ad5edee6543a005a9005475a15f01ab78"),
+        ("packed_experts/layer_01.bin", 452984832, "a0117031ff2b2ca01aba61668a8bdf6eb71b27e579be172892e766f039debba4"),
+        ("packed_experts/layer_02.bin", 452984832, "98d75aa0154f933f97c7fe70118d3328188c8c9bb9f88b3a771aeef6513d5d59"),
+        ("packed_experts/layer_03.bin", 452984832, "500ad7b536a9476a9c12be6ab25c3ee01087c7d8af3412a05fa98e52126bc3cf"),
+        ("packed_experts/layer_04.bin", 452984832, "d1d113842714f065f6fcade466829cf5a40c1e2f8afba81020fd999eb7be201f"),
+        ("packed_experts/layer_05.bin", 452984832, "358b8ff994a93b6642487eb32e5e2d7838d76b4e720bcfdbbd8928fb16f98fc5"),
+        ("packed_experts/layer_06.bin", 452984832, "3721af91782396ebddce4ce567ad1ce486d971d3bbfdc997daf1d5943cf61c3a"),
+        ("packed_experts/layer_07.bin", 452984832, "5a8374c037c0d8a1a155bcd1ad6e04f1eae42f1bb8a5c21c0073dfb9912d8f61"),
+        ("packed_experts/layer_08.bin", 452984832, "7a4de4bf6b7dfe0077757f898cd45d65570ffbb164d3c740303ef0266673bb8a"),
+        ("packed_experts/layer_09.bin", 452984832, "bcf3bafd8405256a6d51b87a136589225c68f38a60eade004e22984e10c37a39"),
+        ("packed_experts/layer_10.bin", 452984832, "27b610ed5eb319731c52c1d938161288473f3e3053b5220e4180c576e6213a39"),
+        ("packed_experts/layer_11.bin", 452984832, "f8740fcddcee1031e9cf944857f4cb0666b39790f25624e07c805b2adf50b33b"),
+        ("packed_experts/layer_12.bin", 452984832, "caca078f86b9393f65520320bc44497a096311b1812e5130746bc8284dd3d4bb"),
+        ("packed_experts/layer_13.bin", 452984832, "593d7d93a84280fb003c7c7b3c3198832d463fb76bfc5687bc639b4a077261b9"),
+        ("packed_experts/layer_14.bin", 452984832, "9e0c386ab92c5ace824ed978a50c5cf456c1bc8f52c638f535a47c990fa17e49"),
+        ("packed_experts/layer_15.bin", 452984832, "d9de945bd89571f4f6bbd59201fb7f19211255c02f71577824b50f7035787dbb"),
+        ("packed_experts/layer_16.bin", 452984832, "343e3f41700300859f53c137f9f7834d91ccf457c4a1fcdf5f5b07737f47e7e9"),
+        ("packed_experts/layer_17.bin", 452984832, "36d1853b18d3c6f31b442fbf0c154084a22e0f3aa7e495611e2e7f02b3f7dc5b"),
+        ("packed_experts/layer_18.bin", 452984832, "25e2b64600466adf71f9c1f986d8828c98be523d3075d87ba6642af54944e3ae"),
+        ("packed_experts/layer_19.bin", 452984832, "9f8d595c53ee8b767ac505c8e3236d098da1f9e273aa359a1dc4c2c28393d4f9"),
+        ("packed_experts/layer_20.bin", 452984832, "9dcf14618916bea843d7fb962d4cce4c2e5bc6b712e4f05f0df33257668b43b1"),
+        ("packed_experts/layer_21.bin", 452984832, "81ea6018ce7ce5dacd98f74588ada852ebfbfa894d3a8926077a713053adc568"),
+        ("packed_experts/layer_22.bin", 452984832, "35f05b1c1d054c6654cfa5e1ddf12da40b5167955d0e7ff7e8c80343881f5499"),
+        ("packed_experts/layer_23.bin", 452984832, "edd57da56109297b81658fbd7aabb7a5a4a55a21297bfee6744842b1adb65935"),
+        ("packed_experts/layer_24.bin", 452984832, "8403652b5b3488d6edd3e6337c11f8124f11d8711635fe2750c662d69e7c3b72"),
+        ("packed_experts/layer_25.bin", 452984832, "f382ea1cc8422a1cef7f1aa10ba6b9368324d8012258656c2fabd0a22dc05736"),
+        ("packed_experts/layer_26.bin", 452984832, "a9ccb4c672686727e54427738e4646b6068f0d8d8a9309b0db368637c81335f5"),
+        ("packed_experts/layer_27.bin", 452984832, "3a400c8e870c5432b7b18ddeb65d4720eebb899102049186156b1af813ff2cba"),
+        ("packed_experts/layer_28.bin", 452984832, "d489e915ea1522c8f1a154df1954470963fa1a43e01407aed08721013ae669b0"),
+        ("packed_experts/layer_29.bin", 452984832, "83d621d1a5ec0c86bc8d0aad353ecd7fe77607151ae1010813cca8a01ff3651d"),
+        ("packed_experts/layer_30.bin", 452984832, "96e9998e933311c4cfa1406f70ae9faf427d6189c601840fff695082595f4251"),
+        ("packed_experts/layer_31.bin", 452984832, "5b9bc6d4621d4533f67cc65331b9018c4ae13017b41dcdae61783153755c6a90"),
+        ("packed_experts/layer_32.bin", 452984832, "c3f117232af79c2b6582ca52032cf91dad93260bb548ed835b3929e5ac62b0bb"),
+        ("packed_experts/layer_33.bin", 452984832, "b10efcd04251f6461a446fbdd00dfc0e47dc033479a9991fd733268c71414321"),
+        ("packed_experts/layer_34.bin", 452984832, "5d4c83249d09ace009c97913460e57dfd1d564f9abcc90a073a309687ce8c218"),
+        ("packed_experts/layer_35.bin", 452984832, "51c73f0ab7760874810429edc691531ef47fcaaa6320c3a6c3fc6596367579d1"),
+        ("packed_experts/layer_36.bin", 452984832, "902f8eea41025401be9a5501ee882db68b6820f2e4cc58c2a0b6a89636aab144"),
+        ("packed_experts/layer_37.bin", 452984832, "374743b66876be997cf17a04d4342fac180d4cfb3c8952dd246cf1b8e27e290c"),
+        ("packed_experts/layer_38.bin", 452984832, "76b39e0a48850856dab305c324cd07887bb9d5028fd52f8d7e9d0431443e6d24"),
+        ("packed_experts/layer_39.bin", 452984832, "d09cfd67c4c9d170a95397e27c6cb7bd5036d70516910884a4bcddbb09fa823c"),
+        ("packed_experts/layout.json", 2048, "f43c7b28483e51924e7639d646af25c85e3c733207e0cfb247047600f2e15b3e"),
+        ("source-lock.json", 291, "b2298697b93c813f45ebc43423115f6a3f11458f88441c626428b9825186dfca"),
+        ("tokenizer.json", 19989510, "639e352c0f904c1875d448ebed6f6faac005fd3eb58393b7f1fb3ff044e5ca03"),
+        ("tokenizer_config.json", 12853, "cdc595fd84791afcb73ff62058b3ecb12c2cc37a94ed06e1bc0aba9b0b3c2aeb"),
+    ]
+    static var fileCount: Int { files.count }
+    static var packageBytes: Int64 { files.reduce(0) { $0 + $1.1 } }
+
+    static func transfer(compact small: Bool) -> ModelPackTransfer {
+        let root = "https://huggingface.co/jbenzaquen/Qwen3.6-35B-A3B-Uncensored-Heretic-QPack/resolve/15d6c8355e798f312417b460eb116f623f3b81fe/"
+        if small {
+            return ModelPackTransfer(pack: "heretic18", files: compact.files,
+                                     staging: compact.staging, folder: compact.folder, publicRoot: nil)
+        }
+        return ModelPackTransfer(pack: "heretic35", files: files,
+                                 staging: staging, folder: folder, publicRoot: URL(string: root))
+    }
+
+    static func install(_ source: URL, progress: @escaping @MainActor @Sendable (Int) -> Void) async throws {
+        try await installVerified(source, files: files, staging: staging, folder: folder, progress: progress)
+    }
+
+    fileprivate static func installVerified(_ source: URL, files: [(String, Int64, String)],
+                                            staging: URL, folder: URL,
+                                            progress: @escaping @MainActor @Sendable (Int) -> Void) async throws {
+        let fm = FileManager.default
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        guard !files.isEmpty else { throw PhoneModelError.invalidBundle }
+        guard ![staging, folder].contains(where: { fm.fileExists(atPath: $0.path) }) else {
+            throw PhoneModelError.downloadBusy
+        }
+        let bytes = files.reduce(Int64(0)) { $0 + $1.1 }
+        let base = folder.deletingLastPathComponent()
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        if let free = try base.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+           free < bytes + 1_073_741_824 { throw CocoaError(.fileWriteOutOfSpace) }
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        var stage = staging
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try stage.setResourceValues(flags)
+        try fm.createDirectory(at: stage.appendingPathComponent("packed_experts"), withIntermediateDirectories: false)
+        for (index, entry) in files.enumerated() {
+            try Task.checkCancellation()
+            let (path, count, digest) = entry
+            let src = source.appendingPathComponent(path)
+            let info = try src.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true, info.fileSize == Int(count),
+                  src.resolvingSymlinksInPath().path.hasPrefix(source.resolvingSymlinksInPath().path + "/")
+            else { throw PhoneModelError.invalidBundle }
+            let out = stage.appendingPathComponent(path)
+            let input = try FileHandle(forReadingFrom: src)
+            defer { try? input.close() }
+            guard fm.createFile(atPath: out.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+            let output = try FileHandle(forWritingTo: out)
+            defer { try? output.close() }
+            var hash = SHA256()
+            var size: Int64 = 0
+            while let data = try input.read(upToCount: 4 * 1_048_576), !data.isEmpty {
+                try Task.checkCancellation()
+                size += Int64(data.count)
+                guard size <= count else { throw PhoneModelError.invalidBundle }
+                hash.update(data: data)
+                try output.write(contentsOf: data)
+            }
+            try output.synchronize()
+            guard size == count, hash.finalize().map({ String(format: "%02x", $0) }).joined() == digest
+            else { throw PhoneModelError.invalidBundle }
+            await progress(index + 1)
+        }
+        try Task.checkCancellation()
+        try Data().write(to: stage.appendingPathComponent(".verified-v1"))
+        try fm.moveItem(at: stage, to: folder)
+    }
+}
+
+/// Only locally packaged weights whose full file list is pinned in the app.
+/// Independent from the 35B download, its selection and its Auto preference.
+struct CompactSwiftletPack: Sendable {
+    let id: String
+    let name: String
+    let sourceURL: URL
+    let folder: URL
+    let staging: URL
+    let files: [(String, Int64, String)]
+    var fileCount: Int { files.count }
+    var packageBytes: Int64 { files.reduce(0) { $0 + $1.1 } }
+    var hasFiles: Bool { [folder, staging].contains { FileManager.default.fileExists(atPath: $0.path) } }
+    var ready: Bool {
+        !files.isEmpty && FileManager.default.fileExists(atPath: folder.appendingPathComponent(".verified-v1").path)
+    }
+
+    @MainActor func remove() throws {
+        try SwiftletPack.removeFiles(staging: staging, folder: folder)
+    }
+
+    func install(_ source: URL, progress: @escaping @MainActor @Sendable (Int) -> Void) async throws {
+        try await SwiftletPack.installVerified(source, files: files, staging: staging, folder: folder, progress: progress)
+    }
+
+    init() {
+        // BEGIN GENERATED COMPACT LOCK
+        id = "swiftlet:heretic18"
+        name = "Qwen3.5 18B A3B · Heretic Coding REAP"
+        sourceURL = URL(string: "https://huggingface.co/tvall43/qwen3.5-18b-a3b-reap-coding-heretic-v0/tree/2acbf053c8389ffd99091e70f94fb2db92f78ba1")!
+        folder = URL.applicationSupportDirectory.appendingPathComponent("SwiftletHeretic18V1")
+        staging = URL.applicationSupportDirectory.appendingPathComponent("SwiftletHeretic18V1.partial")
+        files = [
+            ("chat_template.jinja", 7756, "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"),
+            ("config.json", 6829, "754e761740927fcaa307162cd1876672d77bf2012a575075b3f23167022a68ea"),
+            ("generation_config.json", 213, "03f22309bf9ee165bf770f4b42fef2953471eb60a1392e8acfa569bf22adbe6e"),
+            ("manifest.json", 1967, "4ffd222b9478a4c7c4a5175d5001da0fe66ddd22fb26da66c5687043ee1f790c"),
+            ("model.safetensors", 1380735616, "acdafa7cdd2a7fe6afd91f861626bf656a7089214857ac17edd8fe88f2a3c425"),
+            ("packed_experts/layer_00.bin", 226492416, "1aec68503f82cd63cb0ff84a110d216ad4c2435f29f998d77502c26a5cb12573"),
+            ("packed_experts/layer_01.bin", 226492416, "7bb6468f8b3a35f1083f87529db8c222fdf43767f537fd2927402373d8bab121"),
+            ("packed_experts/layer_02.bin", 226492416, "40fb45c3bf019347db9800bf0085e190507232cebf3b1ef90f51e392690cad04"),
+            ("packed_experts/layer_03.bin", 226492416, "35c64d0bcb13ed71dcbed7c0463060be8dccfa813351f7d7b14c9da28c192394"),
+            ("packed_experts/layer_04.bin", 226492416, "197af60c1145bb9f265f0e0ebdf5bdcb6fa0192151e570c3dd734f7568306c3c"),
+            ("packed_experts/layer_05.bin", 226492416, "d9f43452778af530d919466a10a5957c0e33acf425d2d559a10d315b7fd27234"),
+            ("packed_experts/layer_06.bin", 226492416, "25076593714f48721a3ef953451f589a1a8a195836c53bcebae807331368c913"),
+            ("packed_experts/layer_07.bin", 226492416, "0551b44ee8f273f6fcb43065a3af39bcde23f638cb849bcc0efacb43008559d8"),
+            ("packed_experts/layer_08.bin", 226492416, "0b13b4b262401272d894da37c4de78df02729df87c76faf8d0fdc070c8c57949"),
+            ("packed_experts/layer_09.bin", 226492416, "217a6c439a9cc4981244659ee4f5332e69d4cde252df2da20426949bc96cb3dc"),
+            ("packed_experts/layer_10.bin", 226492416, "2bfd583f8621af512e40fedba6de84fe97e7e0fef1e09f70023fb0c89c63aa83"),
+            ("packed_experts/layer_11.bin", 226492416, "64e0e593462df3fe2d3a3b7b6e54124b7eeca679a76622f125982fe14159f42d"),
+            ("packed_experts/layer_12.bin", 226492416, "fe53c58055ed54ad6e0cf0014194c5acbf774256b08a32d67344ef59d49ceea2"),
+            ("packed_experts/layer_13.bin", 226492416, "0c32455fe2ae100e40b6448533a7ec59f917242b58228e69d3c8cfad26571194"),
+            ("packed_experts/layer_14.bin", 226492416, "3839dd2d776668211f53e987db7643821c3ca7e372a94127c5fdb3ba09c3b95d"),
+            ("packed_experts/layer_15.bin", 226492416, "1626cc927a465c500c9257aab32afff857a1e62b1309b1dd97ea011134787fd8"),
+            ("packed_experts/layer_16.bin", 226492416, "a270e14a3afe9440b327b4e1492bd53883eae874e473faba71a4a1d672c7eece"),
+            ("packed_experts/layer_17.bin", 226492416, "616af421ed4f6d9e9b0bc39c7f9616dc24671bbfb4bbd56ff5f3a7ff6dc29434"),
+            ("packed_experts/layer_18.bin", 226492416, "64af8d98b58f0a2332981b779fd0cb7a924c2258c8804cce31beff9a49e085a6"),
+            ("packed_experts/layer_19.bin", 226492416, "38cb496ecab9b98390fa048f97dfbaac5908e6deca97193441c5c6cef52a02e0"),
+            ("packed_experts/layer_20.bin", 226492416, "319fbb8d2f5bf417ed8ce0818f1a0cd949dd92197989a2a770d7a9fc1eaba202"),
+            ("packed_experts/layer_21.bin", 226492416, "8493dbe7f472f9e02e288cfd50411e34413799c09441e0c7b30758565f1f2325"),
+            ("packed_experts/layer_22.bin", 226492416, "9222c838e69b8782e80fad86ee312de82e3df0870823beb570d50291ec2e6a2b"),
+            ("packed_experts/layer_23.bin", 226492416, "65802b8dae642da5f51e1ac14828bf47cf7b46f95ddff827b2d6411d82dbbe27"),
+            ("packed_experts/layer_24.bin", 226492416, "25202215c54154a7b2929a28a8eea0fcdf36077998a036b6727a473cfcf7f827"),
+            ("packed_experts/layer_25.bin", 226492416, "e4ae14b2b399e7888a605f9c9e24327cac4ceb99af6fe04ea5247e1f69eca4ed"),
+            ("packed_experts/layer_26.bin", 226492416, "1be4d4b0de71d15209b72658f1549a6607121958d3fd1c70ab018e221e6e26ba"),
+            ("packed_experts/layer_27.bin", 226492416, "8a3aa7e8178d4388cc577908b75f6dfd42738bd6f7bca68f18e6e9901cea4fb8"),
+            ("packed_experts/layer_28.bin", 226492416, "0e2bd95a3012c98621954b932865f4e402e945f09d44895f70c9fd1049b0c8ba"),
+            ("packed_experts/layer_29.bin", 226492416, "3491f01c58b54e2820088dc9acd32410f2bb11ffe5292d2a3392b2488418ab44"),
+            ("packed_experts/layer_30.bin", 226492416, "cab56bf60007c5c9c68ca3949c1af03e50f00cb7beb9524200e447c1ca9ca1db"),
+            ("packed_experts/layer_31.bin", 226492416, "dfa91a49d6cf152aa1ab8a734cefd6a34ffa5741fa101f0ff9a5464ace4d1341"),
+            ("packed_experts/layer_32.bin", 226492416, "bb5c5121cd87eb0a1d069fbdabcb26b958d92ee806e5aca9f6aba70725938a0b"),
+            ("packed_experts/layer_33.bin", 226492416, "7d501887d8165e8c40a165f9b755252b53cee58f378d235d3352fd2f443c5f26"),
+            ("packed_experts/layer_34.bin", 226492416, "506c13f3e7147f2ac39be40d8b926e97cad348260563d9f399172bc6a0661c46"),
+            ("packed_experts/layer_35.bin", 226492416, "281cc864663e9d81881b9143a77ec9386f4da38a71f9ee3f85fd89d18d417101"),
+            ("packed_experts/layer_36.bin", 226492416, "26460da78e0cc7ba171734ad404c21b6fa799b6582af1d8b988299543c63e3e6"),
+            ("packed_experts/layer_37.bin", 226492416, "e046ebf3f70159b38c18a109396f898f41402e8d42811481ca71af4cc99c51be"),
+            ("packed_experts/layer_38.bin", 226492416, "a531d8d88ebf67dc3146b1772f4e940e05d5ac2ab24a51611de906fb374e6244"),
+            ("packed_experts/layer_39.bin", 226492416, "86983834982e54be3e6298af126c484fd609808deafbc0cd70858946168700f5"),
+            ("packed_experts/layout.json", 1090, "ad8dfc14fa4027275d8cb69fb3255e176ecfa912fafdefc5be6bb06e275b506b"),
+            ("tokenizer.json", 19989510, "639e352c0f904c1875d448ebed6f6faac005fd3eb58393b7f1fb3ff044e5ca03"),
+            ("tokenizer_config.json", 8986, "6ed354941bbd2facd39d1d2a059f865c20788b1fb32aefd97f35e1790939f305"),
+        ]
+        // END GENERATED COMPACT LOCK
+    }
+}
 
 enum PhoneModelError: Error {
     case unavailable, invalidBundle, emptyResponse, downloadBusy, contextLimit
@@ -32,17 +270,23 @@ enum PhoneModels {
 
     static var textOptions: [TextOption] {
         let known = Set(catalog.map(\.selectionID))
-        return [.init(id: "apple", name: "Apple Foundation Models")] +
+        var choices: [TextOption] = [.init(id: "apple", name: "Apple Foundation Models")] +
             catalog.map { TextOption(id: $0.selectionID, name: $0.name) } +
             [.init(id: DolphinPhoneRuntime.modelID, name: DolphinPhoneRuntime.modelName)] +
             [.init(id: "imported", name: "Importeret model")] +
             GGUFPhoneModel.installed.filter { !known.contains($0.id) }
                 .map { TextOption(id: $0.id, name: $0.name) }
+        if SwiftletPack.ready { choices.append(.init(id: SwiftletPack.id, name: SwiftletPack.name)) }
+        let compact = SwiftletPack.compact
+        if compact.ready { choices.append(.init(id: compact.id, name: compact.name)) }
+        return choices
     }
 
     static func textModelName(_ id: String) -> String {
         switch selectionID(for: id) {
         case "apple": "Apple Foundation Models"
+        case SwiftletPack.id: SwiftletPack.name
+        case SwiftletPack.compact.id: SwiftletPack.compact.name
         case "imported": "Importeret model"
         case DolphinPhoneRuntime.modelID: DolphinPhoneRuntime.modelName
         default: GGUFPhoneModel.installed(id: id)?.name ?? catalog.first(where: { $0.id == id || $0.selectionID == id })?.name ?? id
@@ -126,6 +370,9 @@ enum PhoneModels {
         }
         if FileManager.default.fileExists(atPath: importedFolder.path) { folders["imported"] = importedFolder }
         if DolphinPhoneRuntime.hasLocalFiles { folders[DolphinPhoneRuntime.modelID] = DolphinPhoneRuntime.modelFolder }
+        if SwiftletPack.hasFiles { folders[SwiftletPack.id] = SwiftletPack.ready ? SwiftletPack.folder : SwiftletPack.staging }
+        let compact = SwiftletPack.compact
+        if compact.hasFiles { folders[compact.id] = compact.ready ? compact.folder : compact.staging }
         for model in GGUFPhoneModel.installed { folders[model.id] = model.url.deletingLastPathComponent() }
         return folders
     }
@@ -178,6 +425,36 @@ enum PhoneModels {
         return false
     }
 
+    static var appleSupportsChat: Bool { appleSupports("da-DK") }
+    static var appleSupportsUSChat: Bool { appleSupports("en-US") }
+
+    private static func appleSupports(_ locale: String) -> Bool {
+        guard #available(iOS 26.0, *), appleAvailable else { return false }
+        return SystemLanguageModel.default.supportsLocale(Locale(identifier: locale))
+    }
+
+    static var appleDiagnostics: String {
+        guard #available(iOS 26.0, *) else { return "Apple-modellen kræver iOS 26 eller nyere." }
+        let model = SystemLanguageModel.default
+        switch model.availability {
+        case .unavailable(.appleIntelligenceNotEnabled): return "Slå Apple Intelligence til i Indstillinger."
+        case .unavailable(.deviceNotEligible): return "Denne enhed understøtter ikke Apple Intelligence."
+        case .unavailable(.modelNotReady): return "Apple-modellen er ved at blive klar. Prøv igen senere."
+        case .available: break
+        default: return "Apple-modellen er ikke tilgængelig lige nu."
+        }
+        var description = "Apple på iPhone · variant ikke oplyst"
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) { description = model.variant.displayName }
+        #endif
+        #if compiler(>=6.3)
+        description += " · \(model.contextSize) tokens"
+        #endif
+        let da = appleSupportsChat ? "understøttet" : "ikke understøttet"
+        let us = appleSupportsUSChat ? "understøttet" : "ikke understøttet"
+        return "\(description)\nDansk \(da) · Engelsk (USA) \(us)"
+    }
+
     static var importedFolder: URL {
         URL.applicationSupportDirectory.appending(path: "ImportedPhoneModels", directoryHint: .isDirectory)
     }
@@ -185,6 +462,7 @@ enum PhoneModels {
     static func supportsLocalInference(_ id: String) -> Bool {
         let id = selectionID(for: id)
         if id == "apple" || id == "imported" { return true }
+        if SwiftletPack.supports(id) { return SwiftletPack.verifiedFolder(for: id) != nil }
         if id == DolphinPhoneRuntime.modelID { return true }
         if id.hasPrefix(GGUFPhoneModel.prefix) { return GGUFPhoneModel.installed(id: id) != nil }
         return catalog.contains { $0.id == id && $0.model != nil && $0.unavailableReason == nil }
@@ -193,6 +471,7 @@ enum PhoneModels {
     static func isReady(_ id: String) -> Bool {
         let id = selectionID(for: id)
         if id == "apple" { return appleAvailable }
+        if SwiftletPack.supports(id) { return SwiftletPack.verifiedFolder(for: id) != nil }
         if id == DolphinPhoneRuntime.modelID { return DolphinPhoneRuntime.isInstalled }
         if id.hasPrefix(GGUFPhoneModel.prefix) { return GGUFPhoneModel.installed(id: id) != nil }
         return installedDirectory(id) != nil
@@ -294,6 +573,7 @@ enum PhoneModels {
 
     static func minimumMemory(for modelID: String) -> UInt64 {
         let modelID = selectionID(for: modelID)
+        if SwiftletPack.supports(modelID) { return 3_072 }
         if modelID == DolphinPhoneRuntime.modelID { return DolphinPhoneRuntime.minimumMemoryMiB }
         if let model = GGUFPhoneModel.installed(id: modelID) { return model.memoryEstimateMiB }
         return switch modelID {

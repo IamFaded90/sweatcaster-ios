@@ -30,6 +30,7 @@ import AVFAudio
     @State private var showVersions = false
     @State private var versions: [CreativeProject.Revision] = []
     @State private var confirmDelete = false
+    @State private var pendingAsset: URL?
     @StateObject private var speech = ChristelPlayer()
     @State private var audio: AVAudioPlayer?
     @Environment(\.dismiss) private var dismiss
@@ -79,7 +80,7 @@ import AVFAudio
                                 Image(uiImage: image).resizable().scaledToFit().clipShape(.rect(cornerRadius: 18))
                                 HStack {
                                     ShareLink(item: url) { Label("Del billede", systemImage: "square.and.arrow.up") }
-                                    Button("Slet billede", systemImage: "trash", role: .destructive) { deleteImage(url) }
+                                    Button("Slet billede", systemImage: "trash", role: .destructive) { pendingAsset = url }.disabled(busy)
                                 }.buttonStyle(.bordered)
                                 if project.kind == .room {
                                     FadedPrimaryButton("Gem som illustreret agentrum", icon: "house.lodge") { publishRoom() }.disabled(busy)
@@ -99,14 +100,14 @@ import AVFAudio
                                 HStack {
                                     ShareLink(item: url) { Label("Del lyd", systemImage: "square.and.arrow.up") }
                                     Button("Hør", systemImage: "play.circle") { read() }
-                                    Button("Slet lyd", systemImage: "trash", role: .destructive) { deleteAsset("narration.wav") }
+                                    Button("Slet lyd", systemImage: "trash", role: .destructive) { pendingAsset = url }.disabled(busy)
                                 }.buttonStyle(.bordered)
                             }
                             FadedPrimaryButton("Lav PDF med tekst og billede", icon: "doc.richtext") { exportPDF() }.disabled(busy || project.title.isEmpty || project.text.isEmpty)
                             if project.hasPDF, let url = storage.asset(project.id, name: "project.pdf") {
                                 HStack {
                                     ShareLink(item: url) { Label("Del PDF", systemImage: "square.and.arrow.up") }
-                                    Button("Slet PDF", systemImage: "trash", role: .destructive) { deleteAsset("project.pdf") }
+                                    Button("Slet PDF", systemImage: "trash", role: .destructive) { pendingAsset = url }.disabled(busy)
                                 }.buttonStyle(.bordered)
                             }
                         }
@@ -180,9 +181,29 @@ import AVFAudio
                             .navigationTitle("Mine kreative forløb").toolbar { Button("Luk") { showLibrary = false } }
                     }
                 }
+                .confirmationDialog("Slet filen?", isPresented: Binding(
+                    get: { pendingAsset != nil }, set: { if !$0 { pendingAsset = nil } }
+                ), titleVisibility: .visible, presenting: pendingAsset) { url in
+                    Button("Slet fil", role: .destructive) {
+                        guard !busy else { return }
+                        if let name = project.imageName, StudioImageFiles.savedImage(name) == url {
+                            deleteImage(url)
+                        } else if ["narration.wav", "project.pdf"].contains(url.lastPathComponent),
+                                  storage.asset(project.id, name: url.lastPathComponent) == url {
+                            deleteAsset(url.lastPathComponent)
+                        }
+                    }
+                    Button("Annuller", role: .cancel) {}
+                } message: { url in
+                    if let name = project.imageName, StudioImageFiles.savedImage(name) == url {
+                        Text("Billedet fjernes også fra galleriet og tilknyttede billedposter. Andre projekter, der bruger samme fil, mister adgangen. Kopier i Fotos bevares.")
+                    } else {
+                        Text("Kun \(url.lastPathComponent) fjernes fra dette forløb. Eksporterede kopier bevares.")
+                    }
+                }
                 .confirmationDialog("Slet dette kreative forløb?", isPresented: $confirmDelete, titleVisibility: .visible) {
                     Button("Slet tekst, lyd og PDF", role: .destructive) {
-                        do { try storage.remove(project.id); project = .init(botID: bot.id) } catch { notice = "Forløbet kunne ikke slettes." }
+                        do { speech.stop(); audio?.stop(); try storage.remove(project.id); project = .init(botID: bot.id) } catch { notice = "Forløbet kunne ikke slettes." }
                     }
                     Button("Behold", role: .cancel) {}
                 } message: { Text("Billeder, en tekstkopi i Mine projekter og et gemt agentrum har deres egne sletknapper.") }
@@ -260,6 +281,7 @@ import AVFAudio
     }
     private func deleteAsset(_ name: String) {
         guard let url = storage.asset(project.id, name: name) else { return }
+        if name == "narration.wav" { audio?.stop() }
         do { speech.stop(); if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }; if name == "project.pdf" { project.hasPDF = false } else { project.hasVoice = false }; save() }
         catch { notice = "Filen kunne ikke slettes." }
     }

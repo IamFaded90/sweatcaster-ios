@@ -83,6 +83,7 @@ struct ChatView: View {
     @State var requestedVoiceBot: UUID?
     @State var voiceConversationBot: VillageBot?
     @State var showContextBudget = false
+    @State var includePCExcerpts = true
     @State var compactLocalHistory = false
     @State var chatShelf: [UUID: ChatShelfMark] = [:]
     @State private var handledNewConversation: UUID?
@@ -121,6 +122,7 @@ struct ChatView: View {
     @State var pcEngineOffline = false
     @State var completedReplies = 0
     @AppStorage(AppStorageKeys.phoneModel) var phoneModel = "apple"
+    @State var phoneCatalog = ChatCatalogSnapshot<[ModelRouter.Candidate]>()
     @AppStorage(AppStorageKeys.offlineStudioImageModel) var chatImageModel = StudioImageModel.stableDiffusion.id
     @AppStorage(AppStorageKeys.phoneModelFavorites) var phoneFavorites = ""
     @AppStorage(AppStorageKeys.chatAutoModelRouter) var autoRouterEnabled = false
@@ -173,6 +175,7 @@ struct ChatView: View {
     @State var chatNotice: String?
     @AppStorage(AppStorageKeys.aiTone) var aiTone = "Naturlig"
     @AppStorage(AppStorageKeys.aiLength) var aiLength = "Kort"
+    @AppStorage("fadedai.chat.effort.v1") var chatEffort: ChatEffort = .automatic
     @AppStorage(AppStorageKeys.aiLanguage) var aiLanguage = "Dansk"
     @AppStorage(AppStorageKeys.aiCreativity) var aiCreativity = "Balanceret"
     @AppStorage(AppStorageKeys.aiBullets) var aiBullets = false
@@ -263,7 +266,7 @@ struct ChatView: View {
             }
         }
         .tint(palette.isDark ? palette.lime : palette.text)
-        .sheet(isPresented: $showPhoneModelSetup) { PhoneModelsView() }
+        .sheet(isPresented: $showPhoneModelSetup, onDismiss: { phoneCatalog.invalidate() }) { PhoneModelsView() }
         .sheet(item: $dayPlanRequest) { request in
             DayPlanDestination(owner: preferenceOwnerID, request: request)
         }
@@ -591,6 +594,7 @@ struct ChatView: View {
                 Task { @MainActor in availableVoiceRevision += 1 }
             }
             .onChange(of: chatScenePhase) { _, phase in
+                phoneCatalog.invalidate()
                 ChatScreenWake.hold(wakeID, whileReplying: chatVisible && phase == .active && task != nil)
                 if phase == .background, loaded, savedDraft != draft { savedDraft = draft }
                 if phase == .background { phonePromptCache = PhonePromptCache(); dictation.stop(); stopChatSpeech() }

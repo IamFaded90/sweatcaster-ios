@@ -10,15 +10,15 @@ extension OfflineStudio {
         let composer = AnyView(privateComposer)
         if privateSession {
             VStack(spacing: 0) {
-                studioChatTranscript
                 if !promptFocused && privateChatReadinessDetail == nil && task == nil {
                     Label(sessionPreferences.imageRoute == .pc
                           ? "Tekst på iPhone · billeder via PC"
-                          : "Denne samtale kører på din iPhone", systemImage: "iphone")
+                          : "Privat tekst på iPhone", systemImage: "lock.shield")
                         .font(.caption).foregroundStyle(palette.secondary)
-                        .frame(maxWidth: 690, alignment: .leading).padding(.horizontal, 20)
+                        .frame(maxWidth: 690).padding(.vertical, 4)
                         .accessibilityHint("Samtalen ryddes, når sessionen slutter.")
                 }
+                studioChatTranscript
                 composer
             }
         } else {
@@ -241,7 +241,11 @@ extension OfflineStudio {
     private var sessionComposer: some View {
         VStack(alignment: .leading, spacing: 3) {
             if !promptFocused {
-                privateChatModelMenu.modifier(ChatModelPill())
+                HStack(spacing: 6) {
+                    privateChatModelMenu.modifier(ChatModelPill())
+                    Spacer(minLength: 0)
+                    ChatResponseDepthButton(effort: $privateChatEffort).disabled(task != nil).layoutPriority(1)
+                }
             }
             if task == nil { privateStagedAttachment }
             privateComposerFeedback
@@ -282,7 +286,7 @@ extension OfflineStudio {
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 5)
-        .fadedGlassSurface(radius: 26, tint: palette.iris.opacity(0.16), border: palette.iris.opacity(0.52))
+        .fadedGlassSurface(radius: 22, tint: palette.cyan.opacity(0.07), border: palette.cyan.opacity(0.38))
         .frame(maxWidth: 720)
         .padding(.horizontal, 12).padding(.vertical, 6)
         .frame(maxWidth: .infinity)
@@ -561,7 +565,8 @@ extension OfflineStudio {
         let model = effectiveTextModel
         let quickSpeech = privateSession && usesLumiReplyLanguage && lumiQuickSpeech
         if quickSpeech { stopStudioSpeech() }
-        let instructions = companionInstructions + (quickSpeech
+        let effort: ChatEffort = privateSession && !quickSpeech ? privateChatEffort : .automatic
+        let instructions = companionInstructions + (effort == .automatic ? "" : "\n" + effort.instruction) + (quickSpeech
             ? "\nI talesamtale: Begynd med et direkte, mundtligt svar. Svar normalt med 1–2 korte sætninger, medmindre brugeren beder om mere. Brug ikke markdown."
             : "")
         let modelPrompt = message + lumiReplyLanguageCue
@@ -573,9 +578,11 @@ extension OfflineStudio {
         let modelName = studioTextModelName(model)
         runPrivateReply(historyPrompt: message, source: "iPhone · \(modelName)", modelName: modelName,
                         progress: "Din bot skriver…", countsAsVillageChat: true, quickSpeech: quickSpeech) { id in
-            try await replyInStudio(model: model, prompt: modelPrompt, instructions: instructions, for: id,
-                                    history: history, userPrompt: message) {
-                updateChatReply(id, with: $0)
+            try await ChatEffort.$current.withValue(effort) {
+                try await replyInStudio(model: model, prompt: modelPrompt, instructions: instructions, for: id,
+                                        history: history, userPrompt: message) {
+                    updateChatReply(id, with: $0)
+                }
             }
         }
     }

@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor struct SongActivityLink: View {
     let api: LiveAPI?
     var includeFinished = false
+    var compact = false
     @ObservedObject private var session = SongStudioSession.shared
     @ObservedObject private var phone = PhoneSongStudio.shared
     @ObservedObject private var workbench = MusicWorkbench.shared
@@ -39,6 +40,7 @@ import SwiftUI
                             (waitingForPC || pending?.checked == true || pending?.lookupUnavailable == true) {
                             Image(systemName: "desktopcomputer")
                         } else { ProgressView() }
+                        if !compact {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(activityTitle)
                                 .font(.subheadline.bold()).lineLimit(1)
@@ -52,7 +54,8 @@ import SwiftUI
                         }
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
-                    }.padding(10).frame(minHeight: 44).background(.thinMaterial, in: .rect(cornerRadius: 16))
+                        } else { Image(systemName: "music.note") }
+                    }.accessibilityLabel(activityTitle).padding(10).frame(minHeight: 44).background(.thinMaterial, in: .rect(cornerRadius: 16))
                 }.buttonStyle(.plain)
             }
             if includeFinished {

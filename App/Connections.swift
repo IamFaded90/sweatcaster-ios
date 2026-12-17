@@ -1,3 +1,4 @@
+import EventKit
 import CoreTransferable
 import Foundation
 import ImageIO
@@ -235,6 +236,7 @@ private struct ConnectorPhoto: Transferable {
     private let openPairing: (() -> Void)?
     private let pairingDisabled: Bool
     private let pcAPI: LiveAPI?
+    @Environment(\.scenePhase) private var connectionPhase
     @Environment(\.fadedPalette) private var palette
     @State private var photos = PickerConnector(source: .photos)
     @State private var files = PickerConnector(source: .files)
@@ -274,7 +276,15 @@ private struct ConnectorPhoto: Transferable {
         }
         .background { FadedBackground() }
         .foregroundStyle(palette.text)
-        .navigationTitle(title)
+        .navigationTitle(onChooseNote == nil && showServices ? "FadedAI" : title)
+        .onAppear { if showServices { readSettings() } }
+        .onReceive(NotificationCenter.default.publisher(for: ConnectionLedger.changed)) { _ in if showServices { readSettings() } }
+        .onChange(of: pcAPI?.queueTargetID) { _, _ in clearPCProof() }
+        .onChange(of: pcConnected) { _, _ in clearPCProof() }
+        .onChange(of: connectionPhase) { _, phase in
+            if phase == .active && showServices { readSettings() }
+            if phase == .background { clearPCProof(); mailboxGeneration = nil }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .photosPicker(isPresented: $photoConnector.showPicker, selection: $photoSelection,
                       maxSelectionCount: 3, matching: .images)
@@ -290,76 +300,194 @@ private struct ConnectorPhoto: Transferable {
         }
     }
 
-    private var connectionCenter: some View {
-        VStack(alignment: .leading, spacing: FadedSpacing.action) {
-            FadedCard(accent: palette.iris) {
-                VStack(alignment: .leading, spacing: 4) {
-                    centerLink("Find en tjeneste", detail: "Søg efter navn eller det, du vil gøre", symbol: "magnifyingglass") {
-                        FadedServiceCatalogView { route in destination(route) }
-                    }
-                    Divider()
-                    centerLink("Adgang og aktivitet", detail: "Hvad må hver AI bruge, og hvad har den gjort?", symbol: "person.badge.key") {
-                        PhoneServiceAccessView()
-                    }
+    @State private var connectionQuery = ""
+    @State private var statusFilter = 0
+    @State private var providers: [ComposioProviders.Provider] = []
+    @State private var providerIssue: String?
+    @State private var checking = false
+    @State private var didCheck = false
+    @State private var keys: Set<PhoneConnection> = []
+    @State private var mailboxGeneration: UUID?
+    @State private var checked: Set<PhoneConnection> = []
+    @State private var calendarReady = false
+    @State private var remindersReady = false
+    @State private var checkID = UUID()
+
+    private func matches(_ name: String, _ connected: Bool) -> Bool {
+        (connectionQuery.isEmpty || name.localizedStandardContains(connectionQuery)) &&
+            (statusFilter == 0 || (statusFilter == 1) == connected)
+    }
+
+    private func readSettings() {
+        keys = Set(PhoneConnection.allCases.filter { $0.hasCredential })
+        checked = keys.filter { ConnectionLedger.shared.evidence($0).state(configured: true, now: Date()) == .checked }
+        calendarReady = EKEventStore.authorizationStatus(for: .event) == .fullAccess
+        remindersReady = EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
+    }
+
+    private func clearPCProof() {
+        checkID = UUID(); providers = []; didCheck = false; checking = false; providerIssue = nil
+    }
+
+    private func checkServices() async {
+        guard let pcAPI, pcConnected != false, !checking else { return }
+        let id = UUID()
+        checkID = id; checking = true; providerIssue = nil
+        defer { if checkID == id { checking = false } }
+        do {
+            let results = try await pcAPI.composioProviders(refresh: true)
+            guard checkID == id, !Task.isCancelled else { return }
+            providers = results.providers
+            didCheck = true
+        } catch {
+            guard checkID == id else { return }
+            providers = []; didCheck = false
+            providerIssue = "Kunne ikke kontrollere tjenesterne på PC’en. Din adgang på iPhone er uændret."
+        }
+    }
+
+    private func serviceLink<Content: View>(_ name: String, _ detail: String, _ slug: String, _ symbol: String,
+                                           ready: Bool, @ViewBuilder destination: @escaping () -> Content) -> some View {
+        NavigationLink(destination: destination) {
+            HStack(spacing: 12) {
+                if UIImage(named: "Composio-" + slug) != nil {
+                    ComposioLogo(slug: slug, size: 42, fallback: symbol)
+                } else {
+                    Image(systemName: symbol).font(.title2).foregroundStyle(palette.cyan)
+                        .frame(width: 42, height: 42).background(palette.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name).font(.headline)
+                    HStack(spacing: 5) {
+                        Image(systemName: ready ? "checkmark.circle.fill" : "info.circle")
+                            .foregroundStyle(ready ? Color.green : palette.secondary)
+                        Text(detail).foregroundStyle(palette.secondary)
+                    }.font(.subheadline)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(palette.secondary)
+            }.padding(.vertical, 9).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private var directServices: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            let mailboxReady = keys.contains(.composio) && mailboxGeneration == ConnectionLedger.shared.generation(.composio)
+            if matches("Gmail indbakke mail Composio", mailboxReady) {
+                serviceLink("Gmail", mailboxReady ? "Indbakke læst på iPhone" : (keys.contains(.composio) ? "Åbn og tjek konto" : "Forbind via Composio"), "gmail", "envelope", ready: mailboxReady) {
+                    if keys.contains(.composio) { GmailReadView(api: nil, onUse: nil, onAccess: { mailboxGeneration = $0 }) }
+                    else { PhoneServiceSetup(service: .composio, api: pcAPI) }
+                }
+                Divider()
+            }
+            if matches("Kalender Apple", calendarReady) {
+                serviceLink("Kalender", calendarReady ? "Adgang på iPhone" : "Opret eller vælg adgang", "", "calendar", ready: calendarReady) {
+                    AppleScheduleView(kind: .calendar, onChooseNote: nil)
+                }
+                Divider()
+            }
+            if matches("Påmindelser Apple", remindersReady) {
+                serviceLink("Påmindelser", remindersReady ? "Adgang på iPhone" : "Vælg adgang", "", "list.bullet.circle", ready: remindersReady) {
+                    AppleScheduleView(kind: .reminders, onChooseNote: nil)
+                }
+                Divider()
+            }
+            if matches("Kontakter Apple", false) {
+                serviceLink("Kontakter", "Du vælger selv en kontakt", "", "person.crop.circle", ready: false) { AppleContactView(onChooseNote: nil) }
+                Divider()
+            }
+            ForEach(PhoneConnection.allCases.filter { matches($0.rawValue + " " + $0.purpose, checked.contains($0)) }) { service in
+                let ready = checked.contains(service)
+                serviceLink(service.rawValue, ready ? service.proof : (keys.contains(service) ? "Nøgle gemt · Tjek adgang" : "Tilføj nøgle"),
+                            service.rawValue.lowercased(), "cloud", ready: ready) {
+                    PhoneServiceSetup(service: service, api: pcAPI)
+                }
+                Divider()
+            }
+            if statusFilter == 1 && checked.isEmpty && !mailboxReady && !calendarReady && !remindersReady {
+                FadedDetailText("Ingen bekræftede forbindelser her. Vælg Alle for at tjekke en nøgle.")
+            }
+        }
+    }
+
+    private var pcServices: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Label(pcConnected == true ? "PC forbundet" : (pcConnected == false ? "PC offline" : "Tjenester på PC"), systemImage: "desktopcomputer").font(.headline)
+                Spacer()
+                if checking { ProgressView() }
+                else if pcAPI != nil && pcConnected != false {
+                    Button("Tjek") { Task { await checkServices() } }.buttonStyle(.bordered)
                 }
             }
-            Text("På din iPhone").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
-            FadedCard {
+            if let providerIssue { FadedDetailText(providerIssue) }
+            if pcConnected == false {
+                FadedDetailText("Dine iPhone-forbindelser kan stadig bruges. Tjek PC-tjenesterne igen, når din PC er online.")
+            } else if !didCheck && pcAPI != nil { FadedDetailText("Tjek spørger din PC, hvilke tjenester den kan læse.") }
+            ForEach(providers.filter { matches($0.title + " " + $0.subtitle, $0.connected && $0.availability == "ready") }) { provider in
+                Divider()
+                let ready = provider.connected && provider.availability == "ready"
+                serviceLink(provider.title, provider.status, provider.id, provider.icon, ready: ready) {
+                    if ready, let pcAPI, provider.id == "gmail" { GmailReadView(api: pcAPI, onUse: nil) }
+                    else if ready { ComposioItemsView(api: pcAPI, provider: provider, onUse: nil) }
+                    else { destination(.composio(provider.id)) }
+                }
+            }
+            Divider()
+            centerLink("Konti på PC’en", detail: "Composio og andre biblioteker", symbol: "link") { destination(.composio("")) }
+            if let openPairing {
+                Button("QR-login", systemImage: "qrcode", action: openPairing).disabled(pairingDisabled).frame(minHeight: 44)
+                if pairingDisabled { FadedDetailText("Vent, til PC-handlingen er færdig.") }
+            }
+        }
+    }
+
+    private var connectionCenter: some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.action) {
+            Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary)
+                TextField("Find en tjeneste", text: $connectionQuery).autocorrectionDisabled()
+                if !connectionQuery.isEmpty {
+                    Button("Ryd", systemImage: "xmark.circle.fill") { connectionQuery = "" }.labelStyle(.iconOnly)
+                }
+            }.frame(minHeight: 46).padding(.horizontal).fadedGlassSurface(radius: 16)
+            if !connectionQuery.isEmpty {
+                NavigationLink("Søg i hele kataloget") {
+                    FadedServiceCatalogView(initialQuery: connectionQuery) { route in destination(route) }
+                }
+            }
+            Picker("Adgang", selection: $statusFilter) {
+                Text("Alle").tag(0); Text("Tilsluttet").tag(1); Text("Ledige").tag(2)
+            }.pickerStyle(.segmented)
+            Text("På iPhone").font(FadedTypography.section)
+            FadedCard { directServices }
+            Text("Via PC").font(FadedTypography.section)
+            FadedCard { pcServices }
+            FadedCard(accent: palette.iris) {
                 VStack(alignment: .leading, spacing: 4) {
-                    centerLink("Apple og iPhone", detail: "Kalender, påmindelser, kontakter og kladder", symbol: "calendar") {
-                        destination(.apple)
+                    centerLink("Adgang og aktivitet", detail: "Vælg, hvad hver AI må læse", symbol: "person.badge.key") { PhoneServiceAccessView() }
+                    Divider()
+                    centerLink("Find en tjeneste", detail: "Se hele kataloget og hvad der kan åbnes", symbol: "square.grid.2x2") {
+                        FadedServiceCatalogView(initialQuery: connectionQuery) { route in destination(route) }
                     }
                     Divider()
-                    PhoneConnectionSummary(api: pcAPI)
-                    Divider()
-                    centerLink("Gmail og søgning", detail: "Brug internettet med PC’en slukket", symbol: "envelope") {
+                    centerLink("Apple og iPhone", detail: "Beskeder, kladder og flere værktøjer", symbol: "iphone") { destination(.apple) }
+                    centerLink("Gmail og søgning", detail: "Web og konti med PC’en slukket", symbol: "globe") {
                         ScrollView {
                             VStack(spacing: FadedSpacing.m) {
                                 PhoneWebSearchSettings()
-                                NavigationLink { PhoneServiceSetup(service: .composio, api: pcAPI) } label: {
-                                    Label("Gmail via Composio", systemImage: "person.badge.key").frame(minHeight: 44)
-                                }
+                                NavigationLink("Gmail via Composio") { PhoneServiceSetup(service: .composio, api: pcAPI) }
                                 FadedDetailText("Gmail kræver en tilsluttet mailkonto i Composio og læseadgang til den valgte AI.")
                             }.padding(FadedSpacing.edge)
-                        }
-                        .navigationTitle("Gmail og søgning")
-                        .background { FadedBackground() }
+                        }.navigationTitle("Gmail og søgning").background { FadedBackground() }
                     }
-                    Divider()
-                    centerLink("Hugging Face", detail: "Find og administrer lokale modeller", symbol: "arrow.down.circle") {
-                        destination(.huggingFace)
-                    }
+                    centerLink("Cloud", detail: "Modeller og nøgler", symbol: "cloud") { destination(.cloud) }
+                    centerLink("Hugging Face", detail: "Lokale modeller", symbol: "arrow.down.circle") { destination(.huggingFace) }
                     if openPairing != nil || pcAPI != nil {
-                        Divider()
-                        centerLink("Fælles Vault", detail: "Administrer dine gemte oplysninger", symbol: "lock.shield") {
-                            PersonalVaultView()
-                        }
+                        centerLink("Fælles Vault", detail: "Administrer gemte oplysninger", symbol: "lock.shield") { PersonalVaultView() }
                     }
-                }
-            }
-            Text("Med PC").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
-            FadedCard {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let openPairing {
-                        HStack {
-                            Label(pcConnected == true ? "PC forbundet" : "PC ikke forbundet", systemImage: "desktopcomputer")
-                                .font(.headline)
-                            Spacer()
-                            Button("QR-login", action: openPairing).frame(minHeight: 44)
-                                .disabled(pairingDisabled)
-                        }
-                        if pairingDisabled {
-                            FadedDetailText("Vent, til den aktuelle PC-handling er færdig, før du skifter forbindelse.")
-                        }
-                        Divider()
-                    }
-                    centerLink("Konti på PC’en", detail: "Composio, Google Drive, Notion og andre biblioteker", symbol: "link") {
-                        destination(.composio(""))
-                    }
-                    Divider()
-                    centerLink("PC-tjenester", detail: "YouTube, websøgning og PC-måler", symbol: "desktopcomputer") {
-                        destination(.pc)
-                    }
+                    centerLink("PC-tjenester", detail: "YouTube, websøgning og PC-måler", symbol: "desktopcomputer") { destination(.pc) }
                 }
             }
             Text("Del til denne session").font(FadedTypography.section).accessibilityAddTraits(.isHeader)

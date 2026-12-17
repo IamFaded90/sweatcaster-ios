@@ -12,7 +12,7 @@ struct ComposioProviders: Decodable {
             if id == "instagram" { return "Forbindes for hver agent" }
             if connected { return availability == nil ? "Forbindelse registreret" : "Klar i FadedAI" }
             switch availability {
-            case "composio": return "Forbundet i Composio"
+            case "composio": return "Kun registreret i Composio"
             case "error": return "Læsning fejlede"
             case "unknown": return "Status ukendt"
             default: return "Ikke forbundet"
@@ -126,6 +126,11 @@ struct ComposioItems: Decodable {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FadedSpacing.m) {
                 if focus.isEmpty || focus == "gmail" {
+                    if ComposioPhoneKey.exists() {
+                        NavigationLink { GmailReadView(api: nil, onUse: onUse) } label: {
+                            Label("Åbn Gmail på iPhone", systemImage: "envelope").frame(minHeight: 44)
+                        }
+                    }
                     NavigationLink { PhoneServiceSetup(service: .composio, api: api) } label: {
                         Label("Brug Composio på iPhone uden PC", systemImage: "iphone")
                             .frame(minHeight: 44)
@@ -170,7 +175,7 @@ struct ComposioItems: Decodable {
         }
         .background { FadedBackground() }
         .navigationTitle("Composio")
-        .searchable(text: $query, prompt: "Find en forbindelse")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find en forbindelse")
         .refreshable { await reload(force: true) }
         .sheet(item: $instagramAgent) { agent in AgentPhoneChat(bot: agent, api: api) }
         .task(id: "\(api?.queueTargetID ?? ""):\(phase == .active)") {
@@ -219,7 +224,12 @@ struct ComposioItems: Decodable {
                 } else if provider.availability == "error" || provider.availability == "unknown" {
                     FadedDetailText("Status kunne ikke bekræftes. Tjek PC-forbindelsen, og opdatér listen.")
                 } else if provider.availability == "composio" {
-                    FadedDetailText("Kontoen er registreret hos Composio. Denne PC har ikke bekræftet adgang.")
+                    if ["gmail", "googledrive", "googlesheets", "notion", "github", "youtube", "googlecalendar"].contains(provider.id) {
+                        FadedDetailText("PC’en har endnu ikke bekræftet læseadgang.")
+                        Button("Tjek adgang", systemImage: "arrow.clockwise") { Task { await reload(force: true) } }.disabled(loading)
+                    } else {
+                        FadedDetailText("Kontoen er registreret. Der er endnu ingen læsevisning til denne tjeneste.")
+                    }
                 } else if !provider.configured {
                     FadedDetailText("Tjenesten skal sættes op i FadedAI på PC’en.")
                 } else if provider.configured && (provider.availability == nil || provider.availability == "disconnected") {
@@ -277,7 +287,7 @@ struct ComposioItems: Decodable {
     }
 }
 
-@MainActor private struct ComposioItemsView: View {
+@MainActor struct ComposioItemsView: View {
     let api: LiveAPI?
     let provider: ComposioProviders.Provider
     let onUse: ((String) -> Bool)?
@@ -360,7 +370,7 @@ struct ComposioItems: Decodable {
     private func itemRow(_ item: ComposioItems.Item) -> some View {
         FadedCard {
             HStack(spacing: 12) {
-                Image(systemName: provider.icon).foregroundStyle(FadedBrand.pc)
+                ComposioLogo(slug: provider.id, size: 34, fallback: provider.icon)
                 Text(item.title).multilineTextAlignment(.leading).font(.subheadline.weight(.semibold))
                 Spacer(minLength: 0)
                 if provider.showsItemDetails { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }

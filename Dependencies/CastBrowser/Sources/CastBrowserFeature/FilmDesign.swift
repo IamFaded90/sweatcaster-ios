@@ -24,7 +24,7 @@ private struct FilmCanvas: View {
             if palette == .oled { Color.black }
             else {
                 Rectangle().fill(Style.canvas)
-                if palette == .cream { BlueGlassSmoke().opacity(0.65) }
+                BlueGlassSmoke().opacity(palette == .cream ? 0.65 : 1)
             }
         }
         .environment(\.colorScheme, palette.colorScheme)
@@ -204,19 +204,21 @@ public struct FadedMediaPicker<Value: Hashable>: View {
                     HStack(spacing: 0) {
                         ForEach(values, id: \.self) { value in
                             let selected = selection == value
-                            if let index = values.firstIndex(of: value), index > 0,
-                               !selected, values[index - 1] != selection {
-                                Divider().frame(height: 22)
-                            }
                             Button { selection = value } label: {
                                 Text(title(value))
                                     .font(.subheadline.weight(selected ? .bold : .medium))
                                     .fixedSize(horizontal: true, vertical: false)
-                                    .foregroundStyle(selected ? Style.actionInk : Style.ink)
+                                    .foregroundStyle(selected ? Style.ink : Style.muted)
                                     .padding(.horizontal, 8)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background { if selected { FadedMediaActionFill() } }
-                                    .contentShape(Capsule())
+                                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                                    .overlay(alignment: .bottom) {
+                                        if selected {
+                                            Capsule().fill(Style.accent).frame(height: 3)
+                                                .padding(.horizontal, 7)
+                                                .accessibilityHidden(true)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -226,8 +228,7 @@ public struct FadedMediaPicker<Value: Hashable>: View {
                 }
             }
         }
-        .padding(3)
-        .background { FilmSurface(radius: 26) }
+        .background(alignment: .bottom) { Rectangle().fill(Style.muted.opacity(0.23)).frame(height: 1) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
     }
@@ -249,7 +250,7 @@ public struct FadedMediaActionFill: View {
     public var body: some View {
         let tone = Style.accent.color(in: scheme)
         let colors = scheme == .dark && contrast == .standard
-            ? [Color(red: 0.88, green: 0.81, blue: 1), Color(red: 0.71, green: 0.59, blue: 1), tone]
+            ? [tone, Color(red: 0.30, green: 0.76, blue: 0.94)]
             : [tone, tone]
         Capsule().fill(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
             .overlay { Capsule().strokeBorder(.white.opacity(0.40)) }

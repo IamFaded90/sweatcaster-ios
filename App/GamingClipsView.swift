@@ -250,7 +250,7 @@ struct GamingClipsView: View {
             Button { editing = clip } label: {
                 HStack(spacing: 12) {
                     if !typeSize.isAccessibilitySize {
-                        ClipThumbnail(clip: clip).frame(width: 85, height: 58)
+                        ClipThumbnail(clip: clip).frame(width: 98, height: 70).clipped()
                             .clipShape(.rect(cornerRadius: 12)).accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 5) {
@@ -349,6 +349,54 @@ private struct ClipChatSelection: Identifiable {
     var id: UUID { clip.id }
 }
 
+/// One source for the continuation strip in Skab and Video. No preview assets
+/// or duplicate imports. The editor keeps ownership in GamingClipLibrary.
+@MainActor struct StudioRecentClips: View {
+    @ObservedObject private var library = GamingClipLibrary.shared
+    @State private var selected: GamingClip?
+    var body: some View {
+        let recent = library.clips.sorted { $0.updated > $1.updated }
+        VStack(alignment: .leading, spacing: 12) {
+            if let clip = recent.first {
+                Text("Fortsæt").font(.title2.bold())
+                Button { selected = clip } label: {
+                    Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .overlay { ClipThumbnail(clip: clip) }
+                        .overlay { LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .center, endPoint: .bottom) }
+                        .overlay(alignment: .bottomLeading) {
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(clip.title).font(.headline).lineLimit(2)
+                                    Text("\(Int(min(clip.duration, 99999999))) sek. · \(clip.edited == nil ? "Original" : "Redigeret")").font(.caption)
+                                }
+                                Spacer()
+                                Label("Åbn i Klip", systemImage: "pencil").font(.subheadline.bold()).padding(10)
+                                    .foregroundStyle(Color.black).background(Color(red: 0.83, green: 0.75, blue: 1), in: Capsule())
+                            }.foregroundStyle(.white).padding(14)
+                        }.clipShape(.rect(cornerRadius: 22))
+                }.buttonStyle(.plain)
+                if recent.count > 1 {
+                    Text("Seneste klip").font(.headline)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 8)], spacing: 8) {
+                        ForEach(Array(recent.dropFirst().prefix(6))) { item in
+                            Button { selected = item } label: {
+                                Color.clear.aspectRatio(1, contentMode: .fit)
+                                    .overlay { ClipThumbnail(clip: item) }
+                                    .overlay(alignment: .bottomTrailing) {
+                                        Text("\(Int(min(item.duration, 99999999))) s").font(.caption.monospacedDigit())
+                                            .foregroundStyle(.white).padding(5).background(.black.opacity(0.72), in: Capsule()).padding(5)
+                                    }.clipShape(.rect(cornerRadius: 14))
+                            }.buttonStyle(.plain).accessibilityLabel("Rediger " + item.title)
+                        }
+                    }
+                }
+            }
+        }
+        .task { if !library.working { await library.refresh() } }
+        .fullScreenCover(item: $selected) { clip in GamingClipEditor(clip: clip) }
+    }
+}
+
 private struct ClipThumbnail: View {
     let clip: GamingClip
     @Environment(\.fadedPalette) private var palette
@@ -358,9 +406,13 @@ private struct ClipThumbnail: View {
             LinearGradient(colors: [FadedBrand.blue.opacity(0.25), palette.raised], startPoint: .topLeading, endPoint: .bottomTrailing)
             if let image { Image(uiImage: image).resizable().scaledToFill() }
             else { Image(systemName: "play.rectangle.fill").font(.title2).foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text) }
-        }.clipped().task(id: clip.thumbnail) {
+        }.clipped().task(id: "\(clip.id)-\(clip.thumbnail ?? "")") {
+            image = nil
             guard let name = clip.thumbnail else { image = nil; return }
-            image = UIImage(contentsOfFile: GamingClipStorage.shared.folder(clip).appendingPathComponent(name).path)
+            let path = GamingClipStorage.shared.folder(clip).appendingPathComponent(name).path
+            let data = await Task.detached(priority: .utility) { try? Data(contentsOf: URL(fileURLWithPath: path)) }.value
+            guard !Task.isCancelled, let data else { return }
+            image = UIImage(data: data)
         }
     }
 }
@@ -379,7 +431,7 @@ struct GamingClipEditor: View {
                 if library.notice?.hasPrefix("Redigeringen kunne ikke") == true { saveFailure = library.notice }
             }
         }, onDismissed: { dismiss() }, onExportedVideoURL: { url in share = ClipShareFile(url: url) })
-            .tint(.blue).accentColor(.blue)
+            .tint(Color(red: 0.81, green: 0.73, blue: 1))
             .overlay { if library.working { ProgressView("Gemmer projekt …").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)) } }
             .disabled(library.working).interactiveDismissDisabled(library.working)
             .sheet(item: $share) { file in ClipShareSheet(url: file.url) }

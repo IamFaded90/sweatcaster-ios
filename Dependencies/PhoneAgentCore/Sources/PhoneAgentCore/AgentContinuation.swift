@@ -91,7 +91,10 @@ public enum AgentContinuation {
     public static func decision(_ raw: String) throws -> Decision {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("```"), let first = text.firstIndex(of:"\n"), text.hasSuffix("```") { text = String(text[text.index(after:first)...].dropLast(3)) }
-        guard text.utf8.count < 2000, let answer = try? JSONDecoder().decode(Decision.self,from:Data(text.utf8)),
+        guard text.utf8.count < 2000,
+              let fields = AgentActionValidation.object(text),
+              Set(fields.keys).isSubset(of: ["relation", "edit"]),
+              let answer = try? JSONDecoder().decode(Decision.self,from:Data(text.utf8)),
               answer.edit == nil || answer.relation == .revise else {
             throw PhoneAgentError.invalid("Jeg kunne ikke afgøre, om beskeden fortsætter opgaven. Åbn opgaven og tilføj rettelsen dér, eller start en ny samtale.")
         }
@@ -111,6 +114,8 @@ public enum AgentContinuation {
         guard !text.isEmpty, text.count <= 2000 else { throw PhoneAgentError.tooLarge }
         var task = original
         task.localReviewerID = nil
+        task.localPartnerID = nil
+        task.recoveryAttemptID = nil
         task.workPlan = nil
         task.automaticReadRetry = nil
         task.repairedPlan = nil

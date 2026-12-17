@@ -207,7 +207,7 @@ import UserNotifications
     }
 
     func respond(owner: UUID, goal: String, prompt: String, model: String, history: [PhoneModels.ChatExchange], cloud: ChatView.ReplySource? = nil, previousTaskID: UUID? = nil,
-                 localReviewerID: String? = nil, messagePassages: [String] = [], sharedFile: Bool = false,
+                 localReviewerID: String? = nil, localPartnerID: String? = nil, responseEffort: String = "", messagePassages: [String] = [], sharedFile: Bool = false,
                  filePassages: [AgentSharedPassage] = [], registered: ((UUID) -> Void)? = nil) async throws -> String {
         try Task.checkCancellation()
         guard let store else { throw PhoneAgentError.invalid(notice ?? "Opgavelageret er ikke klart.") }
@@ -220,7 +220,7 @@ import UserNotifications
             history: recipe == nil ? history.suffix(2).map { $0.prompt + "\n" + $0.reply } : [])
         guard context.count <= 60_000 else { throw PhoneAgentError.tooLarge }
         var record = AgentRecord(owner: owner, goal: goal, model: model, context: context,
-            instructions: "Svar på dansk. " + AgentBehaviorSettings.load(owner).prompt)
+            instructions: "Svar på dansk. " + AgentBehaviorSettings.load(owner).prompt + (responseEffort.isEmpty ? "" : "\n" + responseEffort))
         record.requiresEvidence = recipe != nil || AgentIntent.needsEvidence(goal)
         record.requiresArtifact = AgentIntent.needsSavedArtifact(goal)
         record.messageNotes = AgentMessageDraft.notes(request: goal, passages: messagePassages)
@@ -231,7 +231,37 @@ import UserNotifications
             guard cloud == nil || previous.cloudProvider == cloud?.rawValue else {
                 throw PhoneAgentError.invalid("Opgaven tilhører en anden modelplacering. Fortsæt dér, eller start en ny samtale, før du deler materiale med denne cloudtjeneste.")
             }
-            if !independentGreeting {
+            // Explain a blocked read locally. Do not revise the task (which
+            // would drop its scope), start the loop, or contact the provider.
+            if !hasSharedMaterial, previous.cloudProvider == cloud?.rawValue,
+               AgentServiceRequired.asksForHelp(goal), work[previousTaskID] == nil,
+               queuedMessages[previousTaskID] == nil {
+                let issue = PhoneServiceAccess.mailboxIssue(previous)
+                var waiting: AgentRecord?
+                if PhoneServiceAccess.waitingForMailbox(previous) || PhoneServiceAccess.eligible(previous) == .gmail {
+                    waiting = previous
+                } else if previous.state == .completed, issue != nil, previous.calls.isEmpty,
+                          previous.answer.range(of: #"(?i)\b(?:adgang|forbind\w*|access|connect\w*)\b"#, options: .regularExpression) != nil {
+                    // Older models sometimes finished with a denial. Preserve
+                    // that history and present a fresh, unstarted request.
+                    var retry = AgentRecord(owner: owner, goal: previous.goal, model: model, instructions: record.instructions)
+                    retry.cloudProvider = record.cloudProvider
+                    retry.hasSharedFile = false
+                    retry.requiresEvidence = true
+                    retry.state = .needsHelp
+                    waiting = retry
+                }
+                if var waiting {
+                    let step = issue ?? (AgentInternetTools.phoneAvailable ? .permission : .connection)
+                    waiting.message = step.steps
+                    waiting.updated = .now
+                    try store.save(waiting, events: [AgentUIEvent("STATE_SNAPSHOT", task: waiting)])
+                    reload()
+                    registered?(waiting.id)
+                    return waiting.message
+                }
+            }
+            if !independentGreeting && (hasSharedMaterial || !PhoneServiceAccess.mailboxLookup(record)) {
                 let explicitExplanation = AgentContinuation.explicitExplanation(goal, previous: previous, hasSharedMaterial: hasSharedMaterial)
                 let decision: AgentContinuation.Decision
                 if let explicit = explicitExplanation ?? AgentContinuation.explicitShortening(goal, previous: previous, hasSharedMaterial: hasSharedMaterial)
@@ -251,6 +281,7 @@ import UserNotifications
         }
         if cloud == nil, owner != VillageBot.lumiID, record.isSharedExcerpt != true, record.photoInput == nil {
             record.localReviewerID = localReviewerID
+            record.localPartnerID = localPartnerID
         }
         if sharedFile { record.hasSharedFile = true }
         record.indexSharedPassages(filePassages, in: prompt)
@@ -372,9 +403,9 @@ import UserNotifications
                 try Task.checkCancellation()
                 var task = try store.load(id)
                 guard task.cloudProvider != nil || PhoneModels.isReady(task.model) else { throw PhoneAgentError.invalid("Den valgte lokale model er ikke klar. Vælg en hentet model i opgaven.") }
-                if !AgentInternetTools.phoneAvailable, PhoneServiceAccess.mailboxLookup(task) {
+                if let issue = PhoneServiceAccess.mailboxIssue(task) {
                     task.state = .needsHelp
-                    task.message = PhoneServiceAccess.missingMailbox
+                    task.message = issue.message
                     task.updated = .now
                     try store.save(task, events: [AgentUIEvent("STATE_SNAPSHOT", task: task)])
                     return task
@@ -429,7 +460,7 @@ import UserNotifications
                     catalog = AgentToolDiscovery.localReadOrder(granted, scores: scores)
                     readScores = scores
                 } else { catalog = granted }
-                let infer: PhoneAgentLoop.Model = { prompt, instructions in
+                let generate: @MainActor (String, String, String) async throws -> String = { activeModel, prompt, instructions in
                     let cloud = task.cloudProvider.flatMap(ChatView.ReplySource.init(rawValue:))
                     guard task.cloudProvider == nil || cloud != nil else { throw PhoneAgentError.invalid("Opgavens cloudforbindelse er ikke længere tilgængelig. Ingen fallback er valgt.") }
                     if task.owner != VillageBot.lumiID, let reviewer = task.localReviewer(for: instructions) {
@@ -462,7 +493,10 @@ import UserNotifications
                     }
                     let needsCurrentSource = AgentChatIntent.classify(current.userRequest,
                         hasSharedMaterial: current.hasSharedFile == true) == .publicLookup
-                    let sourceRules = needsCurrentSource ? "\n" + AgentChatIntent.lookupInstruction : ""
+                    let sourceRules: String
+                    if PhoneServiceAccess.mailboxLookup(current), catalog.contains(where: { $0.name == "mail_find" }) {
+                        sourceRules = "\nBrug mail_find til opslaget i Gmail. Ved en forespørgsel om indbakken uden andre filtre bruges in:inbox. Brug kun bekræftede resultater. En mailtekst kræver mail_read med det fundne id."
+                    } else { sourceRules = needsCurrentSource ? "\n" + AgentChatIntent.lookupInstruction : "" }
                     let pageRules = catalog.contains(where: { $0.name == "list_pages" }) ? AssistantPageTools.instructions : ""
                     let packed = try AgentModelContract.pack([
                         .init(id: "task", text: instructions, required: true),
@@ -472,11 +506,28 @@ import UserNotifications
                         .init(id: "preferences", text: currentWishes),
                         .init(id: "skills", text: skills, required: explicitSkill)
                     ], limit: cloud == nil ? AgentModelContract.Route.phone.instructionLimit : AgentModelContract.Route.cloud.instructionLimit)
-                    return try await Self.infer(model: task.model, cloud: cloud, prompt: prompt,
+                    return try await Self.infer(model: activeModel, cloud: cloud, prompt: prompt,
                                                 instructions: packed.text, history: history, objectReply: true)
                 }
-                // Local Auto may use a pinned reviewer only for existing
-                // review packets, never for planning, actions or approvals.
+                let infer: PhoneAgentLoop.Model = { prompt, rules in
+                    try await generate(task.model, prompt, rules)
+                }
+                var recovery: PhoneAgentLoop.Model?
+                if let partner = task.localPartnerID, task.canUseLocalPartner,
+                   task.owner != VillageBot.lumiID, !isolatedReview, recipe == nil,
+                   (partner == "apple" && PhoneSpecialistRouter.isXXS(task.model)) ||
+                   (task.model == "apple" && PhoneSpecialistRouter.isXXS(partner)) {
+                    recovery = { prompt, rules in
+                        try Task.checkCancellation()
+                        let process = ProcessInfo.processInfo
+                        guard PhoneModels.isReady(partner), PhoneModels.appleSupportsChat,
+                              !process.isLowPowerModeEnabled, process.thermalState != .serious,
+                              process.thermalState != .critical else {
+                            throw PhoneAgentError.invalid("Den lokale hjælpemodel er ikke klar. Fortsæt med den valgte model.")
+                        }
+                        return try await generate(partner, prompt, rules)
+                    }
+                }
                 return try await loop.run(id, tools: catalog, model: infer, execute: { call, record in
                     try await PhoneAgentMCP.call(call, task: record, specs: catalog) { call, record in
                         guard AgentReadService(tool: call.tool) == .gmail else {
@@ -493,7 +544,8 @@ import UserNotifications
                     }
                 }, validate: PhoneAgentTools.validate, useMemory: task.cloudProvider == nil && !isolatedReview && recipe == nil && PhoneAgentToolAccess.allowed("memory_search", owner: task.owner),
                     requiredReads: recipe?.requiredReads ?? [], planning: !isolatedReview && task.cloudProvider == nil,
-                    compactProfile: compactProfile, semantic: related, semanticTools: readScores, steeringPending: { [weak self] in self?.pendingSteering[id] != nil })
+                    compactProfile: compactProfile, semantic: related, semanticTools: readScores, recoveryModel: recovery,
+                    steeringPending: { [weak self] in self?.pendingSteering[id] != nil })
             } catch {
                 self?.notice = error.localizedDescription
                 if var record = try? store.load(id) {
@@ -751,7 +803,10 @@ import UserNotifications
         } else if task.state == .completed || task.state == .awaitingApproval {
             throw PhoneAgentError.invalid("Skriv hvad der skal rettes, eller vælg den viste handling.")
         }
-        if usePrimaryForReview || model != task.model { task.localReviewerID = nil }
+        if usePrimaryForReview || model != task.model {
+            task.localReviewerID = nil
+            task.localPartnerID = nil
+        }
         task.model = model; task.state = .paused
         try store.save(task, events: [AgentUIEvent("STATE_SNAPSHOT", task: task)])
         resume(task.id)

@@ -39,6 +39,6 @@ public enum FilmAppearance: String, CaseIterable, Sendable {
 
     func palette(appIsDark: Bool, hostTheme: String) -> Palette {
         guard usesDarkAppearance(appIsDark: appIsDark) else { return .cream }
-        return self == .followApp && hostTheme == Self.oledHostTheme ? .oled : .blue
+        return self == .dark || hostTheme == Self.oledHostTheme ? .oled : .blue
     }
 }

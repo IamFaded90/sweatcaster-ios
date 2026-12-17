@@ -53,6 +53,19 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
     // Explicit Auto assignment for this revision only. A reviewer receives
     // the existing bounded review packet, never the action loop or its tools.
     public var localReviewerID: String? = nil
+    // One inference-only handoff per revision. Persist the attempt before
+    // calling the second model so reopening cannot silently reset the budget.
+    public var localPartnerID: String? = nil
+    public var recoveryAttemptID: String? = nil
+    public var canUseLocalPartner: Bool {
+        guard let partner = localPartnerID, !partner.isEmpty, partner != model,
+              recoveryAttemptID == nil, cloudProvider == nil, isSharedExcerpt != true,
+              photoInput == nil, approved == nil, pending == nil, !executing,
+              !hasUncertainChange, rejectedCalls?.isEmpty != false,
+              currentReceipts.allSatisfy({ $0.verified && !$0.changesData && !deletedResults.contains($0.id) })
+        else { return false }
+        return true
+    }
     public func localReviewer(for instructions: String) -> String? {
         guard cloudProvider == nil, isSharedExcerpt != true, photoInput == nil,
               let reviewer = localReviewerID, !reviewer.isEmpty, reviewer != model,

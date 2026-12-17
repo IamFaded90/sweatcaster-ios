@@ -4,6 +4,28 @@ import Foundation
 import SwiftUI
 import UIKit
 import PhotosUI
+import CoreMLLLM
+
+// Per ChatView only. Never cache user text, route choices or the result of a
+// send. A non-publishing reference avoids mutating SwiftUI state during body.
+@MainActor final class ChatCatalogSnapshot<Value> {
+    struct Key: Equatable {
+        let selected, favorites: String
+        let ggufRevision: Int
+        let ggufBusy, coreBusy, appleReady, lite: Bool
+        let preparing, direct: String?
+    }
+    private var entry: (Key, ContinuousClock.Instant, Value)?
+
+    func invalidate() { entry = nil }
+
+    func read(_ key: Key, now: ContinuousClock.Instant = .now, load: () -> Value) -> Value {
+        if let (prior, expires, value) = entry, prior == key, now < expires { return value }
+        let value = load()
+        entry = (key, now.advanced(by: .seconds(2)), value)
+        return value
+    }
+}
 
 extension ChatView {
     func goBack() {
@@ -119,6 +141,17 @@ extension ChatView {
     }
 
     var phoneRoutingCandidates: [ModelRouter.Candidate] {
+        let files = GGUFModelDownloads.shared
+        let core = PhoneModelDownloads.shared
+        let key = ChatCatalogSnapshot<[ModelRouter.Candidate]>.Key(
+            selected: phoneModel, favorites: phoneFavorites, ggufRevision: files.revision,
+            ggufBusy: files.pending != nil, coreBusy: ModelDownloader.shared.isDownloading,
+            appleReady: PhoneModels.appleAvailable, lite: PhoneModels.shouldUseLiteModel,
+            preparing: core.preparingModelID, direct: core.directModelID)
+        return phoneCatalog.read(key) { scanPhoneCandidates() }
+    }
+
+    private func scanPhoneCandidates() -> [ModelRouter.Candidate] {
         let favorites = PhoneModels.favoriteIDs(from: phoneFavorites)
         let preferred = PhoneModels.effectiveModelID(phoneModel)
         let entries = PhoneModels.textOptions

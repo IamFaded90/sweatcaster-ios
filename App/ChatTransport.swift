@@ -129,6 +129,7 @@ extension ChatView {
         let role: PhoneSpecialistRole?
         var imageReaderID: String? = nil
         var localReviewerID: String? = nil
+        var localPartnerID: String? = nil
     }
 
     func phoneDispatch(_ proposed: ResolvedRoute, explicit: Bool, text: String,
@@ -142,9 +143,15 @@ extension ChatView {
         // Classify only the user's instruction. Never rank using quoted notes,
         // document contents, a page, or the result returned by another tool.
         let role = PhoneSpecialistRole.dispatch(text: text, agent: agent, lookup: lookup)
-        let ready = phoneRoutingCandidates.filter { $0.location == .phone && $0.ready }
+        let process = ProcessInfo.processInfo
+        let conserve = chatEffort == .quick || process.isLowPowerModeEnabled ||
+            process.thermalState == .serious || process.thermalState == .critical
+        let ready = phoneRoutingCandidates.filter {
+            $0.location == .phone && $0.ready && ($0.id != "apple" || PhoneModels.appleSupportsChat)
+        }
         guard let selection = PhoneSpecialistRouter.select(role: role, text: text, candidates: ready,
-                                                           fallback: proposed.automatic),
+                                                           fallback: proposed.automatic, conserve: conserve,
+                                                           thorough: chatEffort == .thorough),
               ready.contains(where: { $0.id == selection.candidate.id }),
               selection.candidate.location == .phone, !selection.candidate.id.isEmpty else {
             chatNotice = "Ingen lokal model er klar til opgaven. Vælg en model, eller hent en på iPhone."
@@ -155,6 +162,13 @@ extension ChatView {
         if !photo, agent, let reviewer = PhoneSpecialistRouter.overrideID(for: .review),
            reviewer != selection.candidate.id {
             result.localReviewerID = reviewer
+        } else if !photo, agent, !conserve,
+                  let partner = PhoneSpecialistRouter.partner(for: selection.candidate.id, role: role,
+                                                             candidates: ready) {
+            result.localPartnerID = partner
+            if chatEffort == .thorough || role == .research || role == .review {
+                result.localReviewerID = partner
+            }
         }
         if photo {
             let readers = ready.filter(\.acceptsImages)
@@ -213,6 +227,7 @@ extension ChatView {
         let preference = useWishes ? AgentChatPreferences.responseLanguage(for: preferenceOwnerID, request: request) : nil
         let language = preference.map { $0 == "en" ? "Engelsk" : "Dansk" } ?? aiLanguage
         var rules = ["tone=\(aiTone)", "længde=\(aiLength)", "sprog=\(language)", "kreativitet=\(aiCreativity)"]
+        if chatEffort != .automatic { rules.insert(chatEffort.instruction, at: 0) }
         let flags: [(Bool, String)] = [
             (aiBullets, "punktform"), (aiExamples, "eksempler"), (aiSummary, "kort resumé først"),
             (aiActions, "næste handling til sidst"), (aiClarify, "spørg ved uklarhed"),
@@ -299,6 +314,8 @@ extension ChatView {
     func send(via requested: ResolvedRoute?) {
         guard !ownerNeedsSelection else { chatNotice = "Vælg en AI til samtalen først."; return }
         guard !photoImportBusy else { chatNotice = "Vent til billedet er klar."; return }
+        // A cached picker preview is never proof a model is still installed.
+        phoneCatalog.invalidate()
         let route = requested ?? resolvedRoute
         if documentImportTask != nil { chatNotice = "Vent til filen er læst, før du sender opgaven."; return }
         // Check the exact first line that will be sent, even after leading
@@ -417,17 +434,18 @@ extension ChatView {
         let collectionQuestion = message.lowercased().hasPrefix("kortsamling:")
         let toolbox = source == .grok || demo || conversationOnly || intent == .clarifyWeather ? nil : sharedToolbox(original: goal, source: source)
         let toolRules = toolbox.map { AgentLocalTool.instructions + $0.instructions } ?? ""
+        let effort = chatEffort
         let preferences = responsePreferences(for: message)
         let modelPreferences = preferences + (toolRules.isEmpty ? [] : [toolRules])
         let modelMessage = source == .pc && !collectionQuestion
-            ? enhancedPrompt(ChatHandoff.pcMessage(outgoing, turns: scoped), preferences: preferences) : outgoing
+            ? enhancedPrompt(includePCExcerpts ? ChatHandoff.pcMessage(outgoing, turns: scoped) : outgoing, preferences: preferences) : outgoing
         clearPCFallbackAction()
         if source == .pc && canQueuePC, let address = pcTargetAddress {
             queuePCMessage(message, outgoing: modelMessage, address: address, modelID: route.modelID)
             return
         }
-        let history = phoneHistory(for: outgoing, from: scoped, local: source == .phone)
-        let cloudMessages = routeGrok ? grokMessages(endingWith: outgoing, history: history) : []
+        let history = phoneHistory(for: outgoing, from: source == .pc && !includePCExcerpts ? [] : scoped, local: source == .phone)
+        let cloudMessages = routeGrok ? grokMessages(endingWith: effort == .automatic ? outgoing : enhancedPrompt(outgoing, preferences: [effort.instruction]), history: history) : []
         sourceExcerpt = routeGrok || attachedNote != nil ? nil : localReference(for: message)
         attachedNote = nil
         attachedQuote = nil
@@ -476,14 +494,17 @@ extension ChatView {
                         if !conversationOnly && (owner != VillageBot.lumiID || document != nil) {
                             let reply = try await PhoneAgentCoordinator.shared.respond(owner: owner, goal: goal,
                                 prompt: agentPrompt, model: phoneReplyModel, history: history, previousTaskID: taskToContinue,
-                                localReviewerID: dispatch.localReviewerID,
+                                localReviewerID: dispatch.localReviewerID, localPartnerID: dispatch.localPartnerID,
+                                responseEffort: effort.instruction,
                                 messagePassages: messagePassages, sharedFile: document != nil, filePassages: document?.agentSharedPassages ?? [], registered: { id in
                                     registerPhoneTask(id, in: turnID)
                                 })
                             if let current = turnIndex(turnID) { turns[current].reply = reply; turns[current].replyModelID = phoneReplyModel }
                         } else {
-                            try await answerOnPhone(outgoing, original: message, history: history, preferences: modelPreferences,
-                                                    modelID: phoneReplyModel, turnID: turnID, conversationOnly: conversationOnly)
+                            try await ChatEffort.$current.withValue(conversationOnly ? effort : .automatic) {
+                                try await answerOnPhone(outgoing, original: message, history: history, preferences: modelPreferences,
+                                                        modelID: phoneReplyModel, turnID: turnID, conversationOnly: conversationOnly)
+                            }
                         }
                     case .pc: try await answerOnPC(input, modelID: pcReplyModel, usesLegacy: usesLegacyPC, turnID: turnID,
                         prompt: outgoing, original: goal, history: history, preferences: preferences, toolbox: toolbox, intent: intent)
@@ -491,7 +512,7 @@ extension ChatView {
                     case .openrouter, .nvidia, .composio, .openAI, .anthropic:
                         if !conversationOnly && (owner != VillageBot.lumiID || document != nil || source == .nvidia) {
                             let reply = try await PhoneAgentCoordinator.shared.respond(owner: owner, goal: goal,
-                                prompt: agentPrompt, model: route.modelID ?? "", history: history, cloud: source, previousTaskID: taskToContinue,
+                                prompt: agentPrompt, model: route.modelID ?? "", history: history, cloud: source, previousTaskID: taskToContinue, responseEffort: effort.instruction,
                                 messagePassages: messagePassages, sharedFile: document != nil, filePassages: document?.agentSharedPassages ?? [], registered: { id in
                                     registerPhoneTask(id, in: turnID)
                                 })

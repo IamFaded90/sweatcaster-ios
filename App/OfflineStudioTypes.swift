@@ -638,7 +638,7 @@ struct StudioImageComparison: View {
     }
 }
 
-private struct StudioImageComparisonCanvas: View {
+struct StudioImageComparisonCanvas: View {
     let base: UIImage
     let result: UIImage
     let mask: StudioReferenceMask?
@@ -657,13 +657,24 @@ private struct StudioImageComparisonCanvas: View {
                         .background(palette.background)
                         .mask(alignment: .leading) { Rectangle().frame(width: edge) }
                     if reveal > 0, reveal < 1 {
-                        Rectangle().fill(FadedColors.lime).frame(width: 2)
+                        Rectangle().fill(Color.white).frame(width: 2)
                             .position(x: edge, y: geometry.size.height / 2)
+                        Image(systemName: "arrow.left.and.right")
+                            .font(.subheadline.bold()).foregroundStyle(Color.black)
+                            .frame(width: 36, height: 36).background(Color.white, in: Circle())
+                            .frame(width: 52, height: 52).contentShape(Rectangle())
+                            .position(x: edge, y: geometry.size.height / 2)
+                            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("comparison"))
+                                .onChanged { value in
+                                    let fraction = Double(value.location.x / max(geometry.size.width, 1))
+                                    reveal = max(0.01, min(0.99, 1 - fraction))
+                                })
                     }
                 }
             }
             .aspectRatio(1, contentMode: .fit)
-            .clipShape(.rect(cornerRadius: FadedRadius.small))
+            .coordinateSpace(name: "comparison")
+            .clipShape(.rect(cornerRadius: 20))
             .accessibilityHidden(true)
             HStack {
                 FadedDetailText("Original")

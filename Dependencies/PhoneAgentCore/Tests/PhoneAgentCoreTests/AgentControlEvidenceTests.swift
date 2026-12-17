@@ -3,6 +3,37 @@ import XCTest
 @testable import PhoneAgentCore
 
 final class AgentControlEvidenceTests: XCTestCase {
+    @MainActor func testSingleLocalHandoffPreservesTaskAndBudget() async throws {
+        var task = AgentRecord(owner: UUID(), goal: "Hvad betyder udtrykket at se rødt?", model: "apple")
+        task.requiresEvidence = AgentIntent.needsEvidence(task.goal)
+        XCTAssertFalse(task.canUseLocalPartner)
+        task.localPartnerID = "gguf:test"
+        XCTAssertTrue(task.canUseLocalPartner)
+        task.cloudProvider = "external"
+        XCTAssertFalse(task.canUseLocalPartner)
+        task.cloudProvider = nil
+        task.isSharedExcerpt = true
+        XCTAssertFalse(task.canUseLocalPartner)
+        task.isSharedExcerpt = nil
+        let store = try AgentTaskStore()
+        try store.save(task)
+        var retries = 0
+        let result = try await PhoneAgentLoop(store: store).run(task.id, tools: [], model: { _, _ in
+            throw PhoneAgentGenerationError.truncated
+        }, execute: { _, _ in
+            XCTFail("No tools in inference recovery")
+            throw PhoneAgentError.missing
+        }, planning: true, compactProfile: true, recoveryModel: { _, _ in
+            retries += 1
+            return #"{"finish":"Det betyder at blive meget vred.","evidence":[]}"#
+        })
+        XCTAssertEqual(retries, 1)
+        XCTAssertEqual(result.id, task.id)
+        XCTAssertEqual(result.state, .completed, result.message)
+        let restored = try store.load(task.id, owner: task.owner)
+        XCTAssertEqual(restored.recoveryAttemptID, "gguf:test")
+        XCTAssertFalse(restored.canUseLocalPartner)
+    }
     @MainActor func testEchoedDefinitionDoesNotCertifyGuessOrUseTools() async throws {
         var task = AgentRecord(owner: UUID(), goal: "Hvad betyder udtrykket at se rødt?", model: "phone")
         task.requiresEvidence = AgentIntent.needsEvidence(task.goal)
@@ -158,6 +189,19 @@ final class AgentControlEvidenceTests: XCTestCase {
         let old = "Ændret fra rødgrøn til blågrøn."
         XCTAssertTrue(AgentSourceAccess.omittingPreviousValue(lookup(old,request:"Udelad den forrige værdi.")))
         XCTAssertFalse(AgentSourceAccess.omittingPreviousValue(lookup(old,request:"Sammenlign den forrige med den nye værdi.")))
+    }
+
+    func testExclusionScopeForRevisedDocuments() {
+        XCTAssertTrue(AgentIntent.needsSavedArtifact("Benyt notatet til at oprette en fil med konklusionen."))
+        XCTAssertFalse(AgentIntent.needsSavedArtifact("Brug ikke bilaget til at gemme et dokument."))
+        XCTAssertFalse(AgentIntent.needsSavedArtifact("Hvordan bruger jeg det til at gemme et dokument?"))
+        XCTAssertFalse(AgentIntent.needsSavedArtifact("Gem ikke et dokument."))
+        for goal in ["Fjern den gamle pris fra oversigten", "Fravælg de tidligere vilkår", "Remove the previous value"] {
+            XCTAssertTrue(AgentSourceAccess.omittingPreviousValue(AgentRecord(owner: UUID(), goal: goal, model: "phone")))
+        }
+        for goal in ["Fjern ikke den gamle pris", "Sammenlign de tidligere vilkår", "Fjern en tom linje"] {
+            XCTAssertFalse(AgentSourceAccess.omittingPreviousValue(AgentRecord(owner: UUID(), goal: goal, model: "phone")))
+        }
     }
 
     func testMultiplierScopeUsesTheQuestionAndNeverInventsANumber() {

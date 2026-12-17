@@ -291,7 +291,9 @@ public enum AgentIntent {
         // A first-person passive delivery request is different from asking
         // whether a file has already been saved. Only the user's frame counts.
         let passive = #"^\s*jeg (?:vil|skal|ønsker at) (?:gerne )?have (?![^\n.!?]*\b(?:ikke|aldrig|intet|ingen|uden|allerede|hvis|medmindre|er|har|havde|var|blev|bliver|tidligere)\b)[^\n.!?]{1,130}\bgemt (?:som|i) (?:en |et )?(?:(?:ny|nyt|separat|selvstændig|ordret|uændret|lokal|lokalt) ){0,3}(?:tekstfil|fil|dokument|note|kopi)\b[^?\n]*$"#
-        guard value.range(of: output, options: .regularExpression) != nil ||
+        let delegated = #"^\s*(?:brug|benyt|anvend)\s+(?![^.!?\n]*\b(?:ikke|uden|aldrig|hvis|undlad|ingen|intet|medmindre|hvordan)\b)[^.!?\n]{1,100}\btil at (?:gemme|oprette|skrive) (?:et |en )?(?:ny |nyt )?(?:dokument|fil|note|rapport)\b[^?\n]*$"#
+        guard value.range(of: delegated, options: .regularExpression) != nil ||
+              value.range(of: output, options: .regularExpression) != nil ||
               value.range(of: passive, options: .regularExpression) != nil ||
               value.range(of: fileDestination, options:.regularExpression) != nil ||
               value.range(of: create, options:.regularExpression) != nil else { return false }
@@ -375,6 +377,7 @@ public enum AgentIntent {
         if intent == .conversation { return false }
         if calculation(text) { return true }
         if intent == .publicLookup { return true }
+        if AgentMailEvidence.requestsLookup(text) { return true }
         let value = text.lowercased()
         let words = Set(value.split { !$0.isLetter }.map(String.init))
         let actions: Set<String> = ["lav", "lave", "opret", "gem", "husk", "find", "søg", "undersøg", "planlæg", "beregn", "udregn", "analyser", "analysér", "læs", "hent", "slet", "flyt", "send", "skriv", "sorter", "sortér", "konverter", "påmind", "tjek", "create", "save", "remember", "find", "search", "calculate", "read", "send", "delete", "schedule", "check"]

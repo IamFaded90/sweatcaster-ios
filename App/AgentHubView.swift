@@ -2,6 +2,7 @@
 
 import Foundation
 import SwiftUI
+import PhoneAgentCore
 
 @MainActor struct AgentHub: View {
     @Environment(\.scenePhase) var hubPhase
@@ -35,7 +36,8 @@ import SwiftUI
     var villagePause: Bool { simulation.isPaused }
     @State private var basicBotID: UUID?
     @State private var basicRemoteAgentID: String?
-    @State private var agentListExpanded = false
+    @State private var agentListExpanded = true
+    @State private var agentQuery = ""
     @State private var cinematic = true
     @StateObject private var life = VillageLifeSimulator()
     @ObservedObject private var phoneAgent = PhoneAgentCoordinator.shared
@@ -294,12 +296,21 @@ import SwiftUI
             ?? (basicRemoteAgentID == nil && basicBotID == nil && bots.isEmpty ? remoteAgents.first : nil)
         return ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.edge) {
-                if agentListExpanded {
-                    agentSelector(bots: bots, remoteAgents: remoteAgents, selectedBot: remoteSelection == nil ? selected?.id : nil,
-                                  selectedRemote: remoteSelection?.id)
-                        .transition(.offset(y: -8).combined(with: .opacity))
+                if !bots.isEmpty || !remoteAgents.isEmpty {
+                    HStack {
+                        Image(systemName: "magnifyingglass")
+                        TextField("Søg i dine agenter", text: $agentQuery).autocorrectionDisabled()
+                        if !agentQuery.isEmpty {
+                            Button("Ryd", systemImage: "xmark.circle.fill") { agentQuery = "" }
+                                .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        }
+                    }.frame(minHeight: 48).padding(.horizontal, 14).fadedGlassSurface(radius: 18)
                 }
-                if let agent = remoteSelection {
+                if !agentQuery.isEmpty {
+                    agentSelector(bots: bots.filter { $0.name.localizedStandardContains(agentQuery) },
+                                  remoteAgents: remoteAgents.filter { $0.name.localizedStandardContains(agentQuery) },
+                                  selectedBot: selected?.id, selectedRemote: remoteSelection?.id)
+                } else if let agent = remoteSelection {
                     agentCard(agent)
                 } else if let bot = selected {
                     localAgentActions(bot)
@@ -315,6 +326,9 @@ import SwiftUI
                         }
                     }
                 }
+                if agentListExpanded && agentQuery.isEmpty && (!bots.isEmpty || !remoteAgents.isEmpty) {
+                    agentSelector(bots: bots, remoteAgents: remoteAgents, selectedBot: selected?.id, selectedRemote: remoteSelection?.id)
+                }
             }
             .padding(FadedSpacing.edge)
             .frame(maxWidth: 620)
@@ -326,45 +340,46 @@ import SwiftUI
     private func localAgentActions(_ bot: VillageBot) -> some View {
         VStack(alignment: .leading, spacing: FadedSpacing.edge) {
             HStack(alignment: .center, spacing: FadedSpacing.edge) {
-                VillageBotAvatar(bot: bot, size: 74, radius: 20).accessibilityHidden(true)
+                VillageBotAvatar(bot: bot, size: 94, radius: 22).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(VillageDeskIdentity.title(for: bot, in: renderedBots)).font(.title.bold()).accessibilityAddTraits(.isHeader)
-                    if let specialty = bot.specialty, !specialty.isEmpty {
-                        Text(specialty).font(.subheadline).foregroundStyle(MusicEdition.ink.opacity(0.82))
+                    if !demoVillage, let job = AgentWorkProjection.ordered(phoneAgent.records.filter { $0.owner == bot.id }).first {
+                        Text(job.message).font(.subheadline).foregroundStyle(palette.cyan).lineLimit(2)
+                        Text(job.goal).font(.headline).lineLimit(2).privacySensitive()
+                    } else if let specialty = bot.specialty, !specialty.isEmpty {
+                        Text(specialty).font(.subheadline).foregroundStyle(palette.secondary)
                     }
                 }
-            }
-            .padding(FadedSpacing.l)
-            .frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
-            .foregroundStyle(MusicEdition.ink)
-            .background(LinearGradient(colors: [MusicEdition.sky, FadedBrand.blue.opacity(0.8)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: RoundedRectangle(cornerRadius: FadedRadius.hero))
-
-            FadedPrimaryButton("Chat med \(bot.name)", icon: "bubble.left") { villageChatBot = bot }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Button { openBotComputer(bot) } label: {
+                Label("Åbn computer", systemImage: "laptopcomputer").font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .foregroundStyle(palette.isDark ? Color.black : Color.white)
+                    .background(palette.iris, in: RoundedRectangle(cornerRadius: 16))
+            }.buttonStyle(.plain)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: FadedSpacing.s) { agentUtilities(bot) }
                 VStack(alignment: .leading, spacing: FadedSpacing.s) { agentUtilities(bot) }
             }
-        }
+        }.padding(16).fadedGlassSurface(radius: 24)
     }
 
     @ViewBuilder private func agentUtilities(_ bot: VillageBot) -> some View {
-        FadedSecondaryButton("Opgaver og computer", icon: "desktopcomputer") { openBotComputer(bot) }
+        FadedSecondaryButton("Chat", icon: "bubble.left") { villageChatBot = bot }
         FadedSecondaryButton("Profil", icon: "person.crop.circle") { localBot = bot }
     }
 
     private func agentSelector(bots: [VillageBot], remoteAgents: [V2Hub.Agent], selectedBot: UUID?, selectedRemote: String?) -> some View {
         FadedCard {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                FadedSectionLabel("Vælg agent")
+                FadedSectionLabel("Mine agenter")
                 ForEach(bots) { bot in
                     agentSelectionRow(VillageDeskIdentity.title(for: bot, in: bots), selected: selectedBot == bot.id) {
-                        VillageBotAvatar(bot: bot, size: 34, radius: 10)
+                        VillageBotAvatar(bot: bot, size: 46, radius: 13)
                     } action: {
                         basicRemoteAgentID = nil
                         basicBotID = bot.id
-                        agentListExpanded = false
+                        agentQuery = ""
                     }
                 }
                 if !remoteAgents.isEmpty {
@@ -376,7 +391,7 @@ import SwiftUI
                         } action: {
                             basicBotID = nil
                             basicRemoteAgentID = agent.id
-                            agentListExpanded = false
+                            agentQuery = ""
                         }
                     }
                 }

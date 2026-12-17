@@ -40,10 +40,18 @@ struct ArcadeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: FadedSpacing.l) {
-                    arcadeHero
+                    librarySearch
+                    HStack(spacing: 10) {
+                        FadedPrimaryButton("Find spil", icon: "globe") { showBrowser = true }
+                        FadedSecondaryButton("Importér spil", icon: "folder") { showImport = true }
+                    }.disabled(library.importing)
                     libraryStatus
-                    consoleShelf
+                    if searchTerm.isEmpty {
+                        arcadeHero
+                        consoleShelf
+                    }
                     gameShelf
+                    if !searchTerm.isEmpty { consoleShelf }
                 }
                 .frame(maxWidth: 740)
                 .padding(FadedSpacing.edge)
@@ -114,10 +122,22 @@ struct ArcadeView: View {
     }
 
     private var arcadeHero: some View {
-        FadedCard(size: .hero) {
-            VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .center, spacing: 16) { heroTitle; Spacer(minLength: 0); heroIcon }
+        VStack(alignment: .leading, spacing: 12) {
+            if currentGame != nil { Text("Spil videre").font(.title2.bold()) }
+            VStack(alignment: .leading, spacing: 12) {
+                if let bytes = resumeInfo?.image, let image = UIImage(data: bytes) {
+                    Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 208)
+                        .background(Color.black).clipShape(RoundedRectangle(cornerRadius: 16))
+                    heroTitle
+                } else if currentGame != nil || selectedConsole != nil {
+                    HStack { heroTitle; Spacer(); heroIcon }
+                } else {
+                    HStack(spacing: 0) {
+                        ArcadeConsoleArt(console: .gameBoyColor).rotationEffect(.degrees(-12))
+                        ArcadeConsoleArt(console: .gameBoyAdvance).scaleEffect(1.2)
+                        ArcadeConsoleArt(console: .ds).rotationEffect(.degrees(12))
+                    }.frame(height: 78).shadow(color: .black.opacity(0.45), radius: 5, y: 6).accessibilityHidden(true)
                     heroTitle
                 }
                 if let currentGame {
@@ -133,19 +153,17 @@ struct ArcadeView: View {
                         .fadedGlassSurface(radius: 16)
                     }
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { importActions }
-                    VStack(alignment: .leading, spacing: 8) { importActions }
-                }
-                .disabled(library.importing)
             }
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(LinearGradient(colors: [palette.iris.opacity(0.32), palette.card, palette.cyan.opacity(0.15)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))
+            .fadedGlassSurface(radius: 24, border: palette.iris.opacity(0.32))
         }
     }
 
     private var heroTitle: some View {
         VStack(alignment: .leading, spacing: 6) {
             if currentGame != nil {
-                Text("Sidst spillet").font(.subheadline.weight(.semibold)).foregroundStyle(palette.secondary)
+                Text("Sidst spillet").font(.caption.weight(.semibold)).foregroundStyle(palette.iris)
             }
             Text(currentGame?.title ?? selectedConsole?.title ?? "Spil uden net")
                 .font(FadedTypography.title).accessibilityAddTraits(.isHeader)
@@ -183,13 +201,17 @@ struct ArcadeView: View {
             .accessibilityHidden(true)
     }
 
-    @ViewBuilder private var importActions: some View {
-        if currentGame == nil {
-            FadedPrimaryButton("Find spil", icon: "globe") { showBrowser = true }
-        } else {
-            FadedSecondaryButton("Find spil", icon: "globe") { showBrowser = true }
+    private func shortName(_ console: ArcadeConsole?) -> String {
+        switch console {
+        case .gameBoy: "GB"
+        case .gameBoyColor: "GBC"
+        case .gameBoyAdvance: "GBA"
+        case .nes: "NES"
+        case .snes: "SNES"
+        case .n64: "N64"
+        case .ds: "DS"
+        case nil: "Alle spil"
         }
-        FadedSecondaryButton("Importér spil", icon: "folder") { showImport = true }
     }
 
     @ViewBuilder private var libraryStatus: some View {
@@ -215,11 +237,11 @@ struct ArcadeView: View {
         let counts = library.games.reduce(into: [ArcadeConsole: Int]()) { $0[$1.console, default: 0] += 1 }
         return VStack(alignment: .leading, spacing: 10) {
             FadedSectionLabel("Spillemaskiner")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 142 : 78), spacing: 8)], spacing: 8) {
-                consoleButton(nil, count: library.games.count)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 2 : 3), spacing: 10) {
                 ForEach(ArcadeConsole.allCases, id: \.self) { console in
                     consoleButton(console, count: counts[console, default: 0])
                 }
+                consoleButton(nil, count: library.games.count)
             }
         }
     }
@@ -236,15 +258,15 @@ struct ArcadeView: View {
                     if let console { ArcadeConsoleArt(console: console) }
                     else { Image(systemName: "square.grid.2x2.fill").font(.title2) }
                 }
-                .frame(height: 37)
-                Text(title).font(.caption.weight(.semibold))
+                .frame(height: 58).shadow(color: .black.opacity(0.32), radius: 4, y: 4)
+                Text(shortName(console)).font(.subheadline.weight(.semibold))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(minHeight: 32, alignment: .top)
+                    .frame(minHeight: 23, alignment: .top)
             }
             .padding(.horizontal, 4).padding(.vertical, 7)
             .frame(maxWidth: .infinity)
-            .background(outline.fill(selected ? palette.raised : palette.card))
+            .background(outline.fill(LinearGradient(colors: [selected ? palette.iris.opacity(0.35) : palette.cyan.opacity(0.15), palette.card], startPoint: .topLeading, endPoint: .bottomTrailing)))
             .overlay(outline.strokeBorder(selected ? palette.cyan : palette.border, lineWidth: selected ? 2 : 1))
             .overlay(alignment: .topTrailing) {
                 if selected { Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(palette.cyan).padding(5) }
@@ -258,7 +280,7 @@ struct ArcadeView: View {
     }
 
     @ViewBuilder private var gameShelf: some View {
-        if (!loadingLibrary || !library.games.isEmpty) && (!library.games.isEmpty || selectedConsole != nil) {
+        if (!loadingLibrary || !library.games.isEmpty) && (!library.games.isEmpty || selectedConsole != nil || !searchTerm.isEmpty || favoritesOnly) {
             VStack(alignment: .leading, spacing: 12) {
                 FadedSectionLabel(selectedConsole?.title ?? "Mit bibliotek")
                 if let selectedConsole, !library.games.contains(where: { $0.console == selectedConsole }) {
@@ -272,7 +294,6 @@ struct ArcadeView: View {
                         }
                     }
                 } else {
-                    librarySearch
                     if visibleGames.isEmpty {
                         FadedEmptyState(icon: "magnifyingglass", title: "Ingen spil fundet",
                                         detail: "Prøv en anden søgning, eller vis alle spil.", actionTitle: "Vis alle spil") {
@@ -293,7 +314,7 @@ struct ArcadeView: View {
     private var librarySearch: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary).accessibilityHidden(true)
-            TextField("Søg efter spil eller konsol", text: $query)
+            TextField("Søg i biblioteket · spil eller konsol", text: $query)
                 .textFieldStyle(.plain).submitLabel(.search).frame(minHeight: 44)
             if !query.isEmpty {
                 Button("Ryd søgning", systemImage: "xmark.circle.fill") { query = "" }

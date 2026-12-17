@@ -9,7 +9,7 @@ struct MusicMiniPlayer: View {
             HStack(spacing: 12) {
                 Button(action: open) {
                     HStack(spacing: 10) {
-                        Image(systemName: "waveform").foregroundStyle(palette.lime).font(.title2)
+                        MusicLinkedCover(url: track.artwork, side: 34)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                             Text(player.loading ? player.loadingStatus : track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)

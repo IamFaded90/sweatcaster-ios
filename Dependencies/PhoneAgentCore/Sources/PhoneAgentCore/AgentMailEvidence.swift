@@ -19,6 +19,17 @@ public struct AgentMailEvidence: Codable, Sendable {
         let pattern = #"(?<![\w@.+-])(?:g?mail(?:s|en|ene|tråd(?:en|e|ene)?|korrespondance)?|e[-‑]?mail(?:s|en|ene|tråd(?:en|e|ene)?)?|indbakke(?:n)?|inbox|korrespondance(?:n)?|brevveksling(?:en)?|correspondence\s+with)(?![\w@+-]|\.\w)"#
         return text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
+
+    /// Intent for routing and access guidance only. The tool policy, account
+    /// binding and explicit service grant are still checked at dispatch.
+    public static func requestsLookup(_ text: String) -> Bool {
+        guard text.utf8.count <= 4_000, requested(in: text),
+              text.range(of: #"(?i)[«»“”‘’"'\n]|\b(?:ikke|aldrig|uden|don.t|never|not|without|vedhæft\w*|vedlagte|indsat\w*|nedenstående|attached|pasted|skriv\w*|udkast\w*|formul[eé]r\w*|oversæt\w*|omskriv\w*|draft|compose|write|translate|hvordan|how|adgang|access|(?:denne|følgende|this|following) (?:e[-‑]?)?mail)\b"#, options: .regularExpression) == nil else { return false }
+        let action = #"(?i)\b(?:læs(?:e)?|find(?:e)?|gennemgå|gennemse|tjek(?:ke)?|hent(?:e)?|søg(?:e)?|åbn(?:e)?|vis(?:e)?|read|check|fetch|search|show)\b"#
+        let question = #"(?i)\b(?:(?:min|mine|den|de|my|the)\s+(?:\d+\s+)?(?:seneste|sidste|nyeste|nye|ulæste|latest|last|newest|unread)\s+(?:e[-‑]?)?mails?|(?:har jeg|hvad er der|hvad står der|hvem har|have i|what.s in)\b.{0,60}\b(?:indbakke\w*|gmail|inbox|(?:e[-‑]?)?mails?))\b"#
+        return text.range(of: action, options: .regularExpression) != nil ||
+            text.range(of: question, options: .regularExpression) != nil
+    }
     public static func boundAccount(in task: AgentRecord) throws -> String? {
         let accounts = Set(task.receipts.compactMap { receipt -> String? in
             guard receipt.tool == "mail_find", receipt.verified,

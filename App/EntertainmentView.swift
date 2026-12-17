@@ -33,6 +33,7 @@ struct CastHomePairing {
 @MainActor struct EntertainmentView<Content: View>: View {
     @State private var castWakeID = UUID()
     @StateObject private var filmVoice = FilmAppSpeech()
+    @StateObject private var viewingStore = FilmViewingShelfStore()
     let isSelected: Bool
     let background: AnyView
     let showsPlaybackControls: Bool
@@ -68,7 +69,8 @@ struct CastHomePairing {
                         filmSpeech: filmSpeech, phoneFilmHelp: { AnyView(PhoneFilmCompanionView()) },
                         phoneFilmPrompt: { AnyView(PhoneFilmCompanionView(initialPrompt: $0)) },
                         filmAdvisor: { choose in AnyView(FilmAdvisorView(api: api, choose: choose)) },
-                        filmLibrary: { AnyView(FilmViewingShelfView()) }, content: content)
+                        filmLibrary: { AnyView(FilmViewingShelfView(store: viewingStore)) },
+                        filmShelf: { AnyView(FilmViewingStrip(store: viewingStore)) }, content: content)
             .alert("Oplæsning", isPresented: Binding(get: { filmVoice.notice != nil }, set: { if !$0 { filmVoice.notice = nil } })) {
                 Button("Luk") { filmVoice.notice = nil }
             } message: { Text(filmVoice.notice ?? "") }
@@ -218,6 +220,42 @@ private enum PhoneFilmMetadata {
     }
 }
 
+@MainActor private struct FilmViewingStrip: View {
+    @ObservedObject var store: FilmViewingShelfStore
+    @State private var detail: PhoneFilmLibrary.Entry?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Group {
+            if store.ready && !store.shelf.entries.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 8) {
+                        ForEach(store.shelf.entries) { entry in
+                            Button { detail = entry } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Image(systemName: entry.favorite ? "star.fill" : (entry.kind == .movie ? "film" : "tv"))
+                                        .foregroundStyle(.tint)
+                                        .accessibilityLabel(entry.favorite ? "Favorit" : entry.kind.title)
+                                    Text(entry.title).font(.system(.headline, design: .serif))
+                                        .lineLimit(typeSize.isAccessibilitySize ? 6 : 3, reservesSpace: true)
+                                    Text(entry.kind.title + (entry.year.map { " · \($0)" } ?? ""))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                .padding(12)
+                                .frame(width: typeSize.isAccessibilitySize ? 238 : 132, alignment: .leading)
+                                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.16)) }
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            } else { Color.clear.frame(height: 0) }
+        }
+        .task { if !store.ready { try? store.load() } }
+        .sheet(item: $detail) { item in FilmViewingDetails(id: item.id, store: store) }
+    }
+}
+
 @MainActor private struct FilmViewingShelfView: View {
     private struct NewTitle: Identifiable {
         let id = UUID()
@@ -226,7 +264,7 @@ private enum PhoneFilmMetadata {
         var year = ""
     }
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var store = FilmViewingShelfStore()
+    @ObservedObject var store: FilmViewingShelfStore
     @State private var draft: NewTitle?
     @State private var detail: PhoneFilmLibrary.Entry?
     @State private var favorites = false

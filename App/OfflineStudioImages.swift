@@ -23,7 +23,11 @@ extension OfflineStudio {
     private var studioImageScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                imageProjectCard
+                if imageURL == nil || generatingImages || imagePhase == .failed || imagePhase == .stopped {
+                    imageProjectCard
+                } else {
+                    DisclosureGroup("Billedoplysninger") { imageProjectCard }
+                }
                 if privateSession {
                     studioOperationStatus
                     privateImageControls
@@ -95,12 +99,12 @@ extension OfflineStudio {
         }
     }
 
-    private func imageProjectThumbnail(_ data: Data) -> UIImage? {
+    private func imageProjectThumbnail(_ data: Data, limit: Int = 168) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 168
+                kCGImageSourceThumbnailMaxPixelSize: limit
               ] as CFDictionary) else { return nil }
         return UIImage(cgImage: image)
     }
@@ -496,11 +500,17 @@ extension OfflineStudio {
             }
         }
         if let imageURL, let thumbnail = studioThumbnail(imageURL, maxPixelSize: 1024) {
-            Button { imageViewer = StudioImageSheet(url: imageURL) } label: {
-                Image(uiImage: thumbnail).resizable().scaledToFit().accessibilityLabel("Valgt billede")
-            }.buttonStyle(.plain)
-            if !generatingImages, let comparison = imageComparisonSource, comparison.results.contains(imageURL) {
-                StudioImageComparison(source: comparison, result: thumbnail).id(imageURL)
+            if !generatingImages, let comparison = imageComparisonSource, comparison.results.contains(imageURL),
+               let base = imageProjectThumbnail(comparison.bytes, limit: 1024) {
+                StudioImageComparisonCanvas(base: base, result: thumbnail, mask: comparison.mask).id(imageURL)
+                Button("Åbn resultat", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    imageViewer = StudioImageSheet(url: imageURL)
+                }.frame(minHeight: 44)
+            } else {
+                Button { imageViewer = StudioImageSheet(url: imageURL) } label: {
+                    Image(uiImage: thumbnail).resizable().scaledToFit()
+                        .clipShape(.rect(cornerRadius: 20)).accessibilityLabel("Valgt billede")
+                }.buttonStyle(.plain)
             }
             if privateSession, privateImagePC != nil {
                 FadedSecondaryButton("Lav video af billedet", icon: "film") { openPrivateVideo(from: imageURL) }

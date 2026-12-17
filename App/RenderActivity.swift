@@ -51,8 +51,10 @@ private struct SurfaceWork: Equatable {
     @ObservedObject private var session = SongStudioSession.shared
     @ObservedObject private var video = PhoneVideoStudio.shared
     @State private var cast: CastLibraryBridge.ActivityStatus?
+    @State private var sampleRevision = false
 
     private struct Revision: Equatable {
+        let sampleRevision: Bool
         let pc: String
         let enabled: Bool
         let phase: ScenePhase
@@ -62,10 +64,21 @@ private struct SurfaceWork: Equatable {
     var body: some View {
         let work = enabled ? currentWork : nil
         // Progress from an unrelated PC job must not renew a stale phone or Cast sample.
-        let revision = Revision(pc: work == nil ? pcRevision : (work?.paired == true ? pairing ?? "" : ""),
+        let revision = Revision(sampleRevision: sampleRevision,
+                                pc: work == nil ? pcRevision : (work?.paired == true ? pairing ?? "" : ""),
                                 enabled: enabled, phase: phase, work: work)
+        let expiry = enabled && phase == .active ? LiveObservation.nextExpiry(
+            [LiveObservation.stamp(model.jobsObservationWindow), LiveObservation.stamp(model.codeJobsObservationWindow),
+             session.lastPCUpdate], cast: cast?.observedAt, at: .now) : nil
         return Color.clear
             .allowsHitTesting(false)
+            .task(id: expiry) {
+                guard let expiry else { return }
+                // One wake-up per expiry while visible. Do not poll, restart or resubmit work.
+                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow) + 0.1)) }
+                catch { return }
+                if !Task.isCancelled { sampleRevision.toggle() }
+            }
             .onChange(of: enabled && phase == .active, initial: true) { _, _ in refreshCast() }
             .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playbackChanged)) { _ in
                 refreshCast()
@@ -90,7 +103,7 @@ private struct SurfaceWork: Equatable {
     }
 
     private var currentWork: SurfaceWork? {
-        if let cast, (0..<45).contains(Date.now.timeIntervalSince(cast.observedAt)) {
+        if let cast, LiveObservation.fresh(cast.observedAt, at: .now, lifetime: 45) {
             var value = SurfaceWork(.cast, cast.phase, progress: cast.progress, detail: cast.detail,
                                     running: cast.playing == true, observedAt: cast.observedAt, foregroundOnly: false)
             value.state.castToken = cast.token
@@ -107,22 +120,36 @@ private struct SurfaceWork: Equatable {
         if session.busy { return SurfaceWork(.song, "Sangstudiet arbejder") }
         if model.connected, pairing != nil, session.connectionID == (model.api as? LiveAPI)?.queueTargetID,
            !session.pcStatusUnavailable, let stamp = session.lastPCUpdate,
-           stamp.addingTimeInterval(50) > .now, let job = session.catalog?.jobs.first(where: { !$0.finished }) {
+           LiveObservation.fresh(stamp, at: .now), let job = session.catalog?.jobs.first(where: { !$0.finished }) {
             return SurfaceWork(.song, job.progressTitle, observedAt: stamp, paired: true, foregroundOnly: false)
         }
 
         // Never put task text, names, tool inputs or model identifiers in the activity.
-        var waiting = false, queued = false
+        var waiting = 0, queued = 0, running = 0
         for task in agent.records where FadedWorkDockEntry.current(task) {
-            if task.state == .running { return SurfaceWork(.assistant, "Arbejder på din opgave") }
-            if task.state == .queued { queued = true }
-            if task.state == .awaitingApproval { waiting = true }
+            if task.state == .running { running += 1 }
+            if task.state == .queued { queued += 1 }
+            if task.state == .awaitingApproval { waiting += 1 }
+        }
+        let counts = [running > 0 ? "\(running) aktive" : nil, queued > 0 ? "\(queued) i kø" : nil,
+                      waiting > 0 ? "\(waiting) afventer dig" : nil].compactMap { $0 }
+        let detail = running + queued + waiting > 1 ? counts.joined(separator: " · ") : nil
+        if running > 0 {
+            return SurfaceWork(.assistant, running == 1 ? "Arbejder på din opgave" : "Arbejder på dine opgaver", detail: detail)
         }
         if let download { return download }
-        if queued { return SurfaceWork(.assistant, "Opgaven står i kø", running: false) }
-        if waiting, !model.jobs.contains(where: { $0.status.active }),
-           !model.observedCodeJobs.contains(where: { $0.status == "running" || $0.status == "queued" }) {
-            return SurfaceWork(.assistant, "Afventer din godkendelse", running: false, foregroundOnly: false)
+        if model.connected, pairing != nil {
+            let now = Date()
+            if LiveObservation.fresh(LiveObservation.stamp(model.jobsObservationWindow), at: now),
+               model.jobs.contains(where: { $0.status.active && $0.status != .queued }) { return nil }
+            if LiveObservation.fresh(LiveObservation.stamp(model.codeJobsObservationWindow), at: now),
+               model.observedCodeJobs.contains(where: { $0.status == "running" }) { return nil }
+        }
+        if waiting > 0 {
+            return SurfaceWork(.assistant, "Afventer din godkendelse", detail: detail, running: false, foregroundOnly: false)
+        }
+        if queued > 0 {
+            return SurfaceWork(.assistant, queued == 1 ? "Opgaven står i kø" : "Opgaver i kø", detail: detail, running: false)
         }
         return nil
     }
@@ -175,8 +202,7 @@ private struct SurfaceWork: Equatable {
 
         func observedAt(_ kind: RenderActivityAttributes.Kind) -> Date? {
             let window = kind == .video ? videoWindow : codeWindow
-            guard window > 0 else { return nil }
-            return Date(timeIntervalSinceReferenceDate: Double(window) * 15)
+            return LiveObservation.stamp(window)
         }
 
         func state(for job: RenderWork) -> RenderActivityAttributes.ContentState {
@@ -212,7 +238,10 @@ private struct SurfaceWork: Equatable {
         let surface = enabled ? snapshot.work : nil
         if surface?.state.surface != .cast { controlsEnabled = false }
         let jobs = surface == nil && pairingKey != nil && snapshot.connected ? snapshot.jobs : []
-        let job = jobs.filter(\.active).min { $0.priority < $1.priority }
+        let now = Date()
+        let active = jobs.filter(\.active)
+        let job = active.filter { LiveObservation.fresh(snapshot.observedAt($0.kind), at: now) }
+            .min { $0.priority < $1.priority } ?? active.min { $0.priority < $1.priority }
         // All local surfaces share a single, session-neutral activity. Only PC work
         // may carry a pairing key. Switching PC or disabling activities clears it.
         let targetPairing = surface?.paired == false ? nil : pairingKey
@@ -225,7 +254,8 @@ private struct SurfaceWork: Equatable {
                 await activity.end(nil, dismissalPolicy: .immediate)
                 continue
             }
-            if surface == nil, !snapshot.connected, pairingKey != nil, activity.attributes.kind != nil {
+            if surface == nil, !snapshot.connected, pairingKey != nil,
+               activity.attributes.kind != nil || activity.content.state.surface == .song {
                 if activity.activityState == .active {
                     await activity.update(ActivityContent(state: activity.content.state, staleDate: .now))
                 }

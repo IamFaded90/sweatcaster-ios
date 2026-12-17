@@ -35,6 +35,9 @@ struct SettingsSheet: View {
                 Section("Udseende") {
                     if typeSize.isAccessibilitySize { themePicker.pickerStyle(.menu) }
                     else { themePicker.pickerStyle(.segmented) }
+                    Text(theme.wrappedValue == .followApp ? "Følger FadedAIs aktuelle tema." :
+                         theme.wrappedValue == .dark ? "Biografsort baggrund, også når appen er lys." : "Varm cremehvid baggrund.")
+                        .font(Style.meta).foregroundStyle(Style.muted)
                 }.listRowBackground(Rectangle().fill(Style.card))
                 Section("Browser") {
                     Toggle("Blokér reklamer", isOn: Binding(get: { browser.adBlockingEnabled }, set: browser.setAdBlocking))
@@ -46,6 +49,12 @@ struct SettingsSheet: View {
                             Button("Genindlæs siden") { browser.reload() }.disabled(browser.settingAdBlocking)
                         }
                     }
+                }.listRowBackground(Rectangle().fill(Style.card))
+                Section("Baggrund på TV") {
+                    CastLockCard(model: model)
+                        .listRowInsets(EdgeInsets())
+                    CastDeliveryChoice(model: model)
+                        .listRowInsets(EdgeInsets())
                 }.listRowBackground(Rectangle().fill(Style.card))
                 Section("Afspilning på TV") {
                     Text("Find filmen i Browser, start afspilningen, og vælg den under Videoer.")

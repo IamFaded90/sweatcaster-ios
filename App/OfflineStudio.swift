@@ -69,6 +69,7 @@ struct OfflineStudio: View {
     @State var idleRevision = UUID()
     @State var idleAsleep = false
     @AppStorage(AppStorageKeys.offlineStudioAutoSleepMinutes) var autoSleepMinutes = 5.0
+    @State var privateChatEffort: ChatEffort = .automatic
     @AppStorage(AppStorageKeys.offlineStudioPersonalityPreset) var personalityPreset = "bot"
     @AppStorage(AppStorageKeys.offlineStudioVoicePreview) var previewLanguage = "da-DK"
     @AppStorage(AppStorageKeys.offlineStudioVoiceDa) var danishVoiceID = ""

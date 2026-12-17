@@ -415,10 +415,19 @@ enum AgentSkillLibrary {
                     "ret kun", "ændr kun", "gør den kortere", "hvad betyder"].contains(where: text.contains)
             else { return nil }
             func has(_ terms: String...) -> Bool { !words.isDisjoint(with: terms) }
-            let shipping = has("fragt", "fragten", "fragtpris", "fragtprisen", "porto", "levering", "leveringen",
-                               "leveringsomkostninger", "shipping") &&
+            // A correction or explicit opt-out overrides both a saved check
+            // and the optional semantic suggestion for this turn only.
+            let tokens = text.split { !$0.isLetter }.joined(separator: " ")
+            guard tokens.range(of: #"\b(?:(?:ret|ændr|opdater|justér|juster|skift|tilpas|korriger|korrigér) (?:kun|alene|udelukkende|bare)|(?:kun|alene|udelukkende) (?:rette|ændre|justere|skifte|opdatere)|(?:uden|drop|spring|udelad|undlad|ingen|ikke) (?:(?:at|bruge|min|den|din|gemte|faste|nogen|automatisk) ){0,5}(?:metode\w*|arbejdsmetode\w*|regel\w*|regler\w*|kontrol\w*))\b"#, options: .regularExpression) == nil else { return nil }
+            let freight = has("fragt", "fragten", "fragtpris", "fragtprisen", "porto", "levering", "leveringen",
+                              "fragtomkostninger", "fragtomkostningerne", "leveringsomkostningerne",
+                              "portoen", "leveringsomkostninger", "shipping")
+            // Never reintroduce a cost the user deliberately excluded.
+            let skipFreight = (freight || has("forsendelse", "forsendelsen")) && has("uden", "ekskl", "eksklusive", "udelad", "undlad", "ikke", "fraset", "minus", "drop")
+            let shipping = freight && !skipFreight &&
                 has("inkl", "inklusive", "medregn", "sammenlign", "sammenhold", "tilbud", "pris", "priser",
-                    "prisen", "total", "totalpris", "billigst", "billigste", "regn", "beregn", "koster", "dkk")
+                    "prisen", "total", "totalpris", "totalprisen", "slutprisen", "slutpris", "priserne",
+                    "billigst", "billigste", "regn", "beregn", "koster", "dkk")
             let evidence = has("kilde", "kilder", "kilden", "kilderne", "belæg", "dokumentation", "kildekritik",
                                "kildehenvisninger", "beviser", "påstanden", "påstandene") &&
                 has("find", "vis", "tjek", "kontrollér", "kontroller", "bekræft", "verificer", "verificér",
@@ -432,7 +441,7 @@ enum AgentSkillLibrary {
                        "dokumenter", "dokumenterne", "oplysninger", "sources")
             // Never break an ambiguous direct match with a similarity score.
             let semantic = similarity != nil && !shipping && !evidence && !duplicate && !disagreement &&
-                words.count >= 4 && !has("ikke", "undlad", "aldrig", "ingen")
+                !skipFreight && words.count >= 4 && !has("ikke", "undlad", "aldrig", "ingen")
             var winner: Self?
             var highest = 0, tied = false
             for skill in methods {

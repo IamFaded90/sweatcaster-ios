@@ -292,13 +292,6 @@ import UniformTypeIdentifiers
 
     var computerContent: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.action) {
-            VillagePixelImage(name: "room-" + VillageAssets.newArtName(name: bot.name, id: bot.id.uuidString),
-                              folder: "new")
-                .frame(height: 112)
-                .frame(maxWidth: .infinity)
-                .background(palette.card, in: .rect(cornerRadius: 18))
-                .clipShape(.rect(cornerRadius: 18))
-                .accessibilityLabel("Personligt rum for \(bot.name)")
             statusCard
             if showsPC {
                 if let client {
@@ -319,6 +312,12 @@ import UniformTypeIdentifiers
             } else {
                 PhoneAgentComputerPanel(bot: bot, api: api, request: $phoneDraft)
                     .id(bot.id)
+                DisclosureGroup("Personligt rum") {
+                    VillagePixelImage(name: "room-" + VillageAssets.newArtName(name: bot.name, id: bot.id.uuidString),
+                                      folder: "new")
+                        .frame(height: 112).frame(maxWidth: .infinity)
+                        .clipShape(.rect(cornerRadius: 18))
+                }
             }
         }
         .padding(FadedSpacing.edge)
@@ -367,10 +366,12 @@ import UniformTypeIdentifiers
         FadedCard(accent: desktopTint) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: FadedSpacing.m) {
-                    VillageBotAvatar(bot: bot, size: 52, radius: 14)
+                    VillageBotAvatar(bot: bot, size: 76, radius: 18)
                     VStack(alignment: .leading, spacing: FadedSpacing.xs) {
                         Text(VillageDeskIdentity.title(for: bot, in: roster))
                             .font(FadedTypography.section).accessibilityAddTraits(.isHeader)
+                        Label(showsPC ? "Windows" : "På iPhone · Privat", systemImage: showsPC ? "desktopcomputer" : "lock")
+                            .font(.subheadline).foregroundStyle(palette.cyan)
                         if let specialty = bot.specialty, !specialty.isEmpty {
                             FadedDetailText(specialty)
                         }
@@ -402,6 +403,11 @@ import UniformTypeIdentifiers
                     }.frame(minHeight: 44)
                 }
                 if !showsPC {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) { deskLinks.fixedSize(horizontal: true, vertical: false) }
+                        VStack(alignment: .leading) { deskLinks }
+                    }.font(.subheadline.weight(.semibold)).tint(palette.iris)
+                        .frame(maxWidth: .infinity).padding(.horizontal, 6).fadedGlassSurface(radius: 16)
                     FadedSecondaryButton("Åbn arbejdsrum på iPhone", icon: "iphone") {
                         workspaceUsesPC = false
                         showPhoneWorkspace = true
@@ -413,6 +419,18 @@ import UniformTypeIdentifiers
                 }
             }
         }
+    }
+
+    @ViewBuilder private var deskLinks: some View {
+        NavigationLink {
+            AgentWorkspaceView(bot: bot, api: nil, model: PhoneModels.readyTextModel(for: bot.id), startsWithFiles: true)
+        } label: { Label("Filer", systemImage: "folder").frame(minHeight: 44) }
+        NavigationLink {
+            PhoneAgentTasksView(owner: bot.id, api: api)
+        } label: { Label("Opgaver", systemImage: "checklist").frame(minHeight: 44) }
+        NavigationLink {
+            AgentPhoneChat(bot: bot, api: api, startsOnPhone: true).id(bot.id)
+        } label: { Label("Samtaler", systemImage: "bubble.left").frame(minHeight: 44) }
     }
 
     @ViewBuilder private var quickLinks: some View {

@@ -23,6 +23,7 @@ public enum AgentSourceAccess {
 
     static func hasExclusions(_ task: AgentRecord) -> Bool {
         currentOnly(task.userRequest) ||
+        task.userRequest.range(of: #"(?i)(?<!ikke )\b(?:fjern|fravælg|drop|remove|discard)\s+(?!ikke\b)(?:(?:den|det|de|the)\s+)?(?:tidligere|gamle|forrige|forældede|previous|old|obsolete)\b"#, options: .regularExpression) != nil ||
         task.userRequest.range(of: #"(?i)\b(?:udelad|undlad|intet|ingen|frasortér|frasorter|uden|hold\b[^\n.!?]{1,60}\bude|spring\b(?! ikke\b)[^\n.!?]{1,80}\bover|må ikke (?:komme med|medtages|nævnes)|omit|skip|exclude|leave out)\b"#, options: .regularExpression) != nil
     }
 

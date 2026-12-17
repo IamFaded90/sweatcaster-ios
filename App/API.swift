@@ -94,6 +94,19 @@ struct LiveAPI: SweatAPI, ChatAPI {
         configuration.httpShouldSetCookies = false
         session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }
+    // Authenticate only this read, even when automatically probing a saved LAN address.
+    func packRequest(pack: String, digest: String, span: String) -> URLRequest {
+        let path = "api/modules/v1/model-packs/\(pack)/\(digest)"
+        var req = request(server.origin.appendingPathComponent(path), auth: false)
+        let stamp = String(Int(Date().timeIntervalSince1970))
+        let payload = Data("qpack-v1\n\(pack)\n\(digest)\n\(span)\n\(stamp)".utf8)
+        let proof = HMAC<SHA256>.authenticationCode(for: payload, using: SymmetricKey(data: Data(token.utf8)))
+        req.setValue(stamp, forHTTPHeaderField: "X-Faded-Time")
+        req.setValue(proof.map { String(format: "%02x", $0) }.joined(), forHTTPHeaderField: "X-Faded-Proof")
+        req.allowsCellularAccess = server.profile == .tailscale
+        return req
+    }
+
     func request(_ url: URL, method: String = "GET", auth: Bool = true) -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method

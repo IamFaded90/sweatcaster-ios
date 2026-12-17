@@ -172,7 +172,8 @@ struct PhoneSpecialistOption {
 enum PhoneSpecialistPolicy {
     static func choose(_ role: PhoneSpecialistRole, options: [PhoneSpecialistOption],
                        history: PhoneSpecialistHistory, availableMiB: UInt64,
-                       fallbackID: String? = nil, useOverride: Bool = true, long: Bool = false) -> ModelRouter.Selection? {
+                       fallbackID: String? = nil, useOverride: Bool = true, long: Bool = false,
+                       conserve: Bool = false, thorough: Bool = false) -> ModelRouter.Selection? {
         let usable = options.filter { $0.eligible(role) }
         // Explicit role choices never silently switch, even when memory is tight.
         // Leave the actual warm/cold memory check to the existing exclusive queue.
@@ -196,6 +197,12 @@ enum PhoneSpecialistPolicy {
             if c.defaultChoice { value += 3 }
             if c.code && role == .code { value += 12 }
             if c.longContext && long { value += 8 }
+            // Apple gets a responsiveness prior only for short conversation,
+            // never a bonus on claims of quality or evidence from another role.
+            if c.id == "apple", role == .chat, !long, !thorough { value += 16 }
+            if conserve, role != .vision {
+                value += max(0, 20 - Int(min(20, item.cost(role) / 192)))
+            }
             return value + (stats.first { $0.modelID == c.id }?.adjustment ?? 0)
         }
         let winner = pool.min { a, b in
@@ -208,7 +215,8 @@ enum PhoneSpecialistPolicy {
         guard let winner else { return nil }
         let learned = stats.contains { $0.adjustment != 0 }
         let note = fits.isEmpty ? "Lidt ledig RAM. Tjekkes igen før start." :
-            (learned ? "Med dine lokale erfaringer." : "Automatisk på iPhone.")
+            (conserve ? "Lavt hukommelsesforbrug prioriteret." :
+                (learned ? "Med dine lokale erfaringer." : "Automatisk på iPhone."))
         return .init(candidate: winner.model, reason: "\(role.title) · \(note)")
     }
 }
@@ -285,14 +293,45 @@ enum PhoneSpecialistRouter {
             return PhoneSpecialistOption(model: item, chatMiB: cost, taskMiB: cost)
         }
     }
+    static func isXXS(_ id: String) -> Bool {
+        guard let file = GGUFPhoneModel.installed(id: id) else { return false }
+        return file.url.lastPathComponent == "Qwen3.5-9B-UD-IQ3_XXS.gguf" && file.bytes == 4_016_235_744
+    }
+
+    static func partner(for model: String, role: PhoneSpecialistRole,
+                        candidates: [ModelRouter.Candidate]) -> String? {
+        let snapshot = history
+        guard role != .vision, snapshot.overrideID(for: role) == nil,
+              snapshot.overrideID(for: .review) == nil,
+              model == "apple" || isXXS(model) else { return nil }
+        let memory = LocalCompute.headroom / 1_048_576
+        let alternatives = candidates.filter { candidate in
+            candidate.location == .phone && candidate.ready &&
+            (model == "apple" ? isXXS(candidate.id) : candidate.id == "apple")
+        }
+        return options(alternatives).first { item in
+            item.taskMiB <= memory && (!snapshot.learningEnabled ||
+                !snapshot.stats.contains { $0.role == .review && $0.modelID == item.model.id && $0.adjustment < -10 })
+        }?.model.id
+    }
+
     static func select(role: PhoneSpecialistRole, text: String, candidates: [ModelRouter.Candidate],
-                       fallback: ModelRouter.Selection?) -> ModelRouter.Selection? {
-        PhoneSpecialistPolicy.choose(role, options: options(candidates), history: history,
+                       fallback: ModelRouter.Selection?, conserve: Bool = false, thorough: Bool = false) -> ModelRouter.Selection? {
+        let pin = history.overrideID(for: role)
+        if pin == nil, thorough, !conserve, role == .research || role == .agent || role == .code,
+           UserDefaults.standard.bool(forKey: SwiftletPack.thoroughKey),
+           let large = candidates.first(where: { $0.id == SwiftletPack.id && $0.ready && $0.location == .phone }),
+           SwiftletPack.ready, LocalCompute.headroom / 1_048_576 >= PhoneModels.minimumMemory(for: large.id) {
+            return .init(candidate: large, reason: "Grundig · du har valgt 35B til krævende opgaver.")
+        }
+        let allowed = candidates.filter { !SwiftletPack.supports($0.id) || pin == $0.id }
+        return PhoneSpecialistPolicy.choose(role, options: options(allowed), history: history,
                                       availableMiB: LocalCompute.headroom / 1_048_576,
-                                      fallbackID: fallback?.candidate.id, long: text.utf8.count > 1_000)
+                                      fallbackID: fallback?.candidate.id, long: text.utf8.count > 1_000,
+                                      conserve: conserve, thorough: thorough)
     }
     static func recommendations() -> [PhoneSpecialistRole: ModelRouter.Selection] {
-        let list = candidates(for: .chat)
+        let list = candidates(for: .chat).filter { !SwiftletPack.supports($0.id) }
         let ready = options(list)
         let memory = LocalCompute.headroom / 1_048_576
         let snapshot = history

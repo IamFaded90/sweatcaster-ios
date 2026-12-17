@@ -221,7 +221,7 @@ extension Home {
                 SettingsOverview(category: { category in
                         NavigationLink(value: category) { settingsRow(category) }
                             .buttonStyle(.plain)
-                }, api: studioAPI)
+                }, api: studioAPI, openNavigation: { closeSettings(for: .navigation) })
                 .padding(FadedSpacing.edge)
                 .frame(maxWidth: 560)
                 .frame(maxWidth: .infinity)
@@ -384,6 +384,7 @@ extension Home {
         case .bots: showBots = true
         case .code: searchCodePath = nil; showCodeWorkspace = true
         case .export: exportDiagnostics()
+        case .navigation: chooseDockTabs = true
         }
     }
 

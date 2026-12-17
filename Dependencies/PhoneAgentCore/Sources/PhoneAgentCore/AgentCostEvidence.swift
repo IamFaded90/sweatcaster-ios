@@ -169,6 +169,7 @@ public enum AgentCostEvidence {
         public let source: String
         public let calculation: String
         public let amount: String
+        public let totalDKK: Decimal?
         public let previous: String?
         public let correction: String?
         public let lowest: Bool
@@ -190,7 +191,7 @@ public enum AgentCostEvidence {
                 equation = format(quote.base) + " + " + format(shipping) + " i fragt = " + sum
             } else { equation = format(quote.base) + " DKK før fragt" }
             return Breakdown(id: quote.fileID, name: quote.label, file: quote.filename, source: quote.sourceText,
-                             calculation: quote.explanation + equation, amount: sum,
+                             calculation: quote.explanation + equation, amount: sum, totalDKK: quote.total,
                              previous: quote.priorTotal.flatMap { $0 == quote.total ? nil : format($0) + " DKK" },
                              correction: quote.correction, lowest: minimum != nil && quote.total == minimum,
                              canEditDelivery: editable.contains(quote.fileID))

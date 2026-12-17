@@ -200,6 +200,13 @@ final class AgentSkillLibraryTests: XCTestCase {
         XCTAssertNil(check(other))
         XCTAssertNil(store.automaticCheck(bot: owner, question: query, available: []))
         XCTAssertNil(store.automaticCheck(bot: owner, question: "Hej", available: allowed))
+        let variant = "Find slutprisen med fragtomkostningerne i arbejdsrummet"
+        XCTAssertEqual(store.automaticCheck(bot: owner, question: variant, available: allowed), method.rule?.instruction)
+        XCTAssertNil(store.automaticCheck(bot: other, question: variant, available: allowed))
+        for request in ["Opdater kun priser med fragt", "Beregn priser uden fragt", "Sammenlign priser med fragt uden min gemte regel"] {
+            XCTAssertNil(store.automaticCheck(bot: owner, question: request + " i arbejdsrummet", available: allowed))
+        }
+        XCTAssertEqual(check(owner), method.rule?.instruction)
         XCTAssertTrue(store.instructions(bot: owner, question: query, available: allowed).isEmpty)
         let injected = store.instructions(bot: owner, question: query, available: allowed, allowSavedCheck: true)
         XCTAssertFalse(injected.isEmpty)

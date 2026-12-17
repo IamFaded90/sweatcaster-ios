@@ -3,6 +3,24 @@ import XCTest
 @testable import PhoneAgentCore
 
 final class MailEvidenceTests: XCTestCase {
+    func testFreshMailboxRequestsAndLocalAccessHelp() {
+        for request in ["Hvad står der i min seneste e-mail?", "Kan du se min nyeste e‑mail?",
+                        "Hvem har sendt min sidste mail?", "Vis mine ulæste mails", "Check my inbox"] {
+            XCTAssertTrue(AgentMailEvidence.requestsLookup(request), request)
+            XCTAssertTrue(AgentIntent.needsEvidence(request), request)
+        }
+        for other in ["Skriv en e-mail", "Find fejl i den vedhæftede mail", "Læs ikke min seneste e-mail",
+                      "Hvordan finder jeg min seneste mail?", "Oversæt “find min seneste mail”", "Find min sidste fil"] {
+            XCTAssertFalse(AgentMailEvidence.requestsLookup(other), other)
+        }
+        for help in ["?", "Hvordan gør jeg det?", "Hvordan giver jeg dig adgang til Gmail?", "Hvad skal jeg gøre nu?"] {
+            XCTAssertTrue(AgentServiceRequired.asksForHelp(help), help)
+        }
+        for other in ["Ja", "Læs min mail", "Hvordan laver jeg mad?", "Hvordan gør jeg det? Send den også.", ""] {
+            XCTAssertFalse(AgentServiceRequired.asksForHelp(other), other)
+        }
+    }
+
     func testExplicitPairIsTwoExactMessagesAfterRestartAndNeverTheWholeThread() throws {
         var task = AgentRecord(owner: UUID(), goal: "Læs begge mails fra Sara om frø. Sammenhold tallene.", model: "phone")
         var found = AgentMailEvidence(accountID: "test", messageIDs: ["item-A","item-B"],

@@ -255,7 +255,7 @@ extension Home {
                 .toolbar { Button("Luk") { showAttentionQueue = false } }
             }
         }
-        .sheet(isPresented: $showPhoneModels) { PhoneModelsView(initialImages: StudioImageDownloads.shared.activeModel != nil) }
+        .sheet(isPresented: $showPhoneModels) { PhoneModelsView(initialImages: StudioImageDownloads.shared.activeModel != nil, pcAPI: studioAPI) }
         .sheet(isPresented: $showFadedCamera) { NavigationStack { FadedCaptureView(modal: true) } }
     }
 

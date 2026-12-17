@@ -110,6 +110,7 @@ final class AgentDeliveryEditTests: XCTestCase {
         XCTAssertNil(AgentContinuation.explicitCostUpdate(message + " Køb nu.", previous: task, hasSharedMaterial: false))
         let changed = try AgentContinuation.revised(task, owner: task.owner, message: message)
         XCTAssertEqual(AgentCostEvidence.breakdown(in: changed).first { $0.id == selected.id }?.amount, "200 DKK")
+        XCTAssertEqual(AgentCostEvidence.breakdown(in: changed).first { $0.id == selected.id }?.totalDKK, Decimal(200))
     }
 
     func testUnknownReplacedOrDeletedSourceNeverRetargetsAnotherOffer() throws {

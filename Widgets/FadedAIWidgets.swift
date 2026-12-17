@@ -73,7 +73,11 @@ private struct RenderingWidget: Widget {
                 .foregroundStyle(.secondary)
         }
         if context.isStale {
-            Text(context.state.surface == nil ? "Afventer ny status fra PC’en" : "Åbn FadedAI for ny status").font(.caption2).foregroundStyle(.secondary)
+            if context.state.surface == .cast {
+                Text("Åbn TV for at tjekke Chromecast").font(.caption2).foregroundStyle(.secondary)
+            } else {
+                Text(context.attributes.pairingKey != nil ? "Afventer ny status fra PC’en" : "Åbn FadedAI for ny status").font(.caption2).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -85,6 +89,8 @@ private struct RenderingWidget: Widget {
     @ViewBuilder private func progressLabel(_ context: ActivityViewContext<RenderActivityAttributes>) -> some View {
         if context.isStale {
             Text("…").accessibilityLabel("Afventer opdatering")
+        } else if context.state.surface == .cast, context.state.progressIsKnown == false, let playing = context.state.playing {
+            Image(systemName: playing ? "play.fill" : "pause.fill").accessibilityLabel(context.state.phase)
         } else if context.state.progressIsKnown == false {
             Image(systemName: context.state.isRunning == true ? "ellipsis" : "info.circle")
                 .accessibilityLabel(context.state.phase)

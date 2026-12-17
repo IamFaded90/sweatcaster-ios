@@ -63,7 +63,7 @@ import SwiftUI
                 savedSection
             }.scrollContentBackground(.hidden).background { FadedBackground() }.tint(palette.iris)
                 .scrollDismissesKeyboard(.interactively)
-                .navigationTitle("Min dagsplan").navigationBarTitleDisplayMode(.inline)
+                .navigationTitle("Planlægning").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
                     if draft.tasks.count > 1 {
@@ -183,7 +183,7 @@ import SwiftUI
     @ViewBuilder private var savedSection: some View {
         if sourcesCurrent, plan == nil, !events.isEmpty {
             Section("Aftaler i kalenderen") {
-                ForEach(events.indices, id: \.self) { Text(events[$0]).font(.subheadline) }
+                ForEach(events.indices, id: \.self) { confirmedEvent(events[$0]) }
             }
         }
         if !saved.isEmpty {
@@ -242,12 +242,14 @@ import SwiftUI
                         let selected = calendar.isDate(date, inSameDayAs: day)
                         Button { changeDay(date) } label: {
                             VStack(spacing: 6) {
-                                Text(date.formatted(.dateTime.locale(Locale(identifier: "da_DK")).weekday(.narrow))).font(.caption)
+                                Text(date.formatted(.dateTime.locale(Locale(identifier: "da_DK")).weekday(.abbreviated))).font(.caption)
                                 Text(date.formatted(.dateTime.day())).font(.subheadline.bold())
+                                    .frame(width: 34, height: 34)
+                                    .foregroundStyle(selected ? palette.onIris : palette.text)
+                                    .background(selected ? palette.iris : Color.clear, in: Circle())
                             }
                             .frame(maxWidth: .infinity, minHeight: 57)
-                            .foregroundStyle(selected ? palette.onIris : palette.text)
-                            .background(selected ? palette.iris : Color.clear, in: Capsule())
+                            .foregroundStyle(palette.text)
                         }.buttonStyle(.plain).disabled(loading)
                             .accessibilityLabel(date.formatted(date: .complete, time: .omitted))
                             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -276,13 +278,24 @@ import SwiftUI
         return result.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
     }
 
+    private func confirmedEvent(_ appointment: String) -> some View {
+        Label(appointment, systemImage: "checkmark.circle")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(palette.text)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .background(Color.blue.opacity(0.25), in: RoundedRectangle(cornerRadius: 13))
+            .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(palette.cyan.opacity(0.7)) }
+            .accessibilityLabel("Fast aftale, " + appointment)
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
+    }
+
     private func timeline(_ value: DayPlan.Result) -> some View {
         Section(sourcesCurrent ? "Forslag mellem aftaler" : "Udkast uden kalendertjek") {
             ForEach(entries(value)) { item in
                 if let appointment = item.appointment {
-                    Label(appointment, systemImage: "lock.fill")
-                        .font(.subheadline).foregroundStyle(palette.secondary)
-                        .accessibilityLabel("Fast aftale, " + appointment)
+                    confirmedEvent(appointment)
                 } else if let slot = item.slot, let task = draft.tasks.first(where: { $0.id == slot.task }) {
                     HStack(alignment: .top, spacing: 12) {
                         if !typeSize.isAccessibilitySize {
@@ -304,7 +317,14 @@ import SwiftUI
                                 }.buttonStyle(.borderless).frame(minHeight: 44)
                             }
                         }
-                    }.padding(.vertical, 6)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                        .background(palette.iris.opacity(0.1), in: RoundedRectangle(cornerRadius: 13))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 13).strokeBorder(palette.iris, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                                .allowsHitTesting(false)
+                        }
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
                 }
             }
             if !value.unplaced.isEmpty {

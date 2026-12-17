@@ -660,6 +660,9 @@ import XCTest
     func testContinuationParserAndCalculatorMatchAppContract() async throws {
         XCTAssertEqual(try AgentContinuation.parse("{\"relation\":\"revise\"}"),.revise)
         XCTAssertThrowsError(try AgentContinuation.parse("{\"relation\":\"delete-all\"}"))
+        XCTAssertThrowsError(try AgentContinuation.parse(#"{"relation":"revise","tool":"send_mail"}"#))
+        XCTAssertThrowsError(try AgentContinuation.parse(#"{"relation":"inspect","edit":"change"}"#))
+        XCTAssertEqual(try AgentContinuation.parse(#"{"relation":"inspect","edit":null}"#), .inspect)
         XCTAssertEqual(AgentCalculator.calculate("1000*7.46+40"),7500)
         XCTAssertEqual(AgentCalculator.calculate("1000*7.46+40+200"),7700)
         XCTAssertNil(AgentCalculator.calculate("1/0"))

@@ -3,6 +3,7 @@
 import SwiftUI
 import UIKit
 import AVFoundation
+import EventKit
 import PhoneAgentCore
 
 struct DashboardVideoCard: View {
@@ -95,6 +96,7 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
 
 @MainActor private struct FadedTodayPanel: View {
     let demo: Bool
+    let activeTab: Bool
     let openWork: () -> Void
     let openChat: () -> Void
     let openVillage: () -> Void
@@ -103,11 +105,16 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
     @ObservedObject private var journal = PhoneAgentCoordinator.shared
     @State private var showPlan = false
     @State private var planSummary: String?
+    @AppStorage("fadedai.home.nextEvent") private var includeCalendar = false
+    @AppStorage("fadedai.home.reminders") private var includeReminders = false
+    @State private var reminder: String?
+    @State private var clock = Date()
+    @State private var appointment: String?
     @AppStorage(PhoneResultPin.key) private var pinnedResults = "{}"
     @Environment(\.scenePhase) private var phase
     @Environment(\.fadedPalette) private var palette
     private var visible: [AgentRecord] {
-        guard !demo && phase == .active else { return [] }
+        guard activeTab && !demo && phase == .active else { return [] }
         return journal.records.filter { $0.owner == ChatView.mainPreferenceOwnerID && $0.isSharedExcerpt != true }
             .sorted { $0.updated > $1.updated }
     }
@@ -115,13 +122,22 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
     var body: some View {
         let all = visible
         let pin = PhoneResultPin.id(for: ChatView.mainPreferenceOwnerID, in: pinnedResults)
-        let rows = all.filter { $0.id != pin }
+        let candidates = all.filter { $0.id != pin }
+        let spotlight = candidates.first { $0.state == .awaitingApproval }
+            ?? candidates.first { item in
+                item.state != .completed && (item.followUp.map { $0 <= clock } ?? false)
+            }
+            ?? candidates.first { $0.state == .needsHelp || $0.state == .paused }
+            ?? candidates.first { $0.state == .running }
+            ?? candidates.first { $0.state == .queued }
+            ?? candidates.first
+        let rows = candidates.filter { $0.id != spotlight?.id }
         let pending = all.filter { $0.state == .awaitingApproval }
         FadedDashboardHero(openPlan: { if demo { openPlan() } else { showPlan = true } },
                            openReview: openWork, waiting: pending.count,
                            planSummary: demo || phase != .active ? nil : planSummary)
-            .task(id: !showPlan && !demo && phase == .active) {
-                guard !showPlan, !demo, phase == .active else { planSummary = nil; return }
+            .task(id: activeTab && !showPlan && !demo && phase == .active) {
+                guard activeTab, !showPlan, !demo, phase == .active else { planSummary = nil; return }
                 let owner = ChatView.mainPreferenceOwnerID
                 let summary = await Task.detached(priority: .utility) { () -> String? in
                     guard let saved = try? DayPlan.Store(botID: owner).load(),
@@ -135,18 +151,75 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
                 if !Task.isCancelled { planSummary = summary }
             }
             .sheet(isPresented: $showPlan) { DayPlanDestination(owner: ChatView.mainPreferenceOwnerID) }
+            .task(id: activeTab && !showPlan && !demo && phase == .active) {
+                guard activeTab, !showPlan, !demo, phase == .active else { return }
+                while !Task.isCancelled {
+                    clock = Date()
+                    do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                }
+            }
+        if activeTab && !demo && includeReminders && phase == .active {
+            NavigationLink {
+                AppleScheduleView(kind: .reminders, onChooseNote: nil)
+            } label: {
+                label("Påmindelser", reminder ?? "Åbn Påmindelser", "checklist")
+                    .padding(.horizontal, 14).fadedGlassSurface(radius: 18)
+            }.buttonStyle(.plain).privacySensitive()
+                .task(id: Calendar.current.dateInterval(of: .hour, for: clock)?.start) {
+                    await refreshReminders()
+                }
+                .onDisappear { reminder = nil }
+        }
+        if activeTab && !demo && includeCalendar && phase == .active {
+            NavigationLink {
+                AppleScheduleView(kind: .calendar, onChooseNote: nil)
+            } label: {
+                label("Næste aftale", appointment ?? "Åbn Kalender", "clock")
+                    .padding(.horizontal, 14).fadedGlassSurface(radius: 18)
+            }.buttonStyle(.plain).privacySensitive()
+                .task(id: Calendar.current.dateInterval(of: .minute, for: clock)?.start) { await refreshNextEvent() }
+                .onDisappear { appointment = nil }
+        }
+        if let item = spotlight {
+            NavigationLink {
+                PhoneAgentTaskDetail(id: item.id, owner: ChatView.mainPreferenceOwnerID)
+            } label: {
+                VStack(alignment: .leading, spacing: 13) {
+                    HStack {
+                        Label("Fortsæt arbejdet", systemImage: "sparkles").font(.headline)
+                        Spacer()
+                        Image(systemName: "arrow.up.right").font(.headline)
+                    }.foregroundStyle(palette.iris)
+                    Text(String(item.goal.prefix(140))).font(.title2.bold()).lineLimit(3)
+                    Text(status(item)).font(.subheadline).foregroundStyle(palette.secondary)
+                    Text(actionTitle(item)).font(.subheadline.bold()).padding(.horizontal, 18)
+                        .frame(minHeight: 44).foregroundStyle(palette.onIris).background(palette.iris, in: Capsule())
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                    .background {
+                        RadialGradient(colors: [palette.cyan.opacity(0.20), palette.iris.opacity(0.04), .clear],
+                                       center: .topTrailing, startRadius: 0, endRadius: 270)
+                            .clipShape(RoundedRectangle(cornerRadius: 26))
+                    }
+                    .fadedGlassSurface(radius: 26, interactive: true)
+                    .multilineTextAlignment(.leading).foregroundStyle(palette.text)
+            }.buttonStyle(.plain).privacySensitive()
+        }
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 12) {
+            if !demo { shortcut("Kamera", "camera.fill", openCamera) }
+            shortcut("Planlæg", "calendar") { if demo { openPlan() } else { showPlan = true } }
+            shortcut("Spørg AI", "sparkles", openChat)
+            shortcut("Landsbyen", "house.lodge", openVillage)
+        }
         if !demo { PinnedPhoneResult(owner: ChatView.mainPreferenceOwnerID) }
         VStack(spacing: 8) {
             HStack {
-                Text(rows.isEmpty ? "Kom i gang" : "Fortsæt").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Text(rows.isEmpty ? "Dit arbejde" : "Seneste opgaver").font(.title3.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button("Vis alle", action: openWork).foregroundStyle(palette.iris).frame(minHeight: 44)
             }
             VStack(spacing: 0) {
                 if rows.isEmpty {
-                    Button { if demo { openPlan() } else { showPlan = true } } label: { label("Min dag", "Overblik og planlægning", "calendar") }
-                    Divider().padding(.leading, 60)
-                    Button(action: openVillage) { label("Landsbyen", "Besøg dine AI’er", "house.lodge") }
+                    Button(action: openChat) { label("Ny samtale", "Skriv, eller del et dokument", "square.and.pencil") }
                 } else {
                     ForEach(Array(rows.prefix(2))) { item in
                         if item.id != rows.first?.id { Divider().padding(.leading, 60) }
@@ -157,21 +230,67 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
                 }
             }.buttonStyle(.plain).padding(.horizontal, 15).fadedGlassSurface(radius: 24)
         }.foregroundStyle(palette.text)
-        HStack(spacing: 4) {
-            if !demo {
-                Button(action: openCamera) { Image(systemName: "camera").frame(width: 44, height: 48) }
-                    .accessibilityLabel("Åbn kamera")
+    }
+
+    private func refreshReminders() async {
+        guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
+            reminder = "Tjek adgang til Påmindelser"; return
+        }
+        let store = EKEventStore()
+        let now = Date()
+        let until = now.addingTimeInterval(86400)
+        let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: until, calendars: nil)
+        let result: String = await withCheckedContinuation { continuation in
+            store.fetchReminders(matching: predicate) { [store] items in
+                defer { withExtendedLifetime(store) {} }
+                guard let items else { continuation.resume(returning: "Kunne ikke hente påmindelser"); return }
+                let dated = items.compactMap { item -> (Date, String)? in
+                    guard let due = item.dueDateComponents?.date, due < until else { return nil }
+                    return (due, item.title ?? "Påmindelse")
+                }
+                guard let first = dated.min(by: { $0.0 < $1.0 }) else {
+                    continuation.resume(returning: "Ingen frister det næste døgn"); return
+                }
+                let when = Calendar.current.isDateInToday(first.0) ? "I dag" : (first.0 < now ? "Overskredet" : "I morgen")
+                continuation.resume(returning: when + " · " + first.1 + (dated.count > 1 ? "  +\(dated.count - 1)" : ""))
             }
-            Button(action: openChat) {
-                HStack {
-                    Text("Spørg FadedAI …").foregroundStyle(palette.secondary)
-                    Spacer()
-                    Image(systemName: "arrow.up").font(.headline).frame(width: 38, height: 38)
-                        .foregroundStyle(palette.onIris).background(palette.iris, in: Circle())
-                }.frame(minHeight: 48).contentShape(Rectangle())
-            }
-        }.padding(.horizontal, 10).padding(.vertical, 4)
-            .foregroundStyle(palette.text).buttonStyle(.plain).fadedGlassSurface(radius: 28)
+        }
+        guard !Task.isCancelled, includeReminders, phase == .active else { return }
+        reminder = result
+    }
+
+    private func refreshNextEvent() async {
+        let next = await Task.detached(priority: .utility) { () -> String in
+            guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return "Tjek kalenderadgang" }
+            let store = EKEventStore()
+            let now = Date()
+            let predicate = store.predicateForEvents(withStart: now, end: now.addingTimeInterval(86400), calendars: nil)
+            guard let event = store.events(matching: predicate)
+                .filter({ !$0.isAllDay && $0.status != .canceled && $0.startDate >= now })
+                .min(by: { $0.startDate < $1.startDate }) else { return "Ingen planlagte tider det næste døgn" }
+            let day = Calendar.current.isDateInToday(event.startDate) ? "" : "I morgen "
+            return day + event.startDate.formatted(date: .omitted, time: .shortened) + " · " + (event.title ?? "Aftale")
+        }.value
+        if !Task.isCancelled, includeCalendar, phase == .active { appointment = next }
+    }
+
+    private func actionTitle(_ item: AgentRecord) -> String {
+        switch item.state {
+        case .awaitingApproval: "Gennemse"
+        case .completed: "Se resultat"
+        case .paused, .needsHelp: "Se næste trin"
+        case .queued, .running: "Følg opgaven"
+        }
+    }
+
+    private func shortcut(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                Image(systemName: symbol).font(.title2).foregroundStyle(palette.cyan)
+                    .frame(width: 56, height: 56).fadedGlassSurface(radius: 28, interactive: true)
+                Text(title).font(.footnote.weight(.medium)).multilineTextAlignment(.center)
+            }.frame(maxWidth: .infinity)
+        }.buttonStyle(.plain)
     }
 
     private func label(_ title: String, _ detail: String, _ icon: String) -> some View {
@@ -346,11 +465,14 @@ private struct HeadquartersCounts {
 }
 
 extension Home {
+    // Calendar titles stay on this device.
     @ViewBuilder var header: some View {
-        FadedTodayPanel(demo: model.isDemo, openWork: { selectSpace(.resume) },
+        FadedTodayPanel(demo: model.isDemo, activeTab: selectedHomeTab == Space.brain.rawValue, openWork: { selectSpace(.resume) },
                         openChat: { homeChatFocus = true; selectSpace(.notes) }, openVillage: openDashboardVillage,
                         openPlan: { showMorningOverview = true }, openCamera: { showFadedCamera = true })
         DisclosureGroup("Mine kort") {
+            if !model.isDemo { Toggle("Vis næste aftale på Hjem", isOn: $includeNextEventOnHome) }
+            if !model.isDemo { Toggle("Vis påmindelser på Hjem", isOn: $includeHomeReminders) }
             FadedSecondaryButton("Assistent og opgaver", icon: "sparkles") { showAgentAssistant = true }
             FadedSecondaryButton("Planlæg min aften", icon: "moon.stars") { showEvening = true }
             if !model.isDemo && !privateStudioPresented {

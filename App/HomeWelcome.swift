@@ -41,23 +41,24 @@ import SwiftUI
                     Button("Annuller", role: .cancel) {}
                 } message: { Text("Bruges kun i din hilsen på denne enhed.") }
 
-            Button(action: waiting > 0 ? openReview : openPlan) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label(waiting > 0 ? "Afventer dig" : "Din dag",
-                          systemImage: waiting > 0 ? "checkmark.circle" : "calendar")
-                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    Text(summary).font(.body).foregroundStyle(palette.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 10) {
-                        Text(waiting > 0 ? "Gennemgå" : (planSummary == nil ? "Planlæg dagen" : "Åbn planen"))
-                        Image(systemName: "arrow.right")
-                    }.font(.subheadline.bold()).padding(.horizontal, 17).frame(minHeight: 44)
-                        .foregroundStyle(palette.onIris).background(palette.iris, in: Capsule())
-                }
-                .multilineTextAlignment(.leading).foregroundStyle(palette.text)
-                .padding(18).frame(maxWidth: .infinity, alignment: .leading)
-                .fadedGlassSurface(radius: 24, interactive: true)
+            Button(action: openPlan) {
+                HStack(spacing: 12) {
+                    Image(systemName: "calendar").font(.title2).foregroundStyle(palette.cyan)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Min dag").font(.headline)
+                        Text(planSummary ?? "Planlæg dagen").font(.subheadline).foregroundStyle(palette.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.bold())
+                }.multilineTextAlignment(.leading).foregroundStyle(palette.text).padding(14)
+                    .fadedGlassSurface(radius: 20, interactive: true)
             }.buttonStyle(.plain)
+            if waiting > 0 {
+                Button(action: openReview) {
+                    Label(summary, systemImage: "hand.raised.fill").font(.subheadline.bold())
+                        .foregroundStyle(palette.iris).frame(minHeight: 44)
+                }
+            }
         }
     }
 

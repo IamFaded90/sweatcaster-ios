@@ -76,7 +76,7 @@ struct Home: View {
         let id: String
         let api: LiveAPI
     }
-    enum SettingsFollowup { case login, models, privateChat, bots, code, export }
+    enum SettingsFollowup { case login, models, privateChat, bots, code, export, navigation }
     enum Space: String, CaseIterable, Identifiable {
         case brain = "Brain", notes = "Notes", gallery = "Gallery", tasks = "Tasks", library = "Library"
         case entertainment = "Entertainment", music = "Music"
@@ -113,6 +113,8 @@ struct Home: View {
     @State var personalSearchAdvanced = false
     @State var showMoreDestinations = false
     @State var chooseDockTabs = false
+    @AppStorage("fadedai.home.nextEvent") var includeNextEventOnHome = false
+    @AppStorage("fadedai.home.reminders") var includeHomeReminders = false
     @State var showCreativeStudioShortcut = false
     @State var showFadedCamera = false
     @State var showProjects = false

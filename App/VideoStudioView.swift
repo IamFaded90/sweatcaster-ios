@@ -63,6 +63,7 @@ extension Home {
                     clipSelectionSummary
                     videoFolderScreen(folder)
                 } else {
+                    if !model.isDemo { StudioRecentClips() }
                     videoStudioHeader
                     clipSection
                 }
@@ -110,9 +111,9 @@ extension Home {
                         let title = videoPageTitle(page)
                         Button { videoPage = page } label: {
                             Text(title.visible).font(.subheadline.weight(.semibold))
-                                .foregroundStyle(videoPage == page && palette.isDark ? FadedBrand.mint : palette.text)
+                                .foregroundStyle(videoPage == page ? (palette.isDark ? Color.black : Color.white) : palette.text)
                                 .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(videoPage == page ? FadedBrand.mint.opacity(0.15) : .clear,
+                                .background(videoPage == page ? palette.iris : .clear,
                                             in: RoundedRectangle(cornerRadius: FadedRadius.medium))
                         }
                         .buttonStyle(.plain).accessibilityLabel(title.spoken)
@@ -144,9 +145,10 @@ extension Home {
             return ("Klip (\(count))", "Klip, \(count) valgt")
         case .jobs where model.connected || model.isDemo:
             let count = model.jobs.lazy.filter { $0.status.active }.count
-            return count > 0 ? ("Jobs (\(count))", "Jobs, \(count) aktive") : (page.rawValue, page.rawValue)
-        default:
-            return (page.rawValue, page.rawValue)
+            return count > 0 ? ("Kø (\(count))", "Jobs, \(count) aktive") : ("Kø", "Jobkø")
+        case .clips: return ("Projekter", "Projekter og klip")
+        case .recipe: return ("Opret", "Opret video fra klip")
+        case .jobs: return ("Kø", "Jobkø")
         }
     }
 
@@ -195,24 +197,8 @@ extension Home {
     }
     private var videoStudioHeader: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.m) {
-            HStack(alignment: .center, spacing: 16) {
-                VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                    FadedBadge(model.isDemo ? "Prøvevisning" : model.connected ? "PC tilsluttet" : "PC offline",
-                               tone: model.connected && !model.isDemo ? .success : .info)
-                    Text("Klip eller skab")
-                        .font(.title.bold()).accessibilityAddTraits(.isHeader)
-                    FadedDetailText("Klip dine spilvideoer, eller skab en ny video med AI.")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if !videoTypeSize.isAccessibilitySize {
-                    Image(systemName: "film")
-                        .font(.system(size: 32, weight: .medium))
-                        .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
-                        .frame(width: 72, height: 72)
-                        .background(palette.cyan.opacity(0.16), in: .rect(cornerRadius: 22))
-                        .accessibilityHidden(true)
-                }
-            }
+            FadedBadge(model.isDemo ? "Prøvevisning" : model.connected ? "PC tilsluttet" : "PC offline",
+                       tone: model.connected && !model.isDemo ? .success : .info)
             NavigationLink {
                 PCVideoGenerationView(api: model.api as? LiveAPI, initialPrompt: "", showsVeoLink: false)
             } label: {

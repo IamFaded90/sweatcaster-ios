@@ -29,7 +29,7 @@ import SwiftUI
     @State private var trackedCases: [UUID: [CaseTracker]] = [:]
     @State private var caseBot: VillageBot?
     private enum DeskSection: String, CaseIterable {
-        case tasks = "Opgaver", people = "Mine AI’er", files = "Filer"
+        case tasks = "Overblik", active = "Aktive", complete = "Færdige", people = "Mine AI’er", files = "Filer"
     }
     @Environment(\.scenePhase) private var phase
     @ObservedObject private var journal = PhoneAgentCoordinator.shared
@@ -145,8 +145,19 @@ import SwiftUI
     private var deskContent: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
-                Text("Arbejde").font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.7)
-                    .accessibilityAddTraits(.isHeader)
+                Menu {
+                    ForEach(DeskSection.allCases, id: \.self) { tab in
+                        Button { section = tab; query = "" } label: {
+                            Label(tab.rawValue, systemImage: tab == section ? "checkmark" : "tray")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(section == .people || section == .files ? section.rawValue : "Arbejde")
+                            .font(.title.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                        Image(systemName: "chevron.down").font(.caption.bold())
+                    }.frame(minHeight: 44)
+                }.accessibilityLabel("Vælg arbejdsområde")
                 Spacer(minLength: 0)
                 Button {
                     showSearch.toggle()
@@ -171,25 +182,23 @@ import SwiftUI
                 .accessibilityLabel("Ny opgave eller dagsplan")
             }
             .font(.title3).padding(.horizontal, FadedSpacing.edge)
-            HStack(spacing: 6) {
-                ForEach(DeskSection.allCases, id: \.self) { tab in
-                    Button { section = tab; query = "" } label: {
-                        Text(tab.rawValue)
-                            .font(.subheadline.weight(section == tab ? .bold : .medium))
-                            .foregroundStyle(section == tab ? palette.text : palette.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .overlay(alignment: .bottom) {
-                                if section == tab {
-                                    Capsule().fill(palette.iris).frame(height: 3)
-                                        .shadow(color: palette.iris.opacity(0.4), radius: 4)
-                                }
-                            }.contentShape(Rectangle())
+            if section == .files || section == .people {
+                Button("Tilbage til overblik", systemImage: "chevron.left") { section = .tasks; query = "" }
+                    .frame(minHeight: 44)
+            } else {
+                HStack(spacing: 3) {
+                    ForEach([DeskSection.tasks, .active, .complete], id: \.self) { tab in
+                        Button { section = tab } label: {
+                            Text(tab.rawValue).font(.subheadline.weight(section == tab ? .bold : .medium))
+                                .foregroundStyle(section == tab ? palette.onIris : palette.text)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(section == tab ? palette.iris : Color.clear, in: RoundedRectangle(cornerRadius: 16))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        .accessibilityAddTraits(section == tab ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(section == tab ? .isSelected : [])
-                }
+                }.padding(3).fadedGlassSurface(radius: 19).padding(.horizontal, FadedSpacing.edge)
             }
-            .padding(.horizontal, FadedSpacing.edge)
             if showSearch {
                 TextField("Søg i " + section.rawValue, text: $query)
                     .focused($searchFocused).textFieldStyle(.plain).autocorrectionDisabled()
@@ -200,7 +209,7 @@ import SwiftUI
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     switch section {
-                    case .tasks: taskSections
+                    case .tasks, .active, .complete: taskSections
                     case .people: people
                     case .files: fileList
                     }
@@ -222,11 +231,16 @@ import SwiftUI
         let pin = PhoneResultPin.id(for: owner, in: pinnedResults).flatMap { key in
             journal.records.first { $0.id == key && $0.owner == owner && $0.isSharedExcerpt != true }?.id
         }
-        let work = allWork.filter { !term.isEmpty || $0.source != .phone || $0.owner != owner || $0.key != pin }
+        let overview = section == .tasks
+        let work = allWork.filter { row in
+            if !overview { return (row.group == .done) == (section == .complete) }
+            return !term.isEmpty || row.source != .phone || row.owner != owner || row.key != pin
+        }
         return Group {
-            if term.isEmpty { PinnedPhoneResult(owner: owner) }
             if work.isEmpty {
-                if term.isEmpty && pin == nil {
+                if !overview && term.isEmpty {
+                    ContentUnavailableView(section == .active ? "Ingen aktive opgaver" : "Ingen færdige opgaver", systemImage: "tray")
+                } else if term.isEmpty && pin == nil {
                     DayPlanEntry()
                     Button { section = .people } label: {
                         continuationLabel("Giv din AI en opgave", detail: "Vælg en AI og åbn dens chat eller arbejdsrum.", icon: "bubble.left")
@@ -239,7 +253,13 @@ import SwiftUI
                     taskGroup(group, rows: rows)
                 }
             }
-            if term.isEmpty {
+            if overview && term.isEmpty {
+                PinnedPhoneResult(owner: owner)
+                HStack {
+                    Button("Mine AI’er", systemImage: "person.2") { section = .people }
+                    Spacer()
+                    Button("Filer", systemImage: "folder") { section = .files }
+                }.buttonStyle(.bordered).frame(minHeight: 44)
                 NavigationLink { UnifiedTasksView(api: api).toolbar(.visible, for: .navigationBar) } label: {
                     Label("Arbejdsrum, browser og musik", systemImage: "list.bullet.rectangle")
                         .frame(minHeight: 44)
@@ -253,11 +273,11 @@ import SwiftUI
     }
 
     private func taskGroup(_ group: DeskWorkItem.Group, rows: [DeskWorkItem]) -> some View {
-        let compact = group == .done && rows.count > 3 && term.isEmpty
+        let compact = section == .tasks && group == .done && rows.count > 3 && term.isEmpty
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
                 if group == .decision { Circle().fill(palette.warning).frame(width: 10, height: 10) }
-                Text(group.rawValue).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Text(group == .decision ? "Afventer dig" : group.rawValue).font(.title3.bold()).accessibilityAddTraits(.isHeader)
                 Text(String(rows.count)).font(.subheadline.monospacedDigit()).foregroundStyle(palette.secondary)
                 Spacer()
                 if compact {
@@ -288,8 +308,8 @@ import SwiftUI
                     .foregroundStyle(palette.onIris).background(palette.iris, in: Capsule())
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(18)
-        .fadedGlassSurface(radius: 22, border: palette.border)
+        .padding(16)
+        .fadedGlassSurface(radius: 20, tint: palette.iris.opacity(0.12), border: palette.iris.opacity(0.85))
     }
 
     private func workRow(_ item: DeskWorkItem) -> some View {

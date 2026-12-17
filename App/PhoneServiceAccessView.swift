@@ -153,9 +153,20 @@ import UIKit
     let task: AgentRecord
     @State private var show = false
     var body: some View {
-        if let service = PhoneServiceAccess.eligible(task) {
-            Button("Giv adgang til " + service.title, systemImage: "key") { show = true }
-                .buttonStyle(.borderless)
+        if PhoneServiceAccess.waitingForMailbox(task), PhoneServiceAccess.mailboxIssue(task) == .tools {
+            Button(PhoneServiceAccess.MailboxIssue.tools.title, systemImage: "slider.horizontal.3") { show = true }
+                .buttonStyle(.borderedProminent)
+                .frame(minHeight: 44)
+                .sheet(isPresented: $show) {
+                    NavigationStack {
+                        PhoneToolPermissionsView(owner: task.owner)
+                            .toolbar { Button("Luk") { show = false } }
+                    }
+                }
+        } else if let service = PhoneServiceAccess.eligible(task) {
+            let setup = service == .gmail && !AgentInternetTools.phoneAvailable
+            Button(setup ? PhoneServiceAccess.MailboxIssue.connection.title : "Giv adgang til " + service.title, systemImage: "key") { show = true }
+                .buttonStyle(.borderedProminent)
                 .frame(minHeight: 44)
                 .sheet(isPresented: $show) {
                     NavigationStack { PhoneServiceRequest(task: task, service: service) }
@@ -168,12 +179,13 @@ import UIKit
     let task: AgentRecord
     let service: AgentReadService
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
+    @ObservedObject private var connection = ComposioCloudAccount.shared
     @Environment(\.dismiss) private var dismiss
     @State private var account: String?
     @State private var checking = false
     @State private var problem: String?
 
-    private var ready: Bool { service != .gmail || account != nil }
+    private var ready: Bool { service != .gmail || (connection.enabled && account != nil) }
     private var ownerName: String {
         if task.owner == ChatView.mainPreferenceOwnerID { return "FadedAI" }
         let profile = VillageBot.list(from: MigratedAppData.shared.villageBots).first { $0.id == task.owner }
@@ -198,14 +210,20 @@ import UIKit
             }
             if service == .gmail {
                 Section("Gmail via Composio") {
+                    if !connection.enabled {
+                        Text("Åbn »Brug Composio-nøgle«, indtast din nøgle her, og tryk på »Forbind«. Tilslut Gmail i Composio, og kontrollér derefter kontoen her.")
+                        ComposioCloudSetup(api: nil)
+                    }
                     Text("Kontoen kontrolleres uden at læse beskeder. Kun én aktiv Gmail-forbindelse kan bruges.")
                     Button(checking ? "Kontrollerer …" : "Kontrollér konto", action: checkAccount)
-                        .disabled(checking)
+                        .disabled(checking || !connection.enabled)
                     if let account { Label("Konto · …" + account.suffix(6), systemImage: "checkmark.circle") }
-                    NavigationLink("Administrer Composio") {
-                        ScrollView { ComposioCloudSetup(api: nil).padding() }
-                            .navigationTitle("Composio").onAppear { account = nil }
-                    }.disabled(checking)
+                    if connection.enabled {
+                        NavigationLink("Administrer Composio") {
+                            ScrollView { ComposioCloudSetup(api: nil).padding() }
+                                .navigationTitle("Composio").onAppear { account = nil }
+                        }.disabled(checking)
+                    }
                 }
             }
             Section {

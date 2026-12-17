@@ -17,7 +17,7 @@ private struct CodeWorkspaceHero: View {
                     .accessibilityAddTraits(.isHeader)
                 FadedDetailText(connected
                     ? "Vælg et projekt, undersøg en fejl, eller åbn en fil."
-                    : "Forbind din PC for at åbne projekter og fejlretning.")
+                    : "Byg og afprøv faner på iPhone. PC-filer kræver forbindelse.")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if !typeSize.isAccessibilitySize {
@@ -206,13 +206,18 @@ struct CodeWorkspaceView: View {
                     }
                 } else {
                     CodeWorkspaceHero(connected: false)
+                    tabStudioLink
+                    NavigationLink { CodeWorkshopView() } label: {
+                        workspaceRow("Projekter på iPhone", detail: "Åbn dine lokale filer", icon: "folder")
+                            .padding(.horizontal, FadedSpacing.m)
+                            .fadedGlassSurface(radius: FadedRadius.card)
+                    }.buttonStyle(.plain)
+                    addOnsLink
                     if let onConnect {
                         FadedPrimaryButton("Åbn forbindelser", icon: "link", action: onConnect)
                     } else {
                         FadedDetailText("Du finder Forbindelser i menuen på Hjem.")
                     }
-                    tabStudioLink
-                    addOnsLink
                 }
             }
             .padding(FadedSpacing.edge).frame(maxWidth: 680).frame(maxWidth: .infinity)

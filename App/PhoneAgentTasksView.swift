@@ -236,6 +236,19 @@ import UIKit
                         }
                     }
                     if !task.stages.isEmpty { PhoneRouteProgress(task: task) }
+                    if task.cloudProvider == nil, task.localPartnerID != nil || task.recoveryAttemptID != nil {
+                        DisclosureGroup("Lokalt samarbejde") {
+                            LabeledContent("Valgt model", value: PhoneModels.textModelName(task.model))
+                            if let reviewer = task.localReviewerID {
+                                LabeledContent("Valgt til kontrol", value: PhoneModels.textModelName(reviewer))
+                            }
+                            if let attempt = task.recoveryAttemptID {
+                                LabeledContent("Ekstra forsøg anmodet", value: PhoneModels.textModelName(attempt))
+                            } else if let partner = task.localPartnerID {
+                                LabeledContent("Reserve ved svarfejl", value: PhoneModels.textModelName(partner))
+                            }
+                        }
+                    }
                     if agent.queuedMessages[id]?.kind != .correction {
                         PhoneStepActions(task: task)
                         PhoneServiceRepairLink(task: task)
@@ -2358,6 +2371,8 @@ import UIKit
 /// account or file path is accepted from a chat bubble.
 @MainActor private struct PhonePriceActions: View {
     let task: AgentRecord
+    @Environment(\.fadedPalette) private var palette
+    @State private var showDetails = false
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
     @State private var selected: AgentCostEvidence.Breakdown?
     @State private var editing: AgentRecord?
@@ -2368,7 +2383,31 @@ import UIKit
     var body: some View {
         let rows = AgentCostEvidence.breakdown(in: task)
         if !rows.isEmpty {
-            DisclosureGroup("Se totaler og ret fragt") {
+            if task.state == .completed, rows.count == 2, rows.contains(where: { $0.lowest }),
+               rows.allSatisfy({ ($0.totalDKK ?? -1) >= 0 }),
+               let maximum = rows.compactMap(\.totalDKK).max(), maximum > 0 {
+                Button { showDetails.toggle() } label: {
+                    VStack(spacing: 14) {
+                        ForEach(rows) { item in
+                            if let total = item.totalDKK {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text(verbatim: item.name).font(.headline)
+                                        Spacer(minLength: 4)
+                                        Text(item.amount).monospacedDigit().layoutPriority(1)
+                                    }
+                                    ProgressView(value: NSDecimalNumber(decimal: total / maximum).doubleValue)
+                                        .progressViewStyle(.linear)
+                                        .tint(item.lowest ? palette.cyan : palette.secondary)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
+                    }.padding(14).fadedGlassSurface(radius: 16)
+                }.buttonStyle(.plain)
+                    .accessibilityHint("Vis eller skjul beregning og fragt")
+            }
+            DisclosureGroup("Se totaler og ret fragt", isExpanded: $showDetails) {
                 ForEach(rows) { item in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline) {
@@ -2458,7 +2497,8 @@ import UIKit
                     if !task.answer.isEmpty {
                         ChatTranscriptView(reply: task.answer, privatePresentation: privatePresentation,
                                            streaming: task.state == .running)
-                        if task.state == .completed, owner != VillageBot.lumiID, task.deletedResults.isEmpty, !task.hasUncertainChange {
+                        if task.state == .completed, owner != VillageBot.lumiID, task.deletedResults.isEmpty,
+                           !task.hasUncertainChange, task.answer.utf8.count >= 220 {
                             PhoneCanvasButton(task: task)
                         }
                     }
@@ -2477,7 +2517,10 @@ import UIKit
                         PhonePriceActions(task: task)
                     }
                 } else if !fallback.isEmpty { ChatTranscriptView(reply: fallback, privatePresentation: privatePresentation) }
-                if separateTaskButton {
+                if !liveAnswer && !fallback.isEmpty {
+                    // The latest message owns the live task status and controls.
+                    EmptyView()
+                } else if separateTaskButton {
                     if task.state != .completed || task.answer.isEmpty {
                         Text(task.message).font(.subheadline.weight(.medium))
                             .accessibilityAddTraits(.updatesFrequently)

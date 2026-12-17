@@ -1,11 +1,60 @@
 // Shared on-device chat inference and model benchmarks.
 import CoreML
 import CoreMLLLM
+import FadedAILlamaRuntime
 import Foundation
+
+/// A per-request setting for normal chat. Never shorten a tool call, change
+/// provider or raise the model's RAM/context ceiling to meet a style preference.
+enum ChatEffort: String, CaseIterable, Sendable {
+    case automatic, quick, thorough
+    @TaskLocal static var current: ChatEffort = .automatic
+    var title: String {
+        switch self { case .automatic: "Auto"; case .quick: "Hurtig"; case .thorough: "Grundig" }
+    }
+    var symbol: String {
+        switch self { case .automatic: "gauge.with.dots.needle.50percent"; case .quick: "bolt"; case .thorough: "text.magnifyingglass" }
+    }
+    var hint: String {
+        switch self {
+        case .automatic: "Følg dine normale svarindstillinger."
+        case .quick: "Svar direkte og kort. Bevar nødvendige opslag."
+        case .thorough: "Kontrollér krav, tal og kilder. Kan tage længere tid."
+        }
+    }
+    var instruction: String {
+        self == .automatic ? "" : hint + " Brugerens konkrete krav går forud. Markér usikkerhed."
+    }
+    func tokens(task: Bool, structured: Bool) -> Int {
+        if task { return 1280 }
+        if structured { return 384 }
+        switch self { case .quick: return 256; case .automatic: return 384; case .thorough: return 512 }
+    }
+}
 import FoundationModels
 import Observation
 import PhoneAgentCore
 import OfflineSongRuntime
+
+// Only pure classification and review use these schemas. Neither can
+// authorize an action or name a tool, account, agent or destination.
+@available(iOS 26.0, *)
+@Generable
+private struct PhoneAppleContinuation {
+    @Guide(description: "revise for corrections, inspect for questions about the result, newTask for unrelated work.", .anyOf(["revise", "inspect", "newTask"]))
+    var relation: String
+    @Guide(description: "Only for a purely editorial revision: shorten or change. Otherwise omit.")
+    var edit: String?
+}
+
+@available(iOS 26.0, *)
+@Generable
+private struct PhoneAppleVerdict {
+    @Guide(description: "True only when all requested work is supported by evidence.")
+    var pass: Bool
+    @Guide(description: "Empty string for pass. Otherwise the specific unresolved problem, in Danish.")
+    var issue: String
+}
 
 extension PhoneModels.ChatExchange {
     // Adapted from SwiftKilde/LokalKontekst.maal and gentagetUdenVaekst.
@@ -152,6 +201,15 @@ extension PhoneModels {
         if case .unavailable? = error as? PhoneModelError { return "Den valgte model er ikke klar. Åbn Lokale modeller, eller vælg PC." }
         if case .contextLimit? = error as? PhoneModelError { return "Beskeden og instruktionerne er for lange til den valgte model. Forkort dem, eller vælg en model med mere kontekst." }
         if case .emptyResponse? = error as? PhoneModelError { return "Den valgte model gav et tomt svar. Prøv igen. Dit modelvalg er bevaret." }
+        if let failure = error as? FlashMoEPhone.Failure {
+            switch failure {
+            case .memory: return "MoE-modellen blev stoppet på grund af hukommelsestryk. Prøv XXS eller Apple."
+            case .temperature: return "Telefonen er for varm til MoE-modellen. Lad den køle af."
+            case .invalidInput: return "Input er for langt til MoE-modellen. Forkort det, eller vælg en anden model."
+            case .unavailable: return "MoE-modellen kræver en tilgængelig Metal-motor."
+            case .truncated, .malformed: return "MoE-modellen leverede ikke et fuldstændigt svar."
+            }
+        }
         if error is GGUFPhoneRuntime.Failure { return AppErrorPresentation(error).title }
         return "Telefonmodellen kunne ikke svare. Prøv igen, eller vælg en anden model."
     }
@@ -172,6 +230,7 @@ extension PhoneModels {
                                  objectReply: Bool = false, reuseChatWeights: Bool = false, update: @escaping (String) -> Void) async throws {
         let modelID = selectionID(for: modelID)
         let gguf = GGUFPhoneModel.installed(id: modelID)
+        let effort = ChatEffort.current
         let minimumMiB = gguf?.requiredMemoryMiB(taskMode: taskMode) ?? minimumMemory(for: modelID)
         let reuse = PhoneMemoryBudget.allowsWeightReuse(taskMode: taskMode, chatScope: prefixCache != nil,
                                                         chatDriver: reuseChatWeights)
@@ -179,15 +238,55 @@ extension PhoneModels {
                                    reuseGGUF: reuse ? gguf : nil, prepare: LocalCompute.prepareForHeavyModel) {
             try await streamReply(modelID: modelID, prompt: prompt, instructions: instructions, history: history,
                                   prefixCache: prefixCache, taskMode: taskMode, objectReply: objectReply,
-                                  reuseWeights: reuse, update: update)
+                                  reuseWeights: reuse, effort: effort, update: update)
+        }
+    }
+
+    // Called only while holding LocalCompute. Drain even after cancellation so
+    // package deletion cannot race a Metal read. Only publish complete JSON.
+    @MainActor private static func streamMoE(modelID: String, prompt: String, instructions: String, history: [ChatExchange],
+                                            limit: Int, structured: Bool, update: (String) -> Void) async throws {
+        guard let folder = SwiftletPack.verifiedFolder(for: modelID) else { throw PhoneModelError.unavailable }
+        LocalCompute.beginModelLoad()
+        var messages = [["role": "system", "content": instructions.isEmpty ? "Svar på brugerens sprog." : instructions]]
+        for exchange in history {
+            messages.append(["role":"user", "content":exchange.prompt])
+            messages.append(["role":"assistant", "content":exchange.reply])
+        }
+        messages.append(["role":"user", "content":prompt])
+        let (stream, pipe) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let worker = Task { [messages] in
+            defer { pipe.finish() }
+            return try await FlashMoEPhone.stream(modelDir: folder, messages: messages,
+                                                  maxTokens: min(limit, 2048),
+                                                  onReady: { await LocalCompute.didLoadModel() }) { snapshot in
+                if !structured { pipe.yield(snapshot) }
+            }
+        }
+        do {
+            let result = try await withTaskCancellationHandler(operation: {
+                for await snapshot in stream where !Task.isCancelled { update(snapshot) }
+                return try await worker.value
+            }, onCancel: { worker.cancel() })
+            try Task.checkCancellation()
+            if structured { update(result) }
+        } catch FlashMoEPhone.Failure.truncated {
+            throw PhoneAgentGenerationError.truncated
+        } catch FlashMoEPhone.Failure.invalidInput {
+            throw PhoneModelError.contextLimit
         }
     }
 
     @MainActor private static func streamReply(modelID: String, prompt: String, instructions: String,
                                               history: [ChatExchange], prefixCache: PhonePromptCache.Scope?, taskMode: Bool,
-                                              objectReply: Bool, reuseWeights: Bool, update: @escaping (String) -> Void) async throws {
+                                              objectReply: Bool, reuseWeights: Bool, effort: ChatEffort, update: @escaping (String) -> Void) async throws {
         var answer = ""
-        let replyLimit = taskMode ? 1_280 : 384
+        let replyLimit = effort.tokens(task: taskMode, structured: objectReply)
+        if SwiftletPack.supports(modelID) {
+            try await streamMoE(modelID: modelID, prompt: prompt, instructions: instructions, history: history,
+                                limit: replyLimit, structured: objectReply, update: update)
+            return
+        }
         if modelID == DolphinPhoneRuntime.modelID {
             try await DolphinPhoneRuntime.streamInComputeSlot(prompt: prompt, instructions: instructions,
                                                               history: history, update: update)
@@ -206,10 +305,44 @@ extension PhoneModels {
             let session = history.isEmpty ? LanguageModelSession(instructions: rules)
                 : LanguageModelSession(transcript: appleTranscript(instructions: rules, history: history))
             LocalCompute.didLoadModel()
-            for try await snapshot in session.streamResponse(to: prompt) {
+            var appleLimit = replyLimit
+            #if compiler(>=6.3)
+            if #available(iOS 26.4, *) {
+                // Measure the exact transcript and preserve constraints. Never silently
+                // discard source turns to squeeze in a reply or truncate a tool call.
+                let apple = SystemLanguageModel.default
+                let prior = try await apple.tokenCount(for: session.transcript)
+                let next = try await apple.tokenCount(for: Prompt(prompt))
                 try Task.checkCancellation()
-                answer = snapshot.content
+                let available = apple.contextSize - prior - next - (objectReply ? 256 : 64)
+                guard available >= (objectReply ? 256 : 96) else { throw PhoneModelError.contextLimit }
+                appleLimit = min(replyLimit, available)
+            }
+            #endif
+            let options = GenerationOptions(maximumResponseTokens: appleLimit)
+            if objectReply && instructions == AgentContinuation.rules {
+                let result = try await session.respond(to: prompt, generating: PhoneAppleContinuation.self, options: options)
+                try Task.checkCancellation()
+                var fields = ["relation": result.content.relation]
+                fields["edit"] = result.content.edit
+                let data = try JSONSerialization.data(withJSONObject: fields)
+                answer = String(decoding: data, as: UTF8.self)
+                _ = try AgentContinuation.decision(answer)
                 update(answer)
+            } else if objectReply && instructions == AgentResultReview.rules {
+                let result = try await session.respond(to: prompt, generating: PhoneAppleVerdict.self, options: options)
+                try Task.checkCancellation()
+                let fields: [String: Any] = ["pass": result.content.pass, "issue": result.content.issue]
+                let data = try JSONSerialization.data(withJSONObject: fields)
+                answer = String(decoding: data, as: UTF8.self)
+                _ = try AgentResultReview.parse(answer)
+                update(answer)
+            } else {
+                for try await snapshot in session.streamResponse(to: prompt, options: options) {
+                    try Task.checkCancellation()
+                    answer = snapshot.content
+                    update(answer)
+                }
             }
         } else {
             guard let folder = installedDirectory(modelID) else { throw PhoneModelError.unavailable }
@@ -289,7 +422,11 @@ extension PhoneModels {
                     progress("Modellen skriver prøvesvaret…")
                 }
             }
-            if modelID == DolphinPhoneRuntime.modelID {
+            if SwiftletPack.supports(modelID) {
+                try await streamMoE(modelID: modelID, prompt: prompt, instructions: "", history: [], limit: limit,
+                                    structured: false, update: update)
+                memory = LocalCompute.footprint()
+            } else if modelID == DolphinPhoneRuntime.modelID {
                 try await DolphinPhoneRuntime.streamInComputeSlot(prompt: prompt, instructions: "", history: [],
                                                                   maximumTokens: limit, update: update)
             } else if let model = GGUFPhoneModel.installed(id: modelID) {

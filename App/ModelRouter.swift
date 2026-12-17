@@ -61,7 +61,9 @@ enum ModelRouter {
 
     static func choose(text: String, hasImage: Bool = false, candidates: [Candidate]) -> Selection? {
         let task = intent(for: text, hasImage: hasImage)
-        let ready = candidates.filter(\.ready)
+        // Streamed experts are reserved for an explicit selection or an
+        // opted-in specialist step, never a generic Auto fallback.
+        let ready = candidates.filter { $0.ready && !($0.location == .phone && $0.id.hasPrefix("swiftlet:")) }
         let suitable = ready.filter { preference(for: $0, task: task) != nil }
         if let match = suitable.min(by: { rank($0, task: task) < rank($1, task: task) }) {
             return Selection(candidate: match, reason: reason(for: task, specialized: true))

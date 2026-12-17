@@ -23,6 +23,23 @@ private struct FadedWheelEditor: View {
     private var excluded: [FadedWheelItem] { items.filter { !draft.contains($0.id) && !pins.contains($0.id) } }
     var body: some View {
         List {
+            Section("Forhåndsvisning") {
+                let ids = mode.visible(available, pinned: pins, home: home, selected: home, custom: draft + pins)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(ids, id: \.self) { key in
+                            if let item = items.first(where: { $0.id == key }) {
+                                VStack {
+                                    Image(systemName: item.icon).font(.title3)
+                                    Text(item.title).font(.caption.bold())
+                                }.padding(9).frame(minWidth: 75)
+                                    .foregroundStyle(key == home ? palette.onIris : palette.text)
+                                    .background(key == home ? palette.iris : Color.clear, in: RoundedRectangle(cornerRadius: 15))
+                            }
+                        }
+                    }
+                }
+            }.listRowBackground(palette.card)
             Section {
                 ForEach(draft, id: \.self) { id in
                     if let item = items.first(where: { $0.id == id }) {
@@ -94,7 +111,7 @@ struct FadedNavigationWheel: View {
     @ScaledMetric(relativeTo: .caption) private var itemWidth: CGFloat = 92
     @ScaledMetric(relativeTo: .caption) private var itemHeight: CGFloat = 64
     @State private var centeredPosition: NavigationWheelLoop.Position?
-    @AppStorage("fadedai.navigation.fixed.v1") private var fixed = true
+    @AppStorage("fadedai.navigation.fixed.v1") private var fixed = false
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var pendingTabID: String?
     @State private var tabSearch = ""
@@ -103,7 +120,7 @@ struct FadedNavigationWheel: View {
     private var dockShape: RoundedRectangle { RoundedRectangle(cornerRadius: fixed ? 34 : 28, style: .continuous) }
     private var usesOpaqueSurface: Bool { reduceTransparency || contrast == .increased }
     private var selectionAccent: Color {
-        palette.isDark ? FadedBrand.sky : Color(red: 0.10, green: 0.34, blue: 0.65)
+        palette.iris
     }
     private var pinnedIDs: [String] {
         let saved = (try? JSONDecoder().decode([String].self, from: Data(storedPins.utf8))) ?? []
@@ -211,6 +228,9 @@ struct FadedNavigationWheel: View {
                 .accessibilityHidden(true)
         }
         .onAppear { setImmediately(NavigationWheelLoop.center(selectedID, in: itemIDs)) }
+        .onChange(of: fixed) { _, isFixed in
+            if !isFixed { setImmediately(NavigationWheelLoop.center(selectedID, in: itemIDs)) }
+        }
         .onChange(of: selectedID) { _, id in center(on: id) }
         .onChange(of: itemIDs) { _, ids in
             let id = centeredPosition.flatMap { ids.contains($0.itemID) ? $0.itemID : nil } ?? selectedID
@@ -246,9 +266,12 @@ struct FadedNavigationWheel: View {
             List {
                 if query.isEmpty {
                     Section {
-                        Toggle("Faste faner", isOn: $fixed)
+                        Picker("Faner nederst", selection: $fixed) {
+                            Text("Uendeligt hjul").tag(false)
+                            Text("Faste faner").tag(true)
+                        }.pickerStyle(.segmented)
                     } footer: {
-                        Text(fixed ? "Fastgør op til tre genveje. De erstatter først Skab, så Arbejde og til sidst Chat. Alle findes stadig under Mere." : "Fanehjulet bruger din gemte rækkefølge.")
+                        Text(fixed ? "Fastgør op til tre genveje. De erstatter først Skab, så Arbejde og til sidst Chat. Alle findes stadig under Mere." : "Stryg til begge sider i hjulet. Vælg selv rækkefølge og synlige faner herunder.")
                     }
                     if !fixed { layoutSection }
                 }
@@ -393,14 +416,14 @@ struct FadedNavigationWheel: View {
                 Image(systemName: UIImage(systemName: item.icon) == nil ? "square.grid.2x2.fill" : item.icon)
                     .font(.title3)
                 Text(item.title).font(.caption2.bold()).lineLimit(2).multilineTextAlignment(.center)
-                Capsule().fill(selected ? selectionAccent : Color.clear).frame(width: 20, height: 3)
+
             }
-            .foregroundStyle(selected || usesOpaqueSurface ? palette.text : palette.secondary)
+            .foregroundStyle(selected ? palette.onIris : palette.text)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
                 if selected {
                     RoundedRectangle(cornerRadius: 16)
-                        .fill(usesOpaqueSurface ? palette.raised : selectionAccent.opacity(palette.isDark ? 0.15 : 0.12))
+                        .fill(selectionAccent)
                         .overlay {
                             RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(
                                 LinearGradient(colors: [selectionAccent.opacity(0.45), .clear, selectionAccent.opacity(0.16)],

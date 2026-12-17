@@ -11,6 +11,12 @@ import PhoneAgentCore
 #endif
 enum AppStorageKeys { static let chatAutoModelRouter = "test.router" }
 enum LocalCompute { static let headroom: UInt64 = 6_000 * 1_048_576 }
+enum SwiftletPack {
+    static let id = "swiftlet:heretic35"
+    static let thoroughKey = "test.thorough35"
+    static let ready = true
+    static func supports(_ model: String) -> Bool { model == id || model == "swiftlet:heretic18" }
+}
 struct GGUFPhoneModel {
     let url: URL
     let bytes: Int64
@@ -43,7 +49,7 @@ enum PhoneModels {
 #if SPECIALIST_PROBE
         return Inventory.files[id] != nil
 #else
-        return ["xxs","fast","camera"].contains(id)
+        return ["xxs","fast","camera","apple"].contains(id) || SwiftletPack.supports(id)
 #endif
     }
     static func routingCapabilities(for id: String) -> [String] { id == "camera" ? ["vision"] : [] }
@@ -166,6 +172,24 @@ struct Inventory: Decodable {
         expect(h.stats.isEmpty)
         expect(Router.candidates(for:.vision).map(\.id) == ["camera"])
         expect(Router.candidates(for:.chat).count == 3)
+        let pair = ["xxs", "apple"].map { ModelRouter.Candidate(id: $0, name: $0, location: .phone, ready: true) }
+        expect(Router.partner(for:"xxs", role:.agent, candidates:pair) == "apple")
+        expect(Router.partner(for:"apple", role:.agent, candidates:pair) == "xxs")
+        expect(Router.partner(for:"apple", role:.vision, candidates:pair) == nil)
+        expect(Router.partner(for:"xxs", role:.agent, candidates:Array(pair.prefix(1))) == nil)
+        let moe = [SwiftletPack.id, "swiftlet:heretic18"].map {
+            ModelRouter.Candidate(id: $0, name: $0, location: .phone, ready: true)
+        }
+        func autoPack(conserve: Bool = false, thorough: Bool = true) -> String? {
+            Router.select(role:.agent, text:"Opgave", candidates:moe, fallback:nil,
+                          conserve:conserve, thorough:thorough)?.candidate.id
+        }
+        expect(autoPack() == nil)
+        UserDefaults.standard.set(true, forKey: SwiftletPack.thoroughKey)
+        expect(autoPack() == SwiftletPack.id)
+        expect(autoPack(conserve:true) == nil)
+        expect(autoPack(thorough:false) == nil)
+        UserDefaults.standard.removeObject(forKey: SwiftletPack.thoroughKey)
         expect(Router.recommendations()[.agent]?.candidate.id == "xxs")
         expect(Router.recommendations()[.chat]?.candidate.id == "fast")
         expect(Router.testSummary(for: "xxs")?.contains("24/36") == true)

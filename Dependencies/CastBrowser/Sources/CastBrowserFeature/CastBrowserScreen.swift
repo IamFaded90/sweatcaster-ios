@@ -24,6 +24,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
     private let isVisible: Bool
     private let filmAdvisor: CastFilmAdvisor?
     private let filmLibrary: (@MainActor () -> AnyView)?
+    private let filmShelf: (@MainActor () -> AnyView)?
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     public init() {
@@ -31,16 +32,19 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         isVisible = true
         filmAdvisor = nil
         filmLibrary = nil
+        filmShelf = nil
         _ = Self.castContext
         _model = StateObject(wrappedValue: CastAppModel())
     }
 
     init(model: CastAppModel, onBack: (() -> Void)? = nil, isVisible: Bool = true,
-         filmAdvisor: CastFilmAdvisor? = nil, filmLibrary: (@MainActor () -> AnyView)? = nil) {
+         filmAdvisor: CastFilmAdvisor? = nil, filmLibrary: (@MainActor () -> AnyView)? = nil,
+         filmShelf: (@MainActor () -> AnyView)? = nil) {
         self.onBack = onBack
         self.isVisible = isVisible
         self.filmAdvisor = filmAdvisor
         self.filmLibrary = filmLibrary
+        self.filmShelf = filmShelf
         _ = Self.castContext
         _model = StateObject(wrappedValue: model)
     }
@@ -74,7 +78,6 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                     case .remote: return "TV"
                     }
                 }
-                .padding(.horizontal, Style.space).padding(.top, Style.small)
                 .frame(maxWidth: 720)
                 FilmLaunchPanel(launch: model.filmLaunch)
                 selectedPage
@@ -166,7 +169,8 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                     case .home:
                         HomeScreen(model: model,
                                    openFilmAdvisor: filmAdvisor == nil ? nil : { showAdvisor = true },
-                                   openFilmLibrary: filmLibrary == nil ? nil : { showLibrary = true })
+                                   openFilmLibrary: filmLibrary == nil ? nil : { showLibrary = true },
+                                   filmShelf: filmShelf)
                     case .browser: Color.clear
                     case .videos: VideosScreen(model: model)
                     case .remote: RemoteScreen(model: model)
@@ -195,6 +199,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
     private let phoneFilmPrompt: (@MainActor (CastFilmCompanionPrompt) -> AnyView)?
     private let filmAdvisor: CastFilmAdvisor?
     private let filmLibrary: (@MainActor () -> AnyView)?
+    private let filmShelf: (@MainActor () -> AnyView)?
     private let content: () -> Content
     @Environment(\.scenePhase) private var phase
     @State private var model: CastAppModel?
@@ -210,6 +215,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                 phoneFilmPrompt: (@MainActor (CastFilmCompanionPrompt) -> AnyView)? = nil,
                 filmAdvisor: CastFilmAdvisor? = nil,
                 filmLibrary: (@MainActor () -> AnyView)? = nil,
+                filmShelf: (@MainActor () -> AnyView)? = nil,
                 @ViewBuilder content: @escaping () -> Content) {
         self.isSelected = isSelected
         self.background = background
@@ -226,6 +232,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         self.phoneFilmPrompt = phoneFilmPrompt
         self.filmAdvisor = filmAdvisor
         self.filmLibrary = filmLibrary
+        self.filmShelf = filmShelf
         self.content = content
     }
 
@@ -233,7 +240,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         ZStack {
             if let model {
                 CastBrowserScreen(model: model, onBack: onBack, isVisible: isSelected,
-                                  filmAdvisor: filmAdvisor, filmLibrary: filmLibrary)
+                                  filmAdvisor: filmAdvisor, filmLibrary: filmLibrary, filmShelf: filmShelf)
                     .opacity(isSelected ? 1 : 0)
                     .animation(nil, value: isSelected)
                     .allowsHitTesting(isSelected)
@@ -376,7 +383,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
 }
 
 enum Style {
-    static let accent = FilmTone(light: rgb(74, 48, 163), dark: rgb(194, 189, 255))
+    static let accent = FilmTone(light: rgb(0, 91, 116), dark: rgb(142, 239, 251))
     static let canvas = FilmTone(light: rgb(243, 235, 222), dark: rgb(7, 17, 30), oled: .black)
     static let card = FilmTone(light: rgb(248, 243, 234), dark: rgb(20, 36, 54), oled: rgb(23, 24, 31))
     static let raised = FilmTone(light: rgb(234, 224, 210), dark: rgb(30, 48, 68), oled: rgb(30, 31, 41))

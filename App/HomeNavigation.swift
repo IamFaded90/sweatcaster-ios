@@ -30,15 +30,15 @@ extension Home {
     var spacesBar: some View {
         VStack(spacing: 6) {
             if !privateStudioPresented && space != .notes {
-                HStack(spacing: 6) {
-                    SongActivityLink(api: studioAPI)
+                HStack(spacing: 5) {
+                    if space != .music { MusicMiniPlayer { selectSpace(.music) } }
+                    SongActivityLink(api: studioAPI, compact: true).fixedSize(horizontal: true, vertical: false)
                     // Chat and the agent/village views have their own task controls.
                     if !model.isDemo && space != .notes && space != .tasks && space != .village && space != .resume {
-                        FadedWorkDockEntry()
+                        FadedWorkDockEntry(compact: true).fixedSize(horizontal: true, vertical: false)
                     }
                 }
             }
-            if space != .music && space != .notes && !privateStudioPresented { MusicMiniPlayer { selectSpace(.music) } }
             tabButtons
         }
         .frame(maxWidth: 570)
@@ -46,7 +46,7 @@ extension Home {
         .sheet(isPresented: $showMoreDestinations, onDismiss: openMoreDestination) {
             FadedMoreScreen(modules: visibleModuleTarget == nil ? [] : moduleTabs,
                             api: studioAPI, lookPreset: lookPresetBinding,
-                            startInStudio: showCreativeStudioShortcut) { destination in
+                            startInStudio: showCreativeStudioShortcut, demo: model.isDemo) { destination in
                 pendingMoreDestination = destination
                 showMoreDestinations = false
             }
@@ -109,6 +109,9 @@ extension Home {
         case .entertainment: selectSpace(.entertainment)
         case .music: selectSpace(.music)
         case .allTabs: chooseDockTabs = true
+        case .agents: selectSpace(.tasks)
+        case .arcade: selectSpace(.arcade)
+        case .clips: selectSpace(.clips)
         case .work: selectSpace(.resume)
         case .village: selectSpace(.village)
         case .video: openVideoClips()
@@ -204,6 +207,7 @@ extension Home {
 /// A read-only view of the same journal as chat. A queued job is never
 /// described as running, and the dock never renders a name or a prompt.
 @MainActor struct FadedWorkDockEntry: View {
+    var compact = false
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
     @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.scenePhase) private var phase
@@ -238,10 +242,10 @@ extension Home {
                         HStack(spacing: 6) {
                             Image(systemName: waiting > 0 ? "hand.raised.fill" : "list.bullet.rectangle")
                             ViewThatFits(in: .horizontal) {
-                                Text(summary).fixedSize()
+                                if !compact { Text(summary).fixedSize() }
                                 Text("\(count)").monospacedDigit()
                             }
-                            Image(systemName: "chevron.up").font(.caption2.weight(.bold))
+                            if !compact { Image(systemName: "chevron.up").font(.caption2.weight(.bold)) }
                         }
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 12).frame(minHeight: 44)
@@ -414,7 +418,7 @@ private struct FadedTabOverflowNavigation: UIViewControllerRepresentable {
 
 
 enum FadedMoreDestination {
-    case chat, code, entertainment, music, allTabs, work, village, codeAddOns
+    case chat, code, entertainment, music, allTabs, work, village, codeAddOns, agents, arcade, clips
     case holdchat, activity, pages
     case imageBrief(String)
     case video, images, privateStudio, notes, projects, backup, savedVideos, team, models, settings, connections, pcStatus, search
@@ -428,9 +432,10 @@ enum FadedMoreDestination {
 }
 
 private struct FadedMoreScreen: View {
-    private enum Page: Hashable { case lookbook, powerHub, atlas, help, creativeStudio, memory, safety, vault }
+    private enum Page: Hashable { case lookbook, powerHub, atlas, help, creativeStudio, memory, safety, vault, gmail }
 
     let modules: [ModuleTab]
+    let demo: Bool
     let api: LiveAPI?
     @Binding var lookPreset: V0LookPreset?
     let open: (FadedMoreDestination) -> Void
@@ -439,13 +444,15 @@ private struct FadedMoreScreen: View {
     @State private var exportingProjects = false
     @State private var shortcutError: String?
     @State private var copiedOverview = false
-    @AppStorage("fadedai.more.compactRows") private var compactRows = true
+    @AppStorage("fadedai.more.compactRows") private var compactRows = false
+    @State private var finder = ""
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dismiss) private var dismiss
     @Environment(\.fadedPalette) private var palette
 
-    init(modules: [ModuleTab], api: LiveAPI?, lookPreset: Binding<V0LookPreset?>, startInStudio: Bool,
+    init(modules: [ModuleTab], api: LiveAPI?, lookPreset: Binding<V0LookPreset?>, startInStudio: Bool, demo: Bool,
          open: @escaping (FadedMoreDestination) -> Void) {
+        self.demo = demo
         self.modules = modules
         self.api = api
         _lookPreset = lookPreset
@@ -457,31 +464,54 @@ private struct FadedMoreScreen: View {
         NavigationStack(path: $path) {
             List {
                 Section {
-                    row("Søg i FadedAI", "Find et område, en funktion eller dit indhold", "magnifyingglass", .search)
-                    row("Alle faner", "Fastgør dine favoritter eller vælg fanehjulet", "square.grid.2x2", .allTabs)
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary)
+                        TextField("Find en funktion", text: $finder).autocorrectionDisabled()
+                        if !finder.isEmpty {
+                            Button("Ryd", systemImage: "xmark.circle.fill") { finder = "" }.labelStyle(.iconOnly)
+                        }
+                    }.frame(minHeight: 40)
+                }.listRowBackground(rowFill)
+                if finder.isEmpty {
+                    Section("Genveje") {
+                        HStack(alignment: .top, spacing: 6) {
+                            tile("Gmail", "envelope", .red) { path.append(Page.gmail) }
+                            tile("Film", "film", .indigo) { open(.entertainment) }
+                            tile("Musik", "music.note", .pink) { open(.music) }
+                            tile("Pages", "chart.xyaxis.line", .orange) { open(.pages) }
+                        }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                    }
                 }
-                Section {
-                    HStack(spacing: 12) {
-                        media("Film", icon: "film", destination: .entertainment)
-                        media("Musik", icon: "music.note", destination: .music)
-                    }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                Section("Alle funktioner") {
+                    row("Arbejde", "Opgaver og gemte resultater", "tray.full", .work)
+                    row("Agenter", "Åbn agenternes arbejdsrum", "person.2", .agents)
+                    link("Skab", "Billeder, video, musik og klip", "sparkles", .creativeStudio)
+                    row("Forbindelser", "Konti, apps og integrationer", "link", .connections)
+                    row("Indstillinger", "Udseende, stemme og modeller", "slider.horizontal.3", .settings)
+                    row("Alle faner", "Tilpas navigation og fanehjul", "square.grid.2x2", .allTabs)
+                    if !finder.isEmpty {
+                        link("Gmail", "Mail og indbakke", "envelope", .gmail)
+                        row("Film", "TV, Chromecast og baggrund", "film", .entertainment)
+                        row("Musik", "Sange og playlister", "music.note", .music)
+                        row("Video", "Video Studio", "video", .video)
+                        row("Billeder", "Billedstudie", "photo", .images)
+                    }
                 }
                 Section("Mit arbejde") {
-                    row("Arbejde", "Opgaver og gemte resultater", "tray.full", .work)
+                    row("Arkade", "Find spil og åbn dit bibliotek", "gamecontroller", .arcade)
+                    row("Klip", "Rediger og eksportér", "scissors", .clips)
                     row("Chat", "Fortsæt samtalen", "bubble.left", .chat)
                     row("Landsbyen", "Besøg dine AI’er", "house.lodge", .village)
                 }
                 Section("Overblik og kontrol") {
-                    row("Indstillinger", "Tilpas ro, tekst og detaljer", "slider.horizontal.3", .settings)
-                    row("Forbindelser", "Se dine kilder og forbindelser", "link", .connections)
+                    row("Søg i FadedAI", "Find dit indhold", "magnifyingglass", .search)
                     row("PC-status", "Tjek den tilsluttede PC", "stethoscope", .pcStatus)
                     row("Aktivitet", "Se seneste jobs, status og udbakke", "bell", .activity)
-                    row("Pages", "Åbn Mine bilfund og dine dashboards", "rectangle.3.group", .pages)
+                    row("Pages", "Åbn dine dashboards", "rectangle.3.group", .pages)
                     link("Sikkerhedscentral", "Data, forbindelser og godkendelser", "shield", .safety)
                 }
                 Section("Skab og saml") {
                     row("Holdchat", "Flere perspektiver i én samtale", "bubble.left.and.bubble.right", .holdchat)
-                    link("Kreativt Studio", "Klargør en brief, eller åbn video og billeder", "film", .creativeStudio)
                     row("Privat chat", "Åbn med Face ID eller Touch ID", "lock.shield", .privateStudio)
                     row("Noter", "Skriv og genfind noter", "note.text", .notes)
                     row("Projekter", "Find og redigér dine kladder", "folder", .projects)
@@ -494,6 +524,7 @@ private struct FadedMoreScreen: View {
                     row("Modeller", "Administrér modeller på telefon og PC", "sparkles", .models)
                     link("Lookbook", "Skift baggrund, kort og bundmenu", "paintpalette", .lookbook)
                 }
+                if finder.isEmpty {
                 Section("Hurtigt fra Mere") {
                     row("Eksport", "Gem en sikkerhedskopi af dine data", "square.and.arrow.up", .backup)
                     Button {
@@ -508,6 +539,7 @@ private struct FadedMoreScreen: View {
                             .accessibilityAddTraits(.updatesFrequently)
                     }
                 }
+                }
                 Section("Udvidelser") {
                     row("Code Bot", "Åbn dit kodeværksted", "chevron.left.forwardslash.chevron.right", .code)
                     row("Tilføjelser", "Dine installerede sider og værktøjer fra Code Bot", "square.stack.3d.up", .codeAddOns)
@@ -520,6 +552,9 @@ private struct FadedMoreScreen: View {
                     link("Funktionsatlas", "Se funktioner og idéer undervejs", "map", .atlas)
                     link("Værktøjskasse", "50 + 50 + 50 · Genveje, værktøjer og visuelle valg", "square.grid.2x2", .powerHub)
                 }
+                if !finder.isEmpty {
+                    Button("Søg i dit indhold") { open(.search) }
+                } else {
                 Section {
                     VStack(spacing: FadedSpacing.s) {
                         Text("fadedai").font(FadedTypography.action).foregroundStyle(palette.text)
@@ -535,12 +570,19 @@ private struct FadedMoreScreen: View {
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
                 }
+                }
             }
+            .scrollDismissesKeyboard(.interactively)
             .scrollContentBackground(.hidden)
             .background(FadedBackground())
             .navigationTitle("Mere")
             .navigationDestination(for: Page.self) { page in
                 switch page {
+                case .gmail:
+                    if demo { ContentUnavailableView("Gmail", systemImage: "envelope", description: Text("Åbn din egen profil for at læse mail.")) }
+                    else if ComposioPhoneKey.exists() { GmailReadView(api: nil, onUse: nil) }
+                    else if let api { GmailReadView(api: api, onUse: nil) }
+                    else { PhoneServiceSetup(service: .composio, api: nil) }
                 case .lookbook: V0LookbookView(selection: $lookPreset)
                 case .powerHub:
                     V0PowerHubView(actions: powerActions, openLookbook: { path.append(Page.lookbook) },
@@ -550,7 +592,7 @@ private struct FadedMoreScreen: View {
                 case .atlas: V0FeatureAtlasView()
                 case .help: V0HelpView()
                 case .creativeStudio:
-                    V0CreativeStudioView(openVideo: { open(.video) }, openImages: { open(.imageBrief($0)) }, api: api)
+                    V0CreativeStudioView(openVideo: { open(.video) }, openImages: { open(.imageBrief($0)) }, api: api, showRecentClips: !demo)
                 case .memory: FadedMemoryOverview(bots: FadedMoreScreenData.bots)
                 case .vault: PersonalVaultView()
                 case .safety:
@@ -643,23 +685,38 @@ private struct FadedMoreScreen: View {
         contrast == .increased ? palette.card : (lookPreset?.cardColor(in: palette) ?? palette.card)
     }
 
-    private func media(_ title: String, icon: String, destination: FadedMoreDestination) -> some View {
-        Button { open(destination) } label: {
-            Label(title, systemImage: icon)
-                .font(.headline).frame(maxWidth: .infinity, minHeight: 52)
-                .foregroundStyle(palette.text).fadedGlassSurface(radius: 26, interactive: true)
+    private func tile(_ title: String, _ symbol: String, _ color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                if title == "Gmail" {
+                    ComposioLogo(slug: "gmail", size: 54)
+                } else {
+                    Image(systemName: symbol).font(.title.bold()).foregroundStyle(.white)
+                        .frame(width: 54, height: 54).background(color.gradient, in: RoundedRectangle(cornerRadius: 15))
+                }
+                Text(title).font(.footnote.weight(.medium))
+            }.frame(maxWidth: .infinity)
         }.buttonStyle(.plain)
     }
 
-    private func row(_ title: String, _ detail: String, _ icon: String, _ destination: FadedMoreDestination) -> some View {
-        Button { open(destination) } label: { rowLabel(title, detail, icon) }
-            .buttonStyle(.plain)
-            .listRowBackground(rowFill)
+    private func matches(_ title: String, _ detail: String) -> Bool {
+        finder.split(whereSeparator: { $0.isWhitespace }).allSatisfy {
+            (title + " " + detail).localizedStandardContains(String($0))
+        }
     }
 
-    private func link(_ title: String, _ detail: String, _ icon: String, _ page: Page) -> some View {
-        NavigationLink(value: page) { rowLabel(title, detail, icon, showsChevron: false) }
-            .listRowBackground(rowFill)
+    @ViewBuilder private func row(_ title: String, _ detail: String, _ icon: String, _ destination: FadedMoreDestination) -> some View {
+        if matches(title, detail) {
+            Button { open(destination) } label: { rowLabel(title, detail, icon) }
+                .buttonStyle(.plain).listRowBackground(rowFill)
+        }
+    }
+
+    @ViewBuilder private func link(_ title: String, _ detail: String, _ icon: String, _ page: Page) -> some View {
+        if matches(title, detail) {
+            NavigationLink(value: page) { rowLabel(title, detail, icon, showsChevron: false) }
+                .listRowBackground(rowFill)
+        }
     }
 
     private func rowLabel(_ title: String, _ detail: String, _ icon: String, showsChevron: Bool = true) -> some View {

@@ -130,7 +130,7 @@ struct FilmAdvisorSuggestion: Identifiable, Sendable {
     private var palette: FadedPalette {
         let followsApp = FilmAppearance(storedValue: appearance) == .followApp
         if filmScheme == .light { return FadedPalette(theme: .day) }
-        return FadedPalette(theme: followsApp && hostPalette.theme == .oled ? .oled : .faded)
+        return FadedPalette(theme: (!followsApp || hostPalette.theme == .oled) ? .oled : .faded)
     }
 
     var body: some View {

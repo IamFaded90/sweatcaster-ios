@@ -28,14 +28,15 @@ final class FilmAppearanceTests: XCTestCase {
         }
     }
 
-    func testFilmPaletteTracksHostAndReservesOLEDForFollowingDarkApp() {
+    func testFollowAppUsesHostPaletteAndExplicitDarkIsCinemaBlack() {
         let automatic = FilmAppearance.followApp
         XCTAssertEqual(automatic.palette(appIsDark: true, hostTheme: "OLED Sort"), .oled)
         XCTAssertEqual(automatic.palette(appIsDark: false, hostTheme: "OLED Sort"), .cream)
         XCTAssertEqual(automatic.palette(appIsDark: true, hostTheme: "Faded"), .blue)
         XCTAssertEqual(automatic.palette(appIsDark: false, hostTheme: "Faded"), .cream)
         XCTAssertEqual(FilmAppearance.light.palette(appIsDark: true, hostTheme: "OLED Sort"), .cream)
-        XCTAssertEqual(FilmAppearance.dark.palette(appIsDark: true, hostTheme: "OLED Sort"), .blue)
-        XCTAssertEqual(FilmAppearance.dark.palette(appIsDark: false, hostTheme: "OLED Sort"), .blue)
+        XCTAssertEqual(FilmAppearance.dark.palette(appIsDark: true, hostTheme: "OLED Sort"), .oled)
+        XCTAssertEqual(FilmAppearance.dark.palette(appIsDark: false, hostTheme: "OLED Sort"), .oled)
+        XCTAssertEqual(FilmAppearance.dark.palette(appIsDark: true, hostTheme: "Faded"), .oled)
     }
 }

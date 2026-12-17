@@ -60,6 +60,15 @@ public struct AgentReadGrant: Codable, Equatable, Sendable {
 /// A pre-execution interrupt: no call has left the phone. Unlike a bad tool
 /// argument, preserve this precise proposal instead of asking the LLM again.
 public struct AgentServiceRequired: LocalizedError, Sendable {
+    /// Only meaningful while the immediately preceding task awaits access.
+    public static func asksForHelp(_ message: String) -> Bool {
+        let value = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.utf8.count <= 180 else { return false }
+        if value.allSatisfy({ $0 == "?" }) { return true }
+        let pattern = #"(?i)^(?:hvordan(?: (?:gør jeg(?: det)?|(?:kan |skal )?jeg gøre det|(?:giver|tillader|åbner|forbinder|tilslutter|aktiverer) jeg (?:dig |den |min )?(?:adgang|gmail|det)|(?:kan |skal )jeg give (?:dig )?adgang))?|hvor(?:dan)? (?:skal jeg trykke|trykker jeg|finder jeg det|giver jeg (?:dig )?adgang)|hvad (?:gør jeg|skal jeg gøre)(?: nu)?|how(?: (?:do|can) i (?:do (?:that|it)|give (?:you )?access|connect gmail))?)(?: til (?:min )?(?:gmail|(?:e[-‑]?)?mail|indbakke))?[?!.]*$"#
+        return value.range(of: pattern, options: .regularExpression) != nil
+    }
+
     public let service: AgentReadService
     public init(_ service: AgentReadService) { self.service = service }
     public var errorDescription: String? { "Giv adgang til \(service.title) for at fortsætte det gemte trin." }

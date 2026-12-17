@@ -14,6 +14,9 @@ import SwiftUI
     @State private var loadIssue: String?
     @State private var listRequest: UUID?
     @State private var creating = false
+    @State private var topic = ""
+    @State private var instruction = ""
+    @State private var adding = false
     @State private var notice: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.fadedPalette) private var palette
@@ -23,20 +26,14 @@ import SwiftUI
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: FadedSpacing.l) {
-                    FadedCard(size: .hero, accent: palette.cyan) {
-                        VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                            Label("Dine Pages", systemImage: "square.grid.2x2").font(FadedTypography.title)
-                            Text("Saml resultater, følg ændringer og opdatér dine kilder ét sted.")
-                                .foregroundStyle(palette.secondary)
-                            if loaded && !ownPages.contains(where: { $0.id == AssistantPage.mineBilfundID }) {
-                                FadedPrimaryButton("Opret Mine bilfund", icon: "car") { createMineBilfund(demo: false) }
-                                    .disabled(creating)
-                            }
-                            if loaded && !ownPages.contains(where: \.isDemo) {
-                                FadedSecondaryButton("Prøv demoen", icon: "chart.xyaxis.line") { createMineBilfund(demo: true) }
-                                    .disabled(creating)
-                            }
-                        }
+                    HStack {
+                        Text("Mine sider").font(.largeTitle.bold())
+                        Spacer()
+                        Button("Ny side", systemImage: "plus") { adding = true }
+                            .labelStyle(.iconOnly).font(.title2.bold()).frame(width: 46, height: 46)
+                            .foregroundStyle(palette.isDark ? Color.black : Color.white)
+                            .background(palette.iris, in: RoundedRectangle(cornerRadius: 16))
+                            .disabled(!loaded || creating)
                     }
                     if creating || (!loaded && loadIssue == nil) {
                         ProgressView(creating ? "Åbner siden…" : "Henter Pages…")
@@ -47,6 +44,21 @@ import SwiftUI
                     }
                     if let notice { Label(notice, systemImage: "info.circle").foregroundStyle(palette.secondary) }
                     ForEach(ownPages) { page in pageRow(page) }
+                    if loaded {
+                        Button { adding = true } label: {
+                            HStack {
+                                Label("Hvad vil du følge?", systemImage: "target").font(.headline)
+                                Spacer()
+                                Image(systemName: "plus").foregroundStyle(palette.iris)
+                            }.padding().fadedGlassSurface(radius: 18)
+                        }.buttonStyle(.plain).disabled(creating)
+                        if !ownPages.contains(where: { $0.id == AssistantPage.mineBilfundID }) {
+                            Button("Brug bilskabelon", systemImage: "car") { createMineBilfund(demo: false) }.disabled(creating)
+                        }
+                        if !ownPages.contains(where: \.isDemo) {
+                            Button("Prøv demoen", systemImage: "chart.xyaxis.line") { createMineBilfund(demo: true) }.disabled(creating)
+                        }
+                    }
                 }
                 .frame(maxWidth: 760)
                 .padding(FadedSpacing.edge)
@@ -55,6 +67,25 @@ import SwiftUI
             .background { FadedBackground(variant: .pages) }
             .foregroundStyle(palette.text)
             .navigationTitle("Pages")
+            .sheet(isPresented: $adding) {
+                NavigationStack {
+                    Form {
+                        Section("Hvad vil du følge?") {
+                            TextField("Sidens navn", text: $topic)
+                            TextField("Beskriv, hvad du vil følge og hvilke kilder der skal bruges", text: $instruction, axis: .vertical).lineLimit(3...8)
+                        }
+                        Text("Siden gemmes lokalt. Vælg Opdater nu på siden for at starte det første opslag.")
+                        if let notice { Text(notice) }
+                    }.navigationTitle("Ny side")
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("Annuller") { adding = false }.disabled(creating) }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Opret") { makePage() }.disabled(creating || AssistantPage.slug(topic).isEmpty ||
+                                    instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                }.interactiveDismissDisabled(creating)
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
             .navigationDestination(item: $selectedID) { id in
@@ -88,6 +119,25 @@ import SwiftUI
                         HStack(alignment: .firstTextBaseline, spacing: FadedSpacing.s) {
                             Text(page.title).font(.headline)
                             if page.isDemo { FadedBadge("Demo", tone: .info) }
+                        }
+                        if let metric = page.content.kpis.first {
+                            Text(metric.label).font(.caption).foregroundStyle(palette.secondary)
+                            Text(metric.value).font(.title.bold()).monospacedDigit()
+                            if let delta = metric.delta { Text(delta).font(.subheadline.bold()).foregroundStyle(palette.iris) }
+                        }
+                        if let line = page.content.charts.first, line.type == .line, let series = line.datasets.first {
+                            let continuous = !series.values.contains(nil)
+                            Chart {
+                                ForEach(series.values.indices, id: \.self) { i in
+                                    if let value = series.values[i] {
+                                        PointMark(x: .value("Punkt", i), y: .value("Værdi", value)).foregroundStyle(palette.cyan)
+                                        if continuous {
+                                            LineMark(x: .value("Punkt", i), y: .value("Værdi", value)).foregroundStyle(palette.cyan)
+                                        }
+                                    }
+                                }
+                            }.chartXAxis(.hidden).frame(height: 110).accessibilityLabel(line.title)
+                            Text(line.title).font(.caption)
                         }
                         if !page.content.summary.isEmpty {
                             Text(page.content.summary).lineLimit(2).foregroundStyle(palette.secondary)
@@ -129,6 +179,27 @@ import SwiftUI
             guard !Task.isCancelled, listRequest == request else { return }
             loadedOwner = nil
             loadIssue = error.localizedDescription
+        }
+    }
+
+    private func makePage() {
+        guard loaded, !creating else { return }
+        let title = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = String(AssistantPage.slug(title).prefix(80)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        guard id != AssistantPage.mineBilfundID else { notice = "Vælg bilskabelonen eller et andet navn."; return }
+        creating = true
+        notice = nil
+        Task {
+            defer { creating = false }
+            do {
+                let page = try await store.create(id: id, owner: owner, title: title,
+                    content: .init(summary: "Afventer første opdatering."), refreshPrompt: prompt)
+                await load()
+                adding = false
+                topic = ""; instruction = ""
+                selectedID = page.id
+            } catch { notice = error.localizedDescription }
         }
     }
 

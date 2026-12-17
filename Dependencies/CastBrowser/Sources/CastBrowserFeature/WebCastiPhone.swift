@@ -675,7 +675,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         CastResumePoint.identity(title: video.title, page: video.pageURL, media: video.url)
     }
 
-    private func savedCastPosition(for video: VideoCandidate) -> Double? {
+    func savedCastPosition(for video: VideoCandidate) -> Double? {
         guard let key = resumeKey(for: video) else { return nil }
         if let saved = resumePositions[key] { return CastResumePoint.savedTime(saved, duration: video.duration) }
         let legacy = legacyResumeKey(for: video.title)

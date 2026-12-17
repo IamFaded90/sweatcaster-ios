@@ -8,8 +8,9 @@ struct FadedServiceCatalogView<Destination: View>: View {
     @State private var category: Entry.Category?
     @State private var integrated = true
 
-    init(@ViewBuilder destination: @escaping (FadedCatalogRoute) -> Destination) {
+    init(initialQuery: String = "", @ViewBuilder destination: @escaping (FadedCatalogRoute) -> Destination) {
         self.destination = destination
+        _query = State(initialValue: initialQuery)
     }
 
     var body: some View {
@@ -131,11 +132,15 @@ struct FadedServiceCatalogView<Destination: View>: View {
         }
     }
 
-    private func icon(_ entry: Entry) -> some View {
-        Image(systemName: entry.category.symbol)
+    @ViewBuilder private func icon(_ entry: Entry) -> some View {
+        if case .composio(let slug)? = entry.route, !slug.isEmpty {
+            ComposioLogo(slug: slug, size: 38, fallback: entry.category.symbol)
+        } else {
+            Image(systemName: entry.category.symbol)
             .foregroundStyle(palette.cyan)
             .frame(width: 38, height: 38)
             .background(palette.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: FadedRadius.small))
             .accessibilityHidden(true)
+        }
     }
 }

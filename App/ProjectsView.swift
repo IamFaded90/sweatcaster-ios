@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct FadedProject: Codable, Identifiable {
+struct FadedProject: Codable, Identifiable, Equatable {
     var id = UUID()
     var title = ""
     var content = ""
@@ -109,11 +109,12 @@ struct FadedProjectsView: View {
         ), titleVisibility: .visible, presenting: deleting) { project in
             Button("Slet", role: .destructive) { _ = save(projects.filter { $0.id != project.id }) }
         } message: { project in
-            Text(project.title)
+            Text("Kun den lokale projekttekst og titel for »\(project.title)« fjernes. Eksporterede kopier og kreative forløb bevares.")
         }
     }
 
     private func projectRow(_ project: FadedProject) -> some View {
+        HStack(spacing: 8) {
         Button { editing = project } label: {
             VStack(alignment: .leading, spacing: FadedSpacing.xs) {
                 Text(project.title).font(.headline).foregroundStyle(palette.text)
@@ -127,6 +128,10 @@ struct FadedProjectsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        Button("Slet projekt", systemImage: "trash", role: .destructive) { deleting = project }
+            .labelStyle(.iconOnly).buttonStyle(.borderless).frame(width: 44, height: 44)
+            .accessibilityLabel("Slet projektet " + project.title)
+        }
         .listRowBackground(palette.card)
         .swipeActions(allowsFullSwipe: false) {
             Button("Slet", role: .destructive) { deleting = project }
@@ -153,8 +158,13 @@ struct FadedProjectsView: View {
     private func save(_ updated: [FadedProject]) -> Bool {
         guard loaded else { return false }
         do {
+            // A second scene or an agent may have edited the library since this list opened.
+            guard try FadedProjectStore.load() == projects else {
+                failure = "Projektlisten er ændret. Luk og åbn Projekter igen, før du fortsætter."
+                return false
+            }
             try FadedProjectStore.save(updated)
-            projects = updated
+            projects = try FadedProjectStore.load()
             failure = nil
             return true
         } catch {

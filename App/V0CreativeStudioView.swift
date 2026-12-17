@@ -11,6 +11,7 @@ struct V0CreativeStudioView: View {
     let openVideo: () -> Void
     let openImages: (String) -> Void
     var api: LiveAPI? = nil
+    var showRecentClips = true
 
     private enum Page: String, CaseIterable, Identifiable {
         case video = "Video Studio", images = "Billedværksted"
@@ -44,6 +45,8 @@ struct V0CreativeStudioView: View {
 
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showingSong = false
+    @State private var showingClips = false
     @State private var page: Page = .video
     @State private var videoDraft = Draft()
     @State private var imageDraft = Draft()
@@ -74,8 +77,16 @@ struct V0CreativeStudioView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.l) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 140 : 72), spacing: 8)], spacing: 8) {
+                    launcher("Billede", "photo") { openImages(imageDraft.idea) }
+                    launcher("Video", "video") { openVideo() }
+                    launcher("Sang", "music.note") { showingSong = true }
+                    launcher("Klip", "scissors") { showingClips = true }.disabled(!showRecentClips)
+                }
+                if showRecentClips { StudioRecentClips() }
+                Text("Planlæg et projekt").font(.title2.bold())
                 pagePicker
-                if page == .video { compositionPreview }
+                if page == .video { DisclosureGroup("Vis format") { compositionPreview } }
                 ideaCard
                 materialCard
                 expressionCard
@@ -110,7 +121,9 @@ struct V0CreativeStudioView: View {
         }
         .background { FadedBackground() }
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("Kreativt Studio")
+        .navigationTitle("Skab")
+        .sheet(isPresented: $showingSong) { SongStudioView(api: api) }
+        .fullScreenCover(isPresented: $showingClips) { GamingClipsView { showingClips = false } }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button("Eksportér brief", systemImage: "square.and.arrow.up", action: exportBrief)
@@ -132,6 +145,15 @@ struct V0CreativeStudioView: View {
         let picker = Picker("Værksted", selection: $page) { ForEach(Page.allCases) { Text($0.rawValue).tag($0) } }
         if typeSize.isAccessibilitySize { picker.pickerStyle(.menu).frame(minHeight: 44) }
         else { picker.pickerStyle(.segmented) }
+    }
+
+    private func launcher(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 9) {
+                Image(systemName: symbol).font(.title2).foregroundStyle(palette.cyan)
+                Text(title).font(.subheadline.bold())
+            }.frame(maxWidth: .infinity, minHeight: 82).fadedGlassSurface(radius: 18)
+        }.buttonStyle(.plain)
     }
 
     private var compositionPreview: some View {

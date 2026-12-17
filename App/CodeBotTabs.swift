@@ -885,6 +885,7 @@ private struct CodeBotTabPresentation: Identifiable {
     @State private var saved = false
     @State private var started = false
     @State private var reviewing = false
+    @State private var pane = 0
 
     var body: some View {
         NavigationStack {
@@ -896,26 +897,44 @@ private struct CodeBotTabPresentation: Identifiable {
                         .padding(FadedSpacing.edge)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    if presentation.savedVersion != nil && !saved {
-                        Button {
-                            reviewing = true
-                        } label: {
-                            Label(presentation.isRecovery ? "Sammenlign før gendannelse" : "Sammenlign med nuværende fane",
-                                  systemImage: "rectangle.split.2x1")
-                                .font(.subheadline.bold()).frame(minHeight: 44)
+                    Label(presentation.tab.page.title, systemImage: "folder")
+                        .font(.title2.bold()).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, FadedSpacing.edge)
+                    Picker("Faneindhold", selection: $pane) {
+                        Text("Visning").tag(0)
+                        Text("Ændringer").tag(1)
+                        Text("Filer").tag(2)
+                    }.pickerStyle(.segmented).padding(FadedSpacing.edge)
+                    ZStack {
+                        CodeBotTabBrowser(html: presentation.tab.page.html, onReadyChanged: { ready = $0 })
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .opacity(pane == 0 ? 1 : 0).allowsHitTesting(pane == 0).accessibilityHidden(pane != 0)
+                        if pane != 0 {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 14) {
+                                    if pane == 1 {
+                                        Label(saved ? "Gemt" : "Kun en forhåndsvisning", systemImage: "square.stack").font(.headline)
+                                        if presentation.savedVersion != nil && !saved {
+                                            FadedPrimaryButton("Sammenlign versioner", icon: "rectangle.split.2x1") { reviewing = true }
+                                        } else {
+                                            Text(presentation.tab.page.title)
+                                            if !saved { FadedDetailText("Ny fane · Ingen tidligere version at sammenligne med.") }
+                                        }
+                                    } else {
+                                        Label("index.html · \(presentation.tab.page.html.utf8.count) bytes", systemImage: "doc.text")
+                                        Text(verbatim: String(presentation.tab.page.html.prefix(12000)))
+                                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                        if presentation.tab.page.html.count > 12000 { Text("Viser de første 12.000 tegn.") }
+                                    }
+                                }.padding().frame(maxWidth: .infinity, alignment: .leading).fadedGlassSurface(radius: 18)
+                            }.padding(.horizontal)
                         }
-                    } else {
-                        FadedDetailText("Prøv knapperne og vælg eventuelt en fil. Fanen kører lokalt på iPhone.")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(FadedSpacing.edge)
-                    }
-                    CodeBotTabBrowser(html: presentation.tab.page.html, onReadyChanged: { ready = $0 })
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }.clipShape(RoundedRectangle(cornerRadius: 18)).padding(.horizontal, 12)
                     if presentation.allowsInstall { installBar }
                 }
             }
             .background { FadedBackground(variant: .terminal) }
-            .navigationTitle(presentation.tab.page.title)
+            .navigationTitle("Code Bot")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
             .sheet(isPresented: $reviewing) {
@@ -945,7 +964,17 @@ private struct CodeBotTabPresentation: Identifiable {
                 if presentation.savedVersion == presentation.tab {
                     FadedDetailText("Fanen er allerede gemt i denne version.")
                 } else {
-                    FadedPrimaryButton(presentation.isRecovery ? "Gendan forrige version" : "Gem i fanehjulet",
+                    if presentation.savedVersion != nil {
+                        Button { reviewing = true } label: {
+                            HStack {
+                                Label("Gennemse ændringer", systemImage: "arrow.triangle.branch")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                            }.padding(12).fadedGlassSurface(radius: 16)
+                        }.buttonStyle(.plain)
+                    }
+                    FadedDetailText("Kun en forhåndsvisning · Gemmes først, når du bekræfter.")
+                    FadedPrimaryButton(presentation.isRecovery ? "Gendan forrige version" : "Godkend fane",
                                        icon: presentation.isRecovery ? "clock.arrow.circlepath" : "square.grid.2x2") { saving = true }
                         .disabled(!ready)
                 }

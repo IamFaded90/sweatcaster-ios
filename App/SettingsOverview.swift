@@ -1,6 +1,51 @@
 import SwiftUI
 import CastBrowserFeature
 
+private struct HomeThemeChooser: View {
+    @AppStorage(AppStorageKeys.appearanceTheme) private var theme = FadedTheme.faded
+    @AppStorage(AppStorageKeys.appearanceMode) private var mode = FadedAppearance.system
+    @Environment(\.fadedPalette) private var palette
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            FadedSectionLabel("Udseende")
+            HStack(spacing: 10) {
+                sample(.faded, "Blå røg", [.indigo, .blue, Color(red: 0.04, green: 0.10, blue: 0.20)])
+                sample(.day, "Lys", [Color(red: 1, green: 0.97, blue: 0.91), Color(red: 0.92, green: 0.88, blue: 0.81)])
+                sample(.oled, "Mørk", [.black, .black])
+            }
+            Toggle("Følg systemets udseende", isOn: Binding(get: { mode == .system }, set: {
+                mode = $0 ? .system : (palette.isDark ? .dark : .light)
+            })).tint(palette.iris).frame(minHeight: 44)
+        }
+    }
+
+    private func sample(_ choice: FadedTheme, _ name: String, _ colors: [Color]) -> some View {
+        let active = palette.theme == choice
+        let ink = choice == .day ? Color.black : Color.white
+        return Button {
+            if choice != .day { theme = choice }
+            mode = choice == .day ? .light : .dark
+        } label: {
+            VStack(spacing: 7) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Capsule().fill(ink.opacity(0.38)).frame(width: 30, height: 6)
+                    ForEach(0..<2, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 7).fill(ink.opacity(0.15)).frame(height: 17)
+                    }
+                    Capsule().fill(Color(red: 0.78, green: 0.70, blue: 1)).frame(width: 32, height: 9)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }.padding(12)
+                    .background(LinearGradient(colors: colors, startPoint: .topTrailing, endPoint: .bottomLeading), in: RoundedRectangle(cornerRadius: 18))
+                    .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(active ? palette.cyan : palette.border, lineWidth: active ? 2 : 1) }
+                    .overlay(alignment: .topTrailing) {
+                        if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink).padding(6) }
+                    }
+                Text(name).font(.subheadline.weight(.medium))
+            }
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
 struct SettingsOverview<Destination: View>: View {
     private enum PhoneShortcut: String, CaseIterable, Identifiable {
         case storage, models, voices, connections, cloud, backgroundWork
@@ -40,6 +85,7 @@ struct SettingsOverview<Destination: View>: View {
 
     let category: (Home.SettingsCategory) -> Destination
     let api: LiveAPI?
+    let openNavigation: () -> Void
     @Environment(\.fadedPalette) private var palette
     @FocusState private var searchFocused: Bool
     @State private var query = ""
@@ -49,14 +95,14 @@ struct SettingsOverview<Destination: View>: View {
     var body: some View {
         let matchingShortcuts = PhoneShortcut.allCases.filter { matchesText(shortcutSearchText($0)) }
         let matchingCategories = Home.SettingsCategory.allCases.filter(matches)
-        let resultCount = matchingShortcuts.count + matchingCategories.count
+        let navigationMatch = matchesText("Navigation hjul faner fastgør bundmenu")
+        let resultCount = matchingShortcuts.count + matchingCategories.count + (navigationMatch ? 1 : 0)
         let searching = !searchWords.isEmpty
 
         VStack(alignment: .leading, spacing: FadedSpacing.section) {
             searchField
             if !searching {
-                Text("Tilpas din iPhone, dine modeller og forbindelsen til din PC.")
-                    .font(.subheadline).foregroundStyle(palette.secondary)
+                HomeThemeChooser()
             }
             if resultCount == 0 {
                 FadedEmptyState(icon: "magnifyingglass", title: "Ingen indstillinger fundet",
@@ -64,6 +110,13 @@ struct SettingsOverview<Destination: View>: View {
                                 actionTitle: "Ryd søgning", action: clearSearch)
             } else if searching {
                 FadedSectionLabel(resultCount == 1 ? "1 resultat" : "\(resultCount) resultater")
+            }
+            if navigationMatch {
+                Button(action: openNavigation) {
+                    FadedCard(size: .compact) {
+                        FadedNavigationRow(title: "Navigation", detail: "Uendeligt hjul eller faste faner", icon: "rectangle.bottomthird.inset.filled")
+                    }
+                }.buttonStyle(.plain)
             }
             if !matchingShortcuts.isEmpty { phoneShortcuts(matchingShortcuts, showTitle: !searching) }
             if !matchingCategories.isEmpty {
@@ -77,7 +130,7 @@ struct SettingsOverview<Destination: View>: View {
             switch shortcut {
             case .backgroundWork: FadedBackgroundSettings()
             case .storage: PhoneStorageView()
-            case .models: PhoneModelsView()
+            case .models: PhoneModelsView(pcAPI: api)
             case .voices:
                 NavigationStack {
                     SettingsDownloadedVoices()
@@ -122,7 +175,7 @@ struct SettingsOverview<Destination: View>: View {
         case .storage: "Lagerplads"
         case .models: "iPhone AI"
         case .voices: voice.installedVoiceCount > 0 ? "Dine stemmer" : "Hent stemmer på iPhone"
-        case .connections: "Netværktøjer"
+        case .connections: "Forbindelser"
         case .cloud: "API-nøgler"
         case .backgroundWork: "Baggrund og låseskærm"
         }

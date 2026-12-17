@@ -15,7 +15,7 @@ struct ChatComposer<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.xs) { content }
             .padding(.horizontal, FadedSpacing.s).padding(.vertical, FadedSpacing.xs)
-            .fadedGlassSurface(radius: 26, border: palette.iris.opacity(0.52))
+            .fadedGlassSurface(radius: 22, tint: palette.cyan.opacity(0.07), border: palette.cyan.opacity(0.38))
     }
 }
 
@@ -44,8 +44,8 @@ struct ChatModelPill: ViewModifier {
             .padding(.horizontal, 12)
             .foregroundStyle(palette.text)
             .background {
-                Capsule().fill(palette.iris.opacity(0.16))
-                    .overlay { Capsule().strokeBorder(palette.iris.opacity(0.27)) }
+                RoundedRectangle(cornerRadius: 13, style: .continuous).fill(palette.cyan.opacity(0.09))
+                    .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(palette.cyan.opacity(0.33)) }
                     .padding(.vertical, 6)
             }
     }
@@ -77,7 +77,11 @@ extension ChatView {
                 // The same chooser presents from Settings or here. It must have
                 // a single presentation anchor, including the first Cloud tap.
                 if !demo && !showChatSettings && (!composerFocused || choosingChatModel) {
-                    chatModelSelectionButton.modifier(ChatModelPill())
+                    HStack(spacing: 6) {
+                        chatModelSelectionButton.modifier(ChatModelPill()).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        ChatResponseDepthButton(effort: $chatEffort).disabled(task != nil).layoutPriority(1)
+                    }
                 }
                 if let imageRevision {
                     ChatImageSelectionBar(selection: imageRevision, location: routeChoice.location) { self.imageRevision = nil }
@@ -123,6 +127,9 @@ extension ChatView {
                         dictationAction
                     }
                 }
+                .padding(.horizontal, 4)
+                .background(palette.cyan.opacity(0.065), in: RoundedRectangle(cornerRadius: 19))
+                .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(palette.cyan.opacity(0.22)).allowsHitTesting(false) }
                 if let status = dictation.offlineStatus {
                     Text(status).font(.caption).foregroundStyle(palette.secondary).accessibilityAddTraits(.updatesFrequently)
                 } else if !compact, let problem = dictation.problem {
@@ -244,7 +251,26 @@ extension ChatView {
             .disabled(task != nil)
             .frame(minHeight: 44)
             voiceControls
-            ChatResponseDepthButton(length: $aiLength).disabled(task != nil)
+            ChatResponseDepthButton(effort: $chatEffort).disabled(task != nil)
+            if !demo && routeChoice.location == .pc {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Medtag tilladte samtaleuddrag på PC", isOn: $includePCExcerpts)
+                        .disabled(task != nil)
+                    FadedDetailText("Gælder nye beskeder i denne chatvisning. Ændrer ikke tidligere afsendelser, køen eller filer, du selv vedhæfter.")
+                    if includePCExcerpts {
+                        let source = ChatHandoff.pcMessage("", turns: permittedHistory(for: .pc))
+                        if source.isEmpty {
+                            FadedDetailText("Ingen tidligere uddrag at tilføje.")
+                        } else {
+                            DisclosureGroup("Se mulige uddrag") {
+                                Text(source.trimmingCharacters(in: .whitespacesAndNewlines))
+                                    .font(.footnote).textSelection(.enabled).privacySensitive()
+                                FadedDetailText("En lang besked kan give plads til færre uddrag.")
+                            }
+                        }
+                    }
+                }
+            }
             ChatPhoneContextButton(onOpen: { composerFocused = false }, onChooseNote: contextAttachment)
                 .disabled(demo || task != nil)
             if !demo { imageControl }
@@ -349,7 +375,8 @@ extension ChatView {
 
     private var dictationAction: some View {
         Button(action: toggleChatDictation) {
-            ChatActionGlyph(icon: dictation.active ? "stop.fill" : "waveform")
+            if dictation.active { ChatActionGlyph(icon: "stop.fill") }
+            else { Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(palette.cyan).frame(width: 44, height: 44).contentShape(Rectangle()) }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(dictation.microphoneLabel)
@@ -547,43 +574,35 @@ extension ChatView {
     }
 }
 
-private struct ChatResponseDepthButton: View {
-    @Binding var length: String
+struct ChatResponseDepthButton: View {
+    @Binding var effort: ChatEffort
     @Environment(\.fadedPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var previousLength: String?
-
-    private var isDeep: Bool { length == "Grundig" }
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        Button {
-            if isDeep {
-                length = previousLength ?? "Kort"
-                previousLength = nil
-            } else {
-                previousLength = length
-                length = "Grundig"
+        Menu {
+            Section("Svarniveau") {
+                ForEach(ChatEffort.allCases, id: \.self) { mode in
+                    Button { effort = mode } label: {
+                        Label(mode.title, systemImage: mode == effort ? "checkmark" : mode.symbol)
+                        Text(mode.hint)
+                    }
+                }
             }
         } label: {
-            HStack(spacing: FadedSpacing.xs) {
-                Image(systemName: "sparkles")
-                if !typeSize.isAccessibilitySize { Text("Dyb").font(.caption.weight(.semibold)) }
+            HStack(spacing: 4) {
+                Image(systemName: effort.symbol)
+                if !size.isAccessibilitySize { Text(effort == .automatic ? "Svar · Auto" : effort.title).font(.caption.weight(.semibold)) }
+                Image(systemName: "chevron.down").font(.caption2)
             }
-            .foregroundStyle(isDeep && palette.isDark ? palette.lime : palette.text)
-            .padding(.horizontal, FadedSpacing.xs)
-            .frame(minWidth: 40, minHeight: 34)
-            .background(isDeep ? palette.lime.opacity(0.14) : palette.raised, in: Capsule())
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
+            .foregroundStyle(palette.text).padding(.horizontal, 10)
+            .frame(minWidth: 44, minHeight: 32)
+            .background((effort == .automatic ? palette.cyan : palette.iris).opacity(effort == .automatic ? 0.09 : 0.21), in: RoundedRectangle(cornerRadius: 13))
+            .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder((effort == .automatic ? palette.cyan : palette.iris).opacity(0.33)).allowsHitTesting(false) }
+            .frame(minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Dyb")
-        .accessibilityValue(length)
-        .accessibilityHint("Skifter mellem grundige svar og din tidligere svarlængde.")
-        .accessibilityAddTraits(isDeep ? .isSelected : [])
-        .onChange(of: length) { _, value in
-            if value != "Grundig" { previousLength = nil }
-        }
+        .accessibilityLabel("Svarniveau").accessibilityValue(effort.title)
+        .accessibilityHint(effort.hint)
     }
 }
 

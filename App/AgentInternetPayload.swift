@@ -128,7 +128,7 @@ enum AgentInternetPayload {
         return Array(mails.prefix(12))
     }
 
-    static func message(_ output: [String: Any], expectedID: String) throws -> Message {
+    static func message(_ output: [String: Any], expectedID: String, textLimit: Int = 12_000) throws -> Message {
         let row = object(output)
         guard identifier(row["messageId"] ?? row["id"]) == expectedID else { throw Failure.missingMessage }
         let payload = row["payload"] as? [String: Any] ?? [:]
@@ -138,7 +138,7 @@ enum AgentInternetPayload {
         let full = !plain.isEmpty ? plain : !supplied.isEmpty ? supplied : htmlText(html)
         let snippet = row["snippet"] as? String ?? ""
         let text = full.isEmpty && !snippet.isEmpty ? "Kort uddrag fra mailen:\n" + snippet : full
-        let clipped = text.count > 12_000 ? String(text.prefix(12_000)) + "\n\nResten kan læses i Gmail." : text
+        let clipped = text.count > textLimit ? String(text.prefix(max(0, textLimit))) + "\n\nResten kan læses i Gmail." : text
         return Message(id: expectedID, text: clipped, threadID: identifier(row["threadId"]), complete: !full.isEmpty && clipped == full)
     }
 
@@ -190,6 +190,7 @@ enum AgentInternetPayload {
 
     private static func timestamp(_ row: [String: Any]) -> String {
         if let value = row["internalDate"] as? String { return String(value.prefix(64)) }
+        if let value = row["internalDate"] as? NSNumber { return value.stringValue }
         if let value = row["messageTimestamp"] as? NSNumber { return value.stringValue }
         let value = String((row["messageTimestamp"] as? String ?? "").prefix(64))
         if let date = ISO8601DateFormatter().date(from: value) { return String(date.timeIntervalSince1970) }

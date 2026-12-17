@@ -272,14 +272,19 @@ struct BotMailMessages: Decodable, Sendable {
     struct Message: Decodable, Identifiable, Sendable {
         let id, sender, subject, timestamp: String
         let threadID: String?
+        var unread: Bool? = nil
+        var snippet: String? = nil
     }
 
-    let messages: [Message]
+    var messages: [Message]
+    var nextPageToken: String? = nil
 }
 
 struct BotMailContent: Decodable, Sendable {
     let text: String
     let messageID, threadID: String?
+    var truncated: Bool? = nil
+    var attachments: [String]? = nil
 }
 
 struct MailAppointmentState: Decodable, Sendable {
@@ -534,7 +539,7 @@ struct MailAppointmentState: Decodable, Sendable {
     var onUse: ((String) -> Bool)? = nil
 
     var body: some View {
-        if let api, let onUse {
+        if let onUse, api != nil || ComposioPhoneKey.exists() {
             GmailReadView(api: api, onUse: onUse)
         } else {
             List {
@@ -550,7 +555,7 @@ struct MailAppointmentState: Decodable, Sendable {
                         Label("Søg, læs og skriv mail", systemImage: "envelope")
                     }
                 } else {
-                    Text("Forbind FadedAI med din PC for at bruge Gmail.")
+                    NavigationLink("Gmail på iPhone") { GmailReadView(api: nil, onUse: nil) }
                 }
             }
             .navigationTitle("Gmail · \(bot.name)")
