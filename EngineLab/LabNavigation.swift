@@ -8,6 +8,7 @@ struct LabDrawer: View {
     let manage: () -> Void
     let profile: () -> Void
     let services: () -> Void
+    let privateChat: () -> Void
     let downloads: () -> Void
     let tests: () -> Void
     @State private var search = ""
@@ -31,9 +32,10 @@ struct LabDrawer: View {
             ScrollView {
             VStack(alignment:.leading,spacing:4) {
             Group {
+                Button("Privat chat",systemImage:"lock.bubble",action:privateChat)
                 Button("Mine bots",systemImage:"person.2",action:manage)
                 Button("Botprofil og aktivitet",systemImage:"person.crop.circle",action:profile)
-                Button("Forbindelser og MCP",systemImage:"link",action:services)
+                Button("Plugins og forbindelser",systemImage:"puzzlepiece.extension",action:services)
                 Button("Hent modeller",systemImage:"arrow.down.circle",action:downloads)
                 Button("Modelvalg og målinger",systemImage:"cpu",action:models)
                 Button("Testcenter",systemImage:"stethoscope",action:tests)

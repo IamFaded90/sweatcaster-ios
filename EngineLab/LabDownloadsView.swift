@@ -27,8 +27,10 @@ import SwiftUI
     var body: some View {
         NavigationStack {
             List {
+                NavigationLink("Afprøv Swiftlet MoE på iPhone") { LabMoEView() }
                 transfer
                 Section {
+                    Text("Begge modeller har 9 milliarder parametre. XXS fylder mindst. Q4 gemmer flere detaljer i vægtene. En større fil er ingen garanti for bedre svar.").font(.subheadline)
                     fileRow(LabDownloads.xxs, title: "Qwen3.5 9B · IQ3_XXS")
                     fileRow(GGUFHub.qwenHauhau, title: "Qwen3.5 9B · HauhauCS Q4_K_M")
                 } header: {
@@ -114,10 +116,51 @@ import SwiftUI
         ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file)
     }
 
+    private func information(_ file: GGUFHub.File) -> some View {
+        let small = file.id == LabDownloads.xxs.id
+        let larger = file.id == GGUFHub.qwenHauhau.id
+        let measured = LabMetrics.shared.rows.first { row in
+            row.code == .ok && ((small && row.engine == .xxs) || (larger && row.engine == .hauhau9))
+        }
+        let family = file.name.uppercased()
+        let quant = family.firstMatch(of: #/(?:^|[-_. ])((?:I?Q[1-8]|F16|BF16|F32)(?:_[A-Z0-9]+)*)\./#)
+        let free = try? URL.applicationSupportDirectory.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+        return DisclosureGroup("Om modellen") {
+            VStack(alignment:.leading,spacing:9) {
+                Text(small ? "Den mindste af de to 9B-filer. Godt udgangspunkt til lokal chat, når plads og RAM er begrænset." :
+                    larger ? "En anden variant af Qwen3.5 med mindre komprimering end XXS. Kræver mere plads. Sammenlign selv tekst og værktøjskald." :
+                    (detail?.repository.purpose ?? "Tekstmodel")).font(.subheadline)
+                if let quant { LabeledContent("Filformat",value:"GGUF · " + String(quant.1)) }
+                LabeledContent("Lager på iPhone",value:size(file))
+                if let free {
+                    LabeledContent("Ledig plads",value:ByteCountFormatter.string(fromByteCount:free,countStyle:.file))
+                    if free < file.bytes && !models.contains(where: { $0.url.lastPathComponent == file.name }) {
+                        Text("Der er mindre ledig plads end filens størrelse.").foregroundStyle(.orange)
+                    }
+                }
+                if let measured {
+                    Text("Seneste vellykkede kørsel med denne variant").font(.caption.bold())
+                    if let first = measured.firstTokenMS { LabeledContent("Første tekst",value:"\(first) ms") }
+                    if let peak = measured.peakMiB { LabeledContent("Appens målte RAM-top",value:"\(peak) MiB") }
+                    LabeledContent("Hele kørslen",value:"\(measured.milliseconds) ms")
+                } else {
+                    Text("Ingen gemte målinger for denne variant.")
+                }
+                Text("RAM og hastighed afhænger af samtalens længde og andre apps.")
+                Text("Lokal tekst med PC’en slukket. Søgning og eksterne tjenester kan kræve internet. Værktøjer og dansk er ikke garanteret.")
+                if let repo = detail?.repository, repo.id == file.repository, let license = repo.license {
+                    LabeledContent("Licens",value:license)
+                }
+                if let url = GGUFHub.modelCardURL(file.repository) { Link("Se udgiverens modelkort",destination:url) }
+            }.font(.caption).foregroundStyle(.secondary)
+        }.font(.subheadline)
+    }
+
     private func fileRow(_ file: GGUFHub.File, title: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title ?? file.name).font(.headline).textSelection(.enabled)
             Text("\(size(file)) · \(file.repository)").font(.caption).foregroundStyle(.secondary)
+            information(file)
             if let model = models.first(where: { $0.url.lastPathComponent == file.name }) {
                 if model.bytes == file.bytes {
                     HStack {
@@ -181,6 +224,8 @@ import SwiftUI
                         VStack(alignment: .leading, spacing: 4) {
                             Text(repo.id)
                             Text(repo.purpose).foregroundStyle(.secondary).font(.caption)
+                            if let license = repo.license { Text(license).font(.caption2) }
+                            if repo.requiresAccess { Label("Kræver adgang",systemImage:"key").font(.caption) }
                         }
                     }.disabled(request != nil)
                 }

@@ -61,7 +61,8 @@ struct LabSpeakingPortrait: View {
         let text = text.trimmingCharacters(in:.whitespacesAndNewlines)
         let request = LabVoiceRequest(id:id,owner:bot.id,text:text,voice:voice,studio:studio)
         do {
-            let parts = try LabVoicePlan.sections(text,kind:voice.choice.kind)
+            let spoken = voice.choice.local ? LabPronunciation.read(text, language: voice.language) : text
+            let parts = try LabVoicePlan.sections(spoken,kind:voice.choice.kind)
             if studio && parts.count > 1 { throw LabVoiceFailure.long }
             if voice.choice.local {
                 start(request,parts:parts)
@@ -143,7 +144,7 @@ struct LabSpeakingPortrait: View {
                     // Free the neural weights while the final clip plays. The next
                     // model selection already needs the real available RAM figure.
                     if !request.studio, offset + 1 == parts.count,
-                       [.clone,.supertonic].contains(request.voice.choice.kind) {
+                       [.clone,.supertonic,.pico,.pocket].contains(request.voice.choice.kind) {
                         await LabVoiceGate.releaseIfIdle()
                     }
                     #endif
@@ -198,7 +199,9 @@ struct LabSpeakingPortrait: View {
             utterance.voice = voice
             utterance.pitchMultiplier = v.pitchMultiplier
             return try await LabSystemSpeechAudio.render(utterance)
-        case .clone: return try await LabClone.audio(owner:request.owner,id:v.choice.id,text:text,language:v.language)
+        case .pocket: return try await LabPicoPack.pocket.audio(v,text:text)
+        case .pico: return try await LabPicoPack.shared.audio(v,text:text)
+        case .clone: return try await LabClone.audio(owner:request.owner,id:v.choice.id,text:text,language:v.language,style:v.style)
         case .supertonic: return try await LabSuper.audio(id:v.choice.id,text:text,language:v.language)
         case .eleven: return try await LabEleven.audio(owner:request.owner,id:v.choice.id,text:text)
         }

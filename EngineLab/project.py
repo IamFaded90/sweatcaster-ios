@@ -1,4 +1,5 @@
 """Generate the small, standalone Xcode project using only Python's standard library."""
+import os
 import hashlib
 import json
 import re
@@ -62,6 +63,13 @@ for path,product in [("Dependencies/PhoneAgentCore","PhoneAgentCore"),("EngineLa
     prod = obj(product,"XCSwiftPackageProductDependency",package=package,productName=product)
     products.append(prod)
     link.append(obj("link"+product,"PBXBuildFile",productRef=prod))
+media = obj("media-generation-kit","XCRemoteSwiftPackageReference",
+            repositoryURL="https://github.com/drawthingsai/media-generation-kit.git",
+            requirement={"kind":"revision","revision":"37e0b70092ad1a0c1d4c6b24f16e17b73f1b1fb3"})
+packages.append(media)
+product = obj("MediaGenerationKit","XCSwiftPackageProductDependency",package=media,productName="MediaGenerationKit")
+products.append(product)
+link.append(obj("linkMediaGenerationKit","PBXBuildFile",productRef=product))
 app = obj("app","PBXFileReference",explicitFileType="wrapper.application",includeInIndex=0,path="FadedEngine.app",sourceTree="BUILT_PRODUCTS_DIR")
 product_group = obj("products","PBXGroup",children=[app],name="Products",sourceTree="<group>")
 group = obj("group","PBXGroup",children=files+[product_group],sourceTree="<group>")
@@ -107,7 +115,16 @@ schemes.mkdir(parents=True,exist_ok=True)
 (folder/"Engine.entitlements").write_bytes(plistlib.dumps({"com.apple.developer.kernel.increased-memory-limit":True}))
 # Only the explicitly paired local IPv4 ranges allowed by LabComputerInvite.
 # All provider and catalog URLs still require HTTPS. The PC payload is AEAD sealed.
+google_client = os.environ.get("GOOGLE_IOS_CLIENT_ID", "").strip()
+google_settings = {}
+if google_client:
+    if not re.fullmatch(r"[0-9]+-[A-Za-z0-9-]+\.apps\.googleusercontent\.com", google_client):
+        raise ValueError("Invalid Google iOS client ID")
+    scheme = ".".join(reversed(google_client.split(".")))
+    google_settings = {"GIDClientID": google_client, "CFBundleURLTypes": [{"CFBundleURLSchemes": [scheme]}]}
 (folder/"Lab-Info.plist").write_bytes(plistlib.dumps({
+    **google_settings,
+    "NSFaceIDUsageDescription": "Lås din private chat op på iPhone.",
     "NSAppTransportSecurity": {"NSExceptionDomains": {
         network: {"NSExceptionAllowsInsecureHTTPLoads": True}
         for network in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","100.64.0.0/10")

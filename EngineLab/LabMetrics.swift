@@ -6,16 +6,19 @@ import Combine
 /// No free text, filenames, account, task or conversation identifiers in an observation.
 struct LabObservation: Codable, Equatable {
     enum Engine: String, Codable {
-        case xxs, hauhau9, gguf, apple, systemVoice, supertonic, clone, eleven, release, auto, connection, speech
+        case xxs, hauhau9, swiftlet, gguf, apple, systemVoice, supertonic, clone, pico, pocket, eleven, release, auto, connection, speech
         var name: String {
             switch self {
             case .xxs: return "Qwen 9B · XXS"
             case .hauhau9: return "HauhauCS 9B"
+            case .swiftlet: return "Swiftlet MoE"
             case .gguf: return "Anden GGUF"
             case .apple: return "Apple · kontrol"
             case .systemVoice: return "iPhone-stemme"
             case .supertonic: return "Supertonic"
             case .clone: return "Chatterbox"
+            case .pico: return "Plapre Pico"
+            case .pocket: return "Pocket TTS"
             case .eleven: return "ElevenLabs"
             case .release: return "Frigivelse"
             case .auto: return "Automatisk modelvalg"
@@ -65,6 +68,7 @@ struct LabObservation: Codable, Equatable {
     })
     let objectWillChange = ObservableObjectPublisher()
     static func engine(_ model: GGUFPhoneModel) -> LabObservation.Engine {
+        if model.id == "swiftlet:heretic35" { return .swiftlet }
         let file = model.url.lastPathComponent
         if PhoneMemoryBudget.CompactQwen9B.isXXS(filename:file,bytes:model.bytes) { return .xxs }
         if PhoneMemoryBudget.Hauhau9B.matches(filename:file,bytes:model.bytes) { return .hauhau9 }

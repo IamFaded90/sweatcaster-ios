@@ -1,7 +1,163 @@
 #if canImport(UIKit)
 import AVFoundation
+import Speech
+import NaturalLanguage
 import FadedAICloneRuntime
 import SwiftUI
+
+@MainActor final class LabPicoPack: ObservableObject {
+    static let shared = LabPicoPack()
+    static let pocket = LabPicoPack(english:true)
+    let english: Bool
+    var folder: URL { english ? PocketSpeech.base : PicoSpeech.base }
+    @Published var progress: Double?
+    @Published var notice: String?
+    @Published private(set) var ready = false
+    @Published private(set) var partial = false
+    private var transfer: Task<Void,Never>?
+    init(english:Bool = false) { self.english = english; refresh() }
+    private func refresh() {
+        let root = folder
+        partial = FileManager.default.fileExists(atPath:root.path)
+        if english {
+            ready = partial && FileManager.default.fileExists(atPath:root.appendingPathComponent("assets.json").path)
+            return
+        }
+        ready = partial && PicoSpeech.assets.allSatisfy { asset in
+            (try? root.appendingPathComponent(asset.0).resourceValues(forKeys:[.fileSizeKey]).fileSize) == asset.1
+        } && FileManager.default.fileExists(atPath:root.appendingPathComponent("verified").path)
+    }
+    func start() {
+        guard transfer == nil, !ready else { return }
+        progress = 0; notice = nil
+        transfer = Task {
+            defer { transfer = nil; progress = nil; refresh() }
+            do {
+                if english {
+                    try await LabVoiceGate.run(engine:.pocket,minimumMiB:1500) {
+                        await LabClone.unload()
+                        try await PocketSpeech.install()
+                    }
+                    return
+                }
+                try await PicoSpeech.install { fraction in
+                    Task { @MainActor in
+                        if let previous = self.progress { self.progress = max(previous,fraction) }
+                    }
+                }
+                try Task.checkCancellation()
+                try Data().write(to:PicoSpeech.base.appendingPathComponent("verified"),options:.atomic)
+            } catch { notice = "Hentning stoppet. Hele, kontrollerede filer genbruges." }
+        }
+    }
+    func stop() { transfer?.cancel() }
+    func remove() {
+        guard transfer == nil, !LabVoiceGate.busy else { notice = "Stop først den aktive opgave."; return }
+        do {
+            let url = try LabCloneStore.safeFile(folder.lastPathComponent,in:.applicationSupportDirectory)
+            try FileManager.default.removeItem(at:url)
+            notice = nil
+        } catch { notice = "Kunne ikke fjerne pakken." }
+        refresh()
+    }
+    func audio(_ v:LabVoiceSettings,text:String) async throws -> Data {
+        if english {
+            guard ready, v.language == "en-US" else { throw LabVoiceFailure.unavailable }
+            return try await LabVoiceGate.run(engine:.pocket,minimumMiB:1500) {
+                guard self.ready else { throw LabVoiceFailure.unavailable }
+                await LabClone.unload()
+                return try await PocketSpeech.audio(text:text,speaker:v.choice.id)
+            }
+        }
+        guard ready, v.language == "da-DK" else { throw LabVoiceFailure.unavailable }
+        return try await LabVoiceGate.run(engine:.pico,minimumMiB:1800) {
+            guard self.ready else { throw LabVoiceFailure.unavailable }
+            await LabClone.unload()
+            let samples = try await PicoSpeech.samples(text:text,speaker:v.choice.id)
+            return try LabCloneStore.wav(samples)
+        }
+    }
+}
+
+enum LabReferenceDSP {
+    nonisolated static func prepare(_ reference: URL) async throws -> URL {
+        let input = try AVAudioFile(forReading:reference, commonFormat:.pcmFormatFloat32, interleaved:false)
+        let rate = input.processingFormat.sampleRate
+        guard rate >= 8000, rate <= 96000, input.length > 0, Double(input.length) <= rate * 61,
+              input.processingFormat.channelCount <= 2,
+              let pcm = AVAudioPCMBuffer(pcmFormat:input.processingFormat,frameCapacity:AVAudioFrameCount(input.length))
+        else { throw LabVoiceFailure.invalid }
+        try input.read(into:pcm)
+        guard let channels = pcm.floatChannelData, pcm.frameLength > 0 else { throw LabVoiceFailure.invalid }
+        let count = Int(pcm.frameLength)
+        var mono = Array(repeating:Float.zero,count:count)
+        for channel in 0..<Int(input.processingFormat.channelCount) {
+            for i in mono.indices { mono[i] += channels[channel][i] / Float(input.processingFormat.channelCount) }
+        }
+        let filtered = LabVoiceFilter.process(mono, hz:Int(rate))
+        guard let format = AVAudioFormat(standardFormatWithSampleRate:rate,channels:1),
+              let out = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(filtered.count)),
+              let samples = out.floatChannelData else { throw LabVoiceFailure.invalid }
+        out.frameLength = AVAudioFrameCount(filtered.count)
+        filtered.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress { samples[0].update(from:base,count:filtered.count) }
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        do {
+            let file = try AVAudioFile(forWriting:url,settings:format.settings)
+            try file.write(from:out)
+            return url
+        } catch { try? FileManager.default.removeItem(at:url); throw error }
+    }
+}
+
+@MainActor enum LabLocalListen {
+    static func transcript(_ url: URL, _ locale: String) async -> String? {
+        guard !Task.isCancelled, let recognizer = SFSpeechRecognizer(locale:Locale(identifier:locale)),
+              recognizer.supportsOnDeviceRecognition else { return nil }
+        if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+            await withCheckedContinuation { (reply: CheckedContinuation<Void,Never>) in
+                SFSpeechRecognizer.requestAuthorization { _ in reply.resume() }
+            }
+        }
+        guard !Task.isCancelled, SFSpeechRecognizer.authorizationStatus() == .authorized else { return nil }
+        let request = SFSpeechURLRecognitionRequest(url:url)
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = false
+        let (stream, sink) = AsyncStream<String>.makeStream()
+        let job = recognizer.recognitionTask(with:request) { result,error in
+            if let result, result.isFinal {
+                sink.yield(result.bestTranscription.formattedString); sink.finish()
+            } else if error != nil { sink.finish() }
+        }
+        let timeout = Task {
+            try? await Task.sleep(for:.seconds(18))
+            sink.finish()
+        }
+        defer { timeout.cancel(); job.cancel(); sink.finish() }
+        for await text in stream { return text }
+        return nil
+    }
+
+    static func detect(_ url: URL) async -> String {
+        var candidates = [String]()
+        for (locale, lang, label) in [("da-DK",NLLanguage.danish,"dansk"),("en-US",.english,"engelsk"),("sv-SE",.swedish,"svensk"),("nb-NO",.norwegian,"norsk")] {
+            guard !Task.isCancelled else { break }
+            if let text = await transcript(url,locale), text.count > 20,
+               NLLanguageRecognizer.dominantLanguage(for:text) == lang { candidates.append(label) }
+        }
+        return candidates.count == 1 ? "Muligt sprog: " + candidates[0] + ". Du vælger selv prøvesprog." : "Sproget er usikkert, eller lokal genkendelse mangler. Vælg selv prøvesprog."
+    }
+
+    static func check(_ data: Data, expected:String, language:String) async -> String {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at:url) }
+        do { try data.write(to:url,options:.completeFileProtection) }
+        catch { return "Kunne ikke kontrollere prøven." }
+        guard let result = await transcript(url, language) else { return "Lokal talegenkendelse er ikke tilgængelig." }
+        return LabVoiceFilter.compare(expected,result)
+    }
+}
 
 // Based on FadedAI's ClonedVoiceManager. Only the model and its transfer
 // are shared. Profile state and the playback permission are scoped to a bot.
@@ -15,9 +171,9 @@ import SwiftUI
         try LabCloneStore.Store(owner: owner).purge()
     }
 
-    static func audio(owner: UUID, id: String, text: String, language: String) async throws -> Data {
+    static func audio(owner: UUID, id: String, text: String, language: String, style: String? = nil) async throws -> Data {
         guard let id = UUID(uuidString: id) else { throw LabCloneStore.Failure.missing }
-        return try await render(owner: owner, id: id, text: text, language: language, preview: false)
+        return try await render(owner: owner, id: id, text: text, language: language, preview: false, style: style)
     }
 
     static func preview(owner: UUID, id: UUID, language: String) async throws -> Data {
@@ -27,21 +183,31 @@ import SwiftUI
         return try await render(owner: owner, id: id, text: prompt, language: language, preview: true)
     }
 
-    private static func render(owner: UUID, id: UUID, text: String, language: String, preview: Bool) async throws -> Data {
+    private static func render(owner: UUID, id: UUID, text: String, language: String, preview: Bool, style: String? = nil) async throws -> Data {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= 1_000 else {
             throw LabCloneStore.Failure.samples
         }
         let code = try LabCloneStore.language(language)
         let store = LabCloneStore.Store(owner: owner)
-        guard LabCloneModels.shared.available else { throw LabCloneStore.Failure.model }
-        return try await LabVoiceGate.run(engine: .clone, minimumMiB: 1_800) {
+        let roest = LabDanishWeight(rawValue:style ?? "")
+        if let roest { guard code == "da", roest.present else { throw LabVoiceFailure.unavailable } }
+        let pack = ((style == "Turbo" && code == "en") || roest == .small) ? LabCloneModels.turbo : LabCloneModels.shared
+        guard pack.available else { throw LabVoiceFailure.unavailable }
+        return try await LabVoiceGate.run(engine: .clone, minimumMiB: roest == nil ? 1_800 : 3_600) {
             try Task.checkCancellation()
-            try await LabCloneModels.shared.requireReady()
+            try await pack.requireReady()
             let voice = try store.playback(id, preview: preview)
-            let root = LabCloneModels.base
-            let samples = try await CloneVoiceEngine.shared.samples(text: text, voice: voice, root: root, language: code)
-            try Task.checkCancellation()
-            return try await encode(samples)
+            let root = pack.root
+            for attempt in 0...1 {
+                try Task.checkCancellation()
+                let samples = try await CloneVoiceEngine.shared.samples(text: text, voice: voice, root: root, language: code, style: style)
+                try Task.checkCancellation()
+                if !samples.isEmpty && samples.allSatisfy({ $0.isFinite }) && samples.contains(where: { abs($0) > 0.00001 }) {
+                    return try await encode(samples)
+                }
+                if attempt == 1 { throw LabVoiceFailure.corrupt }
+            }
+            throw LabVoiceFailure.corrupt
         }
     }
 
@@ -50,7 +216,7 @@ import SwiftUI
         return try LabCloneStore.wav(samples)
     }
 
-    static func create(owner: UUID, name: String, reference: URL) async throws -> LabCloneStore.Voice {
+    static func create(owner: UUID, name: String, reference: URL, optimize: Bool = false) async throws -> LabCloneStore.Voice {
         let voice = LabCloneStore.Voice(name: name.trimmingCharacters(in: .whitespacesAndNewlines))
         guard voice.valid else { throw LabCloneStore.Failure.name }
         guard LabCloneModels.shared.available else { throw LabCloneStore.Failure.model }
@@ -71,7 +237,10 @@ import SwiftUI
             var committed = false
             defer { if !committed { try? store.remove(voice.id) } }
             let output = try store.prepare(voice.id)
-            try await CloneVoiceEngine.shared.clone(reference: reference, root: LabCloneModels.base, output: output)
+            let prepared = optimize ? try await LabReferenceDSP.prepare(reference) : nil
+            defer { if let prepared { try? FileManager.default.removeItem(at:prepared) } }
+            try Task.checkCancellation()
+            try await CloneVoiceEngine.shared.clone(reference: prepared ?? reference, root: LabCloneModels.base, output: output)
             try Task.checkCancellation()
             try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: output.path)
             try store.save(voice)
@@ -141,7 +310,10 @@ import SwiftUI
 @MainActor final class LabCloneModels: ObservableObject {
     static let shared = LabCloneModels()
     static let base = URL.applicationSupportDirectory.appendingPathComponent("VoiceCloneModels", isDirectory: true)
-    private static var marker: URL { base.appendingPathComponent("installed.json") }
+    static let turbo = LabCloneModels(turbo:true)
+    let isTurbo: Bool
+    var root: URL { isTurbo ? URL.applicationSupportDirectory.appendingPathComponent("VoiceTurboModels",isDirectory:true) : Self.base }
+    private var marker: URL { root.appendingPathComponent("installed.json") }
     @Published private(set) var installed = false
     @Published private(set) var partial = false
     @Published private(set) var progress: Double?
@@ -151,7 +323,7 @@ import SwiftUI
     private var transfer = UUID()
     var available: Bool { installed && !removing && progress == nil && downloading == nil }
 
-    init() { refresh() }
+    init(turbo: Bool = false) { isTurbo = turbo; refresh() }
 
     nonisolated private static func validated(_ base: URL) -> Bool {
         guard (try? LabCloneStore.safeFile(base.lastPathComponent, in: .applicationSupportDirectory)) != nil,
@@ -164,13 +336,13 @@ import SwiftUI
     nonisolated private static func validateForUse(_ base: URL) async -> Bool { validated(base) }
     func requireReady() async throws {
         guard available else { throw LabCloneStore.Failure.model }
-        let valid = await Self.validateForUse(Self.base)
+        let valid = await Self.validateForUse(self.root)
         try Task.checkCancellation()
         guard valid, available else { refresh(); throw LabCloneStore.Failure.model }
     }
     func refresh() {
-        installed = downloading == nil && !removing && Self.validated(Self.base)
-        partial = !installed && FileManager.default.fileExists(atPath: Self.base.path)
+        installed = downloading == nil && !removing && Self.validated(self.root)
+        partial = !installed && FileManager.default.fileExists(atPath: self.root.path)
     }
     func download() {
         guard downloading == nil, !removing, !installed else { return }
@@ -181,12 +353,12 @@ import SwiftUI
         downloading = Task {
             defer { progress = nil; downloading = nil; refresh() }
             do {
-                var root = try LabCloneStore.safeFile(Self.base.lastPathComponent, in: .applicationSupportDirectory)
+                var root = try LabCloneStore.safeFile(self.root.lastPathComponent, in: .applicationSupportDirectory)
                 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
                 var flags = URLResourceValues()
                 flags.isExcludedFromBackup = true
                 try root.setResourceValues(flags)
-                let files = try await CloneRuntime.download(root: root) { fraction in
+                let files = try await CloneRuntime.download(root: root, turbo: self.isTurbo) { fraction in
                     Task { @MainActor in
                         guard self.transfer == current, self.downloading != nil else { return }
                         self.progress = max(self.progress ?? 0, min(1, fraction))
@@ -195,7 +367,7 @@ import SwiftUI
                 try Task.checkCancellation()
                 let install = LabCloneStore.Install(files: files)
                 guard install.valid(in: root) else { throw LabCloneStore.Failure.model }
-                try JSONEncoder().encode(install).write(to: Self.marker, options: .atomic)
+                try JSONEncoder().encode(install).write(to: self.marker, options: .atomic)
                 notice = "Modellen er klar til at oprette og bruge lokale stemmer."
             } catch {
                 if Task.isCancelled { notice = "Hentning sat på pause. Helt hentede filer genbruges." }
@@ -216,7 +388,7 @@ import SwiftUI
         do {
             await LabClone.unload()
             guard downloading == nil, !LabVoiceGate.busy else { throw LabCloneStore.Failure.busy }
-            let target = try LabCloneStore.safeFile(Self.base.lastPathComponent, in: .applicationSupportDirectory)
+            let target = try LabCloneStore.safeFile(self.root.lastPathComponent, in: .applicationSupportDirectory)
             if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
             notice = "Modelpakken er fjernet. Dine navngivne stemmer er bevaret."
         } catch { notice = LabCloneStore.Failure.removal.localizedDescription }
@@ -278,6 +450,7 @@ import SwiftUI
     private var player: AVAudioPlayer?
     @Published private(set) var listening: UUID?
     @Published private(set) var heard = Set<UUID>()
+    func resetApproval() { stop(); heard.removeAll() }
 
     func play(_ url: URL, from seconds: Double = 0) throws {
         stop()

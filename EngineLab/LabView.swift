@@ -24,6 +24,7 @@ struct LabView: View {
     @State private var catalog = false
     @State private var cloud = false
     @State private var resultSheet:LabResultSheet?
+    @State private var privateChat = false
     @State private var downloads = false
     @State private var tests = false
     @State private var queue = false
@@ -88,6 +89,7 @@ struct LabView: View {
                             manage:{ showMenu(false); bots = true },
                             profile:{ showMenu(false); profile = true },
                             services:{ showMenu(false); connections = true },
+                            privateChat:{ speech.stop(); showMenu(false); privateChat = true },
                             downloads:{ showMenu(false); downloads = true },
                             tests:{ speech.stop(); showMenu(false); tests = true })
                             .frame(width:min(360,geo.size.width * 0.86))
@@ -106,7 +108,7 @@ struct LabView: View {
 
     private var chatInFront: Bool {
         studio == nil && !profile && !settings && !connections && !catalog && !cloud && !picker && !drawer &&
-        !bots && !image && !downloads && !tests && !queue && resultSheet == nil && pendingDelete == nil &&
+        !privateChat && !bots && !image && !downloads && !tests && !queue && resultSheet == nil && pendingDelete == nil &&
         memoryItem == nil && !permission && chat.notice.isEmpty && speech.consent == nil &&
         chat.readReview == nil && chat.cloudRequest == nil && chat.mailRequest == nil && chat.assistant == nil
     }
@@ -160,7 +162,7 @@ struct LabView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for:.labModelInstalled)) { _ in
-            chat.models = GGUFPhoneModel.installed
+            chat.models = LabMoEPack.chatModels
             if chat.current == nil, !chat.busy, let model = chat.models.first { chat.choose(model) }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -175,7 +177,7 @@ struct LabView: View {
         .sheet(isPresented:$bots) { LabBots(chat:chat) }
         .sheet(isPresented:$profile,onDismiss:{chat.refreshCloud()}) { LabProfile(chat:chat) }
         .sheet(isPresented:$connections,onDismiss:{ if chat.connection != nil { composing = true } }) {
-            LabConnections(owner:chat.bot.id,servicesAllowed:chat.bot.access.services) { chat.grant($0) }
+            LabConnections(owner:chat.bot.id,servicesAllowed:chat.bot.access.services,cloudAllowed:chat.bot.access.cloud) { chat.grant($0) }
         }
         .sheet(isPresented:$queue) { LabQueueView(chat:chat) }
         .sheet(isPresented:$tests) { LabTestCenter(chat:chat) }
@@ -188,9 +190,10 @@ struct LabView: View {
                 }
             }
         }
+        .fullScreenCover(isPresented:$privateChat) { LabPrivateChat() }
         .sheet(isPresented:$downloads) {
             LabDownloadsView(onSelect:{ model in
-                chat.models = GGUFPhoneModel.installed; chat.autoPick = false
+                chat.models = LabMoEPack.chatModels; chat.autoPick = false
                 chat.useLocal(); chat.choose(model); chat.saveModel()
             },onDelete:{ chat.remove($0) })
         }
@@ -493,11 +496,13 @@ struct LabView: View {
                             Button { chat.useLocal(); chat.autoPick = false; chat.choose(model) } label: {
                                 Label(model.name,systemImage:model.id == chat.selected ? "checkmark.circle.fill":"circle")
                             }.buttonStyle(.borderless)
+                            if model.format == .swiftletHeretic35 { Text("Swiftlet · lokal ekspertindlæsning").font(.caption) } else {
                             Text(LabPolicy.summary(model)).font(.caption).id(votes)
                             if let p = GGUFPhoneRuntime.lastProfile(for:model.id) {
                                 Text("Kontekst \(p.contextTokens) · RAM \(p.sampledPeakMiB.map { String($0) } ?? "–") MiB").font(.caption)
                             }
                             Button("Slet lokal kopi",role:.destructive) { pendingModel = model }.buttonStyle(.borderless)
+                            }
                         }
                     }
                     Button("Importér GGUF fra Filer",systemImage:"folder") {

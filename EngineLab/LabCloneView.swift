@@ -7,12 +7,13 @@ import UniformTypeIdentifiers
 @MainActor struct LabCloneView: View {
     let owner: UUID
     let imported: URL?
-    let choose: (LabVoiceChoice) -> Void
+    let choose: (LabVoiceChoice, String) -> Void
 
-    init(owner: UUID, imported: URL?, choose: @escaping (LabVoiceChoice) -> Void) {
+    init(owner: UUID, imported: URL?, language: String, choose: @escaping (LabVoiceChoice, String) -> Void) {
         self.owner = owner
         self.imported = imported
         self.choose = choose
+        _previewLanguage = State(initialValue: language)
     }
 
     private struct ImportedAudio {
@@ -37,6 +38,9 @@ import UniformTypeIdentifiers
     @State private var received = false
     @State private var notice: String?
     @State private var clipNotice: String?
+    @State private var optimize = false
+    @State private var detect = false
+    @State private var detected: String?
     @State private var previewLanguage = "da-DK"
     @State private var removal: Removal?
     @State private var progress: String?
@@ -160,6 +164,7 @@ import UniformTypeIdentifiers
                 Text("Dansk").tag("da-DK")
                 Text("Engelsk · USA").tag("en-US")
             }.disabled(preview.playing || busy)
+            .onChange(of: previewLanguage) { _, _ in preview.resetApproval() }
             ForEach(voices) { voice in
                 let ready = models.available && store.ready(voice.id)
                 let playing = preview.listening == voice.id
@@ -249,6 +254,16 @@ import UniformTypeIdentifiers
             }
             if let message = recorder.notice { Text(message).font(.footnote) }
             if reference != nil {
+                Toggle("Optimér lyd i en midlertidig kopi", isOn:$optimize)
+                Text("Dæmper svag baggrundsstøj, udjævner niveauet og forkorter lange pauser. Originalen bevares.").font(.caption)
+                Toggle("Vurdér optagelsens sprog på iPhone", isOn:$detect)
+                    .task(id: detect ? reference : nil) {
+                        detected = nil
+                        guard detect, let reference else { return }
+                        let hint = await LabLocalListen.detect(reference)
+                        if !Task.isCancelled { detected = hint }
+                    }
+                if let detected, detect { Text(detected).font(.caption) }
                 Toggle("Det er min stemme, eller jeg har tilladelse til at gengive den lokalt.", isOn: $verifiedUse)
             }
             if let blocked, !busy {
@@ -344,7 +359,7 @@ import UniformTypeIdentifiers
         guard blocked == nil, let reference else { return }
         let name = draft.cleanName
         run("Opretter stemmen på iPhone…") {
-            let voice = try await LabClone.create(owner: owner, name: name, reference: reference)
+            let voice = try await LabClone.create(owner: owner, name: name, reference: reference, optimize: optimize)
             clearReference()
             refresh()
             draft = .init()
@@ -368,7 +383,7 @@ import UniformTypeIdentifiers
         guard models.available else { notice = LabCloneStore.Failure.model.localizedDescription; return }
         do {
             let approved = try store.approve(voice.id, heard: preview.heard)
-            choose(LabVoiceChoice(kind: .clone, id: approved.id.uuidString.lowercased(), name: approved.name))
+            choose(LabVoiceChoice(kind: .clone, id: approved.id.uuidString.lowercased(), name: approved.name), previewLanguage)
         } catch { notice = "Afspil hele prøven igen, og kontrollér den ledige plads." }
     }
 

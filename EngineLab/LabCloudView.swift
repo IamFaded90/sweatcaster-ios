@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor struct LabCloudView: View {
     let owner: UUID
+    var initialProvider: LabCloudProvider? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var choices = LabCloudSettings()
     @State private var usage = LabCloudUsage()
@@ -22,6 +23,11 @@ import SwiftUI
                     Label("Virker uden PC", systemImage:"iphone")
                     Text("Cloud kræver internet. Du vælger tjeneste for denne bot og godkender hver opgave før deling. Vælg iPhone for lokal behandling.")
                         .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Allerede sat op på din PC?") {
+                    NavigationLink("Hent eksisterende OpenRouter- eller NVIDIA-nøgle") {
+                        LabComputerView(owner:owner).onDisappear { reload() }
+                    }
                 }
                 accountSection
                 modelSection
@@ -44,7 +50,7 @@ import SwiftUI
             }
             .onAppear {
                 choices = LabCloud.settings(owner:owner)
-                editor = choices.provider ?? .openrouter
+                editor = initialProvider ?? choices.provider ?? .openrouter
                 reload()
             }
             .onDisappear { checking?.cancel(); key = "" }

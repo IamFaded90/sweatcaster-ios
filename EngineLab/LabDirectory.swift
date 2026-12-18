@@ -65,6 +65,7 @@ struct LabBot: Identifiable, Codable, Equatable {
     var appearance: LabHumanStyle?
     var voice: String?
     var speechSettings: LabVoiceSettings?
+    var voiceFavorites: [LabVoiceSettings]?
     var speech: LabVoiceSettings {
         if let speechSettings { return speechSettings }
         guard let voice, !voice.isEmpty else { return LabVoiceSettings() }

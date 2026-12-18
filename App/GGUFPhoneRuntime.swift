@@ -12,8 +12,11 @@ struct GGUFPhoneModel: Identifiable, Sendable {
     let uuid: UUID
     let url: URL
     let bytes: Int64
-    var id: String { Self.prefix + uuid.uuidString.lowercased() }
+    enum Format: Sendable { case gguf, swiftletHeretic35 }
+    var format: Format = .gguf
+    var id: String { format == .swiftletHeretic35 ? "swiftlet:heretic35" : Self.prefix + uuid.uuidString.lowercased() }
     var name: String {
+        if format == .swiftletHeretic35 { return "Qwen3.6 35B A3B · Heretic (MoE)" }
         if isQwenHauhau { return Qwen35HauhauCS.name }
         if isDolphin8B { return Dolphin8B.name }
         if uuid == Self.miniCPMFolder { return "MiniCPM5 1B" }

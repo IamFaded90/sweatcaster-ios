@@ -68,8 +68,13 @@ final class AVSpeechUtterance {
 enum LabSystemSpeechAudio {
     static func render(_ input: AVSpeechUtterance) async throws -> Data { Data(input.text.utf8) }
 }
+struct LabPicoPack {
+    static let shared = LabPicoPack()
+    static let pocket = LabPicoPack()
+    func audio(_ v: LabVoiceSettings,text: String) async throws -> Data { Data(((v.choice.kind == .pico ? "pico " : "pocket ") + text).utf8) }
+}
 enum LabClone {
-    static func audio(owner: UUID, id: String, text: String, language: String) async throws -> Data {
+    static func audio(owner: UUID, id: String, text: String, language: String, style: String? = nil) async throws -> Data {
         Data(("clone " + text).utf8)
     }
 }
@@ -85,6 +90,28 @@ func check(_ result: Bool, _ why: String) {
     if !result { print("FAIL \(why)"); exit(1) }
 }
 @MainActor func test() async throws {
+    let da = LabPronunciation.read("kl. 12 til 25,50 kr.", language:"da-DK")
+    check(da.hasPrefix("klokken") && da.contains("kroner") && da.contains("øre"), "Danish money")
+    check(LabPronunciation.read("$1.01",language:"en-US") == "one dollar and one cent", "US money")
+    check(LabPronunciation.read("2026-02-31",language:"da-DK") == "2026-02-31", "invalid date")
+    check(LabVoiceFilter.compare("One two","one").contains("Mulig"), "advisory")
+    check(LabVoiceFilter.compare("One two","one two one two").contains("gentagelse"), "repetition")
+    check(LabPronunciation.read("09:05",language:"en-US") == "nine oh five", "clock")
+    check(LabPronunciation.read("2026-03-19",language:"en-US").contains("March"), "date")
+    check(LabPronunciation.read("60.000 kr.",language:"da-DK") == LabPronunciation.read("60000 kr.",language:"da-DK"), "grouped price")
+    check(LabPronunciation.read("$1,245.50",language:"en-US").contains("cents"), "US price")
+    check(LabPronunciation.read("03/04/2026",language:"en-US").contains("March"), "US calendar")
+    check(LabPronunciation.read("03/04/2026",language:"da-DK").contains("april"), "Danish calendar")
+    check(LabPronunciation.read("12 34 56 78",language:"da-DK").contains("otte"), "phone")
+    check(LabPronunciation.read("53%",language:"en-US").contains("percent"), "percent")
+    let pcm = [Float](repeating:0.2,count:1100) + [Float](repeating:0,count:200)
+    let trimmed = LabVoiceFilter.process(pcm,hz:100)
+    check(trimmed.count == 1175 && trimmed[0] > pcm[0], "pause and gain")
+    let legacy = LabVoiceSettings()
+    let encoded = try JSONEncoder().encode(legacy)
+    let decoded = try JSONDecoder().decode(LabVoiceSettings.self,from:encoded)
+    check(decoded.style == nil, "old voice")
+    print("PASS language, audio processing, advisory and settings")
     var bot = LabBot()
     let speech = LabSpeech()
     let item = AgentRecord(id: UUID(), answer: "[latter] Hej igen.")
@@ -175,13 +202,13 @@ func check(_ result: Bool, _ why: String) {
     LabEleven.mock = nil
     bot.access.cloud = false
     bot.access.services = false
-    for kind in [LabVoiceChoice.Kind.system, .clone, .supertonic] {
+    for kind in [LabVoiceChoice.Kind.system, .clone, .supertonic, .pico, .pocket] {
         bot.speech.select(LabVoiceChoice(kind:kind, id:"offline", name:"Offline"))
         speech.toggle(item, bot:bot, automatic:true)
         try await finish()
         check(speech.error == nil && speech.consent == nil, "offline \(kind)")
     }
-    check(AVAudioPlayer.played.suffix(3) == ["Hej igen.", "clone Hej igen.", "super Hej igen."].map { Data($0.utf8) },
+    check(AVAudioPlayer.played.suffix(5) == ["Hej igen.", "clone Hej igen.", "super Hej igen.", "pico Hej igen.", "pocket Hej igen."].map { Data($0.utf8) },
           "all local routes")
     let long = String(repeating:"Lang tekst. ", count:40)
     ask(long, studio:true)
@@ -189,7 +216,7 @@ func check(_ result: Bool, _ why: String) {
     ask(long)
     try await finish()
     check(speech.error == nil && AVAudioPlayer.played.count > 6, "segmented chat speech")
-    print("PASS LabSpeech · offline Apple/clone/Supertonic dispatch and segmented chat with audio doubles")
+    print("PASS LabSpeech · offline Apple/clone/Supertonic/Pico/Pocket dispatch and segmented chat with audio doubles")
 }
 try await test()
 """

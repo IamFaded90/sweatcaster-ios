@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor struct LabConnections: View {
     let owner:UUID
     let servicesAllowed:Bool
+    let cloudAllowed:Bool
     let allowGrant:Bool
     let onGrant:(LabServiceGrant) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -15,8 +16,26 @@ import SwiftUI
     @State private var user = ""
     @State private var candidates = [LabServices.Candidate]()
     @State private var dynamicCandidates = [LabServices.PrivateAccount]()
+    @State private var search = ""
+    private func matches(_ name:String) -> Bool {
+        search.isEmpty || name.localizedCaseInsensitiveContains(search)
+    }
+    private func connectGoogle() {
+        mode = .direct
+        service = .gmail
+        let configured = Bundle.main.object(forInfoDictionaryKey:"GIDClientID") as? String
+        let existing = rows.first { $0.mode == .direct && $0.service?.microsoft == false }?.client
+        if let id = [configured, existing].compactMap({ $0 }).first(where:{ $0.hasSuffix(".apps.googleusercontent.com") }) {
+            client = id
+            add()
+        } else {
+            gmailSetup = true
+        }
+    }
     @State private var catalog = false
     @State private var exchange = false
+    @State private var startGmail = false
+    @State private var gmailSetup = false
     @State private var imported = [LabCatalogPackage.Service]()
     @State private var removingSuggestion:LabCatalogPackage.Service?
     @State private var showDefinitions = true
@@ -32,8 +51,9 @@ import SwiftUI
     @State private var configuring:LabServiceAccount?
     @State private var work:Task<Void,Never>?
 
-    init(owner:UUID, servicesAllowed:Bool = true, allowGrant:Bool = true, onGrant:@escaping (LabServiceGrant) -> Void) {
+    init(owner:UUID, servicesAllowed:Bool = true, allowGrant:Bool = true, cloudAllowed:Bool = false, onGrant:@escaping (LabServiceGrant) -> Void) {
         self.owner = owner
+        self.cloudAllowed = cloudAllowed
         self.servicesAllowed = servicesAllowed
         self.allowGrant = allowGrant
         self.onGrant = onGrant
@@ -100,6 +120,24 @@ import SwiftUI
         NavigationStack {
             List {
                 if servicesAllowed {
+                    Section("Plugins") {
+                        if matches("Gmail Google e-mail") {
+                            Button(action:connectGoogle) {
+                                Label("Vælg Gmail-konto",systemImage:"envelope")
+                            }
+                        }
+                        if cloudAllowed {
+                            ForEach(LabCloudProvider.allCases,id:\.self) { provider in
+                                if matches(provider.title) {
+                                    NavigationLink {
+                                        LabCloudView(owner:owner,initialProvider:provider)
+                                    } label: {
+                                        Label(provider.title,systemImage:"cloud")
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Section {
                         if allowGrant && !rows.isEmpty {
                             Button { catalog = true } label: { Label("Søg i mine værktøjer",systemImage:"magnifyingglass") }
@@ -113,7 +151,7 @@ import SwiftUI
                 }
                 if !rows.isEmpty {
                     Section {
-                        ForEach(rows) { row in saved(row) }
+                        ForEach(rows.filter { matches($0.display) }) { row in saved(row) }
                     } header: {
                         Text("Kun denne bot")
                     } footer: {
@@ -146,7 +184,8 @@ import SwiftUI
                         .padding().frame(maxWidth:.infinity,alignment:.leading).background(.regularMaterial)
                 }
             }
-            .navigationTitle("Forbindelser")
+            .searchable(text:$search,prompt:"Søg efter plugin eller konto")
+            .navigationTitle("Plugins og forbindelser")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Luk") { dismiss() } } }
             .onAppear { refresh() }
@@ -174,6 +213,23 @@ import SwiftUI
                 Button("Annuller",role:.cancel) {}
             } message: { row in
                 Text("Fjern \(row.display) og nøglen fra denne bot. Tidligere chats bevares. Adgang hos udbyderen tilbagekaldes separat.")
+            }
+            .sheet(isPresented:$gmailSetup,onDismiss:{
+                if startGmail { startGmail = false; if servicesAllowed { add() } }
+            }) {
+                NavigationStack {
+                    Form {
+                        Text("Giv denne bot adgang til at læse Gmail med din Google-konto.")
+                        TextField("Google OAuth-klient-id til iOS",text:$client)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button("Fortsæt til Google") {
+                            startGmail = true
+                            gmailSetup = false
+                        }.disabled(client.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }
+                    .navigationTitle("Forbind Gmail")
+                    .toolbar { Button("Annuller") { gmailSetup = false } }
+                }
             }
             .sheet(isPresented:$exchange,onDismiss:{ showDefinitions = true; refresh() }) { LabCatalogExchange(owner:owner) }
             .sheet(isPresented:$catalog) {

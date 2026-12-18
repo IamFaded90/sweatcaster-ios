@@ -2,11 +2,13 @@ import Foundation
 
 struct LabVoiceChoice: Codable, Equatable, Hashable, Sendable {
     enum Kind: String, Codable, Sendable {
-        case system, clone, supertonic, eleven
+        case system, clone, supertonic, eleven, pico, pocket
         var label: String {
             switch self {
             case .system: return "Apple"
             case .clone: return "Egen stemme"
+            case .pocket: return "Pocket TTS"
+            case .pico: return "Plapre Pico"
             case .supertonic: return "Supertonic 3"
             case .eleven: return "ElevenLabs"
             }
@@ -25,6 +27,7 @@ struct LabVoiceSettings: Codable, Equatable, Sendable {
     var rate = 1.0
     var pitch = 1.0
     var automatic = false
+    var style: String?
 
     mutating func select(_ voice: LabVoiceChoice) {
         choice = voice
@@ -34,6 +37,101 @@ struct LabVoiceSettings: Codable, Equatable, Sendable {
     var playbackRate: Float { Float(rate.isFinite ? min(1.35, max(0.7, rate)) : 1) }
     var pitchMultiplier: Float { Float(pitch.isFinite ? min(1.25, max(0.75, pitch)) : 1) }
     var readsNewAnswers: Bool { automatic && choice.local }
+}
+
+enum LabVoiceFilter {
+    static func process(_ input:[Float], hz:Int) -> [Float] {
+        let peak = input.reduce(Float.zero) { max($0,abs($1)) }
+        guard peak > 0.0001, peak.isFinite, hz > 0 else { return input }
+        let gain = min(3,0.87 / peak)
+        var output = [Float]()
+        var quiet = 0
+        var envelope: Float = 1
+        for x in input {
+            quiet = abs(x) < peak * 0.006 ? quiet + 1 : 0
+            if quiet > hz * 3 / 4 { continue }
+            let target: Float = quiet > hz / 8 ? 0.35 : 1
+            envelope += (target - envelope) * (target < envelope ? 0.002 : 0.1)
+            output.append(x * gain * envelope)
+        }
+        return output.count >= hz * 10 ? output : input.map { $0 * gain }
+    }
+    static func compare(_ expected:String,_ actual:String) -> String {
+        // Kilde / AgentKerne / LokalTale.ord and gentagerStart, adapted to DA/EN.
+        func tokens(_ text:String) -> [Substring] {
+            text.precomposedStringWithCanonicalMapping.lowercased()
+                .replacingOccurrences(of: #"['’]"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"[^\p{L}\p{M}\p{N}]+"#, with: " ", options: .regularExpression)
+                .split(separator:" ")
+        }
+        let target = tokens(expected), heard = tokens(actual)
+        if target == heard { return "Genkendte ord matcher teksten. Du bedømmer udtalen." }
+        if !heard.isEmpty && target.starts(with:heard) { return "Mulig afkortning. iPhone hørte: " + actual }
+        if !target.isEmpty && heard.starts(with:target) && heard.dropFirst(target.count).starts(with:target.prefix(2)) {
+            return "Mulig gentagelse. iPhone hørte: " + actual
+        }
+        return "Mulig forskel i ord eller tal. iPhone hørte: " + actual
+    }
+}
+
+enum LabPronunciation {
+    static func read(_ input: String, language: String) -> String {
+        guard input.count <= 16000 else { return input }
+        let da = language == "da-DK"
+        let numbers = NumberFormatter()
+        numbers.locale = Locale(identifier: language)
+        numbers.numberStyle = .spellOut
+        func words(_ value: Int) -> String { numbers.string(from: NSNumber(value:value)) ?? String(value) }
+        var result = input
+        func replace(_ pattern: String, _ replacement: ([String]) -> String) {
+            guard let re = try? NSRegularExpression(pattern:pattern) else { return }
+            let source = result as NSString
+            for hit in re.matches(in:result,range:NSRange(location:0,length:source.length)).reversed() {
+                let groups = (0..<hit.numberOfRanges).map { hit.range(at:$0).location == NSNotFound ? "" : source.substring(with:hit.range(at:$0)) }
+                result = (result as NSString).replacingCharacters(in:hit.range, with:replacement(groups))
+            }
+        }
+        replace(#"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])"#) { g in
+            guard let hour = Int(g[1]), let minute = Int(g[2]) else { return g[0] }
+            if minute == 0 { return words(hour) + (da ? " nul nul" : " hundred") }
+            let zero = minute < 10 ? (da ? " nul " : " oh ") : " "
+            return words(hour) + zero + words(minute)
+        }
+        let format = DateFormatter()
+        format.locale = numbers.locale
+        format.calendar = Calendar(identifier:.gregorian)
+        format.dateStyle = .long
+        func date(_ year:Int, _ month:Int, _ day:Int, _ original:String) -> String {
+            var calendar = Calendar(identifier:.gregorian)
+            calendar.timeZone = format.timeZone
+            guard let stamp = calendar.date(from:DateComponents(year:year,month:month,day:day)),
+                  calendar.component(.day,from:stamp) == day,
+                  calendar.component(.month,from:stamp) == month else { return original }
+            return format.string(from:stamp)
+        }
+        replace(#"(?<![\w/-])([0-9]{4})-([0-9]{2})-([0-9]{2})(?![\w/-])"#) { g in
+            date(Int(g[1])!,Int(g[2])!,Int(g[3])!,g[0])
+        }
+        replace(#"(?<![\w/])([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})(?![\w/])"#) { g in
+            date(Int(g[3])!,Int(g[da ? 2 : 1])!,Int(g[da ? 1 : 2])!,g[0])
+        }
+        replace(da ? #"(?<![\w.,])([0-9]{1,3}(?:\.[0-9]{3}){1,3}|[0-9]{1,12})(?:,([0-9]{2}))?\s*(?:kr\.?|DKK)(?!\w)"# : #"(?<![\w.])\$([0-9]{1,3}(?:,[0-9]{3}){1,3}|[0-9]{1,12})(?:\.([0-9]{2}))?(?!\w|[.,][0-9])"#) { g in
+            guard let amount = Int(g[1].replacingOccurrences(of:da ? "." : ",",with:"")) else { return g[0] }
+            let cents = Int(g[2]) ?? 0
+            let unit = da ? (amount == 1 ? " krone" : " kroner") : (amount == 1 ? " dollar" : " dollars")
+            return (da && amount == 1 ? "en" : words(amount)) + unit + (cents == 0 ? "" : (da ? " og " : " and ") + words(cents) + (da ? " øre" : cents == 1 ? " cent" : " cents"))
+        }
+        replace(#"(?<![\w.,])([0-9]{1,6})\s*%(?!\w)"#) { g in
+            words(Int(g[1])!) + (da ? " procent" : " percent")
+        }
+        replace(da ? #"(?<![\d+])(?:\+45[ -]?)?(?:[0-9]{2}[ -]){3}[0-9]{2}(?!\d)"# : #"(?<![\d+])(?:\+1[ -]?)?(?:\([0-9]{3}\) ?|[0-9]{3}[ -])[0-9]{3}[ -][0-9]{4}(?!\d)"#) { g in
+            (g[0].hasPrefix("+") ? "plus " : "") + g[0].compactMap { $0.wholeNumberValue }.map(words).joined(separator:" ")
+        }
+        replace(da ? #"\b(?:kl\.|f\.eks\.|bl\.a\.)(?=\s)"# : #"\b(?:e\.g\.|i\.e\.)(?=\s)"#) {
+            ["kl.":"klokken","f.eks.":"for eksempel","bl.a.":"blandt andet","e.g.":"for example","i.e.":"that is"][$0[0]] ?? $0[0]
+        }
+        return result
+    }
 }
 
 enum LabVoiceFailure: LocalizedError {
@@ -72,6 +170,8 @@ enum LabVoicePlan {
 
     static func clipLimit(_ kind: LabVoiceChoice.Kind) -> Int {
         switch kind {
+        case .pocket: return 220
+        case .pico: return 130
         case .clone: return 185
         case .supertonic: return 220
         case .system: return 500

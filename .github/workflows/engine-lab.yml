@@ -47,9 +47,13 @@ jobs:
             tools/package_memory_request.py
           sparse-checkout-cone-mode: false
       - name: Configure isolated test target
+        env:
+          GOOGLE_IOS_CLIENT_ID: ${{ vars.GOOGLE_IOS_CLIENT_ID }}
         run: |
           set -euo pipefail
+          test -n "$GOOGLE_IOS_CLIENT_ID" || { echo "::error::GOOGLE_IOS_CLIENT_ID mangler"; exit 1; }
           python3 EngineLab/project.py
+          test "$(plutil -extract GIDClientID raw EngineLab/Lab-Info.plist)" = "$GOOGLE_IOS_CLIENT_ID"
           plutil -lint FadedEngine.xcodeproj/project.pbxproj
           xcodebuild -version
       - uses: actions/cache@v4

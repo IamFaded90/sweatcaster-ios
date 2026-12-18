@@ -1,18 +1,19 @@
 import ChatterboxCoreML
+public typealias LabDanishWeight = RoestWeight
 import CoreML
 import Foundation
 import PerthCoreML
 
 public enum CloneRuntime {
-    public static func modelDirectory(root: URL) -> URL {
-        ModelRepository.downloadDirectory(hfHome: root, repoId: ModelRepository.defaultMultilingualRepoId)
+    public static func modelDirectory(root: URL, turbo: Bool = false) -> URL {
+        ModelRepository.downloadDirectory(hfHome: root, repoId: turbo ? ModelRepository.defaultRepoId : ModelRepository.defaultMultilingualRepoId)
     }
     public static func watermarkDirectory(root: URL) -> URL {
         ModelRepository.downloadDirectory(hfHome: root, repoId: ModelRepository.perthRepoId)
     }
     /// Explicit installation only. Normal synthesis never calls the Hub.
-    public static func download(root: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> [String: Int] {
-        let packs = [(ModelRepository.defaultMultilingualRepoId, ModelRepository.Variant.multilingual.runtimeGlobs),
+    public static func download(root: URL, turbo: Bool = false, progress: @escaping @Sendable (Double) -> Void) async throws -> [String: Int] {
+        let packs = [(turbo ? ModelRepository.defaultRepoId : ModelRepository.defaultMultilingualRepoId, turbo ? ModelRepository.Variant.turbo.runtimeGlobs : ModelRepository.Variant.multilingual.runtimeGlobs),
                      (ModelRepository.perthRepoId, ModelRepository.perthGlobs)]
         var installed: [String: Int] = [:]
         for (index, (repo, globs)) in packs.enumerated() {
@@ -74,18 +75,28 @@ public actor CloneVoiceEngine {
         try Task.checkCancellation(); try cloner.cloneVoice(from: reference, to: output)
         try Task.checkCancellation()
     }
-    public func samples(text: String, voice: URL, root: URL, language: String) async throws -> [Float] {
+    public func samples(text: String, voice: URL, root: URL, language: String, style: String? = nil) async throws -> [Float] {
         try Task.checkCancellation(); idle?.cancel()
-        let directory = CloneRuntime.modelDirectory(root: root)
-        if model == nil || cachedDirectory != directory {
+        let roest = language == "da" ? RoestWeight(rawValue:style ?? "") : nil
+        let turbo = (style == "Turbo" && language == "en") || roest == .small
+        let directory = CloneRuntime.modelDirectory(root: root, turbo: turbo)
+        let identity = roest?.file ?? directory
+        if model == nil || cachedDirectory != identity {
+            model = nil; cachedDirectory = nil
             // Load an installed watermark directly: no automatic network fallback.
             let mark = try PerthWatermarker(modelDirectory: CloneRuntime.watermarkDirectory(root: root), computeUnits: .cpuAndNeuralEngine)
-            model = try await ChatterboxCoreMLModel.load(from: directory, watermarker: PerthWatermark(watermarker: mark))
-            cachedDirectory = directory
+            model = try await ChatterboxCoreMLModel.load(from: directory, roest: roest?.file, watermarker: PerthWatermark(watermarker: mark))
+            cachedDirectory = identity
         }
-        guard let model, model.loadedVariant == .multilingual else { throw URLError(.cannotDecodeContentData) }
+        guard let model, model.loadedVariant == (turbo ? .turbo : .multilingual) else { throw URLError(.cannotDecodeContentData) }
         defer { idle = Task { do { try await Task.sleep(for: .seconds(15)) } catch { return }; unload() } }
-        let options = GenerationOptions.multilingual(language: language, maxTokens: 700)
+        let options: GenerationOptions
+        switch style {
+        case "Turbo" where turbo, "Røst 350M": options = GenerationOptions(maxTokens:700)
+        case "Rolig": options = .multilingual(language: language, exaggeration: 0.5, cfgWeight: 0.35, maxTokens: 700)
+        case "Livlig": options = .multilingual(language: language, exaggeration: 1.6, cfgWeight: 0.5, maxTokens: 700)
+        default: options = .multilingual(language: language, maxTokens: 700)
+        }
         var samples: [Float] = []
         for try await chunk in model.generateStream(text, voice: voice, options: options) {
             try Task.checkCancellation()

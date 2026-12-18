@@ -33,7 +33,7 @@ private struct LabPCStatus: Decodable {
     }
 }
 
-private struct LabPCScanner: UIViewControllerRepresentable {
+struct LabPCScanner: UIViewControllerRepresentable {
     let completed: (Result<String, Error>) -> Void
     @MainActor final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         let completed: (Result<String, Error>) -> Void

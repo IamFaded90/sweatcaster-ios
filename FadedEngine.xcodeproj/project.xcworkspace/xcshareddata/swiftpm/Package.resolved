@@ -1,20 +1,20 @@
 {
   "pins": [
     {
-      "identity": "chatterbox-coreml",
-      "kind": "remoteSourceControl",
-      "location": "https://github.com/iliasaz/chatterbox-coreml",
-      "state": {
-        "revision": "b8288834e783f3a6210757fbaf62f9014220bff9"
-      }
-    },
-    {
       "identity": "eventsource",
       "kind": "remoteSourceControl",
       "location": "https://github.com/mattt/EventSource.git",
       "state": {
         "revision": "bb4b61273b5a976bb571859c17f903ebc3439df1",
         "version": "1.6.0"
+      }
+    },
+    {
+      "identity": "fluidaudio",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/FluidInference/FluidAudio.git",
+      "state": {
+        "revision": "7c22cc6131a618302283e6c13f92e7d66e432ddc"
       }
     },
     {

@@ -1,6 +1,7 @@
 import Foundation
 #if canImport(SwiftUI)
 import SwiftUI
+import FadedAILlamaRuntime
 #endif
 import PhoneAgentCore
 
@@ -66,7 +67,7 @@ struct LabCloudRequest {
 }
 
 @MainActor final class LabChat: ObservableObject {
-    @Published var models = GGUFPhoneModel.installed
+    @Published var models = LabMoEPack.chatModels
     @Published var selected = UserDefaults.standard.string(forKey:"EngineLab.selected") ?? "" {
         didSet { UserDefaults.standard.set(selected,forKey:"EngineLab.selected") }
     }
@@ -347,7 +348,7 @@ struct LabCloudRequest {
             try FileManager.default.removeItem(at:GGUFPhoneModel.path(for:model.uuid))
             GGUFPhoneRuntime.forgetProfile(for:model.id)
             LabPolicy.forget(model:model)
-            models = GGUFPhoneModel.installed
+            models = LabMoEPack.chatModels
             if selected == model.id { selected = models.first?.id ?? ""; timing = ""; revise = nil }
         } catch { notice = error.localizedDescription }
     }
@@ -402,7 +403,7 @@ struct LabCloudRequest {
                 if let text { attachment = text; revise = nil; web = false; connection = nil }
                 else {
                     GGUFPhoneRuntime.releaseIdleWeights()
-                    models = GGUFPhoneModel.installed
+                    models = LabMoEPack.chatModels
                     useLocalAfterImport()
                     selected = models.first { $0.url.lastPathComponent == name }?.id ?? selected
                     timing = ""
@@ -825,6 +826,26 @@ struct LabCloudRequest {
         #endif
         let cap = LabPolicy.limit(model,structured:structured)
         let limit = !structured && bot.thread.effort == .fast ? min(cap,192) : cap
+        #if canImport(UIKit)
+        if model.format == .swiftletHeretic35 {
+            guard LabMoEPack.ready else { throw PhoneModelError.invalidBundle }
+            GGUFPhoneRuntime.releaseIdleWeights()
+            let messages = try LabMoEMessages.make(prompt:prompt, rules:rules,
+                history:history.map { ($0.prompt, $0.reply) })
+            let started = ProcessInfo.processInfo.systemUptime
+            let answer: String
+            do {
+                answer = try await FlashMoEPhone.stream(modelDir:model.url, messages:messages,
+                maxTokens:min(Int(limit),2048), onReady:{}, onText:{ _ in })
+            } catch FlashMoEPhone.Failure.memory { throw GGUFPhoneRuntime.Failure.memoryPressure }
+              catch FlashMoEPhone.Failure.temperature { throw GGUFPhoneRuntime.Failure.thermalPressure }
+              catch FlashMoEPhone.Failure.truncated { throw PhoneAgentGenerationError.truncated }
+            try Task.checkCancellation()
+            outcome = .ok
+            timing = String(format:"Swiftlet MoE · %.1f sek.",ProcessInfo.processInfo.systemUptime - started)
+            return answer
+        }
+        #endif
         let report = try await GGUFPhoneRuntime.generate(model,prompt:prompt,instructions:rules,history:history,
             maximumTokens:limit,taskContext:structured,objectReply:structured,
             reuseWeights:!probe,recordProfile:!probe) { [weak self] partial in

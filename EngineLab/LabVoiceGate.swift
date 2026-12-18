@@ -9,7 +9,7 @@ import Foundation
     private static var clearing = false
     private static var pendingRelease = false
     private static var idle: Task<Void, Never>?
-    enum Engine { case supertonic, clone }
+    enum Engine { case supertonic, clone, pico, pocket }
     private static var resident: Engine?
     static var busy: Bool { active != nil || clearing }
     static var needsPreparation: Bool { busy || resident != nil }
@@ -90,7 +90,14 @@ import Foundation
         try await reserve(.rendering)
         defer { active = nil }
         #if canImport(UIKit) && !LAB_VOICE_GATE_CHECKS
-        let span = LabMetrics.shared.begin(engine == .clone ? .clone : .supertonic)
+        let label: LabObservation.Engine
+        switch engine {
+        case .clone: label = .clone
+        case .pico: label = .pico
+        case .pocket: label = .pocket
+        case .supertonic: label = .supertonic
+        }
+        let span = LabMetrics.shared.begin(label)
         #endif
         do {
             try Task.checkCancellation()

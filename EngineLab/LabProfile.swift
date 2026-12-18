@@ -57,7 +57,7 @@ struct LabProfile: View {
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Luk") { dismiss() } } }
             .sheet(isPresented:$editing) { LabBots(chat:chat,editCurrent:true) }
             .sheet(isPresented:$connections,onDismiss:{ if chat.connection != nil { dismiss() } }) {
-                LabConnections(owner:chat.bot.id,servicesAllowed:chat.bot.access.services) { grant in chat.grant(grant) }
+                LabConnections(owner:chat.bot.id,servicesAllowed:chat.bot.access.services,cloudAllowed:chat.bot.access.cloud) { grant in chat.grant(grant) }
             }
             .sheet(isPresented:$browser) { LabPrivateBrowser() }
             .sheet(isPresented:$cloud,onDismiss:{ chat.refreshCloud() }) { LabCloudView(owner:chat.bot.id) }

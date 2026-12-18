@@ -28,5 +28,7 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Lås din private chat op på iPhone.</string>
 </dict>
 </plist>
