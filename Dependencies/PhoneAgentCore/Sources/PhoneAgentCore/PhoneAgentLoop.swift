@@ -73,7 +73,8 @@ public enum PhoneAgentContextError: LocalizedError {
     }
     public func run(_ id: UUID, tools: [AgentToolSpec], model: Model, review: Model? = nil, execute: Execute,
                     validate: @MainActor (AgentCall, AgentRecord) throws -> Void = { _, _ in }, limit: Int = 16, useMemory: Bool = true,
-                    requiredReads requestedReads: Set<String> = [], planning: Bool = false, compactProfile: Bool = false,
+                    requiredReads requestedReads: Set<String> = [], fixedReads: [String] = [],
+                    planning: Bool = false, compactProfile: Bool = false,
         allowOptionalRead: Bool = false,
         semantic: [UUID: AgentTaskStore.MemoryMatch] = [:],
         semanticTools: [String:Float] = [:],
@@ -83,6 +84,13 @@ public enum PhoneAgentContextError: LocalizedError {
         func checkSteering() throws { if steeringPending() { throw SteeringBoundary.reached } }
         guard active.insert(id).inserted else { throw PhoneAgentError.active }
         defer { active.remove(id) }
+        // The caller has already selected and authorized these immutable reads.
+        // No names or arguments from the model can enter this list.
+        guard fixedReads.count <= 3, Set(fixedReads).count == fixedReads.count,
+              Set(fixedReads).isSubset(of:requestedReads), fixedReads.allSatisfy({ name in
+                  tools.contains { $0.name == name && $0.allowsEmptyQuery && !$0.approval &&
+                      !$0.changesData && !$0.replaySafe && $0.inputSources.isEmpty }
+              }) else { throw PhoneAgentError.invalid("Kontrollér de godkendte opslag.") }
         var task = try store.load(id)
         guard task.state != .completed, task.state != .awaitingApproval else { return task }
         task.clarification = nil
@@ -351,7 +359,7 @@ public enum PhoneAgentContextError: LocalizedError {
         }
         do {
             let inboxQuery = requiredReads.isSubset(of: ["mail_find"]) ? AgentMailEvidence.inboxReviewQuery(for: task) : nil
-            if directPage == nil, inboxQuery == nil, planning, shape == .multi, task.cloudProvider == nil, task.attemptedPlanning != true,
+            if directPage == nil, inboxQuery == nil, fixedReads.isEmpty, planning, shape == .multi, task.cloudProvider == nil, task.attemptedPlanning != true,
                task.workPlan?.planSource != "model", allowedTools.count >= 2, limit > 1 {
                 try Task.checkCancellation()
                 try checkSteering()
@@ -406,9 +414,22 @@ public enum PhoneAgentContextError: LocalizedError {
             }
             let turnBudget = max(1, min(optionalRead ? 5 : 32, limit))
             var decisions = AgentDecisionWindow()
+            var dispatched = Set<String>()
             for turn in 0..<turnBudget {
                 try checkSteering()
                 try Task.checkCancellation()
+                // Use the ordinary validator, event journal, executor and receipt
+                // checks. Never ask a model to rediscover an approved argument.
+                if task.pending == nil, !fixedReads.isEmpty, let name = fixedReads.first(where: { missingReads().contains($0) }) {
+                    guard dispatched.insert(name).inserted, let spec = catalog[name],
+                          spec.allowsEmptyQuery, !spec.changesData, !spec.approval, !spec.replaySafe else {
+                        task.state = .needsHelp
+                        task.message = "Opslaget er ikke bekræftet. Gennemgå adgangen før et nyt forsøg."
+                        try commit(&task)
+                        return task
+                    }
+                    task.pending = AgentCall(tool:name,input:"{}")
+                }
                 if let target = directPage, AgentSharedLink.receipt(task, for: target) == nil {
                     guard catalog["web_read"] != nil,
                           task.pending == nil || (task.pending?.tool == "web_read" && task.pending?.input == target) else {

@@ -1,0 +1,204 @@
+{
+  "repository": "FluidInference/supertonic-3-coreml",
+  "revision": "2b5b939dfa1bca362c5212dcafeb8aadde90b1bc",
+  "prefix": "",
+  "files": [
+    {
+      "name": "DurationPredictor_v2.mlmodelc/analytics/coremldata.bin",
+      "size": 243,
+      "hash": "d8bfa7996e1b4c0e26c9c1edc3861f28726bbd30f74d4a7519e69ef78c1b2d1c"
+    },
+    {
+      "name": "DurationPredictor_v2.mlmodelc/coremldata.bin",
+      "size": 426,
+      "hash": "f4f1630670632dd149787fb6ea4f934ab915c390a88d87a4e825ca58f041b4b2"
+    },
+    {
+      "name": "DurationPredictor_v2.mlmodelc/model.mil",
+      "size": 105229,
+      "hash": "0b73a6a022dc31a198c17e2edca1538f8414885b"
+    },
+    {
+      "name": "DurationPredictor_v2.mlmodelc/weights/weight.bin",
+      "size": 1797952,
+      "hash": "7f709c544087966d6b2538ac50b7a4014d6e1049e21d713cf3bc71c4c5b9307c"
+    },
+    {
+      "name": "LICENSE",
+      "size": 15007,
+      "hash": "1e2cbe6cef94c8cdf3ed1fcebc0f5317ca7ad5a1"
+    },
+    {
+      "name": "TextEncoder_v2.mlmodelc/analytics/coremldata.bin",
+      "size": 243,
+      "hash": "973b90afda5d837c037cef2dcbbda275f005eeeb55f2712ca6fbcfa68220f5b5"
+    },
+    {
+      "name": "TextEncoder_v2.mlmodelc/coremldata.bin",
+      "size": 432,
+      "hash": "c1177e3e03cc4130e5dca18eb007f20573bf95d3938abf62ab2d3470b04cbe7f"
+    },
+    {
+      "name": "TextEncoder_v2.mlmodelc/model.mil",
+      "size": 158547,
+      "hash": "26a3afd70795027bf7d7df32acddba93e33953f5"
+    },
+    {
+      "name": "TextEncoder_v2.mlmodelc/weights/weight.bin",
+      "size": 18022016,
+      "hash": "7c7afa5d02426a8a363c9cef0e27ce64a5c57a67d1a59f60aac0ac58ffb9877f"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L128_int6.mlmodelc/analytics/coremldata.bin",
+      "size": 243,
+      "hash": "13cece5dc645c542ec2b26a45d9d4d1a417511eadcef491d265edfdad160fb7b"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L128_int6.mlmodelc/coremldata.bin",
+      "size": 553,
+      "hash": "e0e863f61bb384f8db2de50948dbdc391357945af6bce6deb327460cbe6625a7"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L128_int6.mlmodelc/model.mil",
+      "size": 373429,
+      "hash": "18ce83410024c1422caa0a4eb51754a423d6376f"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L128_int6.mlmodelc/weights/weight.bin",
+      "size": 48101120,
+      "hash": "72b5e863e923e8dd37071f9bcc2cb17f7e42b4565306bbf9169f5b7ba9b43935"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L256_int6.mlmodelc/analytics/coremldata.bin",
+      "size": 243,
+      "hash": "c8457c157a24300793d4aec77935799b323576549630c285eb5427052e9d5eb6"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L256_int6.mlmodelc/coremldata.bin",
+      "size": 553,
+      "hash": "c4d18f2b1f6404bae4cc39af4538ba9cd170c0e8c5ae32f86d29e45f614348ae"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L256_int6.mlmodelc/model.mil",
+      "size": 373648,
+      "hash": "e75671e648506d6d0333006775ba6c66153b1a90"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L256_int6.mlmodelc/weights/weight.bin",
+      "size": 48102208,
+      "hash": "c420cab08b8d875652e366c2e9a9cdcc3d5845ba4f2a944330fc7d6ede4bbb2e"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L512_int6.mlmodelc/analytics/coremldata.bin",
+      "size": 243,
+      "hash": "5c3d417a90199c4605339174c82196a1157d455966f35c70f8ce6859c95fac9c"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L512_int6.mlmodelc/coremldata.bin",
+      "size": 553,
+      "hash": "e13b27d31d2c0b3e8875500d5b4dfe254ad4c447e854a0e053045eba86c1b656"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L512_int6.mlmodelc/model.mil",
+      "size": 373648,
+      "hash": "a685f98811bbf9d8ca2c3b1fc0cc4763e7762447"
+    },
+    {
+      "name": "VectorEstimatorVariants/VectorEstimator_v2_L512_int6.mlmodelc/weights/weight.bin",
+      "size": 48103232,
+      "hash": "005d553c70f2b19969c8968eb7aceb411de7d83cc8a7778e78435d9b39ce2ff0"
+    },
+    {
+      "name": "Vocoder.mlmodelc/analytics/coremldata.bin",
+      "size": 243,
+      "hash": "4fe1b825137629a96dc58a1339bc4ece32041b755f99d638f21a153f2e7faed6"
+    },
+    {
+      "name": "Vocoder.mlmodelc/coremldata.bin",
+      "size": 388,
+      "hash": "dbf54fc98879ee1c9a213452e16d09367f3c34ad489b175bcae7ef5f74f8d121"
+    },
+    {
+      "name": "Vocoder.mlmodelc/model.mil",
+      "size": 75626,
+      "hash": "34a4ffeca5ce8725b9f0cd2a55b061ade408cc81"
+    },
+    {
+      "name": "Vocoder.mlmodelc/weights/weight.bin",
+      "size": 50672512,
+      "hash": "b45e4c17a45cc4de30dcedae9f662548aa35f8f9763632c342b8bbef3089fcee"
+    },
+    {
+      "name": "tts.json",
+      "size": 8253,
+      "hash": "28575b0793c92607a0f0a292550df9bd17709a79"
+    },
+    {
+      "name": "unicode_indexer.json",
+      "size": 277676,
+      "hash": "3aaf4d33024aff0be455633c24b3636b3a810150"
+    },
+    {
+      "name": "voice_styles/F1.json",
+      "size": 292046,
+      "hash": "421365f307ed1535d8da16845031d0e9fa3e60c5"
+    },
+    {
+      "name": "voice_styles/F2.json",
+      "size": 292423,
+      "hash": "b09a3a433df8a4856d1d7d64736a56ddf37a4ea3"
+    },
+    {
+      "name": "voice_styles/F3.json",
+      "size": 290794,
+      "hash": "a366f94c77c4b440404071f1a52bed3ccf83a5ff"
+    },
+    {
+      "name": "voice_styles/F4.json",
+      "size": 291808,
+      "hash": "39c78a52795320c6101b7eaf984c0e2352fbdc18"
+    },
+    {
+      "name": "voice_styles/F5.json",
+      "size": 291479,
+      "hash": "06983f8816ad00a8eeb7efd37a33d457587e16f8"
+    },
+    {
+      "name": "voice_styles/M1.json",
+      "size": 291748,
+      "hash": "bddfff85a7c4c140c11620bd7005d86681dccdac"
+    },
+    {
+      "name": "voice_styles/M2.json",
+      "size": 292055,
+      "hash": "602ff6c4d6d48cdb71c37461f7c175d71fe8b34b"
+    },
+    {
+      "name": "voice_styles/M3.json",
+      "size": 290198,
+      "hash": "000b60436b77619b933fdc33628ad737595e6794"
+    },
+    {
+      "name": "voice_styles/M4.json",
+      "size": 291522,
+      "hash": "aae253ae81185fa06a6469c3f1cdff04ed121ddf"
+    },
+    {
+      "name": "voice_styles/M5.json",
+      "size": 291469,
+      "hash": "0536b252698830f8536c077edcb94e1ce4768ab6"
+    }
+  ],
+  "voices": [
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "M1",
+    "M2",
+    "M3",
+    "M4",
+    "M5"
+  ]
+}

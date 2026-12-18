@@ -41,6 +41,8 @@ public struct AgentReceipt: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
+    /// Optional for records saved before conversations were introduced.
+    public var conversationID: UUID? = nil
     public enum State: String, Codable, Sendable { case queued, running, paused, awaitingApproval, completed, needsHelp }
     public let id: UUID
     public let owner: UUID

@@ -18,15 +18,30 @@ public enum CloneRuntime {
         for (index, (repo, globs)) in packs.enumerated() {
             try Task.checkCancellation()
             guard let remote = await ModelRepository.remoteManifest(repoId: repo), !remote.isEmpty else { throw URLError(.cannotLoadFromNetwork) }
+            // Validate remote filenames before either disk inspection or the SDK transfer.
+            guard remote.keys.allSatisfy({ path in
+                !path.isEmpty && path.utf8.count <= 1024 && path.rangeOfCharacter(from: .controlCharacters) == nil &&
+                !path.contains("\\") && !path.contains(":") &&
+                path.split(separator: "/", omittingEmptySubsequences: false)
+                    .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+            }) else { throw URLError(.cannotParseResponse) }
             let expected = remote.filter { path, size in size > 0 && globs.contains { glob in
                 if let star = glob.firstIndex(of: "*") { return path.hasPrefix(String(glob[..<star])) }
                 return path == glob
             } }
             guard !expected.isEmpty, expected.count <= 1_000 else { throw URLError(.cannotParseResponse) }
-            let target = ModelRepository.downloadDirectory(hfHome: root, repoId: repo)
-            let needed = expected.reduce(Int64(0)) { total, entry in
+            // Resolve the existing root first. On iOS /var is a symlink, and
+            // a new model file may not exist yet when disk space is checked.
+            let resolvedRoot = root.resolvingSymlinksInPath()
+            let target = ModelRepository.downloadDirectory(hfHome: resolvedRoot, repoId: repo)
+            let prefix = resolvedRoot.path + "/"
+            let needed = try expected.reduce(Int64(0)) { total, entry in
+                guard target.appendingPathComponent(entry.key).resolvingSymlinksInPath().path.hasPrefix(prefix)
+                    else { throw URLError(.cannotParseResponse) }
                 let size = (try? target.appendingPathComponent(entry.key).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                return total + Int64(size == entry.value ? 0 : entry.value)
+                let (next, overflow) = total.addingReportingOverflow(Int64(size == entry.value ? 0 : entry.value))
+                guard !overflow, next <= Int64.max - 128_000_000 else { throw URLError(.cannotParseResponse) }
+                return next
             }
             let available = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
             if let available, available < needed + 128_000_000 { throw CocoaError(.fileWriteOutOfSpace) }
@@ -37,11 +52,11 @@ public enum CloneRuntime {
             guard result.stillStale.isEmpty, !result.isPartiallyApplied else { throw URLError(.cannotDecodeContentData) }
             for (path, size) in expected {
                 let url = result.directory.appendingPathComponent(path).resolvingSymlinksInPath()
-                let prefix = root.resolvingSymlinksInPath().path + "/"
                 guard url.path.hasPrefix(prefix), (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == size else { throw URLError(.cannotDecodeContentData) }
                 installed[String(url.path.dropFirst(prefix.count))] = size
             }
         }
+        try Task.checkCancellation()
         progress(1); return installed
     }
 }

@@ -1,6 +1,7 @@
 """Generate the small, standalone Xcode project using only Python's standard library."""
 import hashlib
 import json
+import re
 from pathlib import Path
 import plistlib
 
@@ -8,6 +9,20 @@ base = Path(__file__).resolve().parents[1]
 folder = base / "EngineLab"
 project = base / "FadedEngine.xcodeproj"
 project.mkdir(exist_ok=True)
+# A package's own lockfile is ignored when the app is the resolution root.
+# Reuse the production voice pins, including the two transitive main branches.
+voice_pins = json.loads((base/"Dependencies/ClonedVoiceRuntime/Package.resolved").read_text(encoding="utf-8"))["pins"]
+core_manifest = (base/"Dependencies/PhoneAgentCore/Package.swift").read_text(encoding="utf-8")
+grdb = re.search(r'\.package\(url:\s*"([^"]+/GRDB\.swift\.git)",\s*revision:\s*"([0-9a-f]{40})"\)',core_manifest)
+assert grdb and all(re.fullmatch(r"[a-f0-9]{40}",p["state"]["revision"]) for p in voice_pins)
+pins = voice_pins + [{"identity":"grdb.swift","kind":"remoteSourceControl",
+                      "location":grdb[1],"state":{"revision":grdb[2]}}]
+assert len({pin["identity"] for pin in pins}) == len(pins)
+swiftpm = project/"project.xcworkspace/xcshareddata/swiftpm"
+swiftpm.mkdir(parents=True,exist_ok=True)
+(swiftpm/"Package.resolved").write_text(json.dumps({
+    "pins":sorted(pins,key=lambda pin:pin["identity"]),"version":2
+},indent=2)+"\n", encoding="utf-8")
 objects = {}
 def key(s):
     return hashlib.sha256(s.encode()).hexdigest().upper()[:24]
@@ -30,7 +45,8 @@ files = []
 sources = []
 resources = []
 paths = sorted(str(p.relative_to(base).as_posix()) for p in folder.glob("*.swift"))
-paths.extend("App/"+f+".swift" for f in ["GGUFPhoneRuntime","Dolphin8B","Qwen35HauhauCS","PhoneMemoryBudget"])
+paths.extend("App/"+f+".swift" for f in ["GGUFPhoneRuntime","Dolphin8B","Qwen35HauhauCS","PhoneMemoryBudget",
+                                           "GGUFModelDownloads","ModelTransferPolicy"])
 for path in paths+["EngineLab/Assets.xcassets","docs/OffGridToolRouter-LICENSE.txt"]:
     assert (base/path).exists()
     is_source = path.endswith(".swift")
@@ -39,7 +55,8 @@ for path in paths+["EngineLab/Assets.xcassets","docs/OffGridToolRouter-LICENSE.t
     (sources if is_source else resources).append(obj("compile"+path,"PBXBuildFile",fileRef=ref))
 
 packages,products,link = [],[],[]
-for path,product in [("Dependencies/PhoneAgentCore","PhoneAgentCore"),("EngineLab/Runtime","FadedAILlamaRuntime")]:
+for path,product in [("Dependencies/PhoneAgentCore","PhoneAgentCore"),("EngineLab/Runtime","FadedAILlamaRuntime"),
+                     ("Dependencies/ClonedVoiceRuntime","FadedAICloneRuntime"),("EngineLab/SuperRuntime","LabSuperRuntime")]:
     package = obj(path,"XCLocalSwiftPackageReference",relativePath=path)
     packages.append(package)
     prod = obj(product,"XCSwiftPackageProductDependency",package=package,productName=product)
@@ -54,7 +71,11 @@ target = obj("target","PBXNativeTarget",name="FadedEngine",productName="FadedEng
     buildConfigurationList=config("app-config",dict(
         PRODUCT_BUNDLE_IDENTIFIER="com.kellyvv.phoneclaw",PRODUCT_NAME="FadedEngine",SWIFT_VERSION="5.0",
         TARGETED_DEVICE_FAMILY="1",IPHONEOS_DEPLOYMENT_TARGET="18.0",MARKETING_VERSION="0.1.0",CURRENT_PROJECT_VERSION="1",
-        GENERATE_INFOPLIST_FILE="YES",INFOPLIST_KEY_CFBundleDisplayName="FadedAI Test",
+        GENERATE_INFOPLIST_FILE="YES",INFOPLIST_FILE="EngineLab/Lab-Info.plist",INFOPLIST_KEY_CFBundleDisplayName="FadedAI Test",
+        INFOPLIST_KEY_NSCameraUsageDescription="Tag et foto til samtalen eller scan en parringskode til bottens computer.",
+        INFOPLIST_KEY_NSMicrophoneUsageDescription="Tal med botten eller optag en stemmeprøve i Stemmestudiet. Lyden behandles på denne iPhone.",
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription="Omsæt tale til tekst på denne iPhone, når du starter en stemmesamtale.",
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription="Forbind til din parrede FadedAI-pc for at åbne bottens private computer eller hente en godkendt forbindelse.",
         INFOPLIST_KEY_UILaunchScreen_Generation="YES",INFOPLIST_KEY_UIApplicationSceneManifest_Generation="YES",
         INFOPLIST_KEY_UISupportedInterfaceOrientations="UIInterfaceOrientationPortrait",
         ASSETCATALOG_COMPILER_APPICON_NAME="AppIcon",LD_RUNPATH_SEARCH_PATHS=["$(inherited)","@executable_path/Frameworks"],
@@ -84,4 +105,12 @@ schemes.mkdir(parents=True,exist_ok=True)
 </Scheme>
 ''',encoding="utf-8")
 (folder/"Engine.entitlements").write_bytes(plistlib.dumps({"com.apple.developer.kernel.increased-memory-limit":True}))
+# Only the explicitly paired local IPv4 ranges allowed by LabComputerInvite.
+# All provider and catalog URLs still require HTTPS. The PC payload is AEAD sealed.
+(folder/"Lab-Info.plist").write_bytes(plistlib.dumps({
+    "NSAppTransportSecurity": {"NSExceptionDomains": {
+        network: {"NSExceptionAllowsInsecureHTTPLoads": True}
+        for network in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","100.64.0.0/10")
+    }}
+}))
 print("EngineLab",len(sources),"Swift files",len(objects),"objects",len(products),"packages")

@@ -5,7 +5,7 @@ import Darwin
 import os
 
 enum PhoneModelError: Error { case invalidBundle, contextLimit, emptyResponse }
-enum APIError: Error { case storage }
+enum APIError: Error { case storage, input }
 enum LocalComputeError: Error { case lowMemory }
 @MainActor enum LocalCompute {
     nonisolated static var headroom: UInt64 { UInt64(os_proc_available_memory()) }
@@ -27,19 +27,11 @@ enum LocalComputeError: Error { case lowMemory }
 enum PhoneModels {
     struct ChatExchange { let prompt: String; let reply: String }
     static func hasDownloadSpace(bytes: Int64) -> Bool {
-        guard let values = try? URL.applicationSupportDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+        // Application Support may not exist yet on the first launch.
+        guard let values = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
               let free = values.volumeAvailableCapacityForImportantUsage else { return false }
         return bytes <= free
     }
-}
-enum GGUFHub {
-    struct File { let repository: String; let revision: String; let name: String; let bytes: Int64; let sha256: String }
-    // The test app imports user-selected files only. No fixed catalog folders.
-    static func catalogFile(in id: UUID) -> File? { nil }
-    static let miniCPM = File(repository: "openbmb/MiniCPM5-1B-GGUF",
-                              revision: "5385560dd3e232bcc3577fd9442c332cad2facbd",
-                              name: "MiniCPM5-1B-Q4_K_M.gguf", bytes: 688_065_920,
-                              sha256: "81b64d05a23b17b34c475f42b3e72fbde62d4b92cc34541f7a8031d0752deafa")
 }
 enum OfflineAgentModels {
     // Non-thinking instruct model: reasoning does not consume the mobile reply budget.

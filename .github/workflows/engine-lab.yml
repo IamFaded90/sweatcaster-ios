@@ -5,10 +5,16 @@ on:
     paths:
       - 'EngineLab/**'
       - 'Dependencies/PhoneAgentCore/Sources/**'
+      - 'Dependencies/PhoneAgentCore/Package.swift'
+      - 'Dependencies/ClonedVoiceRuntime/**'
       - 'App/GGUFPhoneRuntime.swift'
+      - 'App/GGUFModelDownloads.swift'
+      - 'App/ModelTransferPolicy.swift'
       - 'App/PhoneMemoryBudget.swift'
       - 'App/Qwen35HauhauCS.swift'
       - 'App/Dolphin8B.swift'
+      - 'tools/inspect_ipa_memory.py'
+      - 'tools/package_memory_request.py'
       - '.github/workflows/engine-lab.yml'
 
 permissions:
@@ -29,7 +35,10 @@ jobs:
           sparse-checkout: |
             EngineLab
             Dependencies/PhoneAgentCore
+            Dependencies/ClonedVoiceRuntime
             App/GGUFPhoneRuntime.swift
+            App/GGUFModelDownloads.swift
+            App/ModelTransferPolicy.swift
             App/PhoneMemoryBudget.swift
             App/Qwen35HauhauCS.swift
             App/Dolphin8B.swift
@@ -46,7 +55,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/Library/Caches/org.swift.swiftpm
-          key: engine-${{ runner.arch }}-${{ hashFiles('Dependencies/PhoneAgentCore/Package.swift', 'EngineLab/Runtime/Package.swift') }}
+          key: engine-${{ runner.arch }}-${{ hashFiles('Dependencies/PhoneAgentCore/Package.swift', 'EngineLab/Runtime/Package.swift', 'Dependencies/ClonedVoiceRuntime/Package.*', 'EngineLab/SuperRuntime/Package.swift') }}
       - name: Compile chat, agent and GGUF runtime
         run: |
           set -euo pipefail
@@ -63,8 +72,11 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.kellyvv.phoneclaw
           test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = 'FadedAI Test'
           test ! -d "$app/PlugIns"
-          test -z "$(find "$app" -name '*.appex' -o -name '*.gguf')"
+          test -z "$(find "$app" -name '*.appex' -o -name '*.gguf' -o -name '*.safetensors' -o -name '*.mlmodelc' -o -name '*.mlpackage')"
+          test -n "$(plutil -extract NSMicrophoneUsageDescription raw "$app/Info.plist")"
+          test -n "$(plutil -extract NSSpeechRecognitionUsageDescription raw "$app/Info.plist")"
           test -n "$(find "$app" -name DanishExpressions.tsv)"
+          test -n "$(find "$app" -name SupertonicPack.json)"
           test -x "$app/FadedEngine"
           /usr/bin/zip -q -r -y base.ipa Payload
           python3 tools/package_memory_request.py base.ipa result/FadedAI-Test-AltStore.ipa --entitlements EngineLab/Engine.entitlements

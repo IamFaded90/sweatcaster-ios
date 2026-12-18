@@ -6,8 +6,11 @@ public enum AgentContinuation {
     /// Only standalone greetings without newly shared material skip task classification.
     public static func isIndependentGreeting(_ message: String, hasSharedMaterial: Bool) -> Bool {
         guard !hasSharedMaterial, message.utf8.count <= 120 else { return false }
-        let normalized = message.lowercased()
-            .split { $0.isWhitespace || "!?.,👋".contains($0) }.joined(separator: " ")
+        var words = message.lowercased().split { $0.isWhitespace || "!?.,👋".contains($0) }
+        // A return greeting still has to match the entire utterance. Any task,
+        // request or shared material goes through the normal classification.
+        if words.last == "igen" || words.last == "again" { words.removeLast() }
+        let normalized = words.joined(separator: " ")
         switch normalized {
         case "hej", "hejsa", "hej med dig", "godmorgen", "god morgen", "goddag", "god aften",
              "godmorgen hvordan går det", "hej hvordan går det", "hvordan går det",
