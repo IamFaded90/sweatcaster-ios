@@ -94,10 +94,20 @@ public enum AgentMessageDraft {
             for match in regex.matches(in: draft, range: NSRange(draft.startIndex..., in: draft)) {
                 guard let day = Range(match.range(at: 1), in: draft), let month = Range(match.range(at: 2), in: draft) else { continue }
                 let year = Range(match.range(at: 3), in: draft).map { String(draft[$0]) }
-                let sourceDate = #"\b"# + String(draft[day]) + #"\.?\s+"# + String(draft[month]) + (year.map { #"\s+"# + $0 } ?? "") + #"\b"#
+                var sourceDate = #"\b"#
+                sourceDate.append(contentsOf: draft[day])
+                sourceDate += #"\.?\s+"#
+                sourceDate.append(contentsOf: draft[month])
+                if let year {
+                    sourceDate += #"\s+"#
+                    sourceDate += year
+                }
+                sourceDate += #"\b"#
                 let months = ["januar", "februar", "marts", "april", "maj", "juni", "juli", "august", "september", "oktober", "november", "december"]
                 let number = (months.firstIndex(of: draft[month].lowercased()) ?? -1) + 1
-                let numericDate = #"\b"# + (year ?? #"\d{4}"#) + "-0?" + String(number) + "-0?" + String(Int(draft[day]) ?? -1) + #"\b"#
+                let dayNumber = Int(draft[day]) ?? -1
+                let yearPattern = year ?? #"\d{4}"#
+                let numericDate = #"\b\#(yearPattern)-0?\#(number)-0?\#(dayNumber)\b"#
                 if !contains(sourceDate, in: evidence) && !contains(numericDate, in: evidence) {
                     return "Bevar kildens aftalte ugedag og klokkeslæt. Mailens afsendelsesdato giver ikke en kalenderdato for aftalen."
                 }
