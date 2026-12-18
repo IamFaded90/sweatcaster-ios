@@ -24,6 +24,9 @@ struct GGUFPhoneModel: Identifiable, Sendable {
     var usesCompactQwenProfile: Bool {
         PhoneMemoryBudget.CompactQwen9B.matches(filename: url.lastPathComponent, bytes: bytes)
     }
+    var supportsAdaptiveAgent: Bool {
+        isQwenHauhau || PhoneMemoryBudget.CompactQwen9B.isXXS(filename: url.lastPathComponent, bytes: bytes)
+    }
     var memoryEstimateMiB: UInt64 { requiredMemoryMiB(taskMode: false) }
 
     func requiredMemoryMiB(taskMode: Bool) -> UInt64 {
@@ -278,6 +281,18 @@ number ::= ("-"? ([0-9] | [1-9] [0-9]{0,15})) ("." [0-9]+)? ([eE] [-+]? [0-9] [0
 # Optional space: by convention, applied in this grammar after literal chars when allowed
 ws ::= | " " | "\n" [ \t]{0,20}
 """#
+    // Each literal comes from a validated ASCII identifier. Reuse the JSON
+    // whitespace and escaping rules. The agent still validates dependencies,
+    // repeats, the completion check and permissions before any operation.
+    static func plan(_ names: [String]) -> String {
+        let choices = names.map { "\"\($0)\"" }.joined(separator: " | ")
+        let root = #"""
+root ::= "{" ws "\"steps\"" ws ":" ws "[" ws (step ("," ws step){0,5})? "]" ws "," ws "\"check\"" ws ":" ws string "}" ws
+step ::= "\"" (\#(choices)) "\"" ws
+"""#
+        return grammar.replacingOccurrences(of: "root   ::= object", with: root)
+    }
+
     struct Part: Equatable {
         let text: String
         let template: Bool
@@ -301,17 +316,20 @@ ws ::= | " " | "\n" [ \t]{0,20}
 }
 
 /// A replacement at the same path must not inherit the previous model's weights.
-/// Only the known XXS profile participates in this short-lived optimization.
+/// Only the known XXS and Hauhau 9B profiles participate in weight reuse.
 struct PhoneWeightIdentity: Equatable, Sendable {
     let path: String
     let volume: UInt64
     let inode: UInt64
     let modified: Date
     let coldMiB: UInt64
+    let warmMiB: UInt64
 
     init?(url: URL, bytes: Int64, volume: UInt64, inode: UInt64, modified: Date) {
         let name = url.lastPathComponent
-        guard PhoneMemoryBudget.CompactQwen9B.isXXS(filename: name, bytes: bytes) else { return nil }
+        let hauhau = PhoneMemoryBudget.Hauhau9B.matches(filename: name, bytes: bytes)
+        guard hauhau || PhoneMemoryBudget.CompactQwen9B.isXXS(filename: name, bytes: bytes) else { return nil }
+        warmMiB = hauhau ? PhoneMemoryBudget.Hauhau9B.reserveMiB : PhoneMemoryBudget.CompactQwen9B.overheadMiB
         self.path = url.standardizedFileURL.path
         self.volume = volume
         self.inode = inode
@@ -330,8 +348,8 @@ final class PhoneWeightCache<Weights: AnyObject & Sendable>: @unchecked Sendable
         let weights: Weights?
 
         func minimumMiB(cold: UInt64) -> UInt64 {
-            guard weights != nil, key?.coldMiB == cold else { return cold }
-            return PhoneMemoryBudget.CompactQwen9B.overheadMiB
+            guard weights != nil, let key, key.coldMiB == cold else { return cold }
+            return key.warmMiB
         }
     }
 
@@ -353,8 +371,8 @@ final class PhoneWeightCache<Weights: AnyObject & Sendable>: @unchecked Sendable
     func estimateMiB(for key: PhoneWeightIdentity?, cold: UInt64, available: UInt64,
                      now: ContinuousClock.Instant = .now) -> UInt64 {
         lock.withLock {
-            guard key?.coldMiB == cold, reusable(key, available: available, now: now) else { return cold }
-            return PhoneMemoryBudget.CompactQwen9B.overheadMiB
+            guard let key, key.coldMiB == cold, reusable(key, available: available, now: now) else { return cold }
+            return key.warmMiB
         }
     }
 
@@ -376,11 +394,11 @@ final class PhoneWeightCache<Weights: AnyObject & Sendable>: @unchecked Sendable
     func minimumMiB(for key: PhoneWeightIdentity?, cold: UInt64, available: UInt64,
                     now: ContinuousClock.Instant = .now) -> UInt64 {
         changingIdle {
-            guard key?.coldMiB == cold, reusable(key, available: available, now: now) else {
+            guard let key, key.coldMiB == cold, reusable(key, available: available, now: now) else {
                 clearLocked()
                 return cold
             }
-            return PhoneMemoryBudget.CompactQwen9B.overheadMiB
+            return key.warmMiB
         }
     }
 
@@ -400,7 +418,7 @@ final class PhoneWeightCache<Weights: AnyObject & Sendable>: @unchecked Sendable
         changingIdle {
             guard generation == borrow.generation, let key = borrow.key else { return }
             clearLocked()
-            guard policy != .discard, available >= PhoneMemoryBudget.CompactQwen9B.overheadMiB * 1_048_576 else { return }
+            guard policy != .discard, available >= key.warmMiB * 1_048_576 else { return }
             let deadline = now.advanced(by: policy == .brief ? min(lifetime, .seconds(3)) : lifetime)
             let token = generation
             idle = Idle(key: key, weights: weights, deadline: deadline)
@@ -419,7 +437,7 @@ final class PhoneWeightCache<Weights: AnyObject & Sendable>: @unchecked Sendable
 
     private func reusable(_ key: PhoneWeightIdentity?, available: UInt64, now: ContinuousClock.Instant) -> Bool {
         guard let key, let idle, idle.key == key, now < idle.deadline else { return false }
-        return available >= PhoneMemoryBudget.CompactQwen9B.overheadMiB * 1_048_576
+        return available >= key.warmMiB * 1_048_576
     }
 
     private func clearLocked() {
@@ -439,6 +457,42 @@ enum GGUFPhoneRuntime {
         let tokenUsage: PhoneInferenceTokenUsage?
         let reusedWeights: Bool
         var reachedLimit = false
+        var profile: Profile? = nil
+    }
+
+    /// The latest successful local observation only. No prompts, KV state,
+    /// replies, filenames or authorization tokens are persisted.
+    struct Profile: Codable, Sendable {
+        let measuredAt: Date
+        let firstVisible: Double?
+        let firstToken: Double
+        let tokensPerSecond: Double
+        let sampledPeakMiB: UInt64?
+        let minimumHeadroomMiB: UInt64
+        let contextTokens: UInt32
+        let batchTokens: UInt32
+        let gpuLayerRequest: Int32
+        let q8Requested: Bool
+        let retried: Bool
+        let reusedWeights: Bool
+    }
+
+    private static func profileKey(_ id: String) -> String { "GGUF.Runtime.v1." + id }
+    static func lastProfile(for modelID: String) -> Profile? {
+        guard let data = UserDefaults.standard.data(forKey: profileKey(modelID)) else { return nil }
+        return try? JSONDecoder().decode(Profile.self, from: data)
+    }
+    static func forgetProfile(for modelID: String) {
+        UserDefaults.standard.removeObject(forKey: profileKey(modelID))
+    }
+
+    private struct Samples: Sendable {
+        var minimumRoom = LocalCompute.headroom
+        var peak = LocalCompute.footprint()
+        mutating func record() {
+            minimumRoom = min(minimumRoom, LocalCompute.headroom)
+            if let bytes = LocalCompute.footprint() { peak = max(peak ?? 0, bytes) }
+        }
     }
 
     enum Failure: Error { case unsupportedModel, inference, memoryPressure, thermalPressure }
@@ -458,15 +512,30 @@ enum GGUFPhoneRuntime {
     // handle. No context, vocabulary buffer, sampler, prompt or KV state is cached.
     private final class Weights: @unchecked Sendable {
         let pointer: OpaquePointer
-        init(_ file: GGUFPhoneModel) throws {
+        let gpuLayers: Int32
+        init(_ file: GGUFPhoneModel, gpuLayers: Int32) throws {
             var params = llama_model_default_params()
-            #if targetEnvironment(simulator)
-            params.n_gpu_layers = 0
-            #else
-            params.n_gpu_layers = llama_supports_gpu_offload() ? 99 : 0
-            #endif
+            params.n_gpu_layers = gpuLayers
+            if file.isQwenHauhau {
+                guard llama_supports_mmap() else { throw Failure.unsupportedModel }
+                params.use_mmap = true
+                params.use_mlock = false
+            }
             guard let loaded = llama_model_load_from_file(file.url.path, params) else { throw Failure.unsupportedModel }
+            self.gpuLayers = gpuLayers
             pointer = loaded
+        }
+
+        static func requestedLayers(_ file: GGUFPhoneModel) -> Int32 {
+            #if targetEnvironment(simulator)
+            return 0
+            #else
+            if file.isQwenHauhau {
+                return PhoneMemoryBudget.Hauhau9B.gpuLayers(available: LocalCompute.headroom,
+                    physical: ProcessInfo.processInfo.physicalMemory, supported: llama_supports_gpu_offload())
+            }
+            return llama_supports_gpu_offload() ? 99 : 0
+            #endif
         }
         deinit { llama_model_free(pointer) }
     }
@@ -474,7 +543,7 @@ enum GGUFPhoneRuntime {
     private static let idleWeights = PhoneWeightCache<Weights>()
 
     private static func identity(_ file: GGUFPhoneModel) -> PhoneWeightIdentity? {
-        guard file.usesCompactQwenProfile,
+        guard file.supportsAdaptiveAgent,
               let attrs = try? FileManager.default.attributesOfItem(atPath: file.url.path),
               (attrs[.type] as? FileAttributeType) == .typeRegular,
               (attrs[.size] as? NSNumber)?.int64Value == file.bytes,
@@ -501,7 +570,8 @@ enum GGUFPhoneRuntime {
     @MainActor static func generate(
         _ model: GGUFPhoneModel, prompt: String, instructions: String, history: [PhoneModels.ChatExchange],
         maximumTokens: Int32, prefixCache: PhonePromptCache.Scope? = nil, taskContext: Bool = false,
-        objectReply: Bool = false, reuseWeights: Bool = false, update: @escaping @MainActor (String) -> Void
+        objectReply: Bool = false, reuseWeights: Bool = false, recordProfile: Bool = false,
+        update: @escaping @MainActor (String) -> Void
     ) async throws -> Report {
         let borrow = idleWeights.take(for: taskContext || reuseWeights ? identity(model) : nil,
                                       available: LocalCompute.headroom)
@@ -518,7 +588,13 @@ enum GGUFPhoneRuntime {
                           objectReply: objectReply, borrow: borrow, ready: { await LocalCompute.didLoadModel() }, update: update)
         }
         return try await withTaskCancellationHandler {
-            try await worker.value
+            let result = try await worker.value
+            try Task.checkCancellation()
+            if !result.reachedLimit, recordProfile || taskContext || reuseWeights,
+               let profile = result.profile, let data = try? JSONEncoder().encode(profile) {
+                UserDefaults.standard.set(data, forKey: profileKey(model.id))
+            }
+            return result
         } onCancel: {
             worker.cancel()
             releaseIdleWeights()
@@ -540,9 +616,38 @@ enum GGUFPhoneRuntime {
         _ = initialized
         try Task.checkCancellation()
         try checkRuntimePressure()
-        let weights = try borrow.weights ?? Weights(file)
+        let weights: Weights
+        var samples = Samples()
+        var retried = false
+        let layers = Weights.requestedLayers(file)
+        if let idle = borrow.weights {
+            weights = idle
+        } else {
+            // The actor can yield before this detached worker starts.
+            // Revalidate after initializing the backend, before mapping 5 GiB.
+            if file.isQwenHauhau,
+               LocalCompute.headroom / 1_048_576 < file.requiredMemoryMiB(taskMode: taskContext) {
+                throw Failure.memoryPressure
+            }
+            do {
+                weights = try Weights(file, gpuLayers: layers)
+            } catch Failure.unsupportedModel where file.isQwenHauhau && layers > 0 {
+                // A failed native load owns no live context. Only one recovery
+                // is allowed across load + context initialization, before output.
+                try Task.checkCancellation()
+                try checkRuntimePressure()
+                guard LocalCompute.headroom / 1_048_576 >= file.requiredMemoryMiB(taskMode: taskContext)
+                else { throw Failure.memoryPressure }
+                retried = true
+                weights = try Weights(file, gpuLayers: 0)
+            }
+        }
         defer { withExtendedLifetime(weights) {} }
+        let initialRoom = samples.minimumRoom
+        samples.record()
         let report = try await decode(file, model: weights.pointer, start: start, reusedWeights: borrow.weights != nil,
+                                      gpuLayers: weights.gpuLayers, loadRetried: retried, measurements: samples,
+                                      initialRoom: initialRoom,
                                       messages: messages, maximumTokens: maximumTokens, prefixCache: prefixCache,
                                       taskContext: taskContext, objectReply: objectReply, ready: ready, update: update)
         // All per-call native allocations have been destroyed by decode's defers.
@@ -552,7 +657,8 @@ enum GGUFPhoneRuntime {
             let room = LocalCompute.headroom
             let policy = PhoneMemoryBudget.IdlePolicy.choose(available: room,
                 lowPower: system.isLowPowerModeEnabled || system.thermalState == .fair,
-                hot: system.thermalState == .serious || system.thermalState == .critical)
+                hot: system.thermalState == .serious || system.thermalState == .critical,
+                reserveMiB: key.warmMiB)
             idleWeights.store(weights, after: borrow, available: room, policy: policy)
         }
         return report
@@ -560,6 +666,7 @@ enum GGUFPhoneRuntime {
 
     private static func decode(
         _ file: GGUFPhoneModel, model: OpaquePointer, start: ContinuousClock.Instant, reusedWeights: Bool,
+        gpuLayers: Int32, loadRetried: Bool, measurements: Samples, initialRoom: UInt64,
         messages: [Message], maximumTokens: Int32, prefixCache: PhonePromptCache.Scope?, taskContext: Bool,
         objectReply: Bool, ready: @Sendable () async -> Void, update: @escaping @MainActor (String) -> Void
     ) async throws -> Report {
@@ -568,8 +675,11 @@ enum GGUFPhoneRuntime {
         guard let vocabulary = llama_model_get_vocab(model) else { throw Failure.unsupportedModel }
 
         typealias Profile = PhoneMemoryBudget.CompactQwen9B
-        let compact = file.usesCompactQwenProfile
-        let xxs = Profile.isXXS(filename: file.url.lastPathComponent, bytes: file.bytes)
+        typealias Hauhau = PhoneMemoryBudget.Hauhau9B
+        let hauhau = file.isQwenHauhau
+        let compact = file.usesCompactQwenProfile || hauhau
+        let adaptive = file.supportsAdaptiveAgent
+        var samples = measurements
         func currentBatch() -> UInt32 {
             let system = ProcessInfo.processInfo
             return Profile.prefillBatch(available: LocalCompute.headroom,
@@ -583,20 +693,31 @@ enum GGUFPhoneRuntime {
         var contextParameters = llama_context_default_params()
         // Only the existing, known long-context GGUF families opt into the agent budget.
         // Arbitrary imported models retain their declared conservative window.
-        let knownTaskModel = OfflineAgentModels.matches(file) || file.isQwenHauhau || file.isDolphin8B || file.uuid == GGUFPhoneModel.miniCPMFolder
+        let knownTaskModel = OfflineAgentModels.matches(file) || file.isDolphin8B || file.uuid == GGUFPhoneModel.miniCPMFolder
         contextParameters.n_ctx = taskContext && knownTaskModel ? max(file.contextWindow, 8_192) : file.contextWindow
         contextParameters.n_batch = 256
         contextParameters.n_ubatch = 256
-        if compact {
+        var useQ8 = hauhau && gpuLayers > 0 && !loadRetried
+        var contextBudget = LocalCompute.headroom
+        if hauhau {
+            // mmap may defer physical residency until the first prefill. Cap
+            // cold-start room by subtracting the entire file from the original
+            // allowance, even if the current OS sample has barely moved yet.
+            let fileCost = Hauhau.weightsMiB * Hauhau.mib
+            let afterMapping = reusedWeights ? initialRoom : (initialRoom > fileCost ? initialRoom - fileCost : 0)
+            contextBudget = min(afterMapping, contextBudget)
+            guard let limit = Hauhau.contextLimit(available: contextBudget, task: taskContext, q8: useQ8)
+            else { throw Failure.memoryPressure }
+            contextParameters.n_ctx = limit
+        } else if compact {
             contextParameters.n_ctx = taskContext ? Profile.taskContext : Profile.chatContext
             contextParameters.n_batch = Profile.batchTokens
             contextParameters.n_ubatch = Profile.batchTokens
-        } else if file.isQwenHauhau {
-            contextParameters.n_batch = Qwen35HauhauCS.batchTokens
-            contextParameters.n_ubatch = Qwen35HauhauCS.batchTokens
         }
-        contextParameters.n_threads = 4
-        contextParameters.n_threads_batch = 4
+        let system = ProcessInfo.processInfo
+        let conserve = hauhau && (system.isLowPowerModeEnabled || system.thermalState == .serious)
+        contextParameters.n_threads = conserve ? 2 : 4
+        contextParameters.n_threads_batch = contextParameters.n_threads
         var fittedMessages = messages
         var formatted = ""
         var tokens = [llama_token](repeating: 0, count: Int(contextParameters.n_ctx))
@@ -640,15 +761,54 @@ enum GGUFPhoneRuntime {
         // window for history fitting, then allocate exactly one native context.
         try Task.checkCancellation()
         try checkRuntimePressure()
-        if xxs {
-            guard let capacity = Profile.fittedContext(input: tokenCount, reply: replyTokens, task: taskContext)
-            else { throw PhoneModelError.contextLimit }
+        if adaptive {
+            let fitted = hauhau
+                ? Hauhau.fittedContext(input: tokenCount, reply: replyTokens, limit: contextParameters.n_ctx)
+                : Profile.fittedContext(input: tokenCount, reply: replyTokens, task: taskContext)
+            guard let capacity = fitted else { throw PhoneModelError.contextLimit }
             contextParameters.n_ctx = capacity
             contextParameters.n_batch = currentBatch()
             contextParameters.n_ubatch = contextParameters.n_batch
         }
-        guard let context = llama_init_from_model(model, contextParameters) else { throw Failure.inference }
+        var retried = loadRetried
+        if hauhau {
+            let working = Hauhau.workingMiB(context: contextParameters.n_ctx, q8: useQ8)
+            guard LocalCompute.headroom / Hauhau.mib >= working else { throw Failure.memoryPressure }
+            // Off Grid Mobile llmHelpers.buildContextParams (MIT). Quantized
+            // values require FA. Pin the pair, never silently request Q8 V
+            // with flash disabled. Never retry a decode after output starts.
+            if useQ8 {
+                contextParameters.type_k = GGML_TYPE_Q8_0
+                contextParameters.type_v = GGML_TYPE_Q8_0
+                contextParameters.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED
+            } else {
+                contextParameters.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED
+                contextParameters.offload_kqv = false
+            }
+        }
+        var created = llama_init_from_model(model, contextParameters)
+        if created == nil, useQ8 {
+            try Task.checkCancellation()
+            try checkRuntimePressure()
+            guard Hauhau.canRetry(usedRetry: retried, hasOutput: false, available: min(contextBudget, LocalCompute.headroom),
+                                   context: contextParameters.n_ctx,
+                                   criticalHeat: ProcessInfo.processInfo.thermalState == .critical,
+                                   cancelled: Task.isCancelled) else { throw Failure.memoryPressure }
+            // Retry only pre-generation. Same model, prompt, context and reply
+            // allowance. Fall back to the full-precision cache at smaller batch.
+            retried = true
+            useQ8 = false
+            contextParameters.n_batch = 16
+            contextParameters.n_ubatch = 16
+            contextParameters.type_k = GGML_TYPE_F16
+            contextParameters.type_v = GGML_TYPE_F16
+            contextParameters.offload_kqv = false
+            contextParameters.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED
+            created = llama_init_from_model(model, contextParameters)
+        }
+        guard let context = created else { throw Failure.inference }
         defer { llama_free(context) }
+        samples.record()
         try checkRuntimePressure()
         await ready()
         try Task.checkCancellation()
@@ -666,7 +826,7 @@ enum GGUFPhoneRuntime {
         while startIndex < Int(tokenCount) {
             try Task.checkCancellation()
             try checkRuntimePressure()
-            if xxs { chunk = min(chunk, currentBatch()) }
+            if adaptive { chunk = min(chunk, currentBatch()) }
             let count = min(Int(chunk), Int(tokenCount) - startIndex)
             let code = tokens.withUnsafeMutableBufferPointer { buffer in
                 llama_decode(context, llama_batch_get_one(buffer.baseAddress?.advanced(by: startIndex), Int32(count)))
@@ -675,21 +835,29 @@ enum GGUFPhoneRuntime {
             startIndex += count
         }
 
+        samples.record()
+        let planGrammar = PhonePlanGrammar.select(xxs: adaptive, task: taskContext, structured: objectReply,
+            instructions: messages.first?.role == "system" ? messages.first?.text : nil,
+            prompt: messages.last?.text ?? "")
         let sampler = try makeSampler(conversation: compact || OfflineAgentModels.matches(file) || file.isQwenHauhau || file.isDolphin8B,
                                       objectVocabulary: compact && objectReply ? vocabulary : nil,
-                                      temperature: Profile.temperature(structured: xxs && objectReply))
+                                      objectGrammar: planGrammar ?? PhoneObjectFormat.grammar,
+                                      temperature: Profile.temperature(structured: adaptive && objectReply))
         defer { llama_sampler_free(sampler) }
         var reply = ""
         var pendingUTF8: [UInt8] = []
         var first: ContinuousClock.Instant?
-        var footprint: UInt64?
+        var firstVisible: ContinuousClock.Instant?
         var generated = 0
         var reachedEnd = false
         let cleansEmptyThinkingPrefix = compact || file.isQwenHauhau
         var piece = [CChar](repeating: 0, count: 4_096)
         for _ in 0..<replyTokens {
             try Task.checkCancellation()
-            if generated % 16 == 0 { try checkRuntimePressure() }
+            if generated % (hauhau ? 8 : 16) == 0 {
+                try checkRuntimePressure()
+                samples.record()
+            }
             var token = llama_sampler_sample(sampler, context, -1)
             if llama_vocab_is_eog(vocabulary, token) { reachedEnd = true; break }
             let count = piece.withUnsafeMutableBufferPointer {
@@ -703,12 +871,17 @@ enum GGUFPhoneRuntime {
                 reply += text
                 if first == nil {
                     first = clock.now
-                    footprint = await LocalCompute.footprint()
+                    samples.record()
                 }
-                if generated % 8 == 0 || generated == 1 {
+                if generated % 8 == 0 || generated == 1 || (adaptive && !objectReply && firstVisible == nil) {
                     let visible = cleansEmptyThinkingPrefix
                         ? Qwen35HauhauCS.removingEmptyThinkingPrefix(reply, streaming: true, task: taskContext) : reply
-                    if !visible.isEmpty { await update(visible) }
+                    if !visible.isEmpty {
+                        if firstVisible == nil, !objectReply, !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            firstVisible = clock.now
+                        }
+                        await update(visible)
+                    }
                 }
             } else if pendingUTF8.count > 16 {
                 reply += String(decoding: pendingUTF8, as: UTF8.self)
@@ -725,14 +898,23 @@ enum GGUFPhoneRuntime {
             reply = Qwen35HauhauCS.removingEmptyThinkingPrefix(reply, streaming: false, task: taskContext)
         }
         guard let first, !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PhoneModelError.emptyResponse }
+        if !objectReply, firstVisible == nil { firstVisible = clock.now }
         await update(reply)
-        if let final = await LocalCompute.footprint() { footprint = max(footprint ?? 0, final) }
+        samples.record()
         let seconds = max(0.001, interval(first.duration(to: clock.now)))
-        return Report(firstToken: interval(start.duration(to: first)), tokensPerSecond: Double(max(0, generated - 1)) / seconds,
-                      footprint: footprint, reply: reply,
+        let speed = Double(max(0, generated - 1)) / seconds
+        let delay = interval(start.duration(to: first))
+        let profile = GGUFPhoneRuntime.Profile(measuredAt: Date(),
+            firstVisible: firstVisible.map { interval(start.duration(to: $0)) },
+            firstToken: delay, tokensPerSecond: speed,
+            sampledPeakMiB: samples.peak.map { $0 / 1_048_576 }, minimumHeadroomMiB: samples.minimumRoom / 1_048_576,
+            contextTokens: contextParameters.n_ctx, batchTokens: contextParameters.n_batch,
+            gpuLayerRequest: gpuLayers, q8Requested: useQ8, retried: retried, reusedWeights: reusedWeights)
+        return Report(firstToken: delay, tokensPerSecond: speed,
+                      footprint: samples.peak, reply: reply,
                       tokenUsage: PhoneInferenceTokenUsage(totalInput: Int(tokenCount), cachedRead: prefix.cachedRead,
                                                           cachedWrite: prefix.cachedWrite, output: generated),
-                      reusedWeights: reusedWeights, reachedLimit: !reachedEnd)
+                      reusedWeights: reusedWeights, reachedLimit: !reachedEnd, profile: profile)
     }
 
     private struct PrefixUsage {
@@ -785,14 +967,14 @@ enum GGUFPhoneRuntime {
     }
 
     private static func makeSampler(conversation: Bool, objectVocabulary: OpaquePointer?,
-                                    temperature: Float) throws -> UnsafeMutablePointer<llama_sampler> {
+                                    objectGrammar: String, temperature: Float) throws -> UnsafeMutablePointer<llama_sampler> {
         guard conversation else {
             guard let sampler = llama_sampler_init_greedy() else { throw Failure.inference }
             return sampler
         }
         guard let chain = llama_sampler_chain_init(llama_sampler_chain_default_params()) else { throw Failure.inference }
         if let vocabulary = objectVocabulary {
-            guard let grammar = llama_sampler_init_grammar(vocabulary, PhoneObjectFormat.grammar, "root") else {
+            guard let grammar = llama_sampler_init_grammar(vocabulary, objectGrammar, "root") else {
                 llama_sampler_free(chain)
                 throw Failure.inference
             }

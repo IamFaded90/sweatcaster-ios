@@ -25,8 +25,9 @@ enum PhoneMemoryBudget {
     enum IdlePolicy: Equatable {
         case discard, brief, normal
 
-        static func choose(available: UInt64, lowPower: Bool, hot: Bool) -> Self {
-            let reserve = CompactQwen9B.overheadMiB * 1_048_576
+        static func choose(available: UInt64, lowPower: Bool, hot: Bool,
+                           reserveMiB: UInt64 = CompactQwen9B.overheadMiB) -> Self {
+            let reserve = reserveMiB * 1_048_576
             if hot || available < reserve { return .discard }
             if lowPower || available - reserve < 512 * 1_048_576 { return .brief }
             return .normal
@@ -78,8 +79,71 @@ enum PhoneMemoryBudget {
         }
     }
 
+    /// Swift adaptation of Off Grid Mobile's llmHelpers.getGpuLayersForDevice
+    /// and llmSafetyChecks.resolveSafeContext (MIT, docs/OffGridToolRouter-LICENSE.txt).
+    /// Use the process allowance, not device-wide free RAM. No forced load.
+    enum Hauhau9B {
+        // Keep this Foundation-only policy usable by the model handoff checks.
+        // A test binds these exact identifiers to the curated release.
+        static let filename = "Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf"
+        static let bytes: Int64 = 5_627_044_224
+        static let mib: UInt64 = 1_048_576
+        static let weightsMiB = (UInt64(bytes) + mib - 1) / mib
+        static func matches(filename: String, bytes: Int64) -> Bool {
+            filename == Self.filename && bytes == Self.bytes
+        }
+
+        // Header of the pinned Q4_K_M: 32 blocks, full attention every
+        // fourth block, 4 KV heads, 256 dimensions per key and value.
+        // Keep the entire mapped file in the admission cost. The scratch
+        // reserve (graph, recurrent state, small batch and OS margin) is a
+        // heuristic to verify on-device. Q8 blocks hold 32 values + one scale.
+        private static let scratchMiB: UInt64 = 448
+        static func workingMiB(context: UInt32, q8: Bool) -> UInt64 {
+            let elements = UInt64(context) * 8 * 4 * 256 * 2
+            let cache = q8 ? ((elements + 31) / 32) * 34 : elements * 2
+            return scratchMiB + (cache + mib - 1) / mib
+        }
+        // Both cold and warm gates reserve enough for 3K even on the
+        // non-quantized path. A larger context needs fresh free headroom.
+        static let reserveMiB = workingMiB(context: 3_072, q8: false)
+        static let coldMiB = weightsMiB + reserveMiB
+
+        static func gpuLayers(available: UInt64, physical: UInt64, supported: Bool) -> Int32 {
+            guard supported, physical > 4 * 1_073_741_824 else { return 0 }
+            // Off Grid reserves 1.6 GiB before estimating the portion on
+            // Metal. Scale the model's real block count, not a nominal 99.
+            let metalReserve: UInt64 = 1_717_986_919
+            guard available > metalReserve else { return 0 }
+            let budget = available - metalReserve
+            if budget >= UInt64(bytes) { return 33 } // includes output
+            return Int32(32 * budget / UInt64(bytes))
+        }
+
+        static func contextLimit(available: UInt64, task: Bool, q8: Bool) -> UInt32? {
+            // Reserve enough for the scratch buffers before even the minimum
+            // window. Never begin a generation with an overcommitted plan.
+            let allowed = available / mib
+            let sizes: [UInt32] = task ? [8_192, 6_144, 4_096, 3_072, 2_048, 1_024] : [2_048, 1_024]
+            return sizes.first { workingMiB(context: $0, q8: q8) <= allowed }
+        }
+        static func fittedContext(input: Int32, reply: Int32, limit: UInt32) -> UInt32? {
+            guard input > 0, reply > 0, limit <= 8_192, limit >= 1_024,
+                  input <= Int32(limit), reply <= Int32(limit) - input else { return nil }
+            let capacity = max(1_024, ((UInt32(input + reply) + 255) / 256) * 256)
+            return capacity <= limit ? capacity : nil
+        }
+
+        static func canRetry(usedRetry: Bool, hasOutput: Bool, available: UInt64,
+                             context: UInt32, criticalHeat: Bool, cancelled: Bool) -> Bool {
+            !usedRetry && !hasOutput && !cancelled && !criticalHeat && context >= 1_024 && context <= 8_192 &&
+                available / mib >= workingMiB(context: context, q8: false)
+        }
+    }
+
     static func ggufRequiredMiB(bytes: Int64, filename: String? = nil, taskMode: Bool = false) -> UInt64 {
         guard bytes > 0 else { return 0 }
+        if let filename, Hauhau9B.matches(filename: filename, bytes: bytes) { return Hauhau9B.coldMiB }
         if let filename, CompactQwen9B.matches(filename: filename, bytes: bytes) {
             // Reserve the entire file plus estimated context, scratch space and headroom.
             // This estimate is shared by compact chat and compact tool calls.

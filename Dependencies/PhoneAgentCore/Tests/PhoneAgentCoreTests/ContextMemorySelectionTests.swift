@@ -77,6 +77,67 @@ final class ContextMemorySelectionTests: XCTestCase {
         XCTAssertEqual(try db.contextMemories(owner: item.owner, query: "stor cykel"), [closer] + ties)
     }
 
+    func testLatestChoiceWinsOverOldExactMatchAndOnlyForThisOwner() throws {
+        let db = try AgentTaskStore(), a = try task(db), b = try task(db, owner: a.owner)
+        let old = try remember(db, a, "Jeg foretrækker priser i DKK", at: 20)
+        let new = try remember(db, a, "Jeg foretrækker priser i EUR", at: 40)
+        let local = try remember(db, b, "Jeg foretrækker priser i SEK", at: 10, scope: .task)
+        XCTAssertEqual(try db.contextMemories(owner: a.owner, query: "Pris DKK", taskID: a.id), [new])
+        XCTAssertEqual(try db.contextMemories(owner: a.owner, query: "Pris EUR", taskID: b.id), [local])
+        XCTAssertEqual(try db.memories(owner: a.owner).count, 3)
+        try db.forget(new.id)
+        XCTAssertEqual(try db.contextMemories(owner: a.owner, query: "Pris", taskID: a.id), [old])
+    }
+
+    func testRelevanceAndSemanticOrderStayBoundedWhenNewestNotesAreUnrelated() throws {
+        let db = try AgentTaskStore(), a = try task(db)
+        let target = try remember(db, a, "Hvad sker der?", at: 1)
+        let strong = try remember(db, a, "Esbjerg", at: 20)
+        for i in 21...32 { try remember(db, a, "Andet \(i)", at: TimeInterval(i)) }
+        let weak = try remember(db, a, "Randers", at: 40)
+        let window = try db.localRankingCandidates(owner: a.owner, taskID: a.id)
+        XCTAssertEqual(window.count, 12)
+        XCTAssertEqual(window.first, target)
+        let matches = try db.contextMemories(owner: a.owner, query: "havneby", taskID: a.id, semantic: [
+            strong.id: .init(strong, similarity: 0.96), weak.id: .init(weak, similarity: 0.84)])
+        XCTAssertEqual(matches, [strong, weak])
+    }
+
+    func testDecisionInMiddleOfLongTextSurvivesCompaction() {
+        let long = String(repeating: "Foreløbige oplysninger. ", count: 20)
+        let excerpt = AgentContextWindow.ends("Første aftale.\n" + long + "Aflever senest fredag. Send ikke endnu. " + long + "Nyeste svar.", limit: 150)
+        XCTAssertLessThanOrEqual(excerpt.count, 150)
+        XCTAssertTrue(excerpt.hasPrefix("Første aftale.") && excerpt.hasSuffix("Nyeste svar."))
+        XCTAssertTrue(excerpt.contains("Aflever senest fredag."))
+        XCTAssertTrue(excerpt.contains("Send ikke endnu."))
+    }
+
+    func testNewFailedInputSuppressesAnOldSequenceUntilFreshSuccesses() throws {
+        let db = try AgentTaskStore(), owner = UUID()
+        let tools: [AgentToolSpec] = [.init("task_recall","T"),.init("memory_search","M"),.init("open","O")]
+        let current = AgentRecord(owner: owner, goal: "Læs de relevante avisartikler", model: "phone")
+        func add(_ n: Int, valid: Bool) throws {
+            var item = AgentRecord(owner: owner, goal: current.goal, model: "phone")
+            let call = AgentCall(tool: "open", input: "private")
+            var receipt = AgentReceipt(call: call, output: "private", verified: valid)
+            receipt.invalidReadInput = !valid
+            item.calls = [call]
+            item.receipts = [receipt]
+            item.state = valid ? .completed : .paused
+            item.updated = Date(timeIntervalSince1970: TimeInterval(n))
+            try db.save(item)
+        }
+        try add(1, valid: true)
+        try add(2, valid: true)
+        XCTAssertEqual(try db.practicedReads(for: current, tools: tools), ["open"])
+        try add(3, valid: false)
+        XCTAssertTrue(try db.practicedReads(for: current, tools: tools).isEmpty)
+        try add(4, valid: true)
+        XCTAssertTrue(try db.practicedReads(for: current, tools: tools).isEmpty)
+        try add(5, valid: true)
+        XCTAssertEqual(try db.practicedReads(for: current, tools: tools), ["open"])
+    }
+
     @MainActor func testDisabledMemoryReachesNeitherPromptNorUsageLog() async throws {
         let db = try AgentTaskStore()
         let item = try task(db)

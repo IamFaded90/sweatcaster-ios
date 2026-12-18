@@ -2,19 +2,71 @@ import Foundation
 
 /// On-demand descriptions of the SAME approved MCP tools. No registry, install or new permission.
 public enum AgentToolDiscovery {
-    /// Advisory ranking only. Keep the same grants, preserve the order of writes
-    /// and do not let an uncertain local ranking override the model's shortlist.
-    public static func localReadOrder(_ catalog: [AgentToolSpec], scores: [String: Float]) -> [AgentToolSpec] {
-        let ranked = catalog.indices.compactMap { i -> (Int, Float)? in
-            let tool = catalog[i]
-            guard !tool.changesData, !tool.approval, tool.replaySafe, tool.name != "tool_help",
-                  let s = scores[tool.name], s.isFinite, (-1...1).contains(s) else { return nil }
-            return (i, s)
-        }.sorted { $0.1 > $1.1 }
-        guard ranked.count >= 2, ranked[0].1 >= 0.80, ranked[0].1 - ranked[1].1 >= 0.04 else { return catalog }
-        let slots = ranked.map { $0.0 }.sorted()
+    // Adapted from Off Grid Mobile's toolEmbeddingRouter.ts, MIT.
+    // See docs/OffGridToolRouter-LICENSE.txt. This ranks *already scoped*
+    // reads only. A matching name is never an instruction or a grant.
+    private static let filler: Set<String> = [
+        "der", "det", "den", "jeg", "min", "mit", "mine", "med", "hvad", "hvor", "kan", "kun",
+        "har", "fra", "til", "skal", "for", "mig", "dig", "også", "gerne", "lige", "som",
+        "the", "can", "and", "from", "you", "please"
+    ]
+    private static let lookups: Set<String> = ["list", "find", "search", "query", "lookup", "søg", "vis"]
+
+    private static func eligible(_ tool: AgentToolSpec) -> Bool {
+        !tool.changesData && !tool.approval && tool.replaySafe && tool.name != spec.name
+    }
+
+    /// Avoid spending the entire embedding budget on the first 16 entries
+    /// in registration order. Preserve registration order on lexical misses.
+    public static func embeddingCandidates(_ scoped: [AgentToolSpec], query: String) -> [AgentToolSpec] {
+        let reads = scoped.filter(eligible)
+        guard reads.count > 16 else { return reads }
+        let preferred = ranked([String(query.prefix(160))], allowed: reads)
+        let names = Set(preferred)
+        let head = preferred.compactMap { name in reads.first { $0.name == name } }
+        return Array((head + reads.filter { !names.contains($0.name) }).prefix(16))
+    }
+
+    // Conservative Danish inflection matching for descriptions only. Tool
+    // IDs and executable arguments are never stemmed or corrected here.
+    private static func inflected(_ term: String, in words: Set<String>) -> Bool {
+        guard term.count >= 6 else { return false }
+        for suffix in ["erne", "ene", "er", "en", "et"] where term.hasSuffix(suffix) {
+            let base = term.dropLast(suffix.count)
+            if base.count >= 4 && words.contains(String(base)) { return true }
+        }
+        return false
+    }
+
+    private static func preferredRead(_ catalog: [AgentToolSpec], scores: [String: Float],
+                                      query: String) -> (winner: Int, slots: [Int])? {
+        guard scores.count >= 2 else { return nil }
+        let terms = Set(words(String(query.prefix(360))).filter { $0.count >= 3 && !filler.contains($0) })
+        var ranked: [(index: Int, score: Float)] = []
+        for (i, tool) in catalog.enumerated() where eligible(tool) {
+            guard let similarity = scores[tool.name], similarity.isFinite, (-1...1).contains(similarity) else { continue }
+            let name = words(tool.name)
+            let title = words(String(tool.title.prefix(128)))
+            let ids = terms.intersection(name)
+            let labels = terms.subtracting(ids).filter { title.contains($0) || inflected($0, in: title) }
+            // Smaller weights than the original router: a tool must already
+            // meet the semantic threshold without any lexical bonuses.
+            let evidence = min(2, ids.count) * 3 + min(3, labels.count)
+            let lookup = evidence > 0 && !name.isDisjoint(with: lookups) && tool.inputSources.isEmpty
+            let bonus = min(Float(evidence) * 0.02 + (lookup ? 0.025 : 0), 0.09)
+            ranked.append((i, similarity + bonus))
+        }
+        guard ranked.count >= 2,
+              let best = ranked.max(by: { $0.score < $1.score }),
+              (scores[catalog[best.index].name] ?? 0) >= 0.80,
+              ranked.allSatisfy({ $0.index == best.index || best.score - $0.score >= 0.04 }) else { return nil }
+        return (best.index, ranked.map(\.index))
+    }
+
+    public static func localReadOrder(_ catalog: [AgentToolSpec], scores: [String: Float],
+                                      query: String = "") -> [AgentToolSpec] {
+        guard let (best, slots) = preferredRead(catalog, scores: scores, query: query) else { return catalog }
         var reordered = catalog
-        let best = ranked[0].0
         for (i, source) in zip(slots, [best] + slots.filter { $0 != best }) { reordered[i] = catalog[source] }
         return reordered
     }
@@ -96,13 +148,20 @@ public enum AgentToolDiscovery {
         // the catalog, including tools the model can explicitly reconsider.
         // Keep the installed embedding's vote when lexical ranking runs again.
         // Kilde SelectedWork.discoverTools: do not activate or add a new tool.
-        let semanticBest = semantic.isEmpty ? [] : localReadOrder(allowed, scores:semantic).filter {
-            guard !$0.approval, !$0.changesData, $0.replaySafe, $0.name != spec.name,
-                  let s = semantic[$0.name], s.isFinite, (0.8...1).contains(s) else { return false }
-            let peers = allowed.compactMap { ($0.changesData || $0.approval || !$0.replaySafe || $0.name == spec.name) ? nil : semantic[$0.name] }
-            return peers.count >= 2 && peers.filter({ $0 > s - 0.04 }).count == 1
-        }.map(\.name)
-        let names = route.map(\.name) + required.sorted() + remaining + strong + semanticBest + named
+        let semanticBest = preferredRead(allowed, scores: semantic, query: String(task.userRequest.suffix(360)))
+            .map { [allowed[$0.winner].name] } ?? []
+        // Off Grid toolEmbeddingRouter: keep a lookup next to its matching
+        // detail operation. The local plan's known input edges take priority
+        // over name heuristics, including user-supplied URLs and prior calls.
+        let prerequisites: [String]
+        if let match = semanticBest.first, remaining.isEmpty, required.isEmpty,
+           allowed.first(where: { $0.name == match })?.inputSources.isEmpty == false {
+            let inputs = AgentWorkPlan.prerequisiteGap(match, in: task,
+                tools: AgentWorkPlan.candidates(allowed.filter(eligible), task: task))
+            prerequisites = inputs
+        } else { prerequisites = [] }
+        let scheduled = route.map(\.name) + required.sorted() + remaining
+        let names = scheduled + strong + prerequisites + semanticBest + named
         let byName = Dictionary(uniqueKeysWithValues: allowed.map { ($0.name,$0) })
         var seen = Set<String>()
         return (names.compactMap { byName[$0] } + allowed).filter { seen.insert($0.name).inserted }
@@ -163,6 +222,11 @@ public enum AgentToolDiscovery {
                     let tf = entry.name.contains(word) ? 3.0 : entry.title.contains(word) ? 1.4 : 0.8
                     score += idf * tf * 2.2 / (tf + norm)
                 }
+                if !exact, eligible(allowed[index]) {
+                    for term in selected where !entry.document.contains(term) && inflected(term, in: entry.title) {
+                        score += 0.4
+                    }
+                }
                 if exact || score > 0 { ranked.append((index, exact, score)) }
             }
             if ranked.isEmpty, keys.count == 1, selected.count <= 4 {
@@ -211,5 +275,35 @@ public enum AgentToolDiscovery {
     }
     public static func describe(_ input: String, allowed: [AgentToolSpec]) throws -> String {
         try names(input, allowed: allowed).compactMap { name in allowed.first(where: { $0.name == name }).map { name + ": " + $0.summary } }.joined(separator:"\n")
+    }
+}
+
+/// Reusable, disposable description vectors. Only descriptors from the
+/// scoped catalog can be encoded. Never retain prompts, facts, results,
+/// grants or query vectors. NSCache's operations are thread-safe and it
+/// can evict under memory pressure. A racing miss may compute twice.
+public final class AgentToolVectorCache: @unchecked Sendable {
+    private final class Entry {
+        let vector: [Float]
+        init(_ vector: [Float]) { self.vector = vector }
+    }
+    private let entries = NSCache<NSString, Entry>()
+
+    public init() {
+        entries.countLimit = 64
+        entries.totalCostLimit = 512 * 1_024
+    }
+
+    public func vector(for tool: AgentToolSpec, owner: UUID, model: String, dimension: Int,
+                       encode: (String) -> [Float]?) -> [Float]? {
+        guard !tool.changesData, !tool.approval, tool.replaySafe, tool.name != AgentToolDiscovery.spec.name,
+              !model.isEmpty, (1...4096).contains(dimension), !Task.isCancelled else { return nil }
+        let text = "\(tool.name): \(tool.title.prefix(128))"
+        let key = "\(owner.uuidString):\(model.utf8.count):\(model):\(dimension):\(text)" as NSString
+        if let hit = entries.object(forKey: key) { return hit.vector }
+        guard let result = encode(text), !Task.isCancelled, result.count == dimension,
+              result.allSatisfy(\.isFinite), result.contains(where: { $0 != 0 }) else { return nil }
+        entries.setObject(Entry(result), forKey: key, cost: result.count * MemoryLayout<Float>.stride)
+        return result
     }
 }

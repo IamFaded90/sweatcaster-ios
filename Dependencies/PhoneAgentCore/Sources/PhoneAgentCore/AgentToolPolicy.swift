@@ -9,7 +9,7 @@ public struct AgentToolPolicy: Sendable {
         case mailbox = "Internet · Gmail"
     }
 
-    public static let groups = ["Filer", "Hukommelse", "Kalender", "Påmindelser", "Kontakter", "Web", "Mail", "Pages", "Opfølgning"]
+    public static let groups = ["Filer", "Hukommelse", "Kalender", "Påmindelser", "Kontakter", "Web", "Mail", "Pages", "Opfølgning", "Forbindelser"]
 
     public static func group(_ name: String) -> String? {
         switch name {
@@ -22,13 +22,14 @@ public struct AgentToolPolicy: Sendable {
         case "mail_find", "mail_read", "parcel_status", "parcel_follow": "Mail"
         case "list_pages", "get_page", "create_page", "update_page", "set_page_schedule": "Pages"
         case "follow_up": "Opfølgning"
+        case "connected_read": "Forbindelser"
         default: nil
         }
     }
 
     public static func location(_ name: String) -> Location {
         switch name {
-        case "web_search", "web_read": .internet
+        case "web_search", "web_read", "connected_read": .internet
         case "mail_find", "mail_read", "parcel_status", "parcel_follow": .mailbox
         default: .local
         }
@@ -72,7 +73,7 @@ public struct AgentToolPolicy: Sendable {
             guard allows(spec.name) else { return false }
             switch Self.location(spec.name) {
             case .local: return true
-            case .internet: return web
+            case .internet: return spec.name == "connected_read" || web
             case .mailbox: return mail
             }
         }

@@ -60,6 +60,15 @@ public struct AgentReadGrant: Codable, Equatable, Sendable {
 /// A pre-execution interrupt: no call has left the phone. Unlike a bad tool
 /// argument, preserve this precise proposal instead of asking the LLM again.
 public struct AgentServiceRequired: LocalizedError, Sendable {
+    /// Only meaningful while the immediately preceding task is waiting for Gmail.
+    /// A status question can redisplay a grant, never authorize one.
+    public static func asksForMailStatus(_ message: String) -> Bool {
+        guard message.utf8.count <= 120 else { return false }
+        return message.trimmingCharacters(in: .whitespacesAndNewlines).range(
+            of: #"(?i)^(?:(?:var|er|kom) der (?:noget )?nyt(?: i (?:min )?(?:gmail|indbakke))?|(?:fandt|finder) du (?:noget|noget nyt)|har du (?:fundet noget|tjekket(?: den)?)|noget nyt|any (?:news|updates?))\s*[?.!]*$"#,
+            options: .regularExpression) != nil
+    }
+
     /// Only meaningful while the immediately preceding task awaits access.
     public static func asksForHelp(_ message: String) -> Bool {
         let value = message.trimmingCharacters(in: .whitespacesAndNewlines)

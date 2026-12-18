@@ -11,6 +11,96 @@ public struct AgentMailEvidence: Codable, Sendable {
     // Set only by the account adapter using structured header fields. No
     // additional personal details, message bodies or prompt-derived IDs.
     public var matchedPair: Bool? = nil
+    // Only the adapter that actually issued this narrow inbox query sets it.
+    // Never reconstruct headers by splitting the untrusted display summary.
+    public var previewHeaders: [InboxHeader]? = nil
+    public struct InboxHeader: Codable, Sendable {
+        public let id: String
+        let sender: String
+        let subject: String
+        let snippet: String?
+        public init(id: String, sender: String, subject: String, snippet: String? = nil) {
+            self.id = id
+            self.sender = Self.display(sender, limit: 64)
+            self.subject = Self.display(subject, limit: 140)
+            self.snippet = snippet.map { Self.display($0, limit: 200) }
+        }
+        private static func display(_ raw: String, limit: Int) -> String {
+            let clean = raw.prefix(512).unicodeScalars.map { scalar -> String in
+                CharacterSet.controlCharacters.contains(scalar) || CharacterSet.illegalCharacters.contains(scalar)
+                    || CharacterSet.whitespacesAndNewlines.contains(scalar) ? " " : String(scalar)
+            }.joined().split(separator: " ").joined(separator: " ")
+            return String(clean.prefix(limit)) + (clean.count > limit ? "…" : "")
+        }
+        var priority: Int {
+            let text = subject + " " + (snippet ?? "")
+            if text.range(of: #"(?i)\b(?:nyt login|ukendt login|mistænkelig aktivitet|sikkerhedsadvarsel|new sign-in|security alert)\b"#, options: .regularExpression) != nil { return 0 }
+            if subject.range(of: #"(?i)\b(?:nyhedsbrev|newsletter|rabat|udsalg|webinar|sale|unsubscribe)\b"#, options: .regularExpression) != nil { return 3 }
+            if text.range(of: #"(?i)\b(?:frist(?:en)?|deadline|forfald\w*|rykker|senest|haster|urgent|overdue|due today|sidste frist)\b"#, options: .regularExpression) != nil { return 1 }
+            if text.range(of: #"(?i)\b(?:ingen handling|kræver ikke svar|skal ikke svare|no action required|do not reply)\b"#, options: .regularExpression) != nil { return 3 }
+            if text.range(of: #"(?i)\b(?:svar|besvar|godkend|bekræft|kræver handling|afventer|underskrift|tilmelding|invitation|faktura|action required|please respond|please confirm|approval|invoice|rsvp)\b"#, options: .regularExpression) != nil { return 2 }
+            return 3
+        }
+    }
+
+    /// Connection status never requests mail, even with an existing grant.
+    public static func asksForAccessStatus(_ text: String) -> Bool {
+        guard text.utf8.count <= 200 else { return false }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).range(
+            of: #"(?i)^(?:(?:er du (?:på|logget (?:ind )?på|forbundet (?:til|med))|har du adgang til|kan du (?:tilgå|se)) (?:min |mine )?(?:gmail(?:-konto)?|indbakke|e[-‑]?mails?|mail)|er (?:min )?gmail(?:-konto)? (?:tilsluttet|forbundet)|(?:are you connected to|do you have access to) (?:my )?gmail)\s*[?.!]*$"#,
+            options: .regularExpression) != nil
+    }
+
+    /// Only stand-alone triage requests. Never broaden a sender, date,
+    /// quotation, negation, document task or instruction to take action.
+    public static func inboxReviewQuery(_ text: String) -> String? {
+        guard text.utf8.count <= 320 else { return nil }
+        let value = text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        // A bounded grammar of mailbox, scope and action clauses. Never
+        // discard unmatched terms (senders, dates, exclusions, second jobs).
+        let scope = #"(?:(?:de|nogle|nogen|nye|ulæste|vigtige|mine) ){0,3}"#
+        let mailbox = #"(?:min )?(?:gmail|indbakke|(?:e[-‑]?)?mail)"#
+        let inbox = #"(?:(?:e[-‑]?)?mails?(?: i (?:min )?(?:gmail|indbakke))?|(?:noget(?: ulæst)? i )?"# + mailbox + ")"
+        let need = #"(?:tage stilling til|svare på|besvare|reagere på|følge op på|gøre noget ved|handle på)"#
+        let duty = #"(?:(?:jeg (?:skal|bør|må)|(?:skal|bør) jeg) "# + need + #"|jeg skal svare(?: snarest)?|kræver,? (?:(?:min |mit )?(?:opmærksomhed|svar|handling)|at jeg gør noget))"#
+        let indirect = #"(?:(?:kan|vil|kunne) du (?:lige )?)?(?:se|tjek(?:ke)?|undersøg(?:e)?|find(?:e)? ud af),? om der (?:er|ligger)"#
+        let ask = "(?:(?:" + indirect + #"|er der|ligger der|hvad er der(?: af)?|har jeg(?: fået| modtaget)?|hvilke) |(?:(?:kan|vil) du (?:lige )?)?(?:vis(?: mig)?|tjek|gennemgå|find|se efter) (?:(?:min )?(?:indbakke|gmail) for )?)"#
+        let subjectFirst = ask + scope + inbox + #",? (?:(?:som|der|hvor) )?"# + duty
+        let actionFirst = #"(?:skal|bør) jeg "# + need + #" (?:nogen af |nogle af )?"# + scope + inbox
+        let pattern = #"^(?:"# + subjectFirst + "|" + actionFirst + #")(?:\? vis frister og afsendere)?\s*[?.!]*$"#
+        guard value.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        return value.contains("ulæst") ? "in:inbox is:unread" : "in:inbox"
+    }
+
+    static func inboxReviewQuery(for task: AgentRecord) -> String? {
+        guard task.clarifications.isEmpty, (task.revision ?? 0) == 0,
+              task.readOnlyTurn != true, task.contextOnlyTurn != true, task.isSharedExcerpt != true,
+              task.hasSharedFile != true, task.photoInput == nil, !task.hasIndexedFilePassages,
+              task.messageNotes?.isEmpty != false, task.editKind == nil, task.requiresArtifact != true,
+              task.approved == nil, !task.hasUncertainChange else { return nil }
+        return inboxReviewQuery(task.goal)
+    }
+
+    func inboxReview(unread: Bool) throws -> String {
+        guard let rows = previewHeaders, rows.count <= 8, rows.map(\.id) == messageIDs,
+              Set(messageIDs).count == messageIDs.count, !accountID.isEmpty else { throw PhoneAgentError.missing }
+        let scope = unread ? "ulæste mails i indbakken" : "mails i indbakken"
+        if rows.isEmpty { return "Gmail fandt ingen \(scope) ved dette opslag." }
+        let ranked = rows.enumerated().sorted { ($0.element.priority, $0.offset) < ($1.element.priority, $1.offset) }
+        let count = rows.filter { $0.priority < 3 }.count
+        let intro = count == 0 ? "Jeg ser ingen tydelige tegn på, at du skal reagere, i de viste oplysninger."
+            : "\(count) af \(rows.count) kan kræve din opmærksomhed."
+        let entries = ranked.map { item -> String in
+            let header = item.element
+            let reason = ["Tjek sikkerheden i selve tjenesten", "Mulig frist", "Muligt svar eller valg", "Uafklaret"][header.priority]
+            let excerpt = header.snippet.flatMap { $0.isEmpty ? nil : "\nUddrag fra mailen: “\($0)”" } ?? ""
+            return "• \(reason) · \(header.sender.isEmpty ? "Ukendt afsender" : header.sender) · “\(header.subject.isEmpty ? "Uden emne" : header.subject)”\(excerpt)"
+        }
+        let snippets = rows.filter { $0.snippet?.isEmpty == false }.count
+        let excerpts = snippets == 0 ? "" : (snippets == 1 ? " og ét kort uddrag" : " og \(snippets) korte uddrag")
+        let coverage = "Gmail · \(scope) · \(rows.count) af højst 8 resultater. Jeg har kun set afsender og emne\(excerpts). Jeg har ikke åbnet hele mails."
+        return ([intro, coverage] + entries + ["Bed mig åbne en bestemt mail for at tjekke indhold og frister."]).joined(separator: "\n\n")
+    }
     public init(accountID: String, messageIDs: [String], summary: String, threadIDs: [String]? = nil, messageThreads: [String:String]? = nil) {
         self.accountID = accountID; self.messageIDs = messageIDs; self.summary = summary; self.threadIDs = threadIDs
         self.messageThreads = messageThreads
@@ -23,6 +113,8 @@ public struct AgentMailEvidence: Codable, Sendable {
     /// Intent for routing and access guidance only. The tool policy, account
     /// binding and explicit service grant are still checked at dispatch.
     public static func requestsLookup(_ text: String) -> Bool {
+        if asksForAccessStatus(text) || disallowsMailboxIntent(text) { return false }
+        if inboxReviewQuery(text) != nil { return true }
         guard text.utf8.count <= 4_000, requested(in: text),
               text.range(of: #"(?i)[«»“”‘’"'\n]|\b(?:ikke|aldrig|uden|don.t|never|not|without|vedhæft\w*|vedlagte|indsat\w*|nedenstående|attached|pasted|skriv\w*|udkast\w*|formul[eé]r\w*|oversæt\w*|omskriv\w*|draft|compose|write|translate|hvordan|how|adgang|access|(?:denne|følgende|this|following) (?:e[-‑]?)?mail)\b"#, options: .regularExpression) == nil else { return false }
         let action = #"(?i)\b(?:læs(?:e)?|find(?:e)?|gennemgå|gennemse|tjek(?:ke)?|hent(?:e)?|søg(?:e)?|åbn(?:e)?|vis(?:e)?|read|check|fetch|search|show)\b"#
@@ -182,11 +274,33 @@ public struct AgentMailEvidence: Codable, Sendable {
 
     /// Run this again at tool dispatch. Mentioning an attached email or prohibiting
     /// a mailbox lookup must not grant the model a live mailbox read.
+    private static func disallowsMailboxIntent(_ text: String) -> Bool {
+        if AgentChatIntent.quotedWriting(text) || AgentChatIntent.selfServiceGuide(text) { return true }
+        if text.range(of: #"(?i)\b(?:læs|åbn|find|vis|tjek|hent|brug|søg|kig|gennemgå|gennemse)\s+(?:aldrig|ikke)\b[^.!?\n]{0,80}\b(?:g?mail\w*|indbakke\w*)\b"#, options: .regularExpression) != nil { return true }
+        // Mentions inside a quoted passage cannot supply the source for a
+        // live read. Keep e.g. Find mails in my inbox about "..." intact.
+        if let frame = AgentChatIntent.writingFrame(text), !requested(in: frame) { return true }
+        if text.range(of: #"(?i)^\s*(?:(?:kan|vil) du )?(?:lav|skriv|giv|vis|fortæl|write|give|show)\b[^.!?\n]{0,60}\b(?:eksempel|fiktiv\w*|opdigtet|example|fictional|imaginary)\b"#, options: .regularExpression) != nil { return true }
+        if text.range(of: #"(?i)^\s*(?:hvad (?:betyder|er (?:en|et|forskellen))|forklar (?:ordet|begrebet)|(?:lav|skriv) en (?:kort )?(?:vejledning|guide)|what (?:does|is an?|is the difference)|explain the term)\b"#, options: .regularExpression) != nil { return true }
+        let negative = #"(?i)\b(?:lad være med at|undlad at|undgå at|(?:skal|må|vil|kan) (?:du |jeg )?(?:ikke|aldrig)|uden at|(?:please )?(?:do not|don['’]t|never))\s+(?:give adgang til|(?:åbn(?:e)?|læs(?:e)?|tilgå|brug(?:e)?|tjek(?:ke)?|søg(?:e)?|kig(?:ge)?|hent(?:e)?|look|access|read|open|search|use|check)(?: (?:i|in|efter|på|til))?)\s+(?:(?:min|mine|den|my|the|nye|ulæste|seneste) )*(?:g?mail\w*|e[-‑]?mail\w*|indbakke\w*|inbox|mailbox)\b"#
+        return text.range(of: negative, options: .regularExpression) != nil ||
+            text.range(of: #"(?i)\b(?:ingen opslag|uden (?:opslag|at læse noget)|lade være i fred|no lookup|without reading)\b"#, options: .regularExpression) != nil
+    }
+
     public static func permitsMailboxAccess(_ task: AgentRecord) -> Bool {
-        guard requested(in: task.userRequest) else { return false }
+        guard !disallowsMailboxIntent(task.goal), !disallowsMailboxIntent(task.userRequest) else { return false }
+        guard requested(in: task.userRequest), !asksForAccessStatus(task.goal),
+              !asksForAccessStatus(task.userRequest) else { return false }
         let supplied = #"(?i)\b(?:vedhæft\w*|vedlagte|nedenstående|indsat\w*|delte|uploaded|attached|pasted)\s+(?:(?:fil|dokument)\s+med\s+)?(?:mail\w*|korrespondance\w*|tråd\w*|thread)\b"#
         let offline = #"(?i)\b(?:uden (?:adgang til )?(?:(?:min|mit) )?(?:gmail|indbakke\w*)|(?:brug|læs|åbn|søg|kig|slå) ikke (?:op )?(?:i )?(?:min )?(?:gmail|indbakke\w*|mail\w*)|(?:do not|don't|never) (?:access|read|open|search|use) (?:my |the )?(?:mailbox|gmail|inbox))\b"#
         if task.userRequest.range(of: offline, options: .regularExpression) != nil { return false }
+        // A service being connected only makes it available. Require a
+        // request for personal information or an explicit source, including
+        // for a model-generated proposal. Do not treat quoted verbs as intent.
+        let frame = AgentChatIntent.writingFrame(task.goal) ?? task.goal
+        let wantsSource = #"(?i)\b(?:læs(?:e)?|find(?:e)?|slå op|hent(?:e)?|tjek(?:ke)?|kig(?:ge)?|gennem(?:gå|se)|undersøg(?:e)?|søg(?:e)?|åbn(?:e)?|vis(?:e)?|sammenhold|sammenlign|brug|opsumm[eé]r|resum[eé]r|besvar|read|check|search|show|summari[sz]e|fetch|look up|from my|i min|in my|fra min|seneste|nyeste|ulæste|har jeg (?:fået|modtaget)|er der|hvad står|hvem har|hvornår|did i receive|unread|latest)\b"#
+        if !referencesThread(frame), inboxReviewQuery(frame) == nil,
+           frame.range(of: wantsSource, options: .regularExpression) == nil { return false }
         let direct = #"(?i)\b(?:i (?:min |den )?(?:gmail|indbakke)\b|in (?:my |the )?(?:gmail|mailbox|inbox)\b)"#
         if task.userRequest.range(of: direct, options: .regularExpression) != nil { return true }
         if task.userRequest.range(of: supplied, options: .regularExpression) != nil { return false }

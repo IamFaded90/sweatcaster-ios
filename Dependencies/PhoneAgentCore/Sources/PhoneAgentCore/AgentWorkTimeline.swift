@@ -7,7 +7,7 @@ extension AgentRecord {
     // Fold retries by stable ID, always taking the most recent outcome.
     var confirmedWork: [AgentReceipt] {
         var seen = Set<UUID>()
-        return currentReceipts.reversed().filter {
+        return deliveryReceipts.reversed().filter {
             seen.insert($0.id).inserted && $0.verified && !deletedResults.contains($0.id) &&
                 $0.tool != AgentToolDiscovery.spec.name && $0.tool != "receipt_read"
         }.reversed()

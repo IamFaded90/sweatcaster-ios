@@ -18,6 +18,51 @@ public struct AgentDocumentInput: Decodable, Sendable {
         _=try decode(value)
         return value
     }
+    static func checkedReport(_ task: AgentRecord) -> (String, UUID)? {
+        guard task.costScopeReviewRevision == (task.revision ?? 0),
+              let id = task.costReportCall, task.currentReceipts.last?.id == id,
+              let saved = task.calls.last(where: { $0.id == id && $0.tool == "document_create" })
+        else { return nil }
+        return repeatedReport(saved.input, task: task)
+    }
+
+    /// Repeating the body of an independently verified report after a
+    /// successful save is a completion proposal. Use the actual title and
+    /// receipt, never execute a second write or trust a generated ID.
+    static func repeatedReport(_ proposal: String, task: AgentRecord) -> (String, UUID)? {
+        guard task.requiresArtifact == true, task.readOnlyTurn != true, task.contextOnlyTurn != true,
+              task.isSharedExcerpt != true, task.pending == nil, !task.hasUncertainChange,
+              task.deletedResults.isEmpty, task.rejectedCalls?.isEmpty != false,
+              let receipt = task.currentReceipts.last, receipt.verified, receipt.changesData,
+              receipt.tool == "document_create", task.currentReceipts.filter(\.changesData).count == 1,
+              let saved = task.calls.last(where: { $0.id == receipt.id && $0.tool == receipt.tool }),
+              let file = try? decode(saved.input), let proposed = try? decode(proposal),
+              file.text == proposed.text else { return nil }
+        let exact = AgentGroundedReply.render(for: task) ?? AgentCostEvidence.comparison(in: task)?.summary
+            ?? AgentMessageDraft.assembledText(in: task)
+        guard exact == file.text else { return nil }
+        return (file.text, receipt.id)
+    }
+
+    /// Remove exact model-template labels before preview. Never modify a
+    /// user-supplied label, retained title on revision or the document body.
+    static func draftTitle(_ title: String, task: AgentRecord) -> String {
+        func folded(_ value: String) -> String {
+            value.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        let value = folded(title)
+        let templates: Set<String> = ["kort titel", "kort overskrift", "indsæt titel", "kort beskrivende titel",
+            "short title", "brief title", "short descriptive title", "insert title", "title here"]
+        guard templates.contains(value), !folded(task.userRequest).contains(value),
+              !folded(task.previousAnswer ?? "").contains(value),
+              !task.context.localizedCaseInsensitiveContains(title) else { return title }
+        if AgentCostEvidence.comparison(in: task) != nil { return "Sammenligning af tilbud" }
+        if AgentMessageDraft.isMailReply(task) { return "Svarudkast" }
+        if AgentMessageDraft.applicable(task) { return "Besked" }
+        if task.confirmedWork.contains(where: { $0.tool == "calculator" }) { return "Beregning" }
+        return "Notat"
+    }
+
     /// Keep receipt metadata in the task journal. Remove only a standalone
     /// footer with a task receipt ID or an explicit placeholder about a future
     /// save ID. Preserve actual source references. Run before preview and write.
@@ -26,7 +71,16 @@ public struct AgentDocumentInput: Decodable, Sendable {
         // a price comparison. A title supplied by the author takes priority.
         let fallback = title == task.goal && AgentCostEvidence.comparison(in: task) != nil
             ? "Sammenligning af tilbud" : title
-        let raw = try canonical(input, fallbackTitle: fallback)
+        let initial = try canonical(input, fallbackTitle: fallback)
+        let parsed = try decode(initial)
+        let name = draftTitle(parsed.title, task: task)
+        let raw: String
+        if name == parsed.title { raw = initial }
+        else {
+            let data = try JSONSerialization.data(withJSONObject: ["title": name, "text": parsed.text],
+                                                  options: [.sortedKeys, .withoutEscapingSlashes])
+            raw = String(decoding: data, as: UTF8.self)
+        }
         let draft = try decode(raw)
         if let value = AgentDelivery.singleValue(draft.text,task:task), value != draft.text {
             return String(decoding:try JSONSerialization.data(withJSONObject:["title":draft.title,"text":value],

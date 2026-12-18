@@ -9,7 +9,7 @@ public struct AgentModelExchange: Sendable {
         // After a no-progress retry, replaying the same assistant call can make a
         // small model echo it again. The verified receipts remain in the prompt;
         // omit only the synthetic dialogue pair until real progress is recorded.
-        guard task.editKind == nil, task.needsFreshPlanning != true, let receipt = task.currentReceipts.last(where: { !task.deletedResults.contains($0.id) }),
+        guard task.editKind == nil, task.needsFreshPlanning != true, let receipt = task.deliveryReceipts.last(where: { !task.deletedResults.contains($0.id) }),
               let call = task.calls.first(where: { $0.id == receipt.id }), call.input.count <= 4_000 else { return [] }
         // The journal stores canonical argument JSON as a String for MCP. Replaying that
         // serialization as another JSON string teaches nested escaping to the model.

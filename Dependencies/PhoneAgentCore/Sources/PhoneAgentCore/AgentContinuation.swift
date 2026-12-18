@@ -107,7 +107,7 @@ public enum AgentContinuation {
     }
     public static func revised(_ original: AgentRecord, owner: UUID, message: String, context: String = "", edit: AgentRevisionEdit.Kind? = nil) throws -> AgentRecord {
         guard original.owner == owner else { throw PhoneAgentError.missing }
-        guard original.state != .running, original.state != .queued, !original.executing else {
+        guard original.state != .running, original.state != .queued, !original.hasUncertainChange else {
             throw PhoneAgentError.invalid("Det igangværende eller usikre trin skal først stoppes og kontrolleres. Rettelsen er ikke udført.")
         }
         let text = message.trimmingCharacters(in:.whitespacesAndNewlines)

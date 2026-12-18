@@ -14,9 +14,25 @@ public enum AgentCostEvidence {
         """
 
     @MainActor static func coversRequest(_ task: AgentRecord, report: String, model: PhoneAgentLoop.Model) async throws -> Bool {
+        // A verified, previously delivered structured report can be re-priced
+        // exactly. Keep the scope review for any free text or extra requirement.
+        if exactReprice(task, report: report) {
+            try Task.checkCancellation()
+            return true
+        }
         struct Verdict: Decodable { let complete: Bool; let missing: [String] }
+        // A single, parsed freight replacement is data, not a change of
+        // delivery scope. Present the exact field and new total together.
+        // Leave ambiguous or compound user edits untouched for review.
+        var latest = task.clarifications.last ?? ""
+        // The loop records costScopeReviewRevision before awaiting this call.
+        if hasVerifiedReplacement(task), let checked = comparison(in: task),
+           checked.summary == report, let quote = checked.quotes.first(where: { $0.correction == latest }),
+           let freight = quote.shipping, let total = quote.total {
+            latest = "Rettet fragt for \(quote.label) til \(format(freight)) DKK. Ny total er \(format(total)) DKK. Sammenlign stadig alle og brug den laveste leverede pris."
+        }
         let payload = ["request": task.goal, "earlier": task.clarifications.dropLast().joined(separator: "\n"),
-                       "latestOverride": task.clarifications.last ?? "", "file": report]
+                       "latestOverride": latest, "file": report]
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         guard data.count <= 8_000 else { return false }
         let raw = try await model(String(decoding: data, as: UTF8.self), scopeRules)
@@ -222,8 +238,14 @@ public enum AgentCostEvidence {
     }
 
     static func relevant(to task: AgentRecord) -> Bool {
-        task.readOnlyTurn != true && has(task.goal, #"\b(?:tilbud\w*|pris\w*|offers?|quotations?)\b"#)
-            && has(task.goal, #"billig|samlet|sammenlign|sammenhold|leveret|ender med at betale|total|laveste|cheapest"#)
+        guard task.readOnlyTurn != true,
+              has(task.goal, #"billig|samlet|sammenlign|sammenhold|leveret|ender med at betale|total|laveste|cheapest"#)
+        else { return false }
+        // Comparative language can specify the cost basis without ever
+        // naming a price or an offer. The amounts still require verified files.
+        return has(task.goal, #"\b(?:tilbud\w*|pris\w*|offers?|quotations?)\b"#) ||
+            (has(task.goal, #"\b(?:dkk|kr|kroner|fragt(?:en)?|levering(?:en)?|porto(?:en)?)\b"#) &&
+             has(task.goal, #"\b(?:billig\w*|laveste|total\w*|sammenlign\w*|sammenhold\w*)\b"#))
     }
 
     static func unreadSources(in task: AgentRecord) -> String? {
@@ -286,12 +308,198 @@ public enum AgentCostEvidence {
         return nil
     }
 
+    /// One attachment may contain several named alternatives. Accept only
+    /// complete, unambiguous DKK rows, never extract a convenient substring
+    /// from a longer quote with fees or conditions. Row IDs are local edit
+    /// handles derived from the verified source, never new tool receipts.
+    private static func verifiedAttachment(_ task: AgentRecord, sources: [(id: UUID, name: String, text: String)]) -> (UUID, String, String)? {
+        guard sources.count <= 1, task.hasSharedFile == true, task.photoInput == nil,
+              task.messageNotes == nil, !task.hasIndexedFilePassages || sources.count == 1,
+              !task.receipts.contains(where: { $0.tool == "workspace_read" }),
+              let read = task.receipts.last(where: { $0.tool == "source_read" }),
+              read.verified, !task.deletedResults.contains(read.id) else { return nil }
+        let sourceID: UUID, text: String, file: String
+        if let source = sources.first {
+            guard Set((task.filePassageIndex ?? []).map(\.id)) == [source.id] else { return nil }
+            (sourceID, text, file) = source
+        } else {
+            guard task.context.count <= 2_000, task.filePassageIndex?.isEmpty != false,
+                  (try? AgentSourceAccess.attachment(task.context, input: "0")) == read.output,
+                  let original = task.receipts.first(where: { $0.tool == "source_read" && $0.verified && $0.output == read.output }),
+                  !task.deletedResults.contains(original.id) else { return nil }
+            (sourceID, text, file) = (original.id, task.context, "Delt fil")
+        }
+        guard text.count <= 2_000 else { return nil }
+        return (sourceID, text, file)
+    }
+
+    /// The user explicitly asks for a delivered amount, but the only
+    /// verified price says shipping is pending. Do not let a calculator
+    /// silently turn "not yet quoted" into zero. Extra amounts, conditions,
+    /// currencies and incomplete sources stay with the ordinary reviewer.
+    private static func deferredQuote(_ task: AgentRecord) -> Quote? {
+        guard task.clarifications.isEmpty, task.hasSharedFile == true,
+              task.isSharedExcerpt != true, task.contextOnlyTurn != true, !task.hasUncertainChange,
+              task.currentReceipts.allSatisfy({ !$0.changesData }),
+              has(task.goal, #"\b(?:fragt(?:en|pris\w*)?|levering(?:en|spris\w*)?|porto(?:en)?)\b"#),
+              has(task.goal, #"\b(?:total\w*|samlet\w*|i alt|medregn\w*|medregnet|inkl(?:usive)?|plus|betale\w*|læg\w*\s+.{0,50}\btil|løb\w*\s+.{0,30}\bop i|land\w*\s+.{0,25}\bpå)\b"#),
+              !has(task.goal, #"\d|\b(?:uden|før|ekskl\w*|ignorer\w*|udelad\w*|gratis|oversæt\w*|citat\w*|ordret|skriv til|hvis)\b"#),
+              let (id, body, file) = verifiedAttachment(task, sources: task.readSharedFiles),
+              !(task.deletedResults.contains(id)),
+              has(body, #"\b(?:(?:fragt(?:en)?|levering(?:en)?|porto(?:en)?)\s*[:=]?\s*(?:er\s+)?(?:oplyses|oplyst senere|ukendt|ikke oplyst|mangler|tilkommer|afhænger)|(?:ukendt|manglende)\s+(?:fragt|levering|porto))\b"#),
+              !has(body, #"[%€$£−–]|\b(?:gratis|fri|inkl\w*|ekskl\w*|rabat\w*|gebyr\w*|tillæg\w*|ekstra|eur|usd|gbp|nok|sek|kurs|moms|pr\W+stk|depositum|aconto|cirka|ca)\b|-\s*\d"#),
+              let amount = amounts(body).first, amounts(body).count == 1,
+              !body.replacingOccurrences(of: #"(?i)\d+(?:[.,]\d{1,2})?\s*(?:dkk|kr\.?|kroner)\b"#,
+                  with: "", options: .regularExpression).contains(where: \.isNumber)
+        else { return nil }
+        return Quote(fileID: id, filename: file, sourceText: body, label: "bilaget",
+                     base: amount, shipping: nil, bundledDelivery: false)
+    }
+
+    static func missingDelivery(in task: AgentRecord) -> String? {
+        guard let quote = deferredQuote(task) else { return nil }
+        return Comparison(quotes: [quote]).question
+    }
+
+    private static func namedRows(_ task: AgentRecord, sources: [(id: UUID, name: String, text: String)]) -> [Quote]? {
+        guard let (sourceID, text, file) = verifiedAttachment(task, sources: sources) else { return nil }
+        let currency = #"\d{1,9}(?:,\d{1,2})?\s*(?:kr\.?|kroner|dkk)"#
+        let row = #"([\p{L}][\p{L} -]{0,48}?)\s*:\s*("# + currency + #")\s*(?:plus|\+|med)\s*("# + currency + #")\s+(?:i\s+)?(?:fragt|levering|porto)"#
+        guard let regex = try? NSRegularExpression(pattern: row, options: .caseInsensitive) else { return nil }
+        let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        guard (2...12).contains(matches.count) else { return nil }
+        var prior = text.startIndex, quotes: [Quote] = []
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".;"))
+        for (i, match) in matches.enumerated() {
+            guard let span = Range(match.range, in: text), let name = Range(match.range(at: 1), in: text),
+                  text[prior..<span.lowerBound].trimmingCharacters(in: separators).isEmpty,
+                  i == 0 || prior < span.lowerBound else { return nil }
+            let label = text[name].trimmingCharacters(in: .whitespaces)
+            let raw = String(text[span])
+            let values = amounts(raw)
+            guard values.count == 2, !label.isEmpty else { return nil }
+            var key = sourceID.uuid
+            key.15 ^= UInt8(i + 1)
+            quotes.append(Quote(fileID: UUID(uuid: key), filename: file, sourceText: raw,
+                                label: label, base: values[0], shipping: values[1], bundledDelivery: false))
+            prior = span.upperBound
+        }
+        guard text[prior...].trimmingCharacters(in: separators).isEmpty else { return nil }
+        return quotes
+    }
+
+    /// Avoid presenting obsolete numbers as current facts to a reviewer.
+    /// Only project an attachment that consists entirely of verified price
+    /// rows. Never summarize away extra conditions, or change the journal.
+    static func currentRowEvidence(_ task: AgentRecord) -> String? {
+        guard task.clarifications.count <= 1, task.filePassageIndex?.isEmpty != false,
+              let rows = namedRows(task, sources: []),
+              let current = comparison(in: task), current.question == nil,
+              Set(rows.map(\.fileID)) == Set(current.quotes.map(\.fileID)),
+              let summary = current.summary, summary.count <= 800 else { return nil }
+        guard let change = task.clarifications.first else {
+            return "Kontrolleret prisbilag i DKK:\n" + summary
+        }
+        guard (task.revision ?? 0) > 0, let i = singleDeliveryField(change, quotes: current.quotes),
+              current.quotes[i].correction == change else { return nil }
+        return "Kontrolleret bilag med brugerens nye fragt indregnet:\n" + summary
+    }
+
+    private static func singleDeliveryField(_ change: String, quotes: [Quote]) -> Int? {
+        let field = change.replacingOccurrences(
+            of: #"(?i)(?:\s+og\s+|[.!]\s+)(?:opdat[eé]r|ret|genberegn)\s+(?:anbefalingen|totalerne|totalen|sammenligningen)\.?\s*$"#,
+            with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)\b(?:(?:som|der)\s+)?(?:skal\s+)?(?:rettes|ændres|opdateres|sættes)\s+til\b"#,
+                                  with: "til", options: .regularExpression)
+        return deliveryField(in: field, quotes: quotes, allowBare: false)
+    }
+
+    static func exactReprice(_ task: AgentRecord, report: String) -> Bool {
+        guard task.requiresArtifact == true, task.readOnlyTurn != true, task.contextOnlyTurn != true,
+              task.isSharedExcerpt != true, !task.hasUncertainChange,
+              let start = task.revisionReceiptStart, start > 0, start <= task.receipts.count,
+              let id = task.deliveredDocumentID, !task.deletedResults.contains(id),
+              task.receipts.prefix(start).contains(where: { $0.id == id && $0.tool == "document_create" &&
+                  $0.verified && $0.changesData }),
+              let saved = task.calls.first(where: { $0.id == id && $0.tool == "document_create" }),
+              let old = try? AgentDocumentInput.decode(saved.input),
+              let change = task.clarifications.last, change.count <= 200,
+              let current = comparison(in: task), current.question == nil, current.summary == report,
+              let index = singleDeliveryField(change, quotes: current.quotes),
+              current.quotes[index].correction == change, current.quotes[index].priorTotal != nil
+        else { return false }
+        var prior = task
+        prior.clarifications.removeLast()
+        guard let before = comparison(in: prior), before.question == nil,
+              before.summary == old.text, before.quotes.map(\.fileID) == current.quotes.map(\.fileID),
+              task.previousAnswer?.hasSuffix(old.text) == true else { return false }
+        return true
+    }
+
+    /// Ignore malformed model output in its entirety. Only the local arithmetic
+    /// on complete, already-read price rows can supply a draft. The ordinary
+    /// completion path must still review all requirements and any file action.
+    static func groundedProposal(_ task: AgentRecord) -> String? {
+        guard task.requiresArtifact == true, task.readOnlyTurn != true, task.contextOnlyTurn != true,
+              task.pending == nil, !task.executing, task.approved == nil,
+              task.isSharedExcerpt != true, !task.hasUncertainChange,
+              task.rejectedCalls?.isEmpty != false, task.deletedResults.isEmpty,
+              task.costScopeReviewRevision != (task.revision ?? 0),
+              !task.currentReceipts.isEmpty, task.currentReceipts.allSatisfy({
+                  $0.verified && !$0.changesData && ["source_read", "calculator"].contains($0.tool)
+              }), currentRowEvidence(task) != nil else { return nil }
+        return comparison(in: task)?.summary
+    }
+
+    /// A calculator proposal is unnecessary when an entire verified, named-row
+    /// attachment has already been repriced using one unambiguous replacement.
+    /// Never interpret an invalid model expression as a successful calculation.
+    /// The caller still checks scope, missing reads, review and permission to save.
+    static func canReviewReprice(_ task: AgentRecord) -> Bool {
+        task.costScopeReviewRevision != (task.revision ?? 0) && hasVerifiedReplacement(task)
+    }
+
+    private static func hasVerifiedReplacement(_ task: AgentRecord) -> Bool {
+        guard (task.revision ?? 0) > 0, task.requiresArtifact == true,
+              task.readOnlyTurn != true, task.contextOnlyTurn != true, task.isSharedExcerpt != true,
+              !task.hasUncertainChange, task.deletedResults.isEmpty, task.pending == nil,
+              task.messageNotes == nil, task.clarifications.count == 1,
+              let start = task.revisionReceiptStart, start > 0, start <= task.receipts.count,
+              let id = task.deliveredDocumentID,
+              task.receipts.prefix(start).contains(where: { $0.verified && $0.id == id && $0.changesData && $0.tool == "document_create" }),
+              task.currentReceipts.allSatisfy({ $0.verified && $0.tool == "source_read" }),
+              currentRowEvidence(task) != nil else { return false }
+        return true
+    }
+
+    /// Repeating an already verified calculation is not progress. On a
+    /// requested file revision only, offer the *new* full comparison to
+    /// the ordinary scope check. A receipt by itself never permits a save.
+    static func repeatsRevisionCalculation(_ task: AgentRecord, input: String?) -> Bool {
+        guard let input, !input.isEmpty, (task.revision ?? 0) > 0,
+              task.requiresArtifact == true, task.readOnlyTurn != true, task.contextOnlyTurn != true,
+              task.isSharedExcerpt != true, task.messageNotes == nil,
+              task.costScopeReviewRevision != (task.revision ?? 0),
+              let latest = task.clarifications.last, !latest.isEmpty,
+              let receipt = task.currentReceipts.last, receipt.verified, !receipt.changesData,
+              receipt.tool == "calculator", !task.deletedResults.contains(receipt.id),
+              task.calls.contains(where: { $0.id == receipt.id && $0.tool == receipt.tool && $0.input == input }),
+              task.receipts.contains(where: { $0.tool == "document_create" && $0.verified && $0.changesData &&
+                  !task.deletedResults.contains($0.id) }),
+              let report = comparison(in: task), report.question == nil,
+              report.quotes.filter({ $0.correction == latest && $0.priorTotal != nil }).count == 1
+        else { return false }
+        return true
+    }
+
     static func comparison(in task: AgentRecord) -> Comparison? {
         guard let sources = verifiedSources(task) else { return nil }
         let rates = task.clarifications.compactMap(rateReply)
         var usedRates = Set<String>()
         var byID: [UUID: Quote] = [:]
-        for (id, filename, body) in sources {
+        let rows = namedRows(task, sources: sources)
+        for quote in rows ?? [] { byID[quote.fileID] = quote }
+        for (id, filename, body) in (rows == nil ? sources : []) {
             let label = (filename as NSString).deletingPathExtension
             guard !label.isEmpty, label.count <= 80, body.count <= 4_000, !label.contains(where: \.isNewline),
                   !body.contains("[Uddrag;") else { return nil }
@@ -406,6 +614,10 @@ public enum AgentCostEvidence {
               task.pending == nil, unreadSources(in: task) == nil else { return false }
         if task.state == .needsHelp, let question = missingRate(in: task), question == task.message,
            let rate = rateReply(text), question.hasSuffix("pr. " + rate.unit.uppercased() + ".") { return true }
+        if task.state == .needsHelp, let quote = deferredQuote(task),
+           Comparison(quotes: [quote]).question == task.message {
+            return deliveryField(in: text, quotes: [quote], allowBare: true) == 0
+        }
         guard let comparison = comparison(in: task), comparison.unresolvedCorrection == nil else { return false }
         if text.hasPrefix(deliveryEditPrefix) {
             guard let target = deliveryTarget(text, quotes: comparison.quotes) else { return false }
@@ -413,9 +625,10 @@ public enum AgentCostEvidence {
         }
         let open = task.state == .needsHelp && comparison.question == task.message
         guard open || task.state == .completed,
-              let index = deliveryField(in: text, quotes: comparison.quotes, allowBare: open) else { return false }
+              let index = open ? deliveryField(in: text, quotes: comparison.quotes, allowBare: true)
+                               : singleDeliveryField(text, quotes: comparison.quotes) else { return false }
         if open { return comparison.quotes[index].shipping == nil }
-        return has(text, #"\b(?:ret|sæt|ændr|opdater|ny|nu|i stedet)\b"#)
+        return has(text, #"\b(?:ret|sæt|ændr|opdat[eé]r|rettes|ændres|opdateres|sættes|ny|nu|i stedet)\b"#)
     }
 
     private static func has(_ text: String, _ pattern: String) -> Bool {

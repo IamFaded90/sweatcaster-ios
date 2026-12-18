@@ -409,6 +409,10 @@ import XCTest
         let events = try store.events(task.id)
         let types = events.map(\.type).filter { $0 != "STATE_SNAPSHOT" }
         XCTAssertEqual(types, ["RUN_STARTED", "TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT", "RUN_FINISHED"])
+        let saved = try XCTUnwrap(store.load(task.id, owner: task.owner).currentReceipts.first)
+        let received = try XCTUnwrap(events.first { $0.type == "TOOL_CALL_RESULT" })
+        XCTAssertEqual(saved.receivedAtMilliseconds, received.timestamp)
+        XCTAssertEqual(saved.id.uuidString, received.toolCallId)
         for event in events { XCTAssertEqual(try JSONDecoder().decode(AgentUIEvent.self, from: JSONEncoder().encode(event)), event) }
     }
     func testCannotDeleteActiveTask() throws {

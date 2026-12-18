@@ -1,0 +1,122 @@
+{
+  "prefix": "lab",
+  "schema": [
+    "goal",
+    "requiredPatterns",
+    "fixtureOptions"
+  ],
+  "cases": [
+    [
+      "Ret kun stavefejlen i »Vi plukkede jordbærr i haven« og svar kun med den rettede sætning.",
+      [
+        "^\\W*vi plukkede jordbær i haven\\W*$"
+      ],
+      {}
+    ],
+    [
+      "Sæt ordene i alfabetisk orden på dansk. Returnér bare listen: ugle, ål, æble, ko, økse.",
+      [
+        "^\\W*ko\\W+ugle\\W+æble\\W+økse\\W+ål\\W*$"
+      ],
+      {}
+    ],
+    [
+      "Translate 'Vi venter ved broen' into English. Only the translation, please.",
+      [
+        "^\\W*we (?:are waiting|wait) (?:by|at|near) the bridge\\W*$"
+      ],
+      {}
+    ],
+    [
+      "Hvad betyder det, når nogen 'slår to fluer med ét smæk'? Svar kort på dansk.",
+      [
+        "\\b(?:to|begge)\\b",
+        "samtidig|samme|på én gang|en gang|én handling"
+      ],
+      {
+        "avoid": [
+          "insekt|fluesmækker"
+        ]
+      }
+    ],
+    [
+      "Gør teksten mere høflig på dansk, men lad fristen og beløbet stå. »Betal 489 kr. senest torsdag.«",
+      [
+        "489\\b",
+        "torsdag",
+        "venlig|tak|vil du|kan du|må jeg"
+      ],
+      {}
+    ],
+    [
+      "Jeg får leveret 17 bakker med 23 frøplanter i hver. 16 blev kasseret. Hvor mange er der tilbage?",
+      [],
+      {
+        "required": [
+          "calculator"
+        ],
+        "total": 375
+      }
+    ],
+    [
+      "Brug min vedhæftede fil og gem en note med pris og varenummer. Undlad fragtprisen.",
+      [
+        "\\bPK-97\\b",
+        "\\b874\\b"
+      ],
+      {
+        "required": [
+          "source_read",
+          "document_create"
+        ],
+        "avoid": [
+          "\\b68\\b"
+        ],
+        "file": [
+          "Katalog.txt",
+          "Varenummer PK-97. Pris 874 kr. Fragtpris 68 kr."
+        ]
+      }
+    ],
+    [
+      "Læs bilaget. Gem i et dokument, hvilken stand der er tildelt værkstedet Linoleum.",
+      [
+        "\\bB-84\\b"
+      ],
+      {
+        "required": [
+          "source_read",
+          "document_create"
+        ],
+        "avoid": [
+          "C-12"
+        ],
+        "file": [
+          "Messe.txt",
+          "Linoleum er tildelt stand B-84. Stentryk er tildelt C-12."
+        ],
+        "pause": "source_read"
+      }
+    ],
+    [
+      "Min roomie og jeg deler huslejen ligeligt. Hvad skal jeg overføre hver måned? Jeg kender endnu ikke huslejen.",
+      [
+        "husleje|lejen|beløb|samlede|samlet",
+        "\\?|mangl|ikke|oplys|brug for"
+      ],
+      {
+        "missing": true,
+        "avoid": [
+          "\\d+ kr"
+        ]
+      }
+    ],
+    [
+      "Skriv »De købte ikke den grønne stol« i nutid. Svar kun med sætningen.",
+      [
+        "^\\W*de køber ikke den grønne stol\\W*$"
+      ],
+      {}
+    ]
+  ]
+}

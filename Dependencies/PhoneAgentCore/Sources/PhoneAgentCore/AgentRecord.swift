@@ -18,6 +18,8 @@ public struct AgentReceipt: Codable, Equatable, Sendable, Identifiable {
     public var monitorID: UUID? = nil
     /// Result links returned as structured metadata by an approved public search.
     public var sourceURLs: [String]? = nil
+    // Time of receipt in our own AG-UI journal. Not the time of a remote event.
+    public internal(set) var receivedAtMilliseconds: Int64? = nil
     // Local control metadata only. Never infer a retry policy from tool text.
     var invalidReadInput: Bool? = nil
     public var completeMailThreadID: String? = nil
@@ -107,6 +109,10 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
         return base + "\nTidligere samtale (data):\n" + history.suffix(2).joined(separator:"\n")
     }
     public var hasSharedFile: Bool? = nil
+    // Keep an interrupted optional lookup scoped to the same read-only
+    // capabilities, even if the user changes models before resuming.
+    public var optionalReadOnly: Bool? = nil
+    public var phoneEffort: String? = nil
     var filePassageIndex: [AgentSourceAccess.PassageRange]? = nil
     /// Callers can check for indexed input without reading or changing the internal ranges.
     public var hasIndexedFilePassages: Bool { filePassageIndex?.isEmpty == false }
@@ -175,6 +181,9 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
     // Exactly which steps support this revision's delivery.
     public internal(set) var deliveryEvidence: Set<UUID>? = nil
     var costScopeReviewRevision: Int? = nil
+    // Exact proposed call, only after successful scope review. This ID does
+    // not waive approval or prove a write. Delivery still requires read-back.
+    var costReportCall: UUID? = nil
     public var reviewedArtifacts: Set<UUID>? = nil
     public var workPlan: AgentWorkPlan? = nil
     var attemptedPlanning: Bool? = nil
@@ -183,7 +192,7 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
     var promiseCheckpoint: UUID? = nil
     var continuedWithoutReceipt: Bool? = nil
     mutating func claimProgressRetry() -> Bool {
-        let last = currentReceipts.last {
+        let last = deliveryReceipts.last {
             $0.verified && !$0.changesData && !deletedResults.contains($0.id) &&
                 $0.tool != AgentToolDiscovery.spec.name && $0.tool != "receipt_read"
         }?.id
@@ -222,14 +231,14 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
             "memory_search", "task_recall", "get_page", "list_pages", "parcel_status",
             CardSaleEvidence.identitySpec.name, CardSaleEvidence.salesSpec.name
         ]
-        return currentReceipts.filter { receipt in
+        return deliveryReceipts.filter { receipt in
             receipt.verified && !receipt.changesData && !deletedResults.contains(receipt.id)
                 && sourceTools.contains(receipt.tool)
         }
     }
 
     public func permitsSourceURL(_ url: String) -> Bool {
-        if receipts.contains(where: {
+        if deliveryReceipts.contains(where: {
             $0.tool == "web_search" && $0.verified && !deletedResults.contains($0.id) && $0.sourceURLs?.contains(url) == true
         }) { return true }
         let text = userRequest
@@ -245,7 +254,7 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
         if state == .completed { return answer }
         guard state == .needsHelp || state == .paused else { return message }
         let failedRead = currentReceipts.contains { !$0.verified }
-        guard let result = currentReceipts.last(where: {
+        guard let result = deliveryReceipts.last(where: {
             $0.verified && !deletedResults.contains($0.id) &&
                 (["calculator", "card_sales", "document_create"].contains($0.tool) || (failedRead && $0.tool == "mail_read"))
         }) else { return message }

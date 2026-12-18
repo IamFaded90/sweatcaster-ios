@@ -21,6 +21,47 @@ enum AgentActionValidation {
         return container(text) as? [String: Any]
     }
 
+    /// Swift port of Off Grid generationToolLoop.ts parseToolCallBody and
+    /// normalizeToolArgs (MIT, docs/OffGridToolRouter-LICENSE.txt). A local
+    /// model can use its trained function syntax. Accept exactly one pure
+    /// read with a declared argument shape. No trailing prose, missing keys,
+    /// repair of broken JSON, chained calls, effects or approval requests.
+    static func decision(_ raw: String, allowed: [String:AgentToolSpec],
+                         allowReadAlias: Bool) -> [String:Any]? {
+        guard allowReadAlias, raw.utf8.count <= 32_000 else { return object(raw) }
+        var body = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wrapped = body.hasPrefix("<tool_call>")
+        if wrapped {
+            guard body.hasSuffix("</tool_call>") else { return nil }
+            body = String(body.dropFirst("<tool_call>".count).dropLast("</tool_call>".count))
+        }
+        guard let parsed = object(body) else { return nil }
+        if !wrapped, parsed["name"] == nil, parsed["function"] == nil { return parsed }
+        let call: [String:Any]
+        if Set(parsed.keys) == ["type","function"], parsed["type"] as? String == "function",
+           let nested = parsed["function"] as? [String:Any] { call = nested }
+        else { call = parsed }
+        guard Set(call.keys) == ["name","arguments"], let name = call["name"] as? String,
+              let spec = allowed[name], spec.name == name, !spec.changesData, !spec.approval,
+              spec.replaySafe, let arguments = call["arguments"] else { return nil }
+        let payload = (arguments as? String).flatMap { container($0) } ?? arguments
+        guard let fields = payload as? [String:Any], fields.count == 1, let field = fields.first else { return nil }
+        if name == "source_read", field.key == "offset" {
+            if let string = field.value as? String, let offset = Int(string), offset >= 0, String(offset) == string {
+                return ["tool":name,"input":string]
+            }
+            guard let number = field.value as? NSNumber,
+                  let data = try? JSONSerialization.data(withJSONObject: number, options: .fragmentsAllowed),
+                  let offset = try? JSONDecoder().decode(Int.self, from: data), offset >= 0 else { return nil }
+            return ["tool":name,"input":String(offset)]
+        }
+        guard spec.textFields.contains(field.key), let value = field.value as? String,
+              value.utf8.count <= 4_000, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{"),
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[") else { return nil }
+        return ["tool":name, "input":fields]
+    }
+
     /// Check nested objects as well as arrays, including stringified tool
     /// arguments. Only keys are decoded here. Foundation validates JSON syntax.
     static func container(_ text: String) -> Any? {

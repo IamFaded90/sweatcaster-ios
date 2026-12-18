@@ -18,7 +18,38 @@ public enum AgentChatIntent: String {
         return frame
     }
 
+    /// Treat the payload of a self-contained language operation as data, even
+    /// without quotation marks. Match the outer instruction only. A source
+    /// reference or a second verb before the separator stays on the task path.
+    static func transformsPassage(_ text: String) -> Bool {
+        guard text.utf8.count <= 16_384, let split = text.firstIndex(where: { $0 == ":" || $0.isNewline }),
+              text[split...].dropFirst().contains(where: { !$0.isWhitespace }) else { return false }
+        // A quoted payload can be followed by a real, independent action.
+        // Leave those cases to the existing outer-frame parser.
+        let body = text[split...].dropFirst().drop(while: { $0.isWhitespace })
+        if let first = body.first, "»«„“”‘’\"'".contains(first), writingFrame(text) != nil { return false }
+        let frame = text[..<split].lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !frame.isEmpty, frame.utf8.count <= 180 else { return false }
+        // A language transformation can look like a request to execute the
+        // text after a colon. Restrict "write" to an explicit language target
+        // and a deictic passage, never a referenced document or addressee.
+        if frame.range(of: #"^(?:(?:kan|vil) du |(?:can|could) you |please )?(?:(?:lige|kun|bare|venligst|just|only) )*(?:skriv(?:e)?|write) (?:det(?:te)?|denne|følgende|nedenstående|this|the following)(?: (?:tekst|sætning|besked|text|sentence|message))? (?:på|in) [\p{L}-]+$"#, options: .regularExpression) != nil { return true }
+        let verb = #"^(?:(?:(?:kan|vil) du|(?:can|could) you|please) )?(?:(?:lige|kun|bare|venligst|just|only) )*(?:oversæt(?:te)?|gengiv(?:e)?|omskriv(?:e)?|forkort(?:e)?|gentag(?:e)?|parafras[eé]r(?:e)?|formul[eé]r(?:e)?|korrekturlæs(?:e)?|translate|rewrite|rephrase|repeat|render|paraphrase|shorten|proofread)"#
+        let target = #"(?: (?:kun|bare|den|det|denne|dette|følgende|nedenstående|tekst(?:en)?|sætning(?:en)?|citat(?:et)?|besked(?:en)?|ordret|kort|høfligt|venligt|the|this|following|sentence|passage|text|verbatim|only|(?:til|på|to|into|in|from|fra) [\p{L}-]+)){0,9}$"#
+        return frame.range(of: verb + target, options: .regularExpression) != nil
+    }
+
+    /// One quoted passage has already been removed. Keep the entire outer
+    /// question anchored so a second request never inherits this exemption.
+    static func asksHowToSay(_ frame: String) -> Bool {
+        let question = #"(?:hvordan (?:(?:vil(?:le)?|kan|kunne|skal) (?:du|man|jeg) (?:sige|skrive|formulere)|(?:siger|skriver|formulerer) (?:du|man|jeg))|how (?:would|do|can|could) (?:you|i|one) (?:say|write|phrase))"#
+        let target = #"(?: (?:denne |den |the )?(?:sætning(?:en)?|tekst(?:en)?|besked(?:en)?|citat(?:et)?|sentence|text|message))? (?:på|in) [\p{L}-]+[.!?]?$"#
+        let normalized = frame.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return normalized.range(of: "^" + question + target, options: .regularExpression) != nil
+    }
+
     static func quotedWriting(_ text: String) -> Bool {
+        if transformsPassage(text) || AgentLanguage.spellingPassage(in:text) != nil { return true }
         // Multi-span text edits are inert only when the entire outer instruction
         // is an edit. An extra action, reference to a file or target stays out.
         if text.utf8.count <= 4000 {
@@ -28,6 +59,9 @@ public enum AgentChatIntent: String {
         }
         guard let frame = writingFrame(text),
               frame.range(of:#"\b(?:gem|gemme|send|sende|læs|læse|slet|slette|del|udgiv|opret|tilføj|tilføje|husk|køb|bestil|søg|find|tjek|beregn|hent|kalender|indbakke|mail|fil|dokument|bilag|vedhæft\w*|source|delete|post|publish|save|share|add|read|search|open|create)\b|://"#, options:.regularExpression) == nil else { return false }
+        if asksHowToSay(frame) { return true }
+        let language = #"^\s*(?:(?:kan|vil) du |(?:can|could) you )?(?:skriv|gengiv|sig|gentag|write|say|render)\s+(?:(?:denne |den |the )?(?:sætning(?:en)?|tekst(?:en)?|besked(?:en)?|citat(?:et)?|sentence|text|message)\s+)?(?:på|til|in|into) [\p{L}-]+[.!?]?\s*$"#
+        if frame.split(whereSeparator: \.isWhitespace).joined(separator: " ").range(of: language, options: .regularExpression) != nil { return true }
         let simple = #"^\s*(?:(?:kan|vil) du |(?:can|could) you )?(?:oversæt|oversætte|omskriv|omskrive|forkort|forkorte|translate|rewrite|shorten|rephrase|sig)\s*:?\s*(?:(?:til|på|to|into|in)\s+[\p{L}-]+)?[.?!]?(?:\s*(?:svar kun med|kun|return only|only return)\s+(?:oversættelsen|teksten|the translation|the text)[.?!]?)?\s*$"#
         if frame.range(of:simple,options:.regularExpression) != nil { return true }
         // A self-contained, single-span rewrite can go to the conversational
@@ -345,7 +379,7 @@ public enum AgentIntent {
         guard text.utf8.count <= 4_000,
               text.rangeOfCharacter(from: CharacterSet(charactersIn:"“”«»\"")) == nil,
               text.range(of: #"(?i)\b(?:skriv|skrive|formul[eé]r|udform|lav|forfat)\s+(?:(?:en|et|gerne|mig|kort|venlig|høflig|lille|nyt|ny|professionel|uformel)\s+){0,5}(?:besked|brev|sms|svarudkast|udkast|kladde|svar)\b"#, options:.regularExpression) != nil else { return nil }
-        let negative = #"(?i)(?:^|(?<=[.!?\n])\s*)(?:send (?:den |det |noget )?ikke|(?:du )?(?:må|skal) ikke (?:(?:åbne|læse|bruge) (?:min )?(?:mail|indbakke|kalender) (?:eller|og) )?sende)(?: (?:den|det|noget|endnu))?(?:[.!]|$)|\s+uden at sende(?: (?:den|det|noget))?(?=[.!?]|$)"#
+        let negative = #"(?i)(?:^|(?<=[.!?\n])\s*)(?:send (?:intet|(?:den |det |noget )?ikke)|(?:du )?(?:må|skal) ikke (?:(?:åbne|læse|bruge) (?:min )?(?:mail|indbakke|kalender) (?:eller|og) )?sende)(?: (?:den|det|noget|endnu))?(?:[.!]|$)|\s+uden at sende(?: (?:den|det|noget))?(?=[.!?]|$)"#
         let brief = text.replacingOccurrences(of:negative, with:" ", options:.regularExpression)
             .trimmingCharacters(in:.whitespacesAndNewlines)
         guard brief != text.trimmingCharacters(in:.whitespacesAndNewlines),

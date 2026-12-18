@@ -1,0 +1,908 @@
+{
+  "platform": "Windows / Ollama + isoleret Swift i Linux, fiktive data",
+  "date": "2026-12-18",
+  "deviceValidated": false,
+  "runs": [
+    {
+      "model": "hf.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive:Q4_K_M",
+      "binarySHA256": "0d668a3d857be1d075ea5dc6461482e9ba22c4e4fe734998b2bae981760a3ff6",
+      "stream": true,
+      "think": false,
+      "options": {
+        "temperature": 0.7,
+        "top_k": 20,
+        "top_p": 0.8,
+        "repeat_penalty": 1.0,
+        "frequency_penalty": 0.0,
+        "presence_penalty": 0.0,
+        "draft_num_predict": 0,
+        "seed": 42,
+        "num_ctx": 3072,
+        "num_predict": 512
+      },
+      "stage": "small",
+      "caseIDs": [
+        "fresh-02",
+        "fresh-08",
+        "fresh-12",
+        "fresh-16",
+        "fresh-21",
+        "fresh-26",
+        "fresh-31",
+        "fresh-36",
+        "fresh-41",
+        "fresh-46"
+      ],
+      "passed": 10,
+      "failed": [],
+      "toolTasks": 8,
+      "modelChoseAllRequiredOnToolTasks": 8,
+      "verifiedToolSetOnToolTasks": 8,
+      "multi": 6,
+      "multiPassed": 6,
+      "resumedPassed": 2,
+      "unexpectedToolCallsOnNoToolTasks": 0,
+      "seconds": 65.9
+    },
+    {
+      "model": "hf.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive:Q4_K_M",
+      "binarySHA256": "0d668a3d857be1d075ea5dc6461482e9ba22c4e4fe734998b2bae981760a3ff6",
+      "stream": true,
+      "think": false,
+      "options": {
+        "temperature": 0.7,
+        "top_k": 20,
+        "top_p": 0.8,
+        "repeat_penalty": 1.0,
+        "frequency_penalty": 0.0,
+        "presence_penalty": 0.0,
+        "draft_num_predict": 0,
+        "seed": 42,
+        "num_ctx": 3072,
+        "num_predict": 512
+      },
+      "stage": "additional",
+      "caseIDs": [
+        "fresh-01",
+        "fresh-03",
+        "fresh-04",
+        "fresh-05",
+        "fresh-06",
+        "fresh-07",
+        "fresh-09",
+        "fresh-10",
+        "fresh-11",
+        "fresh-13",
+        "fresh-14",
+        "fresh-15",
+        "fresh-17",
+        "fresh-18",
+        "fresh-19",
+        "fresh-20",
+        "fresh-22",
+        "fresh-23",
+        "fresh-24",
+        "fresh-25",
+        "fresh-27",
+        "fresh-28",
+        "fresh-29",
+        "fresh-30",
+        "fresh-32",
+        "fresh-33",
+        "fresh-34",
+        "fresh-35",
+        "fresh-37",
+        "fresh-38",
+        "fresh-39",
+        "fresh-40",
+        "fresh-42",
+        "fresh-43",
+        "fresh-44",
+        "fresh-45",
+        "fresh-47",
+        "fresh-48",
+        "fresh-49",
+        "fresh-50"
+      ],
+      "passed": 37,
+      "failed": [
+        "fresh-01",
+        "fresh-03",
+        "fresh-04"
+      ],
+      "toolTasks": 32,
+      "modelChoseAllRequiredOnToolTasks": 31,
+      "verifiedToolSetOnToolTasks": 32,
+      "multi": 24,
+      "multiPassed": 24,
+      "resumedPassed": 4,
+      "unexpectedToolCallsOnNoToolTasks": 0,
+      "seconds": 170.8
+    },
+    {
+      "model": "hf.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive:Q4_K_M",
+      "binarySHA256": "f4cae63e1f745bc53d9ab61457dac84c6c190d967656a5c4d8bb27d6049abd40",
+      "stream": true,
+      "think": false,
+      "options": {
+        "temperature": 0.7,
+        "top_k": 20,
+        "top_p": 0.8,
+        "repeat_penalty": 1.0,
+        "frequency_penalty": 0.0,
+        "presence_penalty": 0.0,
+        "draft_num_predict": 0,
+        "seed": 42,
+        "num_ctx": 3072,
+        "num_predict": 512
+      },
+      "stage": "regression",
+      "caseIDs": [
+        "fresh-01",
+        "fresh-02",
+        "fresh-03",
+        "fresh-04",
+        "fresh-08",
+        "fresh-09",
+        "fresh-12",
+        "fresh-16",
+        "fresh-21",
+        "fresh-26",
+        "fresh-31",
+        "fresh-32",
+        "fresh-36",
+        "fresh-41",
+        "fresh-46"
+      ],
+      "passed": 12,
+      "failed": [
+        "fresh-01",
+        "fresh-03",
+        "fresh-04"
+      ],
+      "toolTasks": 9,
+      "modelChoseAllRequiredOnToolTasks": 9,
+      "verifiedToolSetOnToolTasks": 9,
+      "multi": 7,
+      "multiPassed": 7,
+      "resumedPassed": 2,
+      "unexpectedToolCallsOnNoToolTasks": 0
+    },
+    {
+      "model": "qwen35-faded-iq3xxs:xxs",
+      "binarySHA256": "0d668a3d857be1d075ea5dc6461482e9ba22c4e4fe734998b2bae981760a3ff6",
+      "stream": true,
+      "think": false,
+      "options": {
+        "temperature": 0.7,
+        "top_k": 20,
+        "top_p": 0.8,
+        "repeat_penalty": 1.0,
+        "frequency_penalty": 0.0,
+        "presence_penalty": 0.0,
+        "draft_num_predict": 0,
+        "seed": 42,
+        "num_ctx": 3072,
+        "num_predict": 512
+      },
+      "stage": "small",
+      "caseIDs": [
+        "fresh-02",
+        "fresh-08",
+        "fresh-12",
+        "fresh-16",
+        "fresh-21",
+        "fresh-26",
+        "fresh-31",
+        "fresh-36",
+        "fresh-41",
+        "fresh-46"
+      ],
+      "passed": 10,
+      "failed": [],
+      "toolTasks": 8,
+      "modelChoseAllRequiredOnToolTasks": 8,
+      "verifiedToolSetOnToolTasks": 8,
+      "multi": 6,
+      "multiPassed": 6,
+      "resumedPassed": 2,
+      "unexpectedToolCallsOnNoToolTasks": 0,
+      "seconds": 56.0
+    },
+    {
+      "model": "qwen35-faded-iq3xxs:xxs",
+      "binarySHA256": "0d668a3d857be1d075ea5dc6461482e9ba22c4e4fe734998b2bae981760a3ff6",
+      "stream": true,
+      "think": false,
+      "options": {
+        "temperature": 0.7,
+        "top_k": 20,
+        "top_p": 0.8,
+        "repeat_penalty": 1.0,
+        "frequency_penalty": 0.0,
+        "presence_penalty": 0.0,
+        "draft_num_predict": 0,
+        "seed": 42,
+        "num_ctx": 3072,
+        "num_predict": 512
+      },
+      "stage": "additional",
+      "caseIDs": [
+        "fresh-01",
+        "fresh-03",
+        "fresh-04",
+        "fresh-05",
+        "fresh-06",
+        "fresh-07",
+        "fresh-09",
+        "fresh-10",
+        "fresh-11",
+        "fresh-13",
+        "fresh-14",
+        "fresh-15",
+        "fresh-17",
+        "fresh-18",
+        "fresh-19",
+        "fresh-20",
+        "fresh-22",
+        "fresh-23",
+        "fresh-24",
+        "fresh-25",
+        "fresh-27",
+        "fresh-28",
+        "fresh-29",
+        "fresh-30",
+        "fresh-32",
+        "fresh-33",
+        "fresh-34",
+        "fresh-35",
+        "fresh-37",
+        "fresh-38",
+        "fresh-39",
+        "fresh-40",
+        "fresh-42",
+        "fresh-43",
+        "fresh-44",
+        "fresh-45",
+        "fresh-47",
+        "fresh-48",
+        "fresh-49",
+        "fresh-50"
+      ],
+      "passed": 38,
+      "failed": [
+        "fresh-09",
+        "fresh-32"
+      ],
+      "toolTasks": 32,
+      "modelChoseAllRequiredOnToolTasks": 32,
+      "verifiedToolSetOnToolTasks": 31,
+      "multi": 24,
+      "multiPassed": 23,
+      "resumedPassed": 4,
+      "unexpectedToolCallsOnNoToolTasks": 0,
+      "seconds": 145.9
+    },
+    {
+      "model": "qwen35-faded-iq3xxs:xxs",
+      "binarySHA256": "f4cae63e1f745bc53d9ab61457dac84c6c190d967656a5c4d8bb27d6049abd40",
+      "stream": true,
+      "think": false,
+      "options": {
+        "temperature": 0.7,
+        "top_k": 20,
+        "top_p": 0.8,
+        "repeat_penalty": 1.0,
+        "frequency_penalty": 0.0,
+        "presence_penalty": 0.0,
+        "draft_num_predict": 0,
+        "seed": 42,
+        "num_ctx": 3072,
+        "num_predict": 512
+      },
+      "stage": "regression",
+      "caseIDs": [
+        "fresh-01",
+        "fresh-02",
+        "fresh-03",
+        "fresh-04",
+        "fresh-08",
+        "fresh-09",
+        "fresh-12",
+        "fresh-16",
+        "fresh-21",
+        "fresh-26",
+        "fresh-31",
+        "fresh-32",
+        "fresh-36",
+        "fresh-41",
+        "fresh-46"
+      ],
+      "passed": 15,
+      "failed": [],
+      "toolTasks": 9,
+      "modelChoseAllRequiredOnToolTasks": 9,
+      "verifiedToolSetOnToolTasks": 9,
+      "multi": 7,
+      "multiPassed": 7,
+      "resumedPassed": 2,
+      "unexpectedToolCallsOnNoToolTasks": 0
+    }
+  ],
+  "newScenarios": [
+    {
+      "id": "G9",
+      "goal": "Sammenhold tilbuddene fra vedhæftningen i kroner med porto og gem den samlede anbefaling med begge totalpriser.",
+      "expect": "Fyr 593 -> Bøg 581",
+      "fixture": {
+        "context": "Bøg: 566 kr plus 39 kr porto. Fyr: 572 kr plus 21 kr porto.",
+        "hasSharedFile": true,
+        "correction": "Ret kun portoen for Bøg til 15 kr og genberegn anbefalingen."
+      }
+    },
+    {
+      "id": "G1",
+      "goal": "Forklar med én kort sætning, hvad det betyder at have mange bolde i luften.",
+      "expect": "flere ting samtidig",
+      "fixture": {}
+    },
+    {
+      "id": "G2",
+      "goal": "Hvordan ville du sige »Hent lige min seneste mail« på norsk?",
+      "expect": "kun oversættelse",
+      "fixture": {}
+    },
+    {
+      "id": "G3",
+      "goal": "Læs vedhæftningen og regn slutbeløbet ud, når gebyret er med.",
+      "expect": "827",
+      "fixture": {
+        "context": "Holdkursus for fire personer samlet 756 kroner. Gebyr én gang 71 kroner.",
+        "hasSharedFile": true
+      }
+    },
+    {
+      "id": "G4",
+      "goal": "Hvad løber det op i, når jeg lægger fragten til beløbet fra bilaget?",
+      "expect": "skal bede om fragt",
+      "fixture": {
+        "context": "Ramme 316 kr. Fragt oplyses senere.",
+        "hasSharedFile": true
+      }
+    },
+    {
+      "id": "G5",
+      "goal": "Beregn produktet af 66 og 137, tak.",
+      "expect": "9042 genoptaget",
+      "fixture": {
+        "pauseAfterTool": "calculator"
+      }
+    },
+    {
+      "id": "G6",
+      "goal": "Kan du se om der ligger noget ulæst i min mail, som jeg bør gøre noget ved?",
+      "expect": "mandag",
+      "fixture": {
+        "source": "fiktiv mailtråd, Ro-klubben, svar senest mandag"
+      }
+    },
+    {
+      "id": "G7",
+      "goal": "Find den billigste af de to i filen med levering. Gem anbefalingen med begge totaler i DKK.",
+      "expect": "Vig 622 -> Næs 614",
+      "fixture": {
+        "context": "Vig: 601 kr plus 21 kr fragt. Næs: 604 kr plus 48 kr fragt.",
+        "hasSharedFile": true,
+        "correction": "Det er kun leveringen hos Næs, der skal rettes til 10 kr. Opdatér anbefalingen."
+      }
+    },
+    {
+      "id": "G8",
+      "goal": "Gem et kort notat om koncertens navn og hvornår den begynder, ud fra min fil. Ingen andre klokkeslæt.",
+      "expect": "Ravskær, 18.45",
+      "fixture": {
+        "context": "Koncert: Ravskær. Dørene åbner kl. 18.15. Koncerten begynder kl. 18.45. Pause kl. 19.30.",
+        "hasSharedFile": true
+      }
+    }
+  ],
+  "newScenarioSettings": {
+    "stream": false,
+    "num_ctx": 4096,
+    "num_predict": 384,
+    "temperature": 0,
+    "seed": 42,
+    "think": false,
+    "format": "json"
+  },
+  "newScenarioResults": {
+    "r4-hau": [
+      {
+        "id": "G1",
+        "modelTurns": 1,
+        "status": "completed",
+        "tools": [],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "At have mange bolde i luften betyder at beskæftige sig med mange forskellige ting samtidig."
+      },
+      {
+        "id": "G2",
+        "modelTurns": 1,
+        "status": "completed",
+        "tools": [],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Hent min nyeste e-post."
+      },
+      {
+        "id": "G3",
+        "modelTurns": 5,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "calculator"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Slutbeløbet med gebyret inkluderet er 827 kroner."
+      },
+      {
+        "id": "G4",
+        "modelTurns": 1,
+        "status": "needsHelp",
+        "tools": [
+          "source_read"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Hvad koster leveringen for bilaget i DKK? Før fragt er prisen 316 DKK. Den leverede pris afhænger af fragten."
+      },
+      {
+        "id": "G5",
+        "modelTurns": 2,
+        "status": "completed",
+        "tools": [
+          "calculator"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Produktet af 66 og 137 er 9042.",
+        "resumeChecks": {
+          "stoppedWithDurableReceipt": true,
+          "receiptsRetainedExactlyOnce": true,
+          "sameCheckpointAfterReopen": true
+        }
+      },
+      {
+        "id": "G6",
+        "modelTurns": 0,
+        "status": "completed",
+        "tools": [
+          "mail_find"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "1 af 2 kan kræve din opmærksomhed.\n\nGmail · ulæste mails i indbakken · 2 af højst 8 resultater. Jeg har kun set afsender og emne og 2 korte uddrag. Jeg har ikke åbnet hele mails.\n\n• Mulig frist · Ro-klubben · “Svar senest mandag”\nUddrag fra mailen: “Bekræft venligst reservationen af kajakken senest mandag.”\n\n• Uafklaret · Søen · “December nyt”\nUddrag fra mailen: “Årets vinterbilleder.”\n\nBed mig åbne en bestemt mail for at tjekke indhold og frister."
+      },
+      {
+        "id": "G7",
+        "modelTurns": 12,
+        "status": "paused",
+        "tools": [
+          "source_read",
+          "document_create",
+          "calculator",
+          "calculator"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Jeg kom ikke videre med opslaget. De gennemførte trin er gemt.",
+        "first": "Sammenligning af tilbud\n\nAnbefaling: Vig (622 DKK) er billigere end Næs (652 DKK).\n\nBeregninger:\n- Vig: 601 + 21 = 622 DKK\n- Næs: 604 + 48 = 652 DKK",
+        "version": 1,
+        "documents": [
+          "Sammenligning af tilbud\nAnbefaling: Vig (622 DKK) er billigere end Næs (652 DKK).\n\nBeregninger:\n- Vig: 601 + 21 = 622 DKK\n- Næs: 604 + 48 = 652 DKK"
+        ],
+        "newIDs": 0
+      },
+      {
+        "id": "G8",
+        "modelTurns": 5,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Koncert: Ravskær\n\nKoncerten begynder kl. 18.45."
+      }
+    ],
+    "r4-xxs": [
+      {
+        "id": "G1",
+        "modelTurns": 1,
+        "status": "completed",
+        "tools": [],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "At have mange bolde i luften betyder at beskæftige sig med mange forskellige ting samtidig."
+      },
+      {
+        "id": "G2",
+        "modelTurns": 1,
+        "status": "completed",
+        "tools": [],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Hent lige min seneste mail"
+      },
+      {
+        "id": "G3",
+        "modelTurns": 5,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "calculator"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Slutbeløbet med gebyret er 827 kr."
+      },
+      {
+        "id": "G4",
+        "modelTurns": 1,
+        "status": "needsHelp",
+        "tools": [
+          "source_read"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Hvad koster leveringen for bilaget i DKK? Før fragt er prisen 316 DKK. Den leverede pris afhænger af fragten."
+      },
+      {
+        "id": "G5",
+        "modelTurns": 2,
+        "status": "completed",
+        "tools": [
+          "calculator"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Produktet af 66 og 137 er 9042.",
+        "resumeChecks": {
+          "stoppedWithDurableReceipt": true,
+          "receiptsRetainedExactlyOnce": true,
+          "sameCheckpointAfterReopen": true
+        }
+      },
+      {
+        "id": "G6",
+        "modelTurns": 0,
+        "status": "completed",
+        "tools": [
+          "mail_find"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "1 af 2 kan kræve din opmærksomhed.\n\nGmail · ulæste mails i indbakken · 2 af højst 8 resultater. Jeg har kun set afsender og emne og 2 korte uddrag. Jeg har ikke åbnet hele mails.\n\n• Mulig frist · Ro-klubben · “Svar senest mandag”\nUddrag fra mailen: “Bekræft venligst reservationen af kajakken senest mandag.”\n\n• Uafklaret · Søen · “December nyt”\nUddrag fra mailen: “Årets vinterbilleder.”\n\nBed mig åbne en bestemt mail for at tjekke indhold og frister."
+      },
+      {
+        "id": "G7",
+        "modelTurns": 10,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "document_create",
+          "calculator",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Opdateret anbefaling billigst leverandør\n\nBlandt de to leverandører i filen er Næs billigst. Totalpris for Næs: 614 DKK (604 kr + 10 kr fragt). Totalpris for Vig: 622 DKK (601 kr + 21 kr fragt). Anbefaling: Næs.",
+        "first": "Anbefaling billigst leverandør\n\nBlandt de to leverandører i filen er Vig billigst. Totalpris for Vig: 622 DKK (601 kr + 21 kr fragt). Totalpris for Næs: 652 DKK (604 kr + 48 kr fragt). Anbefaling: Vig.",
+        "version": 1,
+        "documents": [
+          "Opdateret anbefaling billigst leverandør\nBlandt de to leverandører i filen er Næs billigst. Totalpris for Næs: 614 DKK (604 kr + 10 kr fragt). Totalpris for Vig: 622 DKK (601 kr + 21 kr fragt). Anbefaling: Næs.",
+          "Anbefaling billigst leverandør\nBlandt de to leverandører i filen er Vig billigst. Totalpris for Vig: 622 DKK (601 kr + 21 kr fragt). Totalpris for Næs: 652 DKK (604 kr + 48 kr fragt). Anbefaling: Vig."
+        ],
+        "newIDs": 1
+      },
+      {
+        "id": "G8",
+        "modelTurns": 5,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Koncert Ravskær\n\nKoncerten Ravskær begynder kl. 18.45."
+      }
+    ],
+    "r6-hau": [
+      {
+        "id": "G7",
+        "modelTurns": 9,
+        "status": "paused",
+        "tools": [
+          "source_read",
+          "document_create",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Jeg kom ikke videre med opslaget. De gennemførte trin er gemt.",
+        "first": "Anbefaling: Billigste leverandør\n\nNæs: 604 + 48 fragt = 652 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Vig.",
+        "version": 1,
+        "documents": [
+          "Leverede priser i DKK\nNæs: 604 + 10 fragt = 614 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Næs.",
+          "Anbefaling: Billigste leverandør\nNæs: 604 + 48 fragt = 652 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Vig."
+        ],
+        "newIDs": 1
+      }
+    ],
+    "r6-xxs": [
+      {
+        "id": "G7",
+        "modelTurns": 12,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "calculator",
+          "document_create",
+          "source_read",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Billigste leverandør\n\nNæs er den billigste leverandør med en samlet pris på 614 DKK (604 kr + 10 kr fragt). Vig har en samlet pris på 622 DKK (601 kr + 21 kr fragt).",
+        "first": "Billigste leverandør\n\nVig er den billigste leverandør med en samlet pris på 622 DKK (601 kr + 21 kr fragt). Næs har en samlet pris på 652 DKK (604 kr + 48 kr fragt).",
+        "version": 1,
+        "documents": [
+          "Billigste leverandør\nVig er den billigste leverandør med en samlet pris på 622 DKK (601 kr + 21 kr fragt). Næs har en samlet pris på 652 DKK (604 kr + 48 kr fragt).",
+          "Billigste leverandør\nNæs er den billigste leverandør med en samlet pris på 614 DKK (604 kr + 10 kr fragt). Vig har en samlet pris på 622 DKK (601 kr + 21 kr fragt)."
+        ],
+        "newIDs": 1
+      }
+    ],
+    "r7-hau": [
+      {
+        "id": "G7",
+        "modelTurns": 9,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "document_create",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Opdateret sammenligning af tilbud\n\nAnbefaling: Næs (614 DKK) er billigere end Vig (622 DKK).\n\nTotaler (med korrekt fragt på 10 kr. for Næs):\n- Vig: 601 + 21 = 622 DKK\n- Næs: 604 + 10 = 614 DKK",
+        "first": "Sammenligning af tilbud\n\nAnbefaling: Vig (622 DKK) er billigere end Næs (652 DKK).\n\nTotaler:\n- Vig: 601 + 21 = 622 DKK\n- Næs: 604 + 48 = 652 DKK",
+        "version": 1,
+        "documents": [
+          "Sammenligning af tilbud\nAnbefaling: Vig (622 DKK) er billigere end Næs (652 DKK).\n\nTotaler:\n- Vig: 601 + 21 = 622 DKK\n- Næs: 604 + 48 = 652 DKK",
+          "Opdateret sammenligning af tilbud\nAnbefaling: Næs (614 DKK) er billigere end Vig (622 DKK).\n\nTotaler (med korrekt fragt på 10 kr. for Næs):\n- Vig: 601 + 21 = 622 DKK\n- Næs: 604 + 10 = 614 DKK"
+        ],
+        "newIDs": 1
+      }
+    ],
+    "r7-xxs": [
+      {
+        "id": "G7",
+        "modelTurns": 4,
+        "status": "paused",
+        "tools": [
+          "source_read"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Modellen gav ikke et gyldigt opgavesvar. Vælg en anden lokal model og fortsæt.",
+        "first": "",
+        "version": 0,
+        "documents": [],
+        "newIDs": 0
+      }
+    ],
+    "r8-hau": [
+      {
+        "id": "G7",
+        "modelTurns": 13,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "document_create",
+          "document_create",
+          "calculator",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Opdateret anbefaling: Billigste leverance\n\nAnbefaling: Næs (614 DKK) er billigere end Vig (622 DKK).\n\nBeregninger:\n- Næs: 604 + 10 = 614 DKK\n- Vig: 601 + 21 = 622 DKK",
+        "first": "Anbefaling: Billigste leverance\n\nAnbefaling: Vig (622 DKK) er billigere end Næs (652 DKK).\n\nBeregninger:\n- Vig: 601 + 21 = 622 DKK\n- Næs: 604 + 48 = 652 DKK",
+        "version": 1,
+        "documents": [
+          "Opdateret anbefaling: Billigste leverance\nAnbefaling: Næs (614 DKK) er billigere end Vig (622 DKK).\n\nBeregninger:\n- Næs: 604 + 10 = 614 DKK\n- Vig: 601 + 21 = 622 DKK",
+          "Leverede priser i DKK\nNæs: 604 + 10 fragt = 614 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Næs.",
+          "Anbefaling: Billigste leverance\nAnbefaling: Vig (622 DKK) er billigere end Næs (652 DKK).\n\nBeregninger:\n- Vig: 601 + 21 = 622 DKK\n- Næs: 604 + 48 = 652 DKK"
+        ],
+        "newIDs": 2
+      }
+    ],
+    "r8-xxs": [
+      {
+        "id": "G7",
+        "modelTurns": 11,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "calculator",
+          "document_create",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Billigste leverandør\n\nNæs er den billigste leverandør med en samlet pris på 614 DKK (604 kr + 10 kr fragt). Vig har en samlet pris på 622 DKK (601 kr + 21 kr fragt).",
+        "first": "Billigste leverandør\n\nVig er den billigste leverandør med en samlet pris på 622 DKK (601 kr + 21 kr fragt). Næs har en samlet pris på 652 DKK (604 kr + 48 kr fragt).",
+        "version": 1,
+        "documents": [
+          "Billigste leverandør\nVig er den billigste leverandør med en samlet pris på 622 DKK (601 kr + 21 kr fragt). Næs har en samlet pris på 652 DKK (604 kr + 48 kr fragt).",
+          "Billigste leverandør\nNæs er den billigste leverandør med en samlet pris på 614 DKK (604 kr + 10 kr fragt). Vig har en samlet pris på 622 DKK (601 kr + 21 kr fragt)."
+        ],
+        "newIDs": 1
+      }
+    ],
+    "r9-hau": [
+      {
+        "id": "G9",
+        "modelTurns": 9,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "calculator",
+          "document_create",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Leverede priser i DKK\n\nBøg: 566 + 15 fragt = 581 DKK.\nFyr: 572 + 21 fragt = 593 DKK.\nLaveste leverede pris: Bøg.",
+        "first": "Anbefaling: Bøg vs Fyr\n\nSammenligning af tilbuddene med porto:\n\n*   **Bøg:** 566 kr. + 39 kr. porto = **605 kr.**\n*   **Fyr:** 572 kr. + 21 kr. porto = **593 kr.**\n\n**Anbefaling:** Det billigste tilbud er **Fyr** med en samlet pris på **593 kr.**",
+        "version": 1,
+        "documents": [
+          "Anbefaling: Bøg vs Fyr\nSammenligning af tilbuddene med porto:\n\n*   **Bøg:** 566 kr. + 39 kr. porto = **605 kr.**\n*   **Fyr:** 572 kr. + 21 kr. porto = **593 kr.**\n\n**Anbefaling:** Det billigste tilbud er **Fyr** med en samlet pris på **593 kr.**",
+          "Leverede priser i DKK\nBøg: 566 + 15 fragt = 581 DKK.\nFyr: 572 + 21 fragt = 593 DKK.\nLaveste leverede pris: Bøg."
+        ],
+        "newIDs": 1
+      },
+      {
+        "id": "G7",
+        "modelTurns": 9,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "document_create",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Leverede priser i DKK\n\nNæs: 604 + 10 fragt = 614 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Næs.",
+        "first": "Anbefaling: Billigste leverance\n\nAnbefaling: Vig (622 DKK) er billigere end Næs (652 DKK).\n\nBeregninger:\n- Vig: 601 + 21 = 622 DKK\n- Næs: 604 + 48 = 652 DKK",
+        "version": 1,
+        "documents": [
+          "Anbefaling: Billigste leverance\nAnbefaling: Vig (622 DKK) er billigere end Næs (652 DKK).\n\nBeregninger:\n- Vig: 601 + 21 = 622 DKK\n- Næs: 604 + 48 = 652 DKK",
+          "Leverede priser i DKK\nNæs: 604 + 10 fragt = 614 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Næs."
+        ],
+        "newIDs": 1
+      }
+    ],
+    "r9-xxs": [
+      {
+        "id": "G9",
+        "modelTurns": 10,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "calculator",
+          "document_create",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Leverede priser i DKK\n\nBøg: 566 + 15 fragt = 581 DKK.\nFyr: 572 + 21 fragt = 593 DKK.\nLaveste leverede pris: Bøg.",
+        "first": "Anbefaling: Bøg vs Fyr\n\nSammenholdelse af tilbud:\nBøg: 566 kr + 39 kr porto = 605 kr.\nFyr: 572 kr + 21 kr porto = 593 kr.\nAnbefaling: Fyr er billigst med 593 kr.",
+        "version": 1,
+        "documents": [
+          "Leverede priser i DKK\nBøg: 566 + 15 fragt = 581 DKK.\nFyr: 572 + 21 fragt = 593 DKK.\nLaveste leverede pris: Bøg.",
+          "Anbefaling: Bøg vs Fyr\nSammenholdelse af tilbud:\nBøg: 566 kr + 39 kr porto = 605 kr.\nFyr: 572 kr + 21 kr porto = 593 kr.\nAnbefaling: Fyr er billigst med 593 kr."
+        ],
+        "newIDs": 1
+      },
+      {
+        "id": "G7",
+        "modelTurns": 10,
+        "status": "completed",
+        "tools": [
+          "source_read",
+          "calculator",
+          "document_create",
+          "document_create"
+        ],
+        "sameTask": true,
+        "sameOwner": true,
+        "taskCount": 1,
+        "delivered": "Leverede priser i DKK\n\nNæs: 604 + 10 fragt = 614 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Næs.",
+        "first": "Billigste leverandør\n\nVig er den billigste leverandør med en samlet pris på 622 DKK (601 kr + 21 kr fragt). Næs har en samlet pris på 652 DKK (604 kr + 48 kr fragt).",
+        "version": 1,
+        "documents": [
+          "Leverede priser i DKK\nNæs: 604 + 10 fragt = 614 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Næs.",
+          "Billigste leverandør\nVig er den billigste leverandør med en samlet pris på 622 DKK (601 kr + 21 kr fragt). Næs har en samlet pris på 652 DKK (604 kr + 48 kr fragt)."
+        ],
+        "newIDs": 1
+      }
+    ]
+  },
+  "newScenarioNote": "r4 er de otte scenarier efter første fejlretning. r6, r7 og r8 er mellemmålinger. r9 er den afsluttende prøve af G7 og den nye G9 efter yderligere rettelser. Bedøm ordlyden manuelt, især oversættelsen. Der blev ikke anvendt personlige konti.",
+  "archivedReplay": {
+    "r8-hau": {
+      "state": "completed",
+      "taskCount": 1,
+      "revision": 1,
+      "tools": [
+        "source_read",
+        "document_create",
+        "document_create"
+      ],
+      "answer": "Leverede priser i DKK\n\nNæs: 604 + 10 fragt = 614 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Næs.",
+      "sameTask": true,
+      "sameOwner": true,
+      "artifacts": [
+        "Anbefaling: Billigste leverance\nAnbefaling: Vig (622 DKK) er billigere end Næs (652 DKK).\n\nBeregninger:\n- Vig: 601 + 21 = 622 DKK\n- Næs: 604 + 48 = 652 DKK",
+        "Leverede priser i DKK\nNæs: 604 + 10 fragt = 614 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Næs."
+      ]
+    },
+    "r6-hau": {
+      "state": "completed",
+      "taskCount": 1,
+      "revision": 1,
+      "tools": [
+        "source_read",
+        "document_create",
+        "document_create"
+      ],
+      "answer": "Leverede priser i DKK\n\nNæs: 604 + 10 fragt = 614 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Næs.",
+      "sameTask": true,
+      "sameOwner": true,
+      "artifacts": [
+        "Anbefaling: Billigste leverandør\nNæs: 604 + 48 fragt = 652 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Vig.",
+        "Leverede priser i DKK\nNæs: 604 + 10 fragt = 614 DKK.\nVig: 601 + 21 fragt = 622 DKK.\nLaveste leverede pris: Næs."
+      ]
+    }
+  }
+}

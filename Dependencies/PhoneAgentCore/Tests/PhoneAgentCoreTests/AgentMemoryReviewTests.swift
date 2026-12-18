@@ -92,8 +92,76 @@ final class AgentMemoryReviewTests: XCTestCase {
         try store.save(task)
         XCTAssertThrowsError(try store.approveMemoryReview(forget, in: newContext, owner: task.owner))
         let currentContext = try store.memoryReviewContext(taskID: task.id, owner: task.owner)
-        try store.approveMemoryReview(forget, in: currentContext, owner: task.owner)
+        // A newly loaded context cannot retroactively authorize an old deletion.
+        XCTAssertThrowsError(try store.approveMemoryReview(forget, in: currentContext, owner: task.owner))
+        XCTAssertEqual(try store.memories(owner: task.owner), [revised])
+        let reviewedForget = try XCTUnwrap(try proposals([
+            ["type": "forget", "memoryId": old.id.uuidString, "evidence": quote]
+        ], in: currentContext).first)
+        try store.approveMemoryReview(reviewedForget, in: currentContext, owner: task.owner)
         XCTAssertTrue(try store.memories(owner: task.owner).isEmpty)
+    }
+
+    func testStandalonePreferenceRequiresApprovalAndAReservationOnTheSameReview() throws {
+        let db = try AgentTaskStore()
+        let original = task("Jeg foretrækker priser i DKK.")
+        let next = task("Jeg foretrækker priser i EUR.", owner: original.owner)
+        try db.save(original)
+        try db.save(next)
+        let first = try db.memoryReviewContext(taskID: original.id, owner: original.owner)
+        let nextSnapshot = try db.memoryReviewContext(taskID: next.id, owner: next.owner)
+        let offer = try XCTUnwrap(AgentMemoryReview.automaticProposal(in: first))
+        let second = try XCTUnwrap(AgentMemoryReview.automaticProposal(in: nextSnapshot))
+        XCTAssertEqual(offer.operation, .add)
+        XCTAssertEqual(offer.text, original.goal)
+        XCTAssertEqual(offer.evidence, original.goal)
+        XCTAssertTrue(try db.memories(owner: original.owner).isEmpty)
+        XCTAssertThrowsError(try db.approveMemoryReview(offer, in: nextSnapshot, owner: original.owner))
+        try db.approveMemoryReview(offer, in: first, owner: original.owner)
+        XCTAssertThrowsError(try db.approveMemoryReview(second, in: nextSnapshot, owner: next.owner))
+        let updatedSnapshot = try db.memoryReviewContext(taskID: next.id, owner: next.owner)
+        let update = try XCTUnwrap(AgentMemoryReview.automaticProposal(in: updatedSnapshot))
+        XCTAssertEqual(update.operation, .update)
+        XCTAssertEqual(update.current?.text, original.goal)
+        try db.approveMemoryReview(update, in: updatedSnapshot, owner: next.owner)
+        let facts = try db.memories(owner: next.owner)
+        XCTAssertEqual(facts.map(\.text), [next.goal])
+        XCTAssertEqual(facts.first?.id, update.current?.id)
+        let final = try db.memoryReviewContext(taskID: next.id, owner: next.owner)
+        XCTAssertNil(AgentMemoryReview.automaticProposal(in: final))
+        try db.forget(try XCTUnwrap(update.current?.id))
+        XCTAssertTrue(try db.memories(owner: original.owner).isEmpty)
+    }
+
+    func testVolunteeredPreferenceExcludesTemporaryPrivateQuotedAndImportedText() throws {
+        for line in ["I prefer Danish.", "Min yndlingsfarve er blå.", "My favourite game is football."] {
+            XCTAssertTrue(AgentMemoryReview.hasPreferenceCandidate(task(line)), line)
+        }
+        for line in ["Jeg foretrækker blå i dag.", "Jeg foretrækker denne gang dansk.", "Jeg foretrækker ikke blå.",
+                     "Oversæt: Jeg foretrækker dansk.", "Jeg foretrækker tal på mit kodeord.", "Jeg foretrækker blå?",
+                     "Jeg foretrækker blå.\nJeg foretrækker rød.", "I prefer a password."] {
+            XCTAssertFalse(AgentMemoryReview.hasPreferenceCandidate(task(line)), line)
+        }
+        var input = task("Jeg foretrækker blå.")
+        input.hasSharedFile = true
+        XCTAssertFalse(AgentMemoryReview.hasPreferenceCandidate(input))
+        input.hasSharedFile = nil
+        input.parentTaskID = UUID()
+        XCTAssertFalse(AgentMemoryReview.hasPreferenceCandidate(input))
+        let snapshot = AgentMemoryReview.Context(task: task("Mit password er privat"), memories: [])
+        XCTAssertTrue(try proposals([["type":"add","text":"Husk detaljen","evidence":"Mit password er privat"]], in: snapshot).isEmpty)
+    }
+
+    func testTruncationCannotHideAnEditedMiddleOrAuthorizeAnOldProposal() throws {
+        let db = try AgentTaskStore()
+        var t = task(String(repeating: "x", count: 2100))
+        t.clarifications = ["Jeg foretrækker korte noter."]
+        try db.save(t)
+        let view = try db.memoryReviewContext(taskID: t.id, owner: t.owner)
+        let proposal = try XCTUnwrap(AgentMemoryReview.automaticProposal(in: view))
+        t.clarifications.insert("Glem forrige valg.", at: 0)
+        try db.save(t)
+        XCTAssertThrowsError(try db.approveMemoryReview(proposal, in: view, owner: t.owner))
     }
 
     func testCloudAndSharedTasksAreExcluded() throws {

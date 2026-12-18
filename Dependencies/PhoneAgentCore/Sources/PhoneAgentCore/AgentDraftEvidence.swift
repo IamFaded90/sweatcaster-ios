@@ -9,6 +9,14 @@ enum AgentDraftEvidence {
         let command = #"(?:^|[.!?;\n,]\s*)(?:spring\s+([\p{L}]{4,36})\s+over|(?:udelad|undlad|skip|omit)\s+([\p{L}]{4,36})|(?:(?:den|det|de)\s+)?([\p{L}]{4,36})\s+skal\s+udelades)\s*(?:$|(?=[.!?;,\n]))"#
         return captures(command, request).flatMap { $0 }.filter { !$0.isEmpty && !["ikke","intet","ingen","nothing"].contains($0) }.prefix(5).map { label in
             let base = label.lowercased().replacingOccurrences(of: #"(?<=\p{L}{4})(?:en|et|erne|(?<=e)[nt]|(?<=sk)e)$"#, with: "", options: .regularExpression)
+            // Danish can double the final consonant before the definite
+            // suffix. Match the bare label and its original inflected form.
+            if let last = base.last, base.count >= 5, label.lowercased() != base,
+               "bdfgklmnprst".contains(last), base.dropLast().last == last {
+                let singular = NSRegularExpression.escapedPattern(for: String(base.dropLast()))
+                let inflected = NSRegularExpression.escapedPattern(for: base)
+                return #"\b(?:"# + singular + "|" + inflected + #"(?:e|en|et|erne))\b"#
+            }
             return #"\b"# + NSRegularExpression.escapedPattern(for: base) + #"(?:e|n|t|en|et|erne)?\b"#
         }
     }
@@ -166,9 +174,9 @@ enum AgentDraftEvidence {
     private static func timeText(_ p: [String]) -> String { p[0] + " kl. " + hour(p[1], p[2]) }
     private static func hour(_ h: String, _ m: String) -> String { String(Int(h) ?? 0) + "." + (m.isEmpty ? "00" : m) }
     private static func placeText(_ p: [String]) -> String { p[0] + " " + p[1].uppercased() }
+    static let countWords = ["en":1, "én":1, "et":1, "ét":1, "to":2, "tre":3, "fire":4, "fem":5, "seks":6, "syv":7, "otte":8, "ni":9, "ti":10]
     private static func countText(_ p: [String]) -> String {
-        let words = ["en":1, "én":1, "et":1, "ét":1, "to":2, "tre":3, "fire":4, "fem":5, "seks":6, "syv":7, "otte":8, "ni":9, "ti":10]
-        let n = words[p[0]] ?? Int(p[0]) ?? 0
+        let n = countWords[p[0]] ?? Int(p[0]) ?? 0
         let forms = [("kasse", "kasser"), ("palle", "paller"), ("pakke", "pakker"), ("kolli", "kolli"), ("stykke", "stykker")]
         let form = forms.first { $0.0 == p[1] || $0.1 == p[1] }
         return String(n) + " " + ((n == 1 ? form?.0 : form?.1) ?? p[1])

@@ -110,18 +110,29 @@ public final class AgentTaskStore: @unchecked Sendable {
                 """, arguments:[task.id.uuidString,task.owner.uuidString])
         }
         var counts: [[String]:Int] = [:]
+        // A recent invalid input is evidence against reusing that route,
+        // never a permanent blacklist or a grant. Inspect only matching
+        // local tasks. Two newer successes rehabilitate the recommendation.
+        var invalidRoutes = Set<[String]>()
         let exclude = Set(["task_recall","memory_search","tool_help","receipt_read"])
         for bytes in prior {
             guard let item = try? JSONDecoder().decode(AgentRecord.self,from:bytes), item.owner == task.owner,
-                  item.resultsChecked, item.cloudProvider == nil, item.parentTaskID == nil,
+                  item.cloudProvider == nil, item.parentTaskID == nil, item.readOnlyTurn != true,
                   item.isTeamSummary != true, item.isSharedExcerpt != true, item.contextOnlyTurn != true,
                   item.rejectedCalls?.isEmpty != false, item.deletedResults.isEmpty, !item.hasUncertainChange,
                   item.hasSharedFile == task.hasSharedFile, (item.photoInput == nil) == (task.photoInput == nil),
                   query.intersection(terms(item.goal)).count >= 2 else { continue }
             var seen = Set<String>()
-            let steps = item.currentReceipts.filter { !$0.changesData && !exclude.contains($0.tool) }
-                .map(\.tool).filter { seen.insert($0).inserted }
+            let reads = item.currentReceipts.filter { !$0.changesData && !exclude.contains($0.tool) }
+            let steps = reads.map(\.tool).filter { seen.insert($0).inserted }
             guard (1...5).contains(steps.count), Set(steps).isSubset(of:eligible) else { continue }
+            if item.state == .paused || item.state == .needsHelp {
+                if let failed = reads.last, !failed.verified, failed.invalidReadInput == true {
+                    invalidRoutes.insert(steps)
+                }
+                continue
+            }
+            guard item.resultsChecked, !invalidRoutes.contains(where: { steps.starts(with: $0) }) else { continue }
             counts[steps,default:0] += 1
         }
         guard let best = counts.values.max(), best >= 2 else { return [] }
@@ -255,10 +266,31 @@ public final class AgentTaskStore: @unchecked Sendable {
         try db.read { db in
             guard let task = try? Self.current(db, taskID, owner), task.cloudProvider == nil,
                   task.isSharedExcerpt != true, task.isTeamSummary != true, task.contextOnlyTurn != true else { return [] }
-            return Array(try Self.reviewMemories(db, owner: owner)
+            let allowed = try Self.reviewMemories(db, owner: owner)
                 .filter { $0.permits(taskID) && $0.text.utf16.count <= 320 }
-                .sorted { $0.version > $1.version }.prefix(12))
+            // SwiftKilde/Hukommelse.relevanteNoter: promote notes by overlap,
+            // then by recency. Reserve half the small vector budget for
+            // expressions with no literal overlap. Never broaden scope.
+            let words = Self.terms(task.userRequest)
+            let recent = allowed.sorted {
+                if $0.version != $1.version { return $0.version > $1.version }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            let overlap = recent.enumerated().compactMap { index, fact -> (Int, Int)? in
+                let score = words.intersection(Self.terms(fact.text)).count
+                return score > 0 ? (index, score) : nil
+            }.sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }
+            var selected = overlap.prefix(6).map { recent[$0.0] }
+            let included = Set(selected.map(\.id))
+            let remaining = 12 - selected.count
+            selected.append(contentsOf: recent.lazy.filter { !included.contains($0.id) }.prefix(remaining))
+            return selected
         }
+    }
+
+    private static func terms(_ text: String) -> Set<String> {
+        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }
+            .filter { $0.count > 2 }.map(String.init))
     }
 
     public func contextMemories(owner: UUID, query: String, taskID: UUID? = nil,
@@ -275,11 +307,7 @@ public final class AgentTaskStore: @unchecked Sendable {
         // SwiftKilde/SelectedMemory.reviewedMemories: first keep task-local
         // facts and preferences, then rank related facts by overlap and version.
         // Deduplicate only the prompt, never merge or rewrite stored memories.
-        func terms(_ text: String) -> Set<String> {
-            Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }
-                .filter { $0.count > 2 }.map(String.init))
-        }
-        let words = terms(query)
+        let words = Self.terms(query)
         let preferences = ["foretrækker", "altid", "priser i", "prefer", "always"]
         let ranked = eligible.compactMap { fact -> (fact: AgentFact, key: String, priority: Int, score: Int)? in
             let key = AgentMemoryReview.key(fact.text)
@@ -289,7 +317,8 @@ public final class AgentTaskStore: @unchecked Sendable {
             // local ranking. A similarity hint cannot bring back an old note.
             let hint = semantic[fact.id]
             let close = hint?.version == fact.version && (0.82...1.0).contains(hint?.similarity ?? 0)
-            let score = words.intersection(terms(key)).count * 2 + (close ? 1 : 0)
+            let similarity = close ? Int(((hint?.similarity ?? 0) * 100).rounded()) : 0
+            let score = words.intersection(Self.terms(key)).count * 101 + similarity
             return priority > 0 || score > 0 ? (fact, key, priority, score) : nil
         }.sorted { lhs, rhs in
             if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
@@ -297,8 +326,25 @@ public final class AgentTaskStore: @unchecked Sendable {
             if lhs.fact.version != rhs.fact.version { return lhs.fact.version > rhs.fact.version }
             return lhs.fact.id.uuidString < rhs.fact.id.uuidString
         }
+        // A stale preference with more literal overlap must not win. Keep
+        // task-specific overrides local. All versions remain editable in storage.
+        var active: [String: AgentFact] = [:]
+        var slots = [UUID: String]()
+        for fact in eligible {
+            guard let field = AgentMemoryReview.preferenceField(fact.text) else { continue }
+            slots[fact.id] = field
+            if let old = active[field] {
+                if (old.scope == .task) != (fact.scope == .task) {
+                    if old.scope == .task { continue }
+                } else if old.version >= fact.version { continue }
+            }
+            active[field] = fact
+        }
         var seen = Set<String>()
-        return ranked.compactMap { seen.insert($0.key).inserted ? $0.fact : nil }
+        return ranked.compactMap { row -> AgentFact? in
+            if let field = slots[row.fact.id], active[field]?.id != row.fact.id { return nil }
+            return seen.insert(row.key).inserted ? row.fact : nil
+        }
     }
     public func reviseMemory(_ id: UUID, owner: UUID, text: String, scope: AgentFact.Scope? = nil, expected: AgentFact? = nil) throws {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= 1200 else { throw PhoneAgentError.missing }
@@ -331,10 +377,16 @@ public final class AgentTaskStore: @unchecked Sendable {
         guard owner == context.owner else { throw PhoneAgentError.missing }
         try db.write { db in
             let task = try Self.current(db, context.taskID, owner)
-            guard context.matches(task) else {
+            guard context.matches(task), AgentMemoryReview.bound(proposal, to: context) else {
                 throw PhoneAgentError.invalid("Opgaven er ændret. Gennemgå den igen.")
             }
             let facts = try Self.reviewMemories(db, owner: owner)
+            if let text = proposal.text, let field = AgentMemoryReview.preferenceField(text),
+               facts.contains(where: { $0.id != proposal.current?.id && $0.permits(task.id)
+                   && ($0.scope ?? .owner) == (proposal.current?.scope ?? .owner)
+                   && AgentMemoryReview.preferenceField($0.text) == field }) {
+                throw PhoneAgentError.invalid("Der findes allerede et valg for dette felt. Gennemgå de gemte oplysninger først.")
+            }
             switch proposal.operation {
             case .add:
                 guard proposal.current == nil, let text = proposal.text else { throw PhoneAgentError.missing }

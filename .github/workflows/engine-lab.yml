@@ -1,0 +1,80 @@
+name: FadedAI Test · chat only
+on:
+  push:
+    branches: [codex/engine-lab-163]
+    paths:
+      - 'EngineLab/**'
+      - 'Dependencies/PhoneAgentCore/Sources/**'
+      - 'App/GGUFPhoneRuntime.swift'
+      - 'App/PhoneMemoryBudget.swift'
+      - 'App/Qwen35HauhauCS.swift'
+      - 'App/Dolphin8B.swift'
+      - '.github/workflows/engine-lab.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fadedai-engine-lab-163
+  cancel-in-progress: false
+
+jobs:
+  engine:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            EngineLab
+            Dependencies/PhoneAgentCore
+            App/GGUFPhoneRuntime.swift
+            App/PhoneMemoryBudget.swift
+            App/Qwen35HauhauCS.swift
+            App/Dolphin8B.swift
+            docs/OffGridToolRouter-LICENSE.txt
+            tools/inspect_ipa_memory.py
+            tools/package_memory_request.py
+          sparse-checkout-cone-mode: false
+      - name: Configure isolated test target
+        run: |
+          set -euo pipefail
+          python3 EngineLab/project.py
+          plutil -lint FadedEngine.xcodeproj/project.pbxproj
+          xcodebuild -version
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: engine-${{ runner.arch }}-${{ hashFiles('Dependencies/PhoneAgentCore/Package.swift', 'EngineLab/Runtime/Package.swift') }}
+      - name: Compile chat, agent and GGUF runtime
+        run: |
+          set -euo pipefail
+          xcodebuild -project FadedEngine.xcodeproj -scheme FadedEngine -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/Engine" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION="$(date +%s)" \
+            ONLY_ACTIVE_ARCH=NO ARCHS=arm64 build
+      - name: Check identity and package AltStore update
+        run: |
+          set -euo pipefail
+          mkdir -p Payload result
+          app=Payload/FadedAI.app
+          ditto "$RUNNER_TEMP/Engine/Build/Products/Release-iphoneos/FadedEngine.app" "$app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.kellyvv.phoneclaw
+          test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = 'FadedAI Test'
+          test ! -d "$app/PlugIns"
+          test -z "$(find "$app" -name '*.appex' -o -name '*.gguf')"
+          test -n "$(find "$app" -name DanishExpressions.tsv)"
+          test -x "$app/FadedEngine"
+          /usr/bin/zip -q -r -y base.ipa Payload
+          python3 tools/package_memory_request.py base.ipa result/FadedAI-Test-AltStore.ipa --entitlements EngineLab/Engine.entitlements
+          python3 tools/inspect_ipa_memory.py result/FadedAI-Test-AltStore.ipa --require-memory-request
+          unzip -tq result/FadedAI-Test-AltStore.ipa
+          shasum -a 256 result/*.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FadedAI-Test-AltStore
+          path: result/FadedAI-Test-AltStore.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
