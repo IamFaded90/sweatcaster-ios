@@ -56,7 +56,7 @@ private struct LabEventWatch: View {
                 let until = Date()
                 if until.timeIntervalSince(current.checked) >= 1 {
                     do {
-                        let ids = try await LabServices.eventIDs(owner: owner, account: account, since: current.checked, until: until)
+                        let ids = try await LabServices.eventIDs(owner: owner, account: account.id, since: current.checked, until: until)
                         guard !Task.isCancelled, let latest = cursor, latest.consent == consent else { return }
                         current = latest
                         current.complete(ids: ids, nextBoundary: ids, until: until)
