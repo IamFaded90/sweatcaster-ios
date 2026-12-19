@@ -1,5 +1,62 @@
 import SwiftUI
 
+@MainActor struct LabModelLibrary: View {
+    @ObservedObject var chat: LabChat
+    let onSelect: (GGUFPhoneModel) -> Void
+    let onDelete: (GGUFPhoneModel) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var category = "Alle"
+    @State private var chatModels = false
+    @State private var privateStudio = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Picker("Modelkategori", selection: $category) {
+                        ForEach(["Alle", "Chat", "Billede", "Lyd"], id: \.self) { Text($0) }
+                    }.pickerStyle(.segmented)
+                    if category == "Alle" || category == "Billede" {
+                        Button { privateStudio = true } label: {
+                            entry("Billedstudie", detail: LabImageModel.allCases.map(\.rawValue).joined(separator: " · "), symbol: "photo.on.rectangle")
+                        }
+                    }
+                    if category == "Alle" || category == "Lyd" {
+                        NavigationLink {
+                            LabVoiceStudio(chat: chat, bot: chat.bot)
+                        } label: {
+                            entry("Stemmestudie", detail: "Dansk og amerikansk engelsk", symbol: "waveform")
+                        }
+                    }
+                    if category == "Alle" || category == "Chat" {
+                        Button { chatModels = true } label: {
+                            entry("Chatmodeller", detail: "Find og hent en model til iPhone", symbol: "arrow.down.circle")
+                        }
+                    }
+                }.padding()
+            }
+            .background(LabPalette.dusk.ignoresSafeArea())
+            .navigationTitle("Bibliotek")
+            .toolbar { Button("Færdig") { dismiss() } }
+            .sheet(isPresented: $chatModels) { LabDownloadsView(onSelect: onSelect, onDelete: onDelete) }
+            .fullScreenCover(isPresented: $privateStudio) { LabPrivateChat(imagesOnly: true) }
+        }
+    }
+
+    private func entry(_ title: String, detail: String, symbol: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol).font(.title2)
+            VStack(alignment: .leading) {
+                Text(title).font(.headline)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption)
+        }.foregroundStyle(.primary).padding(18)
+         .labGlass(in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
 @MainActor struct LabDownloadsView: View {
     private let downloads = LabDownloads.shared
     private let onSelect: (GGUFPhoneModel) -> Void

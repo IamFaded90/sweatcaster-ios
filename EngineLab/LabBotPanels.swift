@@ -215,7 +215,7 @@ struct LabHandoffCard: View {
                 Text("Kræver en lokal model. Ingen opslag eller cloud.").font(.footnote)
             }
             Button("Fjern uddrag fra trådens top",role:.destructive) { deleting = true }.disabled(chat.busy)
-        }.padding().background(.thinMaterial,in:RoundedRectangle(cornerRadius:20))
+        }.padding().labGlass(in:RoundedRectangle(cornerRadius:20))
         .alert("Fjern uddrag?",isPresented:$deleting) {
             Button("Fjern",role:.destructive) {
                 let id = chat.bot.selected

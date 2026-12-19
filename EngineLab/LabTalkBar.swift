@@ -61,7 +61,7 @@ import SwiftUI
             }
             controls
         }
-        .padding(.horizontal).padding(.bottom,12).background(.ultraThinMaterial)
+        .padding(.horizontal).padding(.bottom,12).labGlass(in: Rectangle())
         .onChange(of:mic.listening) { _,value in capturing = value }
         .onChange(of:mic.error) { _,error in
             if let error {

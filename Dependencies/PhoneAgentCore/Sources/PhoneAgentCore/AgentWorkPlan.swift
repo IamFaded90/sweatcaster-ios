@@ -497,6 +497,12 @@ extension AgentRecord {
         return AgentWorkflow.currentAnswers(self, links: links)
     }
 
+    public var verifiedPlanProgress: (done: Int, total: Int)? {
+        guard let plan = workPlan, plan.displayOnly != true, !plan.tools.isEmpty else { return nil }
+        let remaining = remainingPlanSteps(verifiedOnly: true, answers: planAnswers)
+        return (plan.tools.count - remaining.count, plan.tools.count)
+    }
+
     var unattemptedReads: [String] {
         guard workPlan != nil else { return [] }
         return remainingPlanSteps(verifiedOnly: false, answers: planAnswers)

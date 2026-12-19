@@ -67,7 +67,7 @@ import AVFoundation
                     ProgressView("Henter fra ElevenLabs")
                     Spacer()
                     Button("Annuller", role: .cancel) { operation?.cancel() }
-                }.padding().background(.regularMaterial)
+                }.padding().labGlass(in: Rectangle())
             }
         }
         .navigationTitle("ElevenLabs")

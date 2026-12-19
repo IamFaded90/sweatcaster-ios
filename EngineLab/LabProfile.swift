@@ -2,8 +2,50 @@ import SwiftUI
 import PhoneAgentCore
 import WebKit
 
+enum LabPalette {
+    static let hueKey = "lab.appearance.hue"
+    static let plum = 310.0
+    static var dusk: some View { LabThemeBackground() }
+}
+
+private struct LabThemeBackground: View {
+    @AppStorage(LabPalette.hueKey) private var degrees = LabPalette.plum
+    var body: some View {
+        let hue = min(max(degrees, 0), 360) / 360
+        LinearGradient(colors: [
+            Color(hue: hue, saturation: 0.48, brightness: 0.23),
+            Color(hue: hue, saturation: 0.42, brightness: 0.155),
+            Color(hue: hue, saturation: 0.38, brightness: 0.10)
+        ], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
+private struct LabGlass<S: Shape>: ViewModifier {
+    let shape: S
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @ViewBuilder func body(content: Content) -> some View {
+        if opaque {
+            content.background(Color(uiColor: .secondarySystemBackground), in: shape)
+        } else {
+            #if compiler(>=6.2)
+            if #available(iOS 26, *) {
+                content.glassEffect(.regular, in: shape)
+            } else {
+                content.background(.regularMaterial, in: shape)
+            }
+            #else
+            content.background(.regularMaterial, in: shape)
+            #endif
+        }
+    }
+}
+
+extension View {
+    func labGlass<S: Shape>(in shape: S) -> some View { modifier(LabGlass(shape: shape)) }
+}
+
 private enum LabProfileTab: String, CaseIterable {
-    case history = "Aktivitet", approvals = "Godkendelser", computer = "Computer", plans = "Planer", personal = "Profil"
+    case history = "Arbejde", approvals = "Godkendelser", computer = "Computer", plans = "Planer", personal = "Profil"
     var icon: String {
         switch self {
         case .history: "list.bullet"
@@ -23,19 +65,27 @@ struct LabProfile: View {
     @State private var connections = false
     @State private var browser = false
     @State private var cloud = false
+    @State private var workFilter = "I gang"
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    init(chat: LabChat, openWork: Bool = false) {
+        self.chat = chat
+        _tab = State(initialValue: openWork ? .history : .personal)
+    }
     private var waiting: [AgentRecord] { chat.ownerRows.filter { $0.state == .awaitingApproval } }
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing:18) {
+                    if tab != .history {
                     Button { editing = true } label: {
                         LabCompanion(look:chat.bot.look,mood:waiting.isEmpty ? .idle : .waiting,animate:!editing && !connections && !browser,appearance:chat.bot.appearance)
                             .scaleEffect(1.48).frame(width:116,height:110)
-                            .overlay(alignment:.bottomTrailing) { Image(systemName:"pencil").padding(9).background(.thinMaterial,in:Circle()) }
+                            .overlay(alignment:.bottomTrailing) { Image(systemName:"pencil").padding(9).labGlass(in:Circle()) }
                     }.accessibilityLabel("Rediger udseende")
                     VStack(spacing:4) {
                         Text(chat.bot.name).font(.title.bold())
                         Label(chat.cloudLabel ?? chat.current?.name ?? "Vælg en lokal model",systemImage:chat.cloudLabel == nil ? "iphone":"cloud").font(.caption).foregroundStyle(.secondary)
+                    }
                     }
                     Picker("Botprofil",selection:$tab) {
                         ForEach(LabProfileTab.allCases,id:\.self) { section in
@@ -45,14 +95,14 @@ struct LabProfile: View {
                     Text(tab.rawValue).font(.title2.bold()).frame(maxWidth:.infinity,alignment:.leading)
                     switch tab {
                     case .personal: personal
-                    case .history: activity(Array(chat.ownerRows.reversed()))
+                    case .history: work
                     case .approvals: activity(waiting)
                     case .computer: workspace
                     case .plans: LabPlans(chat:chat,leave:{ dismiss() })
                     }
                 }.padding(.horizontal).padding(.bottom,32)
             }
-            .background(LinearGradient(colors:[Color.indigo.opacity(0.18),Color.black],startPoint:.top,endPoint:.center).ignoresSafeArea())
+            .background(LabPalette.dusk.ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Luk") { dismiss() } } }
             .sheet(isPresented:$editing) { LabBots(chat:chat,editCurrent:true) }
@@ -66,6 +116,84 @@ struct LabProfile: View {
             } message: { Text(chat.notice) }
         }
     }
+    private var work: some View {
+        let ordered = chat.ownerRows.filter { item in
+            switch item.state {
+            case .queued, .running: return workFilter == "I gang"
+            case .awaitingApproval, .paused, .needsHelp: return workFilter == "Til dig"
+            case .completed: return workFilter == "Afsluttet"
+            }
+        }.sorted { $0.created > $1.created }
+        let focus = ordered.first { $0.state == .running } ?? ordered.first { $0.state == .awaitingApproval } ?? ordered.first
+        return VStack(alignment: .leading, spacing: 18) {
+            Picker("Opgaver", selection: $workFilter) {
+                ForEach(["Til dig", "I gang", "Afsluttet"], id: \.self) { Text($0) }
+            }.pickerStyle(.segmented)
+            if let focus {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label(focus.state == .awaitingApproval ? "Venter på dig" : "Seneste opgave",
+                          systemImage: focus.state == .awaitingApproval ? "hand.raised" : "clock")
+                        .font(.subheadline.weight(.semibold))
+                    Text(focus.goal).font(.title2.bold())
+                    if let progress = focus.verifiedPlanProgress {
+                        ProgressView(value: Double(progress.done), total: Double(progress.total))
+                            .progressViewStyle(.linear).tint(.mint)
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: progress.done)
+                            .accessibilityLabel("Bekræftede plantrin")
+                            .accessibilityValue("\(progress.done) af \(progress.total)")
+                        Text("\(progress.done) af \(progress.total) plantrin bekræftet").font(.caption.monospacedDigit())
+                    } else if focus.state == .running {
+                        Label("Arbejder", systemImage: "gearshape.2")
+                    }
+                    if let plan = focus.workPlan, !plan.tools.isEmpty {
+                        DisclosureGroup(plan.planSource == "model" ? "Agentens arbejdsplan" : "Forventede trin") {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(plan.tools.indices, id: \.self) { index in
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text("\(index + 1)").font(.caption.monospacedDigit())
+                                        Text(Self.stepTitle(plan.tools[index]))
+                                    }
+                                }
+                                if let criterion = plan.completionCheck, !criterion.isEmpty {
+                                    Label(criterion, systemImage: "flag.checkered")
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    Text(focus.message).font(.callout)
+                    Button(focus.state == .awaitingApproval ? "Gennemgå i chatten" : "Åbn tråden") {
+                        if chat.openTask(focus) { dismiss() }
+                    }.buttonStyle(.borderedProminent).disabled(chat.busy)
+                }
+                .padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                .labGlass(in: RoundedRectangle(cornerRadius: 22))
+                let remaining = ordered.filter { $0.id != focus.id }
+                if !remaining.isEmpty {
+                    Text("Øvrige opgaver").font(.headline)
+                    activity(remaining)
+                }
+            } else {
+                ContentUnavailableView(workFilter == "Til dig" ? "Intet venter på dig" :
+                    workFilter == "I gang" ? "Ingen aktive opgaver" : "Ingen afsluttede opgaver",
+                    systemImage: "tray")
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: focus?.id)
+    }
+    private static func stepTitle(_ tool: String) -> String {
+        switch tool {
+        case "web_search": "Søg på nettet"
+        case "web_read": "Læs kilden"
+        case "mail_find": "Find relevante mails"
+        case "mail_read": "Læs mailtråden"
+        case "source_read": "Læs det valgte bilag"
+        case "workspace_list": "Find arbejdsfiler"
+        case "workspace_read": "Læs arbejdsfilen"
+        case "calculator": "Kontrollér beregningen"
+        case "document_create": "Opret dokumentet"
+        default: tool.replacingOccurrences(of: "_", with: " ")
+        }
+    }
     private var personal: some View {
         LazyVGrid(columns:[GridItem(.adaptive(minimum:148),spacing:12)],spacing:12) {
             Button { editing = true } label: {
@@ -76,6 +204,10 @@ struct LabProfile: View {
             }
             NavigationLink { LabMemory(chat:chat) } label: {
                 tile("Hukommelse","\(chat.facts.count) gemt","brain",.blue)
+            }
+            NavigationLink("Arbejdsrum") { LabRooms(chat: chat) }
+            NavigationLink { LabRoutineCatalog(chat: chat) } label: {
+                Label("Skabeloner", systemImage: "square.grid.2x2")
             }
             NavigationLink { LabSkills(chat:chat) } label: {
                 tile("Skills","\((chat.bot.skills ?? []).filter(\.enabled).count) aktive metoder","wand.and.stars",.teal)
@@ -123,7 +255,7 @@ struct LabProfile: View {
                         Button(tab == .approvals ? "Gennemgå i chatten" : "Vis i tråd",systemImage:"arrow.up.right") {
                             if chat.openTask(item) { dismiss() }
                         }.buttonStyle(.bordered)
-                    }.padding().frame(maxWidth:.infinity,alignment:.leading).background(.thinMaterial,in:RoundedRectangle(cornerRadius:18))
+                    }.padding().frame(maxWidth:.infinity,alignment:.leading).labGlass(in:RoundedRectangle(cornerRadius:18))
                 }
             }
         }

@@ -123,6 +123,7 @@ if google_client:
     scheme = ".".join(reversed(google_client.split(".")))
     google_settings = {"GIDClientID": google_client, "CFBundleURLTypes": [{"CFBundleURLSchemes": [scheme]}]}
 (folder/"Lab-Info.plist").write_bytes(plistlib.dumps({
+    "NSLocationWhenInUseUsageDescription":"Hjem beregner solens højde på din iPhone ud fra din omtrentlige placering.",
     **google_settings,
     "NSFaceIDUsageDescription": "Lås din private chat op på iPhone.",
     "NSAppTransportSecurity": {"NSExceptionDomains": {

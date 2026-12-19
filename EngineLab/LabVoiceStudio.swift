@@ -229,7 +229,7 @@ import SwiftUI
                 Button(speech.playing ? "Stop oplæsning" : "Stop klargøring",systemImage:"stop.fill") {
                     speech.stop()
                 }.buttonStyle(.borderedProminent).controlSize(.large).padding(10)
-                    .frame(maxWidth:.infinity).background(.ultraThinMaterial)
+                    .frame(maxWidth:.infinity).labGlass(in: Rectangle())
             }
         }
     }

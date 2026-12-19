@@ -9,6 +9,8 @@ struct LabSkills: View {
     @State private var importing = false
     @State private var replacement:LabSkill?
     @State private var imported = false
+    @State private var filling: LabSkill?
+    @State private var values: [String: String] = [:]
     private var skills:[LabSkill] { chat.bot.skills ?? [] }
     private func save(_ items:[LabSkill]) -> Bool {
         let id = chat.bot.id
@@ -35,6 +37,7 @@ struct LabSkills: View {
                 TextField("Navn",text:$draft.name)
                 TextField("Brug ved …",text:Binding(get:{draft.summary ?? ""},set:{ draft.summary = $0 }),axis:.vertical)
                 TextField("Hvornår og hvordan skal metoden bruges?",text:$draft.instructions,axis:.vertical).lineLimit(3...10)
+                Text("Skriv fx {{emne}} i metoden for at få et felt, du kan udfylde ved brug.").font(.footnote)
                 Toggle("Aktiv",isOn:$draft.enabled)
                 Button("Gem metode") {
                     draft.name = draft.name.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -52,6 +55,7 @@ struct LabSkills: View {
                 Section(skill.name) {
                     if let summary = skill.summary { Text(verbatim:summary).font(.footnote) }
                     Text(verbatim:skill.instructions).lineLimit(5)
+                    Button("Brug opskrift …") { values = [:]; filling = skill }
                     Toggle("Aktiv",isOn:Binding(get:{skill.enabled},set:{ value in
                         var list = skills
                         if let i = list.firstIndex(where:{ $0.id == skill.id }) {
@@ -65,6 +69,27 @@ struct LabSkills: View {
                 }
             }
         }.navigationTitle("Skills")
+         .sheet(item: $filling) { skill in
+             let recipe = LabRecipe(skill.instructions)
+             NavigationStack {
+                 Form {
+                     ForEach(recipe.fields, id: \.self) { name in
+                         TextField(name, text: Binding(get: { values[name] ?? "" }, set: { values[name] = $0 }), axis: .vertical)
+                     }
+                     if let preview = recipe.fill(values) {
+                         Section("Din kladde") { Text(verbatim: preview) }
+                     }
+                     Button("Føj til chatkladden") {
+                         guard let result = recipe.fill(values) else { return }
+                         if !chat.draft.isEmpty { chat.draft += "\n\n" }
+                         chat.draft += result
+                         filling = nil
+                     }.disabled(recipe.fill(values) == nil || chat.busy)
+                 }
+                 .navigationTitle(skill.name)
+                 .toolbar { Button("Luk") { filling = nil } }
+             }
+         }
          .fileImporter(isPresented:$importing,allowedContentTypes:[.plainText,UTType(filenameExtension:"md") ?? .text]) { result in
              do {
                  let url = try result.get()

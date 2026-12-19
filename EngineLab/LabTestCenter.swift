@@ -64,6 +64,7 @@ import SwiftUI
                     }
                 }
                 LabMemoryPanel()
+                NavigationLink("Versioner af tekstworkflow") { LabWorkflowVersions(owner: chat.bot.id) }
                 LabReportPanel(running:job != nil) {
                     test = LabTestProgress()
                     details = [:]

@@ -220,7 +220,7 @@ struct LabVoiceConsent: View {
                 Text("Kun teksten herunder sendes til ElevenLabs. Det kræver internet og kan koste credits. Du godkender én oplæsning.")
                 ScrollView {
                     Text(verbatim:request.text).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-                }.padding().background(.thinMaterial,in:RoundedRectangle(cornerRadius:16))
+                }.padding().labGlass(in:RoundedRectangle(cornerRadius:16))
                 Button("Send \(request.text.count) tegn til ElevenLabs") {
                     speech.approve(request,bot:bot,voice:voice)
                 }.buttonStyle(.borderedProminent).controlSize(.large)

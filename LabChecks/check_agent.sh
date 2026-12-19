@@ -29,6 +29,10 @@ voiceprobe() {
     "$tmp/$check"
 }
 voiceprobe LabListeningChecks EngineLab/LabListening.swift
+voiceprobe LabWeatherChecks EngineLab/LabPrecipitation.swift
+voiceprobe LabRecipeChecks EngineLab/LabRecipe.swift
+voiceprobe LabEventCursorChecks EngineLab/LabEventCursor.swift
+voiceprobe LabTextWorkflowChecks EngineLab/LabTextWorkflow.swift
 voiceprobe LabTestProgressChecks EngineLab/LabTestProgress.swift
 voiceprobe LabMetricsChecks EngineLab/LabTestProgress.swift EngineLab/LabMetrics.swift
 voiceprobe LabDiagnosticChecks EngineLab/LabTestProgress.swift EngineLab/LabMetrics.swift EngineLab/LabDiagnosticReport.swift

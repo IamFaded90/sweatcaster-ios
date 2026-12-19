@@ -36,6 +36,8 @@ private struct StudioQR: Decodable {
     @State private var picks: [PhotosPickerItem] = []
     @State private var refs: [Data] = []
     @State private var output: UIImage?
+    @State private var previousOutput: UIImage?
+    @State private var showPrevious = false
     @State private var notice = ""
     @State private var job: Task<Void,Never>?
     @State private var loading = false
@@ -45,13 +47,28 @@ private struct StudioQR: Decodable {
     var body: some View {
         Section("Privat billedstudie") {
             if let output {
-                Image(uiImage:output).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:16))
+                if previousOutput != nil {
+                    Picker("Sammenlign variationer", selection: $showPrevious) {
+                        Text("Forrige").tag(true)
+                        Text("Seneste").tag(false)
+                    }.pickerStyle(.segmented)
+                }
+                let selected = showPrevious ? previousOutput ?? output : output
+                Image(uiImage:selected).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:16))
+                ShareLink(item: Image(uiImage: selected), preview: SharePreview("Billedvariation", image: Image(uiImage: selected))) {
+                    Label("Del denne variation", systemImage: "square.and.arrow.up")
+                }
                 Button("Brug resultatet som reference") {
                     do {
-                        guard let data = output.pngData() else { throw DirectError.invalid }
+                        guard let data = selected.pngData() else { throw DirectError.invalid }
                         refs = [try Self.thumbnail(data)]
                     } catch { notice = error.localizedDescription }
                 }.disabled(job != nil || loading)
+                Button("Fjern vist variation", role: .destructive) {
+                    if !showPrevious { self.output = previousOutput }
+                    previousOutput = nil
+                    showPrevious = false
+                }.disabled(job != nil)
             }
             Picker("Kør på",selection:$phone) {
                 Text("iPhone").tag(true)
@@ -124,7 +141,7 @@ private struct StudioQR: Decodable {
         }
         .onDisappear {
             session = UUID(); selection = UUID(); job?.cancel(); job = nil
-            pc = nil; refs = []; output = nil; prompt = ""; picks = []
+            pc = nil; refs = []; output = nil; previousOutput = nil; showPrevious = false; prompt = ""; picks = []
         }
     }
 
@@ -151,6 +168,13 @@ private struct StudioQR: Decodable {
         }
     }
 
+    private func accept(_ image: UIImage) {
+        previousOutput = output
+        output = image
+        showPrevious = false
+        notice = ""
+    }
+
     private func render() {
         if phone {
             let stamp = session
@@ -159,7 +183,7 @@ private struct StudioQR: Decodable {
                 defer { if stamp == session { job = nil } }
                 do {
                     let image = try await model.render(prompt,refs:refs)
-                    if stamp == session { output = image; notice = "" }
+                    if stamp == session { accept(image) }
                 } catch { if stamp == session { notice = error.localizedDescription } }
             }
             return
@@ -190,7 +214,7 @@ private struct StudioQR: Decodable {
                 }
                 guard data.count <= 15_000_000, data.starts(with:[0x89,0x50,0x4e,0x47]), let image = UIImage(data:data) else { throw DirectError.invalid }
                 try Task.checkCancellation()
-                if stamp == session { output = image; notice = "" }
+                if stamp == session { accept(image) }
             } catch { if stamp == session { notice = Task.isCancelled ? "Ventetiden blev stoppet." : error.localizedDescription } }
         }
     }

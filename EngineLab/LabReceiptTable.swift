@@ -119,7 +119,7 @@ struct LabReceiptView:View {
                 }
                 if table.hasMore { Text("Udvalgte felter og op til 40 poster.").font(.caption) }
                 DisclosureGroup("Se kildesvaret") { Text(verbatim:output).font(.caption).textSelection(.enabled) }
-            }.padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:15))
+            }.padding(12).labGlass(in:RoundedRectangle(cornerRadius:15))
         } else {
             Text(verbatim:output).font(.caption).textSelection(.enabled)
         }

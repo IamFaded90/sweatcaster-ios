@@ -16,6 +16,8 @@ import SwiftUI
     @State private var user = ""
     @State private var candidates = [LabServices.Candidate]()
     @State private var dynamicCandidates = [LabServices.PrivateAccount]()
+    @State private var showSearch = true
+    @State private var advanced = false
     @State private var search = ""
     private func matches(_ name:String) -> Bool {
         search.isEmpty || name.localizedCaseInsensitiveContains(search)
@@ -116,28 +118,61 @@ import SwiftUI
         dismiss()
     }
 
+    private func pluginLogo(_ asset:String) -> some View {
+        Image(asset).renderingMode(.original).resizable().scaledToFit()
+            .padding(7).frame(width:40,height:40)
+            .background(.white,in:RoundedRectangle(cornerRadius:10))
+            .accessibilityHidden(true)
+    }
+
+    private func serviceTile(_ title: String, action: String, asset: String?) -> some View {
+        VStack(spacing: 8) {
+            if let asset { pluginLogo(asset) }
+            else { Image(systemName: "desktopcomputer").font(.title2).frame(height: 40) }
+            Text(title).font(.headline)
+            Text(action).font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color(red: 1, green: 0.76, blue: 0.58))
+        }
+        .multilineTextAlignment(.center).padding(10)
+        .frame(maxWidth: .infinity, minHeight: 128)
+        .labGlass(in: RoundedRectangle(cornerRadius: 16))
+    }
     var body:some View {
         NavigationStack {
             List {
-                if servicesAllowed {
-                    Section("Plugins") {
-                        if matches("Gmail Google e-mail") {
-                            Button(action:connectGoogle) {
-                                Label("Vælg Gmail-konto",systemImage:"envelope")
-                            }
+                if showSearch {
+                    TextField("Søg efter plugin eller konto", text:$search)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 10) {
+                    if servicesAllowed && matches("Kommunikation Gmail Google e-mail") {
+                        Button(action: connectGoogle) {
+                            let account = rows.first { $0.mode == .direct && $0.service == .gmail }
+                            serviceTile("Gmail", action: account == nil ? "Vælg konto" : "Skift konto", asset: "PluginGmail")
+                                .accessibilityValue(account?.label ?? "")
                         }
-                        if cloudAllowed {
-                            ForEach(LabCloudProvider.allCases,id:\.self) { provider in
-                                if matches(provider.title) {
-                                    NavigationLink {
-                                        LabCloudView(owner:owner,initialProvider:provider)
-                                    } label: {
-                                        Label(provider.title,systemImage:"cloud")
-                                    }
+                    }
+                    if servicesAllowed && cloudAllowed {
+                        ForEach(LabCloudProvider.allCases, id: \.self) { provider in
+                            if matches("AI og modeller " + provider.title) {
+                                NavigationLink {
+                                    LabCloudView(owner: owner, initialProvider: provider)
+                                } label: {
+                                    serviceTile(provider.title, action: "Åbn opsætning",
+                                                asset: provider == .nvidia ? "PluginNvidia" : "PluginOpenRouter")
                                 }
                             }
                         }
                     }
+                    if allowGrant && matches("PC computer parring QR") {
+                        NavigationLink { LabComputerView(owner: owner) } label: {
+                            serviceTile("Bottens computer", action: "PC-forbindelse", asset: nil)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+                if servicesAllowed {
                     Section {
                         if allowGrant && !rows.isEmpty {
                             Button { catalog = true } label: { Label("Søg i mine værktøjer",systemImage:"magnifyingglass") }
@@ -162,7 +197,10 @@ import SwiftUI
                 }
                 if servicesAllowed {
                     if !imported.isEmpty { suggestions }
-                    addSection
+                    Button { advanced.toggle() } label: {
+                        Label("Manuel opsætning",systemImage:advanced ? "chevron.up" : "chevron.down")
+                    }
+                    if advanced { addSection }
                     Section {
                         Text("Brug kun betroede tjenester. Nøgler gemmes i iPhones nøglering. En kontrol henter kun kontooplysninger eller en værktøjsliste. Du godkender selve opslaget særskilt.")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -177,17 +215,26 @@ import SwiftUI
                         Text("Kontakter tjenesten…")
                         Spacer()
                         Button("Stop") { work?.cancel() }
-                    }.padding().background(.regularMaterial)
+                    }.padding().labGlass(in: Rectangle())
                 } else if !notice.isEmpty {
                     Label(notice,systemImage:failure ? "exclamationmark.triangle" : "info.circle")
                         .font(.callout).foregroundStyle(failure ? Color.orange : Color.primary)
-                        .padding().frame(maxWidth:.infinity,alignment:.leading).background(.regularMaterial)
+                        .padding().frame(maxWidth:.infinity,alignment:.leading).labGlass(in: Rectangle())
                 }
             }
-            .searchable(text:$search,prompt:"Søg efter plugin eller konto")
+            .scrollContentBackground(.hidden)
+            .background(LinearGradient(colors:[Color.indigo.opacity(0.19), Color(uiColor:.systemGroupedBackground)],startPoint:.topLeading,endPoint:.bottomTrailing))
             .navigationTitle("Plugins og forbindelser")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Luk") { dismiss() } } }
+             .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("Luk") { dismiss() } }
+                ToolbarItem(placement:.primaryAction) {
+                    Button(showSearch ? "Luk søgning" : "Søg",systemImage:showSearch ? "xmark.circle" : "magnifyingglass") {
+                        showSearch.toggle()
+                        if !showSearch { search = "" }
+                    }
+                }
+            }
             .onAppear { refresh() }
             .onDisappear { work?.cancel(); secret = "" }
             .onChange(of:owner) { _,_ in work?.cancel(); secret = ""; dismiss() }

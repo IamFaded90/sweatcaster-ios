@@ -305,6 +305,7 @@ struct LabCloudRequest {
                 #endif
                 try LabServices.purge(owner:owner)
                 try LabCloud.purge(owner:owner)
+                UserDefaults.standard.removeObject(forKey: "lab.workflowVersions.\(owner.uuidString)")
                 LabReminders.remove(removed.plans ?? [], owner:owner)
                 if bot.id == owner { connection = nil }
             }

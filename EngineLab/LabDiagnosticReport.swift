@@ -90,7 +90,7 @@ private struct LabReportDocument: FileDocument, Identifiable {
                     Text(verbatim:String(decoding:document.bytes,as:UTF8.self))
                         .font(.caption.monospaced()).textSelection(.enabled)
                         .padding().frame(maxWidth:.infinity,alignment:.leading)
-                        .background(.thinMaterial,in:RoundedRectangle(cornerRadius:16))
+                        .labGlass(in:RoundedRectangle(cornerRadius:16))
                 }.padding()
             }
             .navigationTitle("Fejlrapport")

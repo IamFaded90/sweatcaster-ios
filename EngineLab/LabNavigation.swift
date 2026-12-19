@@ -4,9 +4,13 @@ import AVFoundation
 struct LabDrawer: View {
     @ObservedObject var chat: LabChat
     let close: () -> Void
+    let home: () -> Void
+    let enterThread: () -> Void
+    let computer: () -> Void
     let models: () -> Void
     let manage: () -> Void
     let profile: () -> Void
+    let work: () -> Void
     let services: () -> Void
     let privateChat: () -> Void
     let downloads: () -> Void
@@ -25,22 +29,28 @@ struct LabDrawer: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
-                Text("FadedAI Test").font(.title2.bold())
+                LabCompanion(look: chat.bot.look, mood: .idle, animate: false, appearance: chat.bot.appearance)
+                    .frame(width: 50, height: 50)
+                Text(chat.bot.name).font(.title2.bold()).lineLimit(2)
                 Spacer()
                 Button("Luk",systemImage:"xmark",action:close).labelStyle(.iconOnly).frame(width:44,height:44)
             }
             ScrollView {
             VStack(alignment:.leading,spacing:4) {
             Group {
+                Button("Hjem", systemImage:"house",action:home)
+                Button("Samtale", systemImage:"bubble.left",action:enterThread)
+                Button("Bottens computer",systemImage:"desktopcomputer",action:computer)
                 Button("Privat chat",systemImage:"lock.bubble",action:privateChat)
                 Button("Mine bots",systemImage:"person.2",action:manage)
+                Button("Arbejde",systemImage:"tray.full",action:work)
                 Button("Botprofil og aktivitet",systemImage:"person.crop.circle",action:profile)
                 Button("Plugins og forbindelser",systemImage:"puzzlepiece.extension",action:services)
-                Button("Hent modeller",systemImage:"arrow.down.circle",action:downloads)
-                Button("Modelvalg og målinger",systemImage:"cpu",action:models)
+                Button("Bibliotek · hent modeller",systemImage:"books.vertical",action:downloads)
+                Button("Indstillinger · udseende og modeller",systemImage:"slider.horizontal.3",action:models)
                 Button("Testcenter",systemImage:"stethoscope",action:tests)
                 Button("Ny tråd",systemImage:"square.and.pencil") {
-                    if chat.navigate({ $0.addThread() }) { close() }
+                    if chat.navigate({ $0.addThread() }) { enterThread() }
                 }
             }.frame(minHeight:40).disabled(chat.busy)
             Divider()
@@ -56,7 +66,7 @@ struct LabDrawer: View {
                         HStack(spacing:4) {
                             if thread.pinned == true { Image(systemName:"pin.fill").font(.caption) }
                             Button {
-                                if chat.navigate({ try $0.select(chat.bot.id,thread:thread.id) }) { close() }
+                                if chat.navigate({ try $0.select(chat.bot.id,thread:thread.id) }) { enterThread() }
                             } label: {
                                 Text(chat.title(thread)).lineLimit(2).frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
                             }
@@ -79,7 +89,7 @@ struct LabDrawer: View {
             }
             }
         }.padding(18).foregroundStyle(.white)
-        .background(Color(red:0.066,green:0.073,blue:0.12).ignoresSafeArea())
+        .background(LabPalette.dusk.ignoresSafeArea())
         .alert("Omdøb tråd",isPresented:Binding(get:{rename != nil},set:{if !$0 {rename = nil}})) {
             TextField("Navn",text:$title)
             Button("Gem") { if let rename { chat.navigate { try $0.rename(rename.id,title:title) } } }

@@ -246,7 +246,9 @@ struct LabServiceAccount: Identifiable, Codable, Equatable {
     }
 
     static func purge(owner:UUID) throws {
+        let removed = try accounts(owner)
         try save(owner, [])
+        for row in removed { UserDefaults.standard.removeObject(forKey: "lab.watch.\(owner).\(row.id)") }
         LabCatalogStore.clear(owner)
     }
 
@@ -258,6 +260,7 @@ struct LabServiceAccount: Identifiable, Codable, Equatable {
 
     static func disconnect(owner:UUID, id:UUID) throws {
         try save(owner, accounts(owner).filter { $0.id != id })
+        UserDefaults.standard.removeObject(forKey: "lab.watch.\(owner).\(id)")
     }
 
     static func current(_ owner:UUID, _ id:UUID) throws -> LabServiceAccount {
@@ -433,6 +436,44 @@ struct LabServiceAccount: Identifiable, Codable, Equatable {
         row.checked = Date()
         try save(owner,accounts(owner).map { $0.id == id ? row : $0 })
         return row
+    }
+
+    // A user-enabled watch only asks for opaque IDs within a bounded time window.
+    static func eventIDs(owner: UUID, account: UUID, since: Date, until: Date) async throws -> Set<String> {
+        let row = try await refreshIdentity(owner: owner, id: account)
+        var params: [String:String]
+        let endpoint: String
+        let key: String
+        let pageKey: String
+        switch row.service {
+        case .gmail:
+            endpoint = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
+            params = ["q":"in:inbox after:\(Int(since.timeIntervalSince1970) - 1) before:\(Int(until.timeIntervalSince1970) + 1)", "fields":"messages(id),nextPageToken","maxResults":"100"]
+            key = "messages"
+            pageKey = "nextPageToken"
+        case .googlecalendar:
+            endpoint = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+            let iso = ISO8601DateFormatter()
+            params = ["timeMin":iso.string(from: since),"timeMax":iso.string(from: until),"singleEvents":"true","fields":"items(id,start),nextPageToken","maxResults":"250"]
+            key = "items"
+            pageKey = "nextPageToken"
+        default: throw DirectError.invalid
+        }
+        var ids = Set<String>(), seenPages = Set<String>()
+        repeat {
+            try Task.checkCancellation()
+            guard try current(owner,account) == row,
+                  let url = URL(string:endpoint + "?" + LabServiceRules.form(params)) else { throw DirectError.changed }
+            let result = try await get(url,row:row)
+            for item in result[key] as? [[String:Any]] ?? [] {
+                if let id = item["id"] as? String { ids.insert(id) }
+            }
+            guard let page = result[pageKey] as? String, !page.isEmpty else { break }
+            guard seenPages.insert(page).inserted, seenPages.count < 50 else { throw DirectError.rejected }
+            params["pageToken"] = page
+        } while true
+        guard try current(owner,account) == row else { throw DirectError.changed }
+        return ids
     }
 
     // Only the approved LabServiceAccess.perform path may request content.

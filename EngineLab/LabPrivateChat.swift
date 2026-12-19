@@ -32,6 +32,7 @@ struct LabPrivateScene {
 }
 
 @MainActor struct LabPrivateChat: View {
+    var imagesOnly = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var unlocked = false
@@ -51,6 +52,11 @@ struct LabPrivateScene {
         NavigationStack {
             Group {
                 if unlocked && phase == .active {
+                    if imagesOnly {
+                        List { LabPrivateImages() }
+                            .scrollContentBackground(.hidden)
+                            .background(LabPalette.dusk.ignoresSafeArea())
+                    } else {
                     List {
                         if models.isEmpty {
                             Text("Hent en lokal GGUF-model under Hent model for at bruge privat chat.")
@@ -100,14 +106,15 @@ struct LabPrivateScene {
                                 .disabled(models.isEmpty || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                         }
                     }
+                    }
                 } else {
-                    Button("Lås privat chat op", systemImage:"lock", action:unlock)
+                    Button(imagesOnly ? "Lås billedstudiet op" : "Lås privat chat op", systemImage:"lock", action:unlock)
                         .disabled(context != nil || phase != .active)
                 }
             }
-            .navigationTitle("Privat chat")
+            .navigationTitle(imagesOnly ? "Privat billedstudie" : "Privat chat")
             .safeAreaInset(edge:.bottom) {
-                Text(notice.isEmpty ? "Kun på iPhone. Samtalen ryddes ved lukning og i baggrunden." : notice)
+                Text(notice.isEmpty ? (imagesOnly ? "Variationerne ryddes, når du forlader studiet." : "Kun på iPhone. Samtalen ryddes ved lukning og i baggrunden.") : notice)
                     .font(.footnote).padding()
             }
             .toolbar { Button("Luk") { clear(); dismiss() } }
