@@ -4,6 +4,7 @@ on:
     branches: [codex/engine-lab-163]
     paths:
       - 'EngineLab/**'
+      - 'LabChecks/LabRoomStorageChecks.swift'
       - 'Dependencies/PhoneAgentCore/Sources/**'
       - 'Dependencies/PhoneAgentCore/Package.swift'
       - 'Dependencies/ClonedVoiceRuntime/**'
@@ -21,11 +22,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: fadedai-engine-lab-163
-  cancel-in-progress: false
+  group: fadedai-engine-lab-163-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   engine:
+    if: github.ref == 'refs/heads/codex/engine-lab-163'
     runs-on: macos-26
     timeout-minutes: 35
     steps:
@@ -34,6 +36,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             EngineLab
+            LabChecks/LabRoomStorageChecks.swift
             Dependencies/PhoneAgentCore
             Dependencies/ClonedVoiceRuntime
             App/GGUFPhoneRuntime.swift
@@ -56,6 +59,18 @@ jobs:
           test "$(plutil -extract GIDClientID raw EngineLab/Lab-Info.plist)" = "$GOOGLE_IOS_CLIENT_ID"
           plutil -lint FadedEngine.xcodeproj/project.pbxproj
           xcodebuild -version
+      - name: Check Swift syntax
+        run: |
+          set -euo pipefail
+          xcrun swiftc -frontend -parse -target arm64-apple-ios18.0 \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            EngineLab/*.swift App/{GGUFPhoneRuntime,GGUFModelDownloads,ModelTransferPolicy,PhoneMemoryBudget,Qwen35HauhauCS,Dolphin8B}.swift
+      - name: Check workspace storage migration
+        run: |
+          set -euo pipefail
+          xcrun --sdk macosx swiftc -parse-as-library -DLAB_ROOM_STORAGE_CHECK \
+            EngineLab/LabRooms.swift LabChecks/LabRoomStorageChecks.swift -o "$RUNNER_TEMP/check-rooms"
+          "$RUNNER_TEMP/check-rooms"
       - uses: actions/cache@v4
         with:
           path: ~/Library/Caches/org.swift.swiftpm

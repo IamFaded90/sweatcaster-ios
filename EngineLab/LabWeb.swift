@@ -3,12 +3,31 @@ import PhoneAgentCore
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+#if canImport(Security)
+import Security
+#endif
 
 /// LabSession only offers these after the user opts in for the current text
 /// task. Exa receives only an allowed query or a verified public URL.
 enum LabWeb {
+    static let searchKey = "lab.tools.webSearch"
+    static let readerKey = "lab.tools.urlReader"
+    static let exaKey = "lab.tools.exa"
+    static let calculatorKey = "lab.tools.calculator"
+
+    struct Settings {
+        var search = UserDefaults.standard.object(forKey: LabWeb.searchKey) as? Bool ?? true
+        var reader = UserDefaults.standard.object(forKey: LabWeb.readerKey) as? Bool ?? true
+        var exa = UserDefaults.standard.bool(forKey: LabWeb.exaKey)
+        var calculator = UserDefaults.standard.object(forKey: LabWeb.calculatorKey) as? Bool ?? true
+
+        func enabledSpecs(brave: Bool) -> [AgentToolSpec] {
+            LabWeb.specs.filter { $0.name == "web_search" ? search && (exa || brave) : reader && exa }
+        }
+    }
+
     static let specs: [AgentToolSpec] = [
-        .init("web_search", "Find offentlige kilder via Exa. Brug kun søgeord fra brugerens opgave.", textFields:["query","search"]),
+        .init("web_search", "Find offentlige kilder. Brug kun søgeord fra brugerens opgave.", textFields:["query","search"]),
         .init("web_read", "Læs én offentlig side via Exa. Præcis HTTPS-adresse fra opgaven eller web_search uden parametre.", inputSources:["web_search"], textFields:["url"])
     ]
 
@@ -32,13 +51,15 @@ enum LabWeb {
         return url
     }
     enum WebFailure: LocalizedError {
-        case publicURLRequired, noSources, unavailable
+        case publicURLRequired, noSources, unavailable, disabled, keyStorage
 
         var errorDescription: String? {
             switch self {
             case .publicURLRequired: "Brug et offentligt HTTPS-link uden adgangsnøgle eller privat deling."
             case .noSources: "Søgningen gav ingen læsbare kilder. Prøv et andet søgeord eller link."
-            case .unavailable: "Exas gratis søgning svarede ikke. Prøv igen senere."
+            case .unavailable: "Webtjenesten svarede ikke. Kontrollér forbindelsen og eventuel API-nøgle."
+            case .disabled: "Værktøjet er slået fra eller mangler en forbindelse under Værktøjer."
+            case .keyStorage: "Brave-nøglen kunne ikke gemmes eller hentes fra Nøglering."
             }
         }
     }
@@ -113,9 +134,16 @@ enum LabWeb {
         }
     }
 
-    static func perform(_ call: AgentCall, record: AgentRecord) async throws -> AgentReceipt {
+    static func perform(_ call: AgentCall, record: AgentRecord, settings: Settings = Settings(),
+                        braveKey: String? = nil) async throws -> AgentReceipt {
         try Task.checkCancellation()
         let link = try validated(call, record:record)
+        guard settings.enabledSpecs(brave: braveKey != nil).contains(where: { $0.name == call.tool }) else {
+            throw WebFailure.disabled
+        }
+        if !settings.exa, let braveKey {
+            return try receipt(call, pages: await braveSearch(call.input, key: braveKey))
+        }
         let arguments: [String:Any]
         if let link { arguments = ["urls":[link.absoluteString], "maxCharacters":8000] }
         else { arguments = ["query":call.input, "numResults":5] }
@@ -158,7 +186,7 @@ enum LabWeb {
                         completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
     }
 
-    private static func request(tool:String, arguments:[String:Any]) async throws -> [String] {
+    private static func session() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
@@ -166,7 +194,11 @@ enum LabWeb {
         configuration.httpShouldSetCookies = false
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 25
-        let session = URLSession(configuration:configuration, delegate:NoRedirect(), delegateQueue:nil)
+        return URLSession(configuration:configuration, delegate:NoRedirect(), delegateQueue:nil)
+    }
+
+    private static func request(tool:String, arguments:[String:Any]) async throws -> [String] {
+        let session = session()
         defer { session.invalidateAndCancel() }
         var message = URLRequest(url:URL(string:"https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa")!)
         message.httpMethod = "POST"
@@ -179,6 +211,88 @@ enum LabWeb {
         ] as [String:Any])
         let data = try await response(message, session:session)
         return try decode(data)
+    }
+
+    private static func braveSearch(_ query: String, key: String) async throws -> [Page] {
+        var endpoint = URLComponents()
+        endpoint.scheme = "https"
+        endpoint.host = "api.search.brave.com"
+        endpoint.path = "/res/v1/web/search"
+        endpoint.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "count", value: "5")]
+        guard let url = endpoint.url else { throw WebFailure.unavailable }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(key, forHTTPHeaderField: "X-Subscription-Token")
+        let session = session()
+        defer { session.invalidateAndCancel() }
+        let data = try await response(request, session: session)
+        struct SearchResult: Decodable {
+            struct Web: Decodable {
+                struct Result: Decodable { var title: String; var url: String; var description: String? }
+                var results: [Result]
+            }
+            var web: Web?
+        }
+        let result = try JSONDecoder().decode(SearchResult.self, from: data)
+        var seen = Set<URL>()
+        let pages: [Page] = (result.web?.results ?? []).prefix(5).compactMap { row in
+            guard let url = exaURL(row.url), let content = row.description, !content.isEmpty,
+                  seen.insert(url).inserted else { return nil }
+            return Page(title: String(row.title.prefix(300)), url: url, text: String(content.prefix(1_400)), readPage: false)
+        }
+        guard !pages.isEmpty else { throw WebFailure.noSources }
+        return pages
+    }
+
+    #if canImport(Security)
+    private static let braveInstallation: String = {
+        let key = "lab.tools.braveInstallation"
+        if let value = UserDefaults.standard.string(forKey: key) { return value }
+        let value = UUID().uuidString
+        UserDefaults.standard.set(value, forKey: key)
+        return value
+    }()
+    private static var braveItem: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "FadedAI.Test.Brave",
+         kSecAttrAccount as String: braveInstallation]
+    }
+    #endif
+
+    static func braveCredential() throws -> String? {
+        #if canImport(Security)
+        var request = braveItem
+        request[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        let code = SecItemCopyMatching(request as CFDictionary, &value)
+        if code == errSecItemNotFound { return nil }
+        guard code == errSecSuccess, let data = value as? Data, let key = String(data: data, encoding: .utf8) else {
+            throw WebFailure.keyStorage
+        }
+        return key
+        #else
+        return nil
+        #endif
+    }
+
+    static func setBraveCredential(_ key: String?) throws {
+        #if canImport(Security)
+        let item = braveItem
+        if let key {
+            let values: [String: Any] = [kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                                         kSecValueData as String: Data(key.utf8)]
+            let code = SecItemUpdate(item as CFDictionary, values as CFDictionary)
+            if code == errSecItemNotFound {
+                guard SecItemAdd(item.merging(values) { _, value in value } as CFDictionary, nil) == errSecSuccess else {
+                    throw WebFailure.keyStorage
+                }
+            } else if code != errSecSuccess { throw WebFailure.keyStorage }
+        } else {
+            let code = SecItemDelete(item as CFDictionary)
+            guard code == errSecSuccess || code == errSecItemNotFound else { throw WebFailure.keyStorage }
+        }
+        #else
+        throw WebFailure.keyStorage
+        #endif
     }
 
     private static func response(_ message: URLRequest, session:URLSession) async throws -> Data {

@@ -9,6 +9,96 @@ import PhoneAgentCore
     }
 }
 
+private struct LabToolPreferences: View {
+    @AppStorage(LabWeb.searchKey) private var search = true
+    @AppStorage(LabWeb.readerKey) private var reader = true
+    @AppStorage(LabWeb.calculatorKey) private var calculator = true
+    @AppStorage(LabWeb.exaKey) private var exa = false
+    @State private var key = ""
+    @State private var hasKey = false
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Websøgning", isOn: $search)
+                Toggle("URL Reader", isOn: $reader)
+                Toggle("Lommeregner", isOn: $calculator)
+            } footer: {
+                Text("Du skal stadig tillade web til den enkelte besked. URL Reader bruger Exa, når Exa er slået til.")
+            }
+            Section("Søgetjeneste") {
+                Toggle("Brug Exa MCP", isOn: $exa)
+                if !exa {
+                    SecureField(hasKey ? "Skift Brave-nøgle" : "Brave API-nøgle", text: $key)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Gem Brave-nøgle") { saveKey(key.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                        .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || key.utf8.count > 512)
+                    if hasKey { Button("Fjern Brave-nøgle", role: .destructive) { saveKey(nil) } }
+                }
+                if let error { Text(error).foregroundStyle(.secondary) }
+            }
+        }
+        .navigationTitle("Værktøjer")
+        .onAppear { refresh() }
+    }
+
+    private func refresh() {
+        do {
+            hasKey = try LabWeb.braveCredential() != nil
+            error = nil
+        } catch let failure {
+            error = failure.localizedDescription
+        }
+    }
+
+    private func saveKey(_ value: String?) {
+        do {
+            try LabWeb.setBraveCredential(value)
+            key = ""
+            refresh()
+        } catch let failure {
+            error = failure.localizedDescription
+        }
+    }
+}
+
+private struct LabPersonalNotes: View {
+    @ObservedObject var chat: LabChat
+    @Environment(\.dismiss) private var dismiss
+    @State private var notes: String
+    @State private var failed = false
+    private let limit = 12_000
+
+    init(chat: LabChat) {
+        self.chat = chat
+        _notes = State(initialValue: chat.directory.personalNotes ?? "")
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextEditor(text: $notes).frame(minHeight: 160).accessibilityLabel("Noter om mig")
+            } footer: {
+                Text("Skriv én note pr. linje. Sæt * foran en note for at prioritere den. Appen vælger op til fem relevante noter til et lokalt svar.")
+            }
+            if notes.utf16.count > limit {
+                Text("Noterne fylder for meget. Forkort dem til højst \(limit) tegn.")
+            }
+            if failed { Text("Noterne kunne ikke gemmes. Prøv igen.") }
+        }
+        .navigationTitle("Husk om mig")
+        .toolbar {
+            Button("Gem") {
+                let value = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                if chat.navigate({ $0.personalNotes = value.isEmpty ? nil : value }) { dismiss() }
+                else { failed = true }
+            }.disabled(chat.busy || notes.utf16.count > limit)
+        }
+    }
+}
+
 struct LabView: View {
     @ObservedObject private var shortcutInbox = LabShortcutInbox.shared
     @StateObject private var chat = LabChat()
@@ -40,6 +130,20 @@ struct LabView: View {
     @State private var privateChat = false
     @State private var downloads = false
     @State private var tests = false
+    private struct WorkflowSheet: Identifiable {
+        let id = UUID()
+        let owner: UUID
+        let thread: UUID
+        let draft: String
+    }
+    @State private var textWorkflows: WorkflowSheet?
+    private struct RoomContextSheet: Identifiable {
+        let id = UUID()
+        let owner: UUID
+        let thread: UUID
+        let botThreads: Set<UUID>
+    }
+    @State private var roomContext: RoomContextSheet?
     @State private var queue = false
     @State private var image = false
     @State private var camera = false
@@ -220,6 +324,39 @@ struct LabView: View {
         }
         .sheet(isPresented:$queue) { LabQueueView(chat:chat) }
         .sheet(isPresented:$tests) { LabTestCenter(chat:chat) }
+        .sheet(item: $textWorkflows) { request in
+            NavigationStack {
+                LabWorkflowVersions(owner: request.owner, initialText: request.draft) { result in
+                    guard chat.bot.id == request.owner, chat.bot.selected == request.thread,
+                          !chat.busy, chat.draft == request.draft else { return false }
+                    chat.draft = result
+                    textWorkflows = nil
+                    return true
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Luk") { textWorkflows = nil }
+                    }
+                }
+            }
+        }
+        .sheet(item: $roomContext) { request in
+            NavigationStack {
+                LabRoomContextPicker(owner: request.owner, thread: request.thread, botThreads: request.botThreads) { content in
+                    guard roomContext?.id == request.id, chat.bot.id == request.owner,
+                          chat.bot.selected == request.thread, !chat.busy,
+                          chat.attachment == nil, chat.revise == nil, !chat.web, chat.connection == nil else { return false }
+                    chat.attachment = content
+                    roomContext = nil
+                    return true
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Luk") { roomContext = nil }
+                    }
+                }
+            }
+        }
         .fullScreenCover(isPresented:$image) {
             LabImageInput(camera:camera) { result in
                 switch result {
@@ -297,7 +434,11 @@ struct LabView: View {
         .alert("Web til næste besked?",isPresented:$permission) {
             Button("Tillad én gang") { chat.web = true }
             Button("Annuller",role:.cancel) {}
-        } message: { Text("Offentlige søgeord og links kan deles med Exa. Brug kun offentlige oplysninger. Filer og gemt hukommelse holdes ude.") }
+        } message: {
+            Text(LabWeb.Settings().exa
+                 ? "Offentlige søgeord og links kan deles med Exa. Brug kun offentlige oplysninger. Filer og gemt hukommelse holdes ude."
+                 : "Offentlige søgeord kan deles med Brave. Brug kun offentlige oplysninger. Filer og gemt hukommelse holdes ude.")
+        }
         .alert("FadedAI Test",isPresented:Binding(get:{ !chat.notice.isEmpty },set:{ if !$0 { chat.notice = "" } })) {
             Button("OK") { chat.notice = "" }
         } message: { Text(chat.notice) }
@@ -614,9 +755,27 @@ struct LabView: View {
             HStack(alignment:.bottom) {
                 Menu {
                     Button("Fra Filer",systemImage:"folder") { picker = true }
+                    Button("Brug arbejdsrum", systemImage: "folder.badge.plus") {
+                        composing = false
+                        roomContext = RoomContextSheet(owner: chat.bot.id, thread: chat.bot.selected,
+                                                       botThreads: Set(chat.bot.threads.map(\.id)))
+                    }
+                    .disabled(chat.attachment != nil || chat.revise != nil || chat.web || chat.connection != nil)
+                    Button("Tekstworkflows", systemImage: "text.badge.checkmark") {
+                        composing = false
+                        textWorkflows = WorkflowSheet(owner: chat.bot.id, thread: chat.bot.selected, draft: chat.draft)
+                    }
                     Button("Læs tekst fra foto",systemImage:"photo") { camera = false; image = true }
                     Button("Scan med kamera",systemImage:"camera") { camera = true; image = true }
-                    Button("Brug web én gang",systemImage:"globe") { permission = true }
+                    Button("Brug web én gang",systemImage:"globe") {
+                        let settings = LabWeb.Settings()
+                        let brave = (try? LabWeb.braveCredential()) != nil
+                        if settings.enabledSpecs(brave: brave).isEmpty {
+                            chat.notice = "Aktivér Exa eller tilføj en Brave-nøgle under Indstillinger → Værktøjer."
+                        } else {
+                            permission = true
+                        }
+                    }
                         .disabled(!chat.bot.access.web || chat.connection != nil || chat.attachment != nil || chat.revise != nil)
                     Button("Find værktøj",systemImage:"sparkles") { catalog = true }
                         .disabled(!chat.bot.access.services || chat.attachment != nil || chat.revise != nil)
@@ -669,6 +828,10 @@ struct LabView: View {
                     Toggle("Brug Apple til kontrol",isOn:$chat.apple).disabled(!LabApple.ready)
                     if !LabApple.ready { Text("Apples lokale model er ikke tilgængelig.").font(.caption) }
                     Text("Kun én model ad gangen. Kontrol kan tage længere tid.").font(.caption)
+                    NavigationLink("Husk om mig") { LabPersonalNotes(chat: chat) }
+                }
+                Section("Værktøjer") {
+                    NavigationLink("Indstil værktøjer") { LabToolPreferences() }
                 }
                 Section("Mine modeller") {
                     ForEach(chat.models) { model in

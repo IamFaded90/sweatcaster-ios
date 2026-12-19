@@ -34,6 +34,11 @@ struct LabTextWorkflow: Codable, Identifiable {
         var value = input
         return steps.map { value = $0.run(value); return value }
     }
+    var isManual: Bool { (trigger ?? .manual) == .manual }
+    func result(for input: String) -> String? {
+        guard isManual, !steps.isEmpty else { return nil }
+        return trace(input).last
+    }
     func divergence(from other: Self, input: String) -> Int? {
         let a = trace(input), b = other.trace(input)
         return (0..<max(a.count,b.count)).first { i in
@@ -44,5 +49,7 @@ struct LabTextWorkflow: Codable, Identifiable {
 
 enum LabTextTrigger: String, Codable, CaseIterable {
     case manual = "Manuel start"
+    // Kept only so versions saved by older test builds remain readable.
     case text = "Ny tekst modtaget"
+
 }

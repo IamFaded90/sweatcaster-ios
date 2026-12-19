@@ -130,6 +130,7 @@ import PhoneAgentCore
         let output:String
         switch call.tool {
         case "calculator":
+            guard LabWeb.Settings().calculator else { throw LabWeb.WebFailure.disabled }
             guard let n = AgentCalculator.calculate(call.input) else { throw PhoneAgentError.invalid("Ugyldigt regnestykke") }
             output = String(n)
         case "source_read":
@@ -192,14 +193,22 @@ import PhoneAgentCore
         if let connection, connection.hasDynamicReads, plan == nil {
             try rememberReads(LabReadCheckpoint(record:item,grant:connection))
         }
-        let offered = allow ? specs + LabWeb.specs : specs + (access?.specs ?? [])
+        let settings = LabWeb.Settings()
+        let braveKey = allow && !settings.exa && settings.search ? try LabWeb.braveCredential() : nil
+        let webSpecs = allow ? settings.enabledSpecs(brave: braveKey != nil) : []
+        if allow && webSpecs.isEmpty { throw LabWeb.WebFailure.disabled }
+        let defaultSpecs = settings.calculator ? specs : specs.filter { $0.name != "calculator" }
+        let offered = defaultSpecs + (allow ? webSpecs : (access?.specs ?? []))
         return try await loop.run(item.id,tools:offered,model:model,review:review,execute:{ call, record in
             try Task.checkCancellation()
             if let access, access.specs.contains(where: { $0.name == call.tool }) {
                 return try await access.perform(call,record:record)
             }
             if allow, call.tool == "web_read" || call.tool == "web_search" {
-                return try await LabWeb.perform(call, record:record)
+                let current = LabWeb.Settings()
+                guard current.exa == settings.exa else { throw LabWeb.WebFailure.disabled }
+                let key = !current.exa && current.search ? try LabWeb.braveCredential() : nil
+                return try await LabWeb.perform(call, record:record, settings:current, braveKey:key)
             }
             return try self.perform(call,record:record)
         }, useMemory: !allow && access == nil && plan == nil && item.cloudProvider == nil && item.isSharedExcerpt != true,
