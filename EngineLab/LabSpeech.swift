@@ -30,9 +30,11 @@ struct LabSpeakingPortrait: View {
     let bot: LabBot
     let mood: LabCompanion.Mood
     var animate = true
+    var wake = false
     var body: some View {
-        LabCompanion(look:bot.look,mood:mood,animate:animate,appearance:bot.appearance,
-                     mouthOpen:mood == .speaking ? meter.opening : nil)
+        LabCompanion(look:bot.look,mood:bot.reaction(mood),animate:animate,appearance:bot.appearance,
+                     mouthOpen:mood == .speaking ? meter.opening : nil,
+                     variant:bot.mascotID, motion:bot.motionLevel, wake:wake && animate && bot.motionLevel > 0)
     }
 }
 

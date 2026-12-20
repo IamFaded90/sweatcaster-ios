@@ -113,6 +113,10 @@ struct LabView: View {
     @State private var profile = false
     @State private var work = false
     @State private var homeVisible = true
+    @State private var firstGreeting = true
+    @State private var chatScrolled = false
+    @State private var celebration: UUID?
+    @State private var turnStarted: Date?
     @StateObject private var solarLocation = LabSolarLocation()
     @AppStorage("lab.home.solarLight") private var solarLight = false
     @AppStorage("lab.home.localWeather") private var localWeather = false
@@ -128,6 +132,8 @@ struct LabView: View {
     @State private var cloud = false
     @State private var resultSheet:LabResultSheet?
     @State private var privateChat = false
+    @State private var shore = false
+    @ScaledMetric(relativeTo: .largeTitle) private var greetingSize: CGFloat = 56
     @State private var downloads = false
     @State private var tests = false
     private struct WorkflowSheet: Identifiable {
@@ -144,6 +150,12 @@ struct LabView: View {
         let botThreads: Set<UUID>
     }
     @State private var roomContext: RoomContextSheet?
+    private struct ServerPanel: Identifiable {
+        let id = UUID()
+        let owner: UUID
+        let local: Bool
+    }
+    @State private var serverPanel: ServerPanel?
     @State private var queue = false
     @State private var image = false
     @State private var camera = false
@@ -161,19 +173,25 @@ struct LabView: View {
     @State private var votes = 0
     @Environment(\.scenePhase) private var phase
     private var accent: Color {
-        Color(hue: min(max(themeHue, 0), 360) / 360, saturation: 0.30, brightness: 0.98)
+        Color(hue: LabBackdrop.degrees(themeHue) / 360, saturation: 0.26, brightness: 0.98)
     }
     private var conversation: some View {
         NavigationStack {
             ScrollViewReader { reader in
                 ScrollView {
                     if homeVisible {
-                        home.padding()
+                        home
                     } else {
                     LazyVStack(alignment:.leading,spacing:22) {
                         if let packet = chat.bot.thread.handoff { LabHandoffCard(chat:chat,packet:packet) }
-                        else if chat.rows.isEmpty { welcome }
+                        else if chat.rows.isEmpty && chat.mailRequest == nil { welcome }
                         ForEach(chat.rows,id:\.id) { item in row(item) }
+                        if let question = chat.mailRequest {
+                            LabGmailPrompt(chat: chat, question: question, edit: focusChat, setup: {
+                                chat.showAccess(gmail: true)
+                            }, chooseModel: { settings = true })
+                            .id(chat.bot.selected)
+                        }
                         if chat.busy {
                             HStack {
                                 ProgressView()
@@ -187,9 +205,28 @@ struct LabView: View {
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .onScrollGeometryChange(for: Bool.self) { scroll in
+                    scroll.contentOffset.y + scroll.contentInsets.top > 5
+                } action: { _, scrolled in chatScrolled = scrolled }
                 .disabled(talking)
-                .onChange(of:chat.rows.count) { _,_ in reader.scrollTo("end") }
-                .onChange(of:chat.bot.selected) { _,_ in reader.scrollTo("end") }
+                .onChange(of:chat.rows.count) { _,_ in
+                    if !homeVisible && chat.jump == nil { reader.scrollTo("end") }
+                }
+                .onChange(of:chat.mailRequest) { _,question in
+                    if question != nil {
+                        composing = false
+                        homeVisible = false
+                        Task { @MainActor in await Task.yield(); reader.scrollTo("end", anchor: .bottom) }
+                    }
+                }
+                .onChange(of: homeVisible) { _, home in
+                    if !home && chat.jump == nil && chat.mailRequest == nil {
+                        Task { @MainActor in await Task.yield(); reader.scrollTo("end", anchor: .bottom) }
+                    }
+                }
+                .onChange(of:chat.bot.selected) { _,_ in
+                    if !homeVisible && chat.jump == nil { reader.scrollTo("end") }
+                }
                 .onChange(of:chat.busy) { _,_ in reader.scrollTo("end") }
                 .onChange(of:chat.jump) { _,id in
                     if let id {
@@ -203,11 +240,17 @@ struct LabView: View {
                 }
                 .onAppear { reader.scrollTo("end") }
             }
-            .background(LabPalette.dusk.ignoresSafeArea())
+            .background {
+                ZStack(alignment: .top) {
+                    LabPalette.dusk
+                    if homeVisible { sky }
+                }.ignoresSafeArea()
+            }
             .toolbar(.hidden,for:.navigationBar)
-            .safeAreaInset(edge:.top,spacing:0) { chatHeader }
+            .safeAreaInset(edge:.top,spacing:0) { if !homeVisible { chatHeader } }
             .safeAreaInset(edge:.bottom, spacing:0) {
-                if homeVisible { homeNavigation } else { composer }
+                if homeVisible { homeNavigation }
+                else if chat.mailRequest == nil { textComposer }
             }
         }
         .accessibilityHidden(drawer)
@@ -244,13 +287,25 @@ struct LabView: View {
 
     private var chatInFront: Bool {
         studio == nil && !profile && !work && !computer && !settings && !connections && !catalog && !cloud && !picker && !drawer &&
-        !privateChat && !bots && !image && !downloads && !tests && !queue && resultSheet == nil && pendingDelete == nil &&
+        !privateChat && !shore && !bots && !image && !downloads && !tests && !queue && resultSheet == nil && pendingDelete == nil &&
+        serverPanel == nil && roomContext == nil && textWorkflows == nil && speech.error == nil &&
         memoryItem == nil && !permission && chat.notice.isEmpty && speech.consent == nil &&
         chat.readReview == nil && chat.cloudRequest == nil && chat.mailRequest == nil && chat.assistant == nil
     }
 
     private var speakingChat: some View {
         conversation
+        .accessibilityHidden(talking)
+        .allowsHitTesting(!talking)
+        .overlay {
+            if talking {
+                LabTalkBar(chat:chat,speech:speech,capturing:$capturing) { talking = false }
+                    .id(chat.bot.selected).accessibilityAddTraits(.isModal)
+                    .transition(reduced ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduced ? nil : .easeInOut(duration: 0.23), value: talking)
+        .onChange(of: talking) { _, active in if !active { receiveShortcutDraft() } }
         .voiceEvents(speech)
         .onChange(of:chatInFront) { _,front in if !front { talking = false } }
         .onChange(of:chat.bot.selected) { _,_ in talking = false }
@@ -284,9 +339,30 @@ struct LabView: View {
             if state != .active { speech.stop() }
             if state == .background { chat.stop(); LabVoiceGate.pressure() }
         }
-        .onChange(of:chat.bot.selected) { _,_ in speech.stop() }
+        .onChange(of:chat.bot.selected) { _,_ in
+            speech.stop()
+            celebration = nil
+            turnStarted = nil
+        }
         .onChange(of:chat.toolChoice) { _,choice in if choice != nil { catalog = true } }
-        .onChange(of:chat.busy) { _,busy in if busy { speech.stop() } }
+        .onChange(of:chat.busy) { _,busy in
+            celebration = nil
+            if busy {
+                speech.stop()
+                turnStarted = Date()
+            } else {
+                defer { turnStarted = nil }
+                if let turnStarted, let row = chat.rows.last, row.state == .completed,
+                   row.updated >= turnStarted, phase == .active, !talking {
+                    celebration = row.id
+                }
+            }
+        }
+        .task(id: celebration) {
+            guard let id = celebration else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if celebration == id { celebration = nil }
+        }
         .onAppear { _ = LabDownloads.shared }
         .task(id:phase) {
             guard phase == .active else { return }
@@ -311,15 +387,15 @@ struct LabView: View {
         accountSheets
         .sheet(isPresented:$settings) { preferences }
         .sheet(isPresented:$bots) { LabBots(chat:chat) }
-        .sheet(isPresented:$profile,onDismiss:{chat.refreshCloud()}) { LabProfile(chat:chat) }
-        .sheet(isPresented:$work,onDismiss:{chat.refreshCloud()}) { LabProfile(chat:chat,openWork:true) }
+        .sheet(isPresented:$profile,onDismiss: returnFromProfile) { LabProfile(chat:chat) }
+        .sheet(isPresented:$work,onDismiss: returnFromProfile) { LabProfile(chat:chat,openWork:true) }
         .sheet(isPresented:$computer,onDismiss:{chat.refreshCloud()}) {
             NavigationStack {
                 LabComputerView(owner: chat.bot.id)
                     .toolbar { Button("Luk") { computer = false } }
             }
         }
-        .sheet(isPresented:$connections,onDismiss:{ if chat.connection != nil { composing = true } }) {
+        .sheet(isPresented:$connections,onDismiss:{ if chat.connection != nil { focusChat() } }) {
             LabConnections(owner:chat.bot.id,servicesAllowed:chat.bot.access.services,cloudAllowed:chat.bot.access.cloud) { chat.grant($0) }
         }
         .sheet(isPresented:$queue) { LabQueueView(chat:chat) }
@@ -338,6 +414,15 @@ struct LabView: View {
                         Button("Luk") { textWorkflows = nil }
                     }
                 }
+            }
+        }
+        .sheet(item: $serverPanel) { panel in
+            NavigationStack {
+                LabCloudroom(owner: panel.owner, localAI: panel.local, draft: chat.draft) { answer in
+                    guard panel.owner == chat.bot.id else { return }
+                    chat.draft += (chat.draft.isEmpty ? "" : "\n\n") + answer
+                    serverPanel = nil
+                }.toolbar { Button("Luk") { serverPanel = nil } }
             }
         }
         .sheet(item: $roomContext) { request in
@@ -366,7 +451,10 @@ struct LabView: View {
                 }
             }
         }
-        .fullScreenCover(isPresented:$privateChat) { LabPrivateChat() }
+        .fullScreenCover(isPresented:$privateChat) { LabPrivateChat(figure: LabImageFigure(chat.bot)) }
+        .fullScreenCover(isPresented:$shore) {
+            LabPrivateChat(imagesOnly: true, startWithShore: true, figure: LabImageFigure(chat.bot))
+        }
         .sheet(isPresented:$downloads) {
             LabModelLibrary(chat:chat,onSelect:{ model in
                 chat.models = LabMoEPack.chatModels; chat.autoPick = false
@@ -411,16 +499,11 @@ struct LabView: View {
         .onChange(of: chat.busy) { _, busy in
             if !busy { receiveShortcutDraft() }
         }
-        .alert("Mailadgang til denne besked",isPresented:presented($chat.mailRequest),presenting:chat.mailRequest) { question in
-            if let grant = chat.quickMail, chat.current != nil || chat.cloudLabel != nil {
-                Button("Læs én gang · \(grant.label)") {
-                    chat.confirmMail(grant,question:question)
-                }
+        .onChange(of: chat.draft) { _, value in
+            if let question = chat.mailRequest, value.trimmingCharacters(in: .whitespacesAndNewlines) != question {
+                chat.mailRequest = nil
+                chat.quickMail = nil
             }
-            Button("Kontrollér eller vælg Gmail") { chat.showAccess(gmail:true) }
-            Button("Annuller",role:.cancel) { chat.quickMail = nil }
-        } message: { _ in
-            Text("Din besked er bevaret. Vælg en konto for at læse mail til denne opgave. Der bliver ikke sendt noget.")
         }
         .alert("Slet opgaven?",isPresented:presented($pendingDelete)) {
             Button("Slet",role:.destructive) { if let item = pendingDelete { chat.remove(item) } }
@@ -448,27 +531,89 @@ struct LabView: View {
         withAnimation(reduced ? nil : .snappy(duration:0.26)) { drawer = open }
     }
     private var chatHeader: some View {
-        HStack(alignment:.top) {
-            Button { showMenu(true) } label: {
-                Image(systemName:"line.3.horizontal").frame(width:44,height:44)
-            }.accessibilityLabel("Åbn menu")
-            Spacer(minLength:4)
-            Button { profile = true } label: {
-                VStack(spacing:1) {
-                    LabSpeakingPortrait(meter:speech.meter,bot:chat.bot,mood:mood,animate:chatInFront)
-                        .scaleEffect(composing ? 0.62 : 0.93).frame(height:composing ? 44 : 64).id(chat.bot.id)
-                    if !composing {
-                        Text(chat.bot.name).font(.headline)
-                        Text(threadName).font(.caption).foregroundStyle(.secondary)
+        VStack(spacing: 10) {
+            HStack(alignment: .top) {
+                menuButton
+                Spacer(minLength: 4)
+                Button { profile = true } label: {
+                    let layout = composing ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 6))
+                    layout {
+                        portrait(diameter: composing ? 40 : 92)
+                        Text(chat.bot.name).font(composing ? .headline : .title2.bold())
+                            .lineLimit(1).minimumScaleFactor(0.75)
                     }
-                }.lineLimit(1)
-            }.buttonStyle(.plain).disabled(chat.busy).accessibilityLabel("Åbn profil. \(chat.bot.name), \(threadName)")
-            Spacer(minLength:4)
-            Button { if chat.navigate({ $0.addThread() }) { homeVisible = false } } label: {
-                Image(systemName:"square.and.pencil").frame(width:44,height:44)
-            }.accessibilityLabel("Ny tråd").disabled(chat.busy)
-        }.foregroundStyle(.white).padding(.horizontal).padding(.vertical,6).labGlass(in: Rectangle())
+                }.buttonStyle(.plain)
+                 .accessibilityLabel("Åbn profil. \(chat.bot.name), \(threadName)")
+                Spacer(minLength: 4)
+                Button(action: newThread) {
+                    Image(systemName: "square.and.pencil").frame(width: 44, height: 44)
+                }.accessibilityLabel("Ny tråd").disabled(chat.busy)
+            }
+            if !composing {
+                LabChatRoute(remote: chat.cloudLabel != nil, phone: {
+                    if chat.cloudLabel != nil { chat.useLocal() }
+                    else { settings = true }
+                }, pc: {
+                    if chat.bot.access.services && chat.bot.access.cloud {
+                        serverPanel = ServerPanel(owner: chat.bot.id, local: true)
+                    } else { computer = true }
+                }, cloud: {
+                    if chat.bot.access.cloud { cloud = true }
+                    else { chat.notice = "Slå Cloud til i botprofilens tilladelser først." }
+                }).disabled(chat.busy || chat.mailRequest != nil)
+            }
+        }.foregroundStyle(.white).padding(.horizontal).padding(.vertical, 8)
+            .background {
+                if chatScrolled {
+                    Rectangle().fill(.ultraThinMaterial).ignoresSafeArea(edges: .top)
+                }
+            }
     }
+
+    private func portrait(diameter: CGFloat) -> some View {
+        LabSpeakingPortrait(meter: speech.meter, bot: chat.bot, mood: mood,
+                            animate: chatInFront && !talking && !reduced, wake: homeVisible && firstGreeting)
+            .scaleEffect(diameter / 68)
+            .frame(width: diameter, height: diameter)
+            .background(RadialGradient(colors: [.orange.opacity(0.34), .white.opacity(0.09)],
+                                       center: .center, startRadius: 0, endRadius: diameter / 2))
+            .clipShape(Circle())
+            .overlay(Circle().strokeBorder(.white.opacity(0.31), lineWidth: 1))
+            .id(chat.bot.id).accessibilityHidden(true)
+    }
+
+    private var menuButton: some View {
+        Button { showMenu(true) } label: {
+            Image(systemName: "line.3.horizontal").frame(width: 44, height: 44)
+        }.buttonStyle(.plain).accessibilityLabel("Åbn menu")
+    }
+
+    private func newThread() {
+        if chat.navigate({ $0.addThread() }) { homeVisible = false }
+    }
+
+    private func returnFromProfile() {
+        chat.refreshCloud()
+        if chat.connection != nil && homeVisible { focusChat() }
+    }
+
+    private func openVoice() {
+        guard !chat.busy else { return }
+        composing = false
+        homeVisible = false
+        speech.stop()
+        speech.error = nil
+        talking = true
+    }
+
+    private func focusChat() {
+        homeVisible = false
+        Task { @MainActor in
+            await Task.yield()
+            if !homeVisible && !talking && chat.mailRequest == nil { composing = true }
+        }
+    }
+
     private var threadName: String {
         chat.bot.threads.first(where:{ $0.id == chat.bot.selected }).map { chat.title($0) } ?? "Ny tråd"
     }
@@ -478,12 +623,15 @@ struct LabView: View {
         if speech.active != nil { return .working }
         if !chat.notice.isEmpty { return .failed }
         if chat.busy { return chat.preview.isEmpty ? .working : .answering }
+        if chat.mailRequest != nil || chat.readReview != nil || chat.cloudRequest != nil { return .waiting }
         if composing || !chat.draft.isEmpty { return .typing }
         guard let last = chat.rows.last else { return .idle }
         switch last.state {
-        case .awaitingApproval, .needsHelp: return .waiting
-        case .completed: return .finished
-        default: return .paused
+        case .awaitingApproval, .queued: return .waiting
+        case .needsHelp: return .failed
+        case .running: return .working
+        case .completed: return celebration == last.id ? .finished : .idle
+        case .paused: return .paused
         }
     }
     private func presented<T>(_ value:Binding<T?>) -> Binding<Bool> {
@@ -491,7 +639,7 @@ struct LabView: View {
     }
 
     private func receiveShortcutDraft() {
-        guard !chat.busy, let incoming = shortcutInbox.drafts.first else { return }
+        guard !chat.busy, !talking, let incoming = shortcutInbox.drafts.first else { return }
         homeVisible = false
         drawer = false
         if !incoming.text.isEmpty {
@@ -501,93 +649,98 @@ struct LabView: View {
         shortcutInbox.drafts.removeFirst()
     }
 
-    private var skyGreeting: some View {
-            TimelineView(.periodic(from: .now, by: 60)) { context in
-                let hour = Calendar.current.component(.hour, from: context.date)
-                let evening = (18..<23).contains(hour)
-                let night = hour < 5 || hour >= 23
-                let elevation = solarLocation.point.map {
-                    LabSolarLight.elevation(at: context.date, latitude: $0.latitude, longitude: $0.longitude)
-                }
-                let glow: Color = elevation.map { height in
-                    if height < -7 { return .indigo }
-                    if height < 7 { return Color(red: 1, green: 0.32, blue: 0.13) }
-                    return .cyan
-                } ?? (evening ? .orange : night ? .indigo : .cyan)
-                VStack(alignment: .leading, spacing: 12) {
-                    GeometryReader { geometry in
-                        Ellipse()
-                            .fill(LinearGradient(colors: [
-                                .clear, glow
-                            ], startPoint: .top, endPoint: .bottom))
-                            .frame(width: geometry.size.width * 1.4, height: 110)
-                            .offset(x: -geometry.size.width * 0.2, y: -65)
-                    }
-                    .frame(height: 52).overlay {
-                        if localWeather, let precipitation, precipitation != .dry {
-                            LabWeatherVeil(condition: precipitation)
-                        }
-                    }.clipped().accessibilityHidden(true)
-                    Text(night ? "Godnat" : hour < 10 ? "Godmorgen" : evening ? "God aften" : "Goddag")
-                        .font(.system(.largeTitle, design: .serif).weight(.semibold))
+    private var sky: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let hour = Calendar.current.component(.hour, from: context.date)
+            let elevation = solarLight ? solarLocation.point.map {
+                LabSolarLight.elevation(at: context.date, latitude: $0.latitude, longitude: $0.longitude)
+            } : nil
+            LabHomeSky(light: .at(hour: hour, elevation: elevation), weather: localWeather ? precipitation : nil)
+        }
+        .task(id: solarLight || localWeather) {
+            solarLocation.setActive(solarLight || localWeather)
+        }
+        .task(id: weatherGrid) {
+            precipitation = nil
+            guard let grid = weatherGrid else { return }
+            while !Task.isCancelled {
+                let observation = try? await LabPrecipitation.fetch(grid: grid)
+                guard !Task.isCancelled, weatherGrid == grid else { return }
+                precipitation = observation
+                do { try await Task.sleep(nanoseconds: 900_000_000_000) } catch { return }
+                solarLocation.setActive(true)
+            }
+        }
+        .onDisappear { solarLocation.setActive(false) }
+    }
+
+    private var homeHero: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear.containerRelativeFrame(.vertical) { height, _ in
+                max(68, min(164, (height - 420) * 0.41))
+            }.accessibilityHidden(true)
+            HStack(alignment: .center, spacing: 4) {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text(LabDaylight.greeting(hour: Calendar.current.component(.hour, from: context.date)))
+                        .font(.system(size: greetingSize, weight: .semibold, design: .serif))
+                        .tracking(-1.4)
+                        .foregroundStyle(Color(red: 1, green: 0.94, blue: 0.88))
+                        .minimumScaleFactor(0.7).lineLimit(2)
                         .accessibilityAddTraits(.isHeader)
                 }
+                Spacer(minLength: 0)
+                menuButton.foregroundStyle(.white.opacity(0.82))
             }
+            HStack(spacing: 10) {
+                Button { profile = true } label: { portrait(diameter: 54) }
+                    .buttonStyle(.plain).accessibilityLabel("Botprofil · " + chat.bot.name)
+                Button(action: focusChat) {
+                    Text("Hvad vil du lave?")
+                        .foregroundStyle(.white.opacity(0.82))
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                        .labGlass(in: Capsule())
+                }.buttonStyle(.plain).accessibilityIdentifier("home.compose")
+            }
+            .padding(.top, 24)
+            LabShoreCard(edit: { speech.stop(); shore = true }, newChat: newThread,
+                         voice: openVoice, services: { connections = true }, busy: chat.busy)
+                .padding(.top, 32)
+        }
     }
 
     private var home: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            skyGreeting
-                .task(id: solarLight || localWeather) {
-                    solarLocation.setActive(solarLight || localWeather)
-                }
-                .task(id: weatherGrid) {
-                    precipitation = nil
-                    guard let grid = weatherGrid else { return }
-                    while !Task.isCancelled {
-                        let observation = try? await LabPrecipitation.fetch(grid: grid)
-                        guard !Task.isCancelled, weatherGrid == grid else { return }
-                        precipitation = observation
-                        do { try await Task.sleep(nanoseconds: 900_000_000_000) } catch { return }
-                        solarLocation.setActive(true)
-                    }
-                }
-            Button {
-                homeVisible = false
-                Task { @MainActor in await Task.yield(); composing = true }
-            } label: {
-                HStack(spacing: 10) {
-                    LabSpeakingPortrait(meter: speech.meter, bot: chat.bot, mood: mood, animate: !reduced)
-                        .frame(width: 38, height: 38).clipShape(Circle()).accessibilityHidden(true)
-                    Text("Hvad vil du lave?")
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                        .labGlass(in: Capsule())
-                }
-            }.buttonStyle(.plain)
-            if let recent = chat.ownerRows.last {
+        VStack(alignment: .leading, spacing: 22) {
+            // Let the first screen breathe. The next items stay reachable by
+            // scrolling, including on small phones and with larger text.
+            ZStack(alignment: .top) {
+                Color.clear.containerRelativeFrame(.vertical).accessibilityHidden(true)
+                homeHero
+            }
+            if let recent = chat.ownerRows.max(by: { $0.updated < $1.updated }) {
                 Button {
                     if chat.openTask(recent) { homeVisible = false }
                 } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("Fortsæt arbejdet", systemImage: "arrow.up.right")
-                        Text(recent.goal).font(.title2.weight(.semibold)).lineLimit(3)
-                    }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-                     .labGlass(in: RoundedRectangle(cornerRadius: 18))
-                }.buttonStyle(.plain).disabled(chat.busy)
+                    HStack(spacing: 14) {
+                        Image(systemName: "bubble.left").foregroundStyle(.mint)
+                        Text(recent.goal).font(.subheadline).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.up.right").font(.footnote)
+                    }.padding(16).labGlass(in: Capsule())
+                }.buttonStyle(.plain).accessibilityHint("Fortsæt den seneste opgave").disabled(chat.busy)
             }
-            Button("Forbind en tjeneste", systemImage: "puzzlepiece.extension") { connections = true }
             LabEventInbox(chat: chat) { homeVisible = false }
+                .padding(.horizontal, 4)
+        }
+        .padding(.horizontal, 20).padding(.bottom, 16)
+        .task {
+            guard firstGreeting else { return }
+            defer { firstGreeting = false }
+            try? await Task.sleep(for: .seconds(4))
         }
     }
 
     private var homeNavigation: some View {
-        HStack {
-            Button("Chat", systemImage: "bubble.left") { homeVisible = false }
-            Spacer()
-            Button("Arbejde", systemImage: "tray.full") { work = true }
-            Spacer()
-            Button("Bibliotek", systemImage: "books.vertical") { downloads = true }
-        }.font(.subheadline).padding().labGlass(in: Rectangle())
+        LabHomeDock(home: { showMenu(true) }, work: { speech.stop(); work = true }, profile: { profile = true })
     }
 
     private var welcome: some View {
@@ -613,14 +766,13 @@ struct LabView: View {
 
     @ViewBuilder private func row(_ item:AgentRecord) -> some View {
         VStack(alignment:.leading,spacing:10) {
-            Text(item.goal).padding(13).background(.indigo.opacity(0.6),in:RoundedRectangle(cornerRadius:20))
-                .frame(maxWidth:.infinity,alignment:.trailing)
+            Text(item.goal).labBubble(own: true)
             ForEach(Array(item.clarifications.enumerated()),id:\.offset) { entry in
                 Text(entry.element).font(.callout).foregroundStyle(accent).frame(maxWidth:.infinity,alignment:.trailing)
             }
             Text(item.cloudProvider ?? chat.models.first(where:{ $0.id == item.model })?.name ?? "Tidligere model")
                 .font(.caption.bold()).foregroundStyle(accent)
-            if !item.answer.isEmpty { LabAnswer(text:item.answer).textSelection(.enabled) }
+            if !item.answer.isEmpty { LabAnswer(text:item.answer).textSelection(.enabled).labBubble(own: false) }
             if item.state == .completed, let previous = item.previousAnswer,
                !previous.isEmpty, !item.answer.isEmpty, previous != item.answer {
                 DisclosureGroup("Sammenlign svarversioner") {
@@ -701,20 +853,7 @@ struct LabView: View {
         }
     }
 
-    @ViewBuilder private var composer: some View {
-        if talking {
-            LabTalkBar(chat:chat,speech:speech,capturing:$capturing) { talking = false }
-                .id(chat.bot.selected)
-        } else { textComposer }
-    }
-
-    private var textComposer: some View {
-        VStack(alignment:.leading,spacing:8) {
-            if speech.active != nil {
-                Button(speech.playing ? "Stop oplæsning" : "Stop klargøring af lyd",systemImage:"stop.circle.fill") {
-                    speech.stop()
-                }.buttonStyle(.bordered)
-            }
+    private var chatOptions: some View {
             HStack {
                 Menu {
                     Button("Lokale modeller",systemImage:"iphone") { settings = true }
@@ -737,6 +876,19 @@ struct LabView: View {
                     chat.showAccess()
                 }.labelStyle(.iconOnly).frame(minWidth:42,minHeight:42)
             }.font(.footnote.bold()).disabled(chat.busy)
+    }
+
+    private var textComposer: some View {
+        VStack(alignment:.leading,spacing:8) {
+            if speech.active != nil {
+                Button(speech.playing ? "Stop oplæsning" : "Stop klargøring af lyd",systemImage:"stop.circle.fill") {
+                    speech.stop()
+                }.buttonStyle(.bordered)
+            }
+            if composing || !chat.draft.isEmpty {
+                chatOptions
+                    .padding(.horizontal, 12).labGlass(in: Capsule())
+            }
             if let grant = chat.connection {
                 HStack {
                     Button(grant.label + " · én besked",systemImage:"xmark.circle") { chat.connection = nil }.lineLimit(2)
@@ -754,6 +906,11 @@ struct LabView: View {
             }
             HStack(alignment:.bottom) {
                 Menu {
+                    Button("Botforbindelser", systemImage: "link") {
+                        composing = false
+                        chat.showAccess()
+                    }
+                    Button("Stemmestudie", systemImage: "waveform") { studio = StudioSheet() }
                     Button("Fra Filer",systemImage:"folder") { picker = true }
                     Button("Brug arbejdsrum", systemImage: "folder.badge.plus") {
                         composing = false
@@ -767,6 +924,14 @@ struct LabView: View {
                     }
                     Button("Læs tekst fra foto",systemImage:"photo") { camera = false; image = true }
                     Button("Scan med kamera",systemImage:"camera") { camera = true; image = true }
+                    if chat.bot.access.services && chat.bot.access.cloud {
+                        Button("Spørg LocalAI på PC", systemImage: "desktopcomputer") {
+                            serverPanel = ServerPanel(owner: chat.bot.id, local: true)
+                        }
+                        Button("Opgave i Cloudroom", systemImage: "cloud") {
+                            serverPanel = ServerPanel(owner: chat.bot.id, local: false)
+                        }
+                    }
                     Button("Brug web én gang",systemImage:"globe") {
                         let settings = LabWeb.Settings()
                         let brave = (try? LabWeb.braveCredential()) != nil
@@ -783,37 +948,42 @@ struct LabView: View {
                         .disabled(chat.draft.isEmpty || chat.connection != nil || chat.web)
                     Button("Hent model",systemImage:"arrow.down.circle") { downloads = true }
                     Button("Læg tekst i kø",systemImage:"text.badge.plus") { chat.queueDraft() }.disabled(chat.draft.isEmpty)
-                } label: { Image(systemName:"plus.circle") }.accessibilityLabel("Vedhæft og brug værktøjer").disabled(chat.busy)
-                TextField("Skriv til \(chat.bot.name)…",text:$chat.draft,axis:.vertical).lineLimit(1...6).focused($composing)
+                } label: { Image(systemName:"plus").frame(width: 44, height: 44) }.accessibilityLabel("Vedhæft og brug værktøjer").disabled(chat.busy)
+                HStack(alignment: .bottom, spacing: 4) {
+                TextField("Skriv en besked…",text:$chat.draft,axis:.vertical)
+                    .font(.body).textFieldStyle(.plain)
+                    .lineLimit(1...6).focused($composing).frame(minHeight: 44).padding(.leading, 14)
                 if chat.busy {
                     if !chat.draft.isEmpty { Button("Læg i kø",systemImage:"text.badge.plus") { chat.queueDraft() }.labelStyle(.iconOnly) }
                     Button("Stop",systemImage:"stop.circle.fill") {chat.stop()}.labelStyle(.iconOnly)
+                } else if chat.draft.isEmpty {
+                    Button("Stemmesamtale",systemImage:"waveform.circle.fill",action: openVoice)
+                        .labelStyle(.iconOnly).font(.title).frame(minWidth:44,minHeight:44)
                 } else {
-                    if chat.draft.isEmpty {
-                        Button("Stemmesamtale",systemImage:"waveform.circle.fill") {
-                            composing = false
-                            speech.stop()
-                            speech.error = nil
-                            talking = true
-                        }.labelStyle(.iconOnly).font(.title).frame(minWidth:42,minHeight:42)
-                    }
-                    Button("Send",systemImage:"arrow.up.circle.fill") {chat.sendFromComposer()}.labelStyle(.iconOnly)
+                    Button("Send",systemImage:"paperplane.circle.fill") {chat.sendFromComposer()}.labelStyle(.iconOnly)
+                        .font(.title).frame(minWidth:44,minHeight:44).tint(LabPalette.apricot)
                         .disabled((chat.current == nil && chat.cloudLabel == nil && !chat.localAccessPrompt) || chat.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
-            }.font(.title3).padding(12).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:21))
-        }.padding(.horizontal).padding(.vertical,9).labGlass(in: Rectangle())
+                }
+                .background(.black.opacity(0.23), in: RoundedRectangle(cornerRadius: 22))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.2)).allowsHitTesting(false)
+                }
+            }.font(.title3).padding(.leading, 4).padding(.trailing, 10).padding(.vertical, 9)
+                .labGlass(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        }.padding(.horizontal, 12).padding(.vertical,9)
+            .background(alignment: .bottom) {
+                LinearGradient(colors: [.clear, .black.opacity(0.58)], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
+            }
     }
 
     private var preferences: some View {
         NavigationStack {
             List {
                 Section("Udseende") {
-                    LabPalette.dusk.frame(height: 52).clipShape(RoundedRectangle(cornerRadius: 12))
-                        .accessibilityHidden(true)
-                    Slider(value: $themeHue, in: 0...360, step: 1) { Text("Baggrundsfarve") }
-                        .tint(accent)
-                        .accessibilityValue("\(Int(themeHue)) grader")
-                    Button("Gendan blomme") { themeHue = LabPalette.plum }
+                    LabWallpaperControls()
+                        .listRowBackground(Color.white.opacity(0.06))
                     Toggle("Følg den lokale sol på Hjem", isOn: $solarLight)
                     Toggle("Vis lokal regn og sne", isOn: $localWeather)
                     Link("Vejr fra Open-Meteo · bruger din omtrentlige placering", destination: URL(string: "https://open-meteo.com/")!)
@@ -858,6 +1028,8 @@ struct LabView: View {
                     Button("Nulstil lokale vurderinger",role:.destructive) { LabPolicy.reset(); votes += 1 }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(LabPalette.dusk.ignoresSafeArea())
             .navigationTitle("På min iPhone")
             .toolbar { Button("Færdig") {settings = false} }
             .onDisappear { chat.saveModel() }

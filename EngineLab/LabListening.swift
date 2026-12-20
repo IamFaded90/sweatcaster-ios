@@ -76,6 +76,24 @@ struct LabListeningPolicy {
     }
 }
 
+/// Peak mean-square energy between two UI samples. No sound leaves the
+/// recognition tap, and the audio callback does not allocate or dispatch.
+struct LabMicrophonePeak {
+    private var peak: Float = 0
+
+    mutating func record(energy: Float, samples: Int) {
+        guard samples > 0, energy.isFinite, energy > 0 else { return }
+        peak = max(peak, energy / Float(samples))
+    }
+
+    mutating func read() -> Double {
+        defer { peak = 0 }
+        guard peak > 0 else { return 0 }
+        let decibels = 10 * log10(Double(peak))
+        return min(1, max(0, (decibels + 54) / 42))
+    }
+}
+
 #if canImport(UIKit)
 import AVFAudio
 import Combine
@@ -89,6 +107,7 @@ private final class LabListeningTap: @unchecked Sendable {
     private let lock = NSLock()
     private var open = true
     private var sound: TimeInterval = 0
+    private var peak = LabMicrophonePeak()
 
     init(_ request: SFSpeechAudioBufferRecognitionRequest) { self.request = request }
 
@@ -111,15 +130,17 @@ private final class LabListeningTap: @unchecked Sendable {
             let value = samples[i * buffer.stride]
             energy += value * value
         }
-        if energy > Float((count + 3) / 4) * 0.0001 {
+        let sampleCount = (count + 3) / 4
+        peak.record(energy: energy, samples: sampleCount)
+        if energy > Float(sampleCount) * 0.0001 {
             sound = ProcessInfo.processInfo.systemUptime
         }
     }
 
-    var lastSound: TimeInterval {
+    func read() -> (lastSound: TimeInterval, level: Double) {
         lock.lock()
         defer { lock.unlock() }
-        return sound
+        return (sound, peak.read())
     }
 
     func close() {
@@ -143,7 +164,7 @@ private final class LabListeningCapture {
 
     init(_ recognizer: SFSpeechRecognizer) { self.recognizer = recognizer }
     var running: Bool { engine.isRunning }
-    var lastSound: TimeInterval { tap?.lastSound ?? 0 }
+    func read() -> (lastSound: TimeInterval, level: Double) { tap?.read() ?? (0, 0) }
 
     func start(update: @escaping @MainActor @Sendable (String?, Bool, Bool) -> Void) throws {
         let audio = AVAudioSession.sharedInstance()
@@ -223,6 +244,7 @@ private final class LabListeningWatch {
 }
 
 @MainActor final class LabListening: ObservableObject {
+    let levels = PassthroughSubject<Double, Never>()
     @Published private(set) var listening = false
     @Published private(set) var preparing = false
     @Published private(set) var partial = ""
@@ -309,7 +331,9 @@ private final class LabListeningWatch {
             fail(id, LabListeningPolicy.interrupted)
             return
         }
-        let step = policy.tick(id, at: now, lastSound: capture?.lastSound ?? 0)
+        let reading = capture?.read()
+        if let reading, listening { levels.send(reading.level) }
+        let step = policy.tick(id, at: now, lastSound: reading?.lastSound ?? 0)
         if step != .wait { advance(step) }
     }
 

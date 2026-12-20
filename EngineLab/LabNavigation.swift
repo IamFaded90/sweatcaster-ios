@@ -29,8 +29,10 @@ struct LabDrawer: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
-                LabCompanion(look: chat.bot.look, mood: .idle, animate: false, appearance: chat.bot.appearance)
+                LabCompanion(look: chat.bot.look, mood: .idle, animate: false, appearance: chat.bot.appearance, variant: chat.bot.mascotID)
+                    .scaleEffect(0.73)
                     .frame(width: 50, height: 50)
+                    .clipShape(Circle())
                 Text(chat.bot.name).font(.title2.bold()).lineLimit(2)
                 Spacer()
                 Button("Luk",systemImage:"xmark",action:close).labelStyle(.iconOnly).frame(width:44,height:44)
@@ -59,7 +61,13 @@ struct LabDrawer: View {
                 Spacer()
                 Button(archive ? "Tilbage" : "Arkiv") { archive.toggle() }
             }
-            TextField("Søg i denne bots tråde", text:$search).textFieldStyle(.roundedBorder)
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Søg i denne bots tråde", text:$search).textFieldStyle(.plain)
+                if !search.isEmpty {
+                    Button("Ryd søgning", systemImage: "xmark.circle.fill") { search = "" }.labelStyle(.iconOnly)
+                }
+            }.padding(.horizontal, 12).frame(minHeight: 44).labGlass(in: Capsule())
             if chat.busy { Text("Vent, eller stop svaret før du skifter tråd.").font(.footnote) }
                 LazyVStack(spacing:6) {
                     ForEach(matching) { thread in
@@ -82,7 +90,7 @@ struct LabDrawer: View {
                             } label: { Image(systemName:"ellipsis").frame(width:44,height:44) }
                                 .accessibilityLabel("Administrer \(chat.title(thread))")
                         }.padding(.leading,12).padding(.vertical,2)
-                            .background(chat.bot.selected == thread.id ? Color.indigo.opacity(0.36) : Color.clear,in:RoundedRectangle(cornerRadius:15))
+                            .background(chat.bot.selected == thread.id ? Color.white.opacity(0.14) : Color.clear,in:RoundedRectangle(cornerRadius:15))
                             .accessibilityAddTraits(chat.bot.selected == thread.id ? .isSelected : [])
                     }
                 }.disabled(chat.busy)
@@ -114,11 +122,13 @@ struct LabBots: View {
     @State private var role = ""
     @State private var look = LabLook.iris
     @State private var appearance: LabHumanStyle?
+    @State private var variant = "youngYN"
     @State private var voice = ""
     var editCurrent = false
     private func edit(_ bot: LabBot?) {
         editing = bot
         appearance = bot?.appearance
+        variant = bot?.mascotID ?? "youngYN"
         voice = bot?.voice ?? ""
         name = bot?.name ?? ""
         role = bot?.role ?? ""
@@ -135,7 +145,8 @@ struct LabBots: View {
                             if chat.navigate({ try $0.select(bot.id) }) { dismiss() }
                         } label: {
                             HStack {
-                                LabCompanion(look:bot.look,mood:.idle,animate:false,appearance:bot.appearance).scaleEffect(0.7).frame(width:50)
+                                LabCompanion(look:bot.look,mood:.idle,animate:false,appearance:bot.appearance,variant:bot.mascotID)
+                                    .scaleEffect(0.7).frame(width:50,height:50).clipShape(Circle())
                                 VStack(alignment:.leading) {
                                     Text(bot.name).font(.headline)
                                     if !bot.role.isEmpty { Text(bot.role).lineLimit(2) }
@@ -153,6 +164,7 @@ struct LabBots: View {
                     }
                 }
             }.navigationTitle("Mine bots")
+            .scrollContentBackground(.hidden).background(LabPalette.dusk.ignoresSafeArea())
             .onAppear { if editCurrent && editing == nil { edit(chat.bot) } }
             .onChange(of:editor) { _,open in if editCurrent && !open { dismiss() } }
             .toolbar { Button("Luk") { dismiss() } }
@@ -163,10 +175,27 @@ struct LabBots: View {
                         TextField("Rolle og skrivestil",text:$role,axis:.vertical).lineLimit(2...6)
                     }
                     Section("Figur i chatten") {
+                        HStack(spacing: 14) {
+                            LabCompanion(look:look,mood:.idle,appearance:appearance,variant:variant,motion:editing?.motionLevel ?? 0.7)
+                                .clipShape(Circle())
+                            Picker("Figur", selection: Binding(get: { MuseLook.matches(variant) ? "standard" : variant }, set: { variant = $0 })) {
+                                Text("Young YN").tag("youngYN")
+                                Text("Muse · Sort").tag("standard")
+                                Text("Klassisk").tag("classic")
+                                if !MuseLook.matches(variant) && !["youngYN","classic"].contains(variant) {
+                                    Text("Fra Karakterstudie").tag(variant)
+                                }
+                            }.labelsHidden()
+                        }
+                        Text("Du finder flere figurer og reaktioner i Botprofil → Karakterstudie.").font(.footnote)
+                    }
+                    if variant == "classic" {
+                    Section("Klassisk portræt") {
                         ForEach(LabLook.allCases,id:\.self) { style in
                             Button { look = style } label: {
                                 HStack {
-                                    LabCompanion(look:style,mood:.idle,animate:style == look,appearance:appearance)
+                                    LabCompanion(look:style,mood:.idle,animate:style == look,appearance:appearance,
+                                                 motion:editing?.motionLevel ?? 0.7)
                                     Text(style.rawValue)
                                     Spacer()
                                     if style == look { Image(systemName:"checkmark") }
@@ -174,7 +203,8 @@ struct LabBots: View {
                             }
                         }
                     }
-                    LabHumanEditor(look:look,appearance:$appearance)
+                    LabHumanEditor(look:look,appearance:$appearance,motion:editing?.motionLevel ?? 0.7)
+                    }
                     Section("Oplæsning") {
                         if let id = editing?.id, let bot = chat.directory.bots.first(where:{ $0.id == id }) {
                             NavigationLink { LabVoiceStudio(chat:chat,bot:bot) } label: {
@@ -196,6 +226,7 @@ struct LabBots: View {
                             let id = editing?.id ?? roster.active
                             try roster.editBot(id) { bot in
                                 bot.appearance = appearance
+                                bot.mascot = variant
                                 if editing == nil, !voice.isEmpty, let selected = AVSpeechSynthesisVoice(identifier:voice) {
                                     bot.setSpeech(.init(choice:.init(kind:.system,id:voice,name:selected.name),
                                                         language:selected.language))
@@ -205,6 +236,7 @@ struct LabBots: View {
                     }.disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || name.count > 40 || role.count > 400)
                     Text("Navn op til 40 tegn. Rolle op til 400 tegn. Hver bot har sine egne tråde og gemte minder. Modelfiler deles på telefonen.").font(.footnote)
                 }.navigationTitle(editing == nil ? "Ny bot" : "Rediger bot")
+                .scrollContentBackground(.hidden).background(LabPalette.dusk.ignoresSafeArea())
             }
             .alert("Slet bot?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing = nil}}),presenting:removing) { bot in
                 Button("Slet",role:.destructive) { chat.purge(owner:bot.id,thread:nil) }

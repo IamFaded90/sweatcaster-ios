@@ -2,6 +2,21 @@ import Foundation
 
 @main enum LabListeningChecks {
     static func main() {
+        var meter = LabMicrophonePeak()
+        meter.record(energy: .infinity, samples: 1)
+        meter.record(energy: .nan, samples: 1)
+        meter.record(energy: 100, samples: 0)
+        precondition(meter.read() == 0)
+        meter.record(energy: 0.0001, samples: 1)
+        let soft = meter.read()
+        meter.record(energy: 0.04, samples: 4)
+        meter.record(energy: 0.0001, samples: 1)
+        let strong = meter.read()
+        precondition(soft > 0 && soft < strong && strong < 1)
+        precondition(meter.read() == 0)
+        meter.record(energy: 10, samples: 10)
+        precondition(meter.read() == 1)
+
         typealias Policy = LabListeningPolicy
         precondition(Policy.supported("da-DK") && Policy.supported("en-US"))
         for language in ["", "en", "en-GB", "da", "../da-DK"] { precondition(!Policy.supported(language)) }

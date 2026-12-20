@@ -71,13 +71,13 @@ import Security
         return id
     }
 
-    private static func query(_ owner: UUID) -> [String:Any] {
+    private static func query(_ owner: UUID, bridge: Bool = false) -> [String:Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "FadedAI.Test.PC." + installation, kSecAttrAccount as String: owner.uuidString]
+         kSecAttrService as String: (bridge ? "FadedAI.Test.Bridge." : "FadedAI.Test.PC.") + installation, kSecAttrAccount as String: owner.uuidString]
     }
 
-    static func load(owner: UUID) throws -> LabComputerInvite? {
-        var request = query(owner)
+    static func load(owner: UUID, bridge: Bool = false) throws -> LabComputerInvite? {
+        var request = query(owner, bridge: bridge)
         request[kSecReturnData as String] = true
         var item: CFTypeRef?
         let status = SecItemCopyMatching(request as CFDictionary, &item)
@@ -86,15 +86,15 @@ import Security
         return try JSONDecoder().decode(LabComputerInvite.self, from: bytes)
     }
 
-    static func purge(owner: UUID) throws {
-        let result = SecItemDelete(query(owner) as CFDictionary)
+    static func purge(owner: UUID, bridge: Bool = false) throws {
+        let result = SecItemDelete(query(owner, bridge: bridge) as CFDictionary)
         guard result == errSecSuccess || result == errSecItemNotFound else { throw DirectError.storage }
     }
 
-    static func pair(_ invitation: LabComputerInvite, owner: UUID) async throws -> LabComputerInvite {
-        guard try load(owner: owner) == nil else { throw DirectError.changed }
+    static func pair(_ invitation: LabComputerInvite, owner: UUID, bridge: Bool = false) async throws -> LabComputerInvite {
+        guard try load(owner: owner, bridge: bridge) == nil else { throw DirectError.changed }
         guard invitation.matches(owner: owner) else { throw LabComputerError("Koden er til en anden testbot.") }
-        let result = try await request(invitation, owner: owner, action: "pair")
+        let result = try await request(invitation, owner: owner, action: "pair", bridge: bridge)
         try Task.checkCancellation()
         guard let id = result["id"] as? String, UUID(uuidString: id) != nil,
               let value = result["secret"] as? String, let secret = Data(base64Encoded: value),
@@ -104,7 +104,7 @@ import Security
               invitation.expires == 0 || existing == invitation.existing else { throw DirectError.invalid }
         let pair = LabComputerInvite(version: 1, address: invitation.address, id: id, secret: secret, expires: 0,
                                      existing: existing)
-        var q = query(owner)
+        var q = query(owner, bridge: bridge)
         q[kSecValueData as String] = try JSONEncoder().encode(pair)
         q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { throw DirectError.storage }
@@ -112,9 +112,9 @@ import Security
     }
 
     static func request(_ pc: LabComputerInvite, owner: UUID, action: String,
-                        fields: [String:Any] = [:]) async throws -> [String:Any] {
+                        fields: [String:Any] = [:], bridge: Bool = false) async throws -> [String:Any] {
         guard LabComputerInvite.local(pc.address), UUID(uuidString: pc.id) != nil,
-              let url = URL(string: "http://\(pc.address):8765/api/modules/v1/lab/\(pc.id)") else {
+              let url = URL(string: "http://\(pc.address):\(bridge ? 8767 : 8765)/api/modules/v1/lab/\(pc.id)") else {
             throw DirectError.invalid
         }
         let key = SymmetricKey(data: pc.secret)
@@ -133,13 +133,13 @@ import Security
         request.httpMethod = "POST"
         request.httpBody = packet.base64EncodedData()
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = action == "start" ? 140 : 20
+        request.timeoutInterval = bridge ? 230 : action == "start" ? 140 : 20
         let decrypted = try await exchange(request, url: url, key: key, aad: aad, isScreen: action == "screen")
         try Task.checkCancellation()
         guard let result = try JSONSerialization.jsonObject(with: decrypted) as? [String:Any] else {
             throw DirectError.invalid
         }
-        if action != "pair", try load(owner: owner)?.id != pc.id { throw DirectError.changed }
+        if action != "pair", try load(owner: owner, bridge: bridge)?.id != pc.id { throw DirectError.changed }
         if let error = result["error"] as? String { throw LabComputerError(error) }
         return result
     }

@@ -22,12 +22,15 @@ import SwiftUI
     private func matches(_ name:String) -> Bool {
         search.isEmpty || name.localizedCaseInsensitiveContains(search)
     }
+    static func googleClient(_ rows: [LabServiceAccount]) -> String? {
+        let configured = Bundle.main.object(forInfoDictionaryKey:"GIDClientID") as? String
+        let existing = rows.first { $0.mode == .direct && $0.service?.microsoft == false }?.client
+        return [configured, existing].compactMap({ $0 }).first(where:{ $0.hasSuffix(".apps.googleusercontent.com") })
+    }
     private func connectGoogle() {
         mode = .direct
         service = .gmail
-        let configured = Bundle.main.object(forInfoDictionaryKey:"GIDClientID") as? String
-        let existing = rows.first { $0.mode == .direct && $0.service?.microsoft == false }?.client
-        if let id = [configured, existing].compactMap({ $0 }).first(where:{ $0.hasSuffix(".apps.googleusercontent.com") }) {
+        if let id = Self.googleClient(rows) {
             client = id
             add()
         } else {
@@ -144,6 +147,16 @@ import SwiftUI
                     TextField("Søg efter plugin eller konto", text:$search)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                 }
+                if servicesAllowed && cloudAllowed && matches("LocalAI PC modeller chat") {
+                    NavigationLink { LabCloudroom(owner: owner, localAI: true) } label: {
+                        Label("LocalAI · prøv en PC-model", systemImage: "desktopcomputer")
+                    }
+                }
+                if servicesAllowed && cloudAllowed && matches("Cloudroom agent server kode") {
+                    NavigationLink { LabCloudroom(owner: owner) } label: {
+                        Label("Cloudroom · agentopgaver", systemImage: "cloud.fill")
+                    }
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 10) {
                     if servicesAllowed && matches("Kommunikation Gmail Google e-mail") {
                         Button(action: connectGoogle) {
@@ -223,7 +236,7 @@ import SwiftUI
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(LinearGradient(colors:[Color.indigo.opacity(0.19), Color(uiColor:.systemGroupedBackground)],startPoint:.topLeading,endPoint:.bottomTrailing))
+            .background(LabPalette.dusk.ignoresSafeArea())
             .navigationTitle("Plugins og forbindelser")
             .navigationBarTitleDisplayMode(.inline)
              .toolbar {

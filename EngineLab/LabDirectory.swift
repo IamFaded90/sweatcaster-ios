@@ -63,6 +63,12 @@ struct LabBot: Identifiable, Codable, Equatable {
     var threads: [LabThread]
     var selected: UUID
     var appearance: LabHumanStyle?
+    // Optional on disk so pre-studio bot profiles keep decoding unchanged.
+    var mascot: String?
+    var motion: Double?
+    var reactions: [String:String]?
+    var mascotID: String { mascot == "ynPortrait" ? "youngYN" : mascot ?? (appearance == nil && look == .iris ? "youngYN" : "classic") }
+    var motionLevel: Double { min(1, max(0, motion ?? 0.7)) }
     var voice: String?
     var speechSettings: LabVoiceSettings?
     var voiceFavorites: [LabVoiceSettings]?
@@ -109,7 +115,7 @@ struct LabBot: Identifiable, Codable, Equatable {
 struct LabDirectory: Codable, Equatable {
     static let originalOwner = UUID(uuidString: "E446630B-8CC1-4832-92FD-197D4A82DC60")!
     static let originalThread = UUID(uuidString: "CD432D59-AFA8-49E5-99AC-B54DB57FD04B")!
-    private(set) var bots = [LabBot(id: originalOwner, name: "FadedAI", look: .iris,
+    private(set) var bots = [LabBot(id: originalOwner, name: "Young YN", look: .iris,
                                     first: LabThread(id: originalThread))]
     private(set) var active = originalOwner
     var personalNotes: String?
@@ -240,7 +246,7 @@ struct LabDirectory: Codable, Equatable {
             if bots[i].selected == thread { bots[i].selected = bots[i].threads[0].id }
         } else {
             bots.remove(at: i)
-            if bots.isEmpty { bots = [LabBot(name: "FadedAI", look: .iris)] }
+            if bots.isEmpty { bots = [LabBot(name: "Young YN", look: .iris)] }
             if active == owner { active = bots[0].id }
         }
     }

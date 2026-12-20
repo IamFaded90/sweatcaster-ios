@@ -8,17 +8,20 @@ struct LabCompanion: View {
     var animate = true
     var appearance: LabHumanStyle? = nil
     var mouthOpen: Double? = nil
+    var variant: String = "classic"
+    var motion = 0.7
+    var wake = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var phase
     @State private var prior: LabHumanPose?
     @State private var changed: Double = 0
 
-    private var moving: Bool { animate && !reduced && phase == .active && mood != .paused }
+    private var moving: Bool { animate && motion > 0 && !reduced && phase == .active && mood != .paused }
     private var style: LabHumanStyle { appearance ?? .preset(look) }
 
     private func sample(_ state:Mood, at now:Double) -> LabHumanPose {
         let age = now - changed
-        let pose = LabHumanPose.sample(state,time:now,elapsed:age,energy:style.energy,
+        let pose = LabHumanPose.sample(state,time:now * (0.65 + 0.5 * motion),elapsed:age,energy:style.energy,
                                        mouthOpen:mouthOpen,moving:moving)
         if moving, age < 0.24, let prior {
             return prior.interpolated(to:pose,progress:age/0.24)
@@ -27,7 +30,10 @@ struct LabCompanion: View {
     }
     var body: some View {
         Group {
-            if moving {
+            if variant != "classic" {
+                YoungYNView(mood: mood, portrait: true, animate: animate, mouthOpen: mouthOpen,
+                            motion: motion, variant: variant, wake: wake && mood == .idle)
+            } else if moving {
                 TimelineView(.animation(minimumInterval:1.0/20)) { _ in
                     LabHumanPortrait(style:style,pose:sample(mood,at:ProcessInfo.processInfo.systemUptime))
                 }
@@ -39,7 +45,7 @@ struct LabCompanion: View {
         .accessibilityHidden(true)
         .onChange(of:mood) { old,_ in
             let now = ProcessInfo.processInfo.systemUptime
-            prior = moving ? sample(old,at:now) : nil
+            prior = moving && variant == "classic" ? sample(old,at:now) : nil
             changed = now
         }
     }
@@ -48,6 +54,7 @@ struct LabCompanion: View {
 struct LabHumanEditor: View {
     let look: LabLook
     @Binding var appearance: LabHumanStyle?
+    var motion = 0.7
     @State private var preview: LabHumanMood = .idle
 
     private func field<T>(_ key: WritableKeyPath<LabHumanStyle,T>) -> Binding<T> {
@@ -68,7 +75,7 @@ struct LabHumanEditor: View {
     var body: some View {
         Section("Udseende") {
             VStack {
-                LabCompanion(look:look,mood:preview,appearance:appearance)
+                LabCompanion(look:look,mood:preview,appearance:appearance,motion:motion)
                     .scaleEffect(1.95).frame(maxWidth:.infinity,minHeight:143)
                 Picker("Prøv et udtryk",selection:$preview) {
                     Text("Klar").tag(LabHumanMood.idle)

@@ -25,7 +25,27 @@ private struct StudioQR: Decodable {
     }
 }
 
+struct LabImageFigure {
+    let variant: String
+    let motion: Double
+    let making: LabHumanMood
+    let finished: LabHumanMood
+
+    init?(_ bot: LabBot) {
+        guard bot.mascotID != "classic" else { return nil }
+        variant = bot.mascotID
+        motion = bot.motionLevel
+        making = bot.reaction(.typing)
+        finished = bot.reaction(.finished)
+    }
+}
+
 @MainActor struct LabPrivateImages: View {
+    var startWithShore = false
+    var figure: LabImageFigure? = nil
+    @State private var rendering = false
+    @State private var completed: UUID?
+    @State private var seeded = false
     @State private var pc: StudioQR?
     @State private var scan = false
     @State private var prompt = ""
@@ -65,6 +85,7 @@ private struct StudioQR: Decodable {
                     } catch { notice = error.localizedDescription }
                 }.disabled(job != nil || loading)
                 Button("Fjern vist variation", role: .destructive) {
+                    completed = nil
                     if !showPrevious { self.output = previousOutput }
                     previousOutput = nil
                     showPrevious = false
@@ -107,13 +128,43 @@ private struct StudioQR: Decodable {
                     Button("Fjern") { picks = []; refs = [] }.disabled(job != nil)
                 }
             }
+            if let figure, rendering || completed != nil {
+                HStack(spacing: 16) {
+                    YoungYNView(mood: rendering ? figure.making : figure.finished, portrait: false,
+                                motion: figure.motion, variant: figure.variant)
+                        .frame(width: 86, height: 86)
+                    Text(rendering ? (phone ? "Skaber på iPhone" : "Venter på din PC") : "Billedet er klar")
+                        .font(.headline)
+                }
+                .task(id: completed) {
+                    guard let id = completed else { return }
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    if id == completed { completed = nil }
+                }
+            }
             if job == nil {
                 Button(phone ? "Generér på iPhone" : "Generér på min PC", systemImage:"sparkles") { render() }
                     .disabled((phone ? !model.installed || (model == .sd && refs.count > 1) : pc == nil) || loading || prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || prompt.count > 1000)
             } else {
-                HStack { ProgressView(); Text(phone ? "Arbejder på iPhone" : "Afventer billed-PC"); Spacer(); Button("Stop ventetid") { job?.cancel() } }
+                HStack {
+                    ProgressView()
+                    if !rendering { Text("Henter model") }
+                    else if figure == nil { Text(phone ? "Arbejder på iPhone" : "Afventer billed-PC") }
+                    Spacer()
+                    Button("Stop ventetid") { job?.cancel() }
+                }
             }
             Text(notice.isEmpty ? (phone ? "Billeder og referencer behandles på denne iPhone." : "Kun beskrivelsen og de viste referencer sendes til din PC.") : notice).font(.footnote)
+        }
+        .onAppear {
+            guard startWithShore, !seeded else { return }
+            seeded = true
+            do {
+                guard let image = UIImage(named: "HomeShore"), let data = image.jpegData(compressionQuality: 0.9)
+                else { throw DirectError.invalid }
+                refs = [try Self.thumbnail(data)]
+                prompt = "Bevar kysten, og giv aftensolen en blød, gylden glød."
+            } catch { notice = "Kystbilledet kunne ikke åbnes. Vælg en anden reference." }
         }
         .sheet(isPresented:$scan) {
             LabPCScanner { result in
@@ -140,6 +191,7 @@ private struct StudioQR: Decodable {
             } catch { if !Task.isCancelled { notice = "Billedet kunne ikke læses." } }
         }
         .onDisappear {
+            rendering = false; completed = nil
             session = UUID(); selection = UUID(); job?.cancel(); job = nil
             pc = nil; refs = []; output = nil; previousOutput = nil; showPrevious = false; prompt = ""; picks = []
         }
@@ -158,6 +210,7 @@ private struct StudioQR: Decodable {
     }
 
     private func download() {
+        completed = nil
         let stamp = session
         job = Task {
             defer { if stamp == session { job = nil; revision += 1 } }
@@ -169,6 +222,7 @@ private struct StudioQR: Decodable {
     }
 
     private func accept(_ image: UIImage) {
+        if figure != nil { completed = UUID() }
         previousOutput = output
         output = image
         showPrevious = false
@@ -176,15 +230,19 @@ private struct StudioQR: Decodable {
     }
 
     private func render() {
+        guard job == nil else { return }
+        completed = nil
         if phone {
             let stamp = session
+            rendering = true
             notice = "Genererer lokalt…"
             job = Task {
-                defer { if stamp == session { job = nil } }
+                defer { if stamp == session { rendering = false; job = nil } }
                 do {
                     let image = try await model.render(prompt,refs:refs)
+                    try Task.checkCancellation()
                     if stamp == session { accept(image) }
-                } catch { if stamp == session { notice = error.localizedDescription } }
+                } catch { if stamp == session { notice = Task.isCancelled ? "Ventetiden blev stoppet." : error.localizedDescription } }
             }
             return
         }
@@ -195,8 +253,9 @@ private struct StudioQR: Decodable {
         if let first = refs.first { body["reference"] = first.base64EncodedString() }
         if refs.count == 2 { body["secondReference"] = refs[1].base64EncodedString(); body["pairMode"] = "references" }
         let stamp = session
+        rendering = true
         job = Task {
-            defer { if stamp == session { job = nil } }
+            defer { if stamp == session { rendering = false; job = nil } }
             do {
                 var req = URLRequest(url:url)
                 req.httpMethod = "POST"

@@ -33,6 +33,9 @@ struct LabPrivateScene {
 
 @MainActor struct LabPrivateChat: View {
     var imagesOnly = false
+    var startWithShore = false
+    // Only the visual preferences enter this screen, never a bot, task or conversation.
+    var figure: LabImageFigure? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var unlocked = false
@@ -53,7 +56,7 @@ struct LabPrivateScene {
             Group {
                 if unlocked && phase == .active {
                     if imagesOnly {
-                        List { LabPrivateImages() }
+                        List { LabPrivateImages(startWithShore: startWithShore, figure: figure) }
                             .scrollContentBackground(.hidden)
                             .background(LabPalette.dusk.ignoresSafeArea())
                     } else {
@@ -65,7 +68,7 @@ struct LabPrivateScene {
                                 ForEach(models) { Text($0.name).tag($0.id) }
                             }.disabled(!turns.isEmpty || work != nil)
                         }
-                        LabPrivateImages()
+                        LabPrivateImages(figure: figure)
                         DisclosureGroup("Karakter og verden") {
                             TextField("Hvem spiller modellen?", text:$scene.character, axis:.vertical)
                             TextField("Din rolle", text:$scene.persona, axis:.vertical)
@@ -112,6 +115,8 @@ struct LabPrivateScene {
                         .disabled(context != nil || phase != .active)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(LabPalette.dusk.ignoresSafeArea())
             .navigationTitle(imagesOnly ? "Privat billedstudie" : "Privat chat")
             .safeAreaInset(edge:.bottom) {
                 Text(notice.isEmpty ? (imagesOnly ? "Variationerne ryddes, når du forlader studiet." : "Kun på iPhone. Samtalen ryddes ved lukning og i baggrunden.") : notice)

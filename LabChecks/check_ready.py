@@ -61,11 +61,17 @@ def validate():
         name = path.relative_to(ROOT).as_posix()
         require(path.is_file() and name in available, "missing or ignored " + name)
         require(pbx.count('path = "' + name + '"') == 1, "regenerate project for " + name)
+    resources = next((line for line in pbx.splitlines() if 'isa = "PBXResourcesBuildPhase"' in line), "")
+    for package in ("EngineLab/Assets.xcassets", "EngineLab/Mascot"):
+        ref = next((line.split()[0] for line in pbx.splitlines() if f'path = "{package}"' in line), None)
+        item = next((line.split()[0] for line in pbx.splitlines() if f'fileRef = "{ref}"' in line), None)
+        require(ref and item and f'"{item}"' in resources, "missing iOS resources " + package)
     for folder in (LAB, ROOT / "Dependencies/PhoneAgentCore", ROOT / "Dependencies/ClonedVoiceRuntime"):
         for path in folder.rglob("*"):
             if not path.is_file() or SKIP.intersection(path.relative_to(folder).parts):
                 continue
-            if path.suffix not in {".swift", ".plist", ".json", ".resolved", ".tsv", ".entitlements", ".png"}:
+            if path.suffix.lower() not in {".swift", ".plist", ".json", ".resolved", ".tsv", ".entitlements",
+                                           ".png", ".jpg", ".jpeg", ".webp", ".svg", ".mp4"}:
                 continue
             name = path.relative_to(ROOT).as_posix()
             require(name in available, "ignored build input " + name)

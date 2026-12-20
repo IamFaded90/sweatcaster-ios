@@ -48,10 +48,11 @@ resources = []
 paths = sorted(str(p.relative_to(base).as_posix()) for p in folder.glob("*.swift"))
 paths.extend("App/"+f+".swift" for f in ["GGUFPhoneRuntime","Dolphin8B","Qwen35HauhauCS","PhoneMemoryBudget",
                                            "GGUFModelDownloads","ModelTransferPolicy"])
-for path in paths+["EngineLab/Assets.xcassets","docs/OffGridToolRouter-LICENSE.txt"]:
+for path in paths+["EngineLab/Assets.xcassets","EngineLab/Mascot","docs/OffGridToolRouter-LICENSE.txt"]:
     assert (base/path).exists()
     is_source = path.endswith(".swift")
-    ref = file(path, "sourcecode.swift" if is_source else "folder.assetcatalog" if path.endswith(".xcassets") else "text")
+    ref = file(path, "sourcecode.swift" if is_source else "folder.assetcatalog" if path.endswith(".xcassets")
+               else "folder" if (base/path).is_dir() else "text")
     files.append(ref)
     (sources if is_source else resources).append(obj("compile"+path,"PBXBuildFile",fileRef=ref))
 
