@@ -44,3 +44,12 @@ assert "chat.refuse(item)" in card and "chat.send(resuming: item, approve: true)
 assert ".accessibilityElement(children: .contain)" in card and ".privacySensitive()" in card
 assert "guard followReply, !scrollingManually, old.nearBottom" in view
 print("R14 home, approval controls and manual-scroll source contracts passed")
+
+# Build 9 exhausted the main stack walking the entire modifier chain at launch.
+assert "let content: @MainActor () -> AnyView" in view
+for parent, child in (("body","sheets"), ("sheets","workflowSheets"),
+                      ("workflowSheets","profileSheets"), ("profileSheets","accountSheets"),
+                      ("accountSheets","activeChat"), ("activeChat","speakingChat"),
+                      ("speakingChat","conversation")):
+    assert "var "+parent+": some View {\n        LabViewLayer { AnyView(self."+child+") }" in view
+print("PASS seven deferred view boundaries in launch path")

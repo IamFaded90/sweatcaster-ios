@@ -3,6 +3,13 @@ import UIKit
 import UniformTypeIdentifiers
 import PhoneAgentCore
 
+// Evaluate each modifier group in a separate SwiftUI body pass. Returning
+// some View alone still nests every underlying type and getter at launch.
+private struct LabViewLayer: View {
+    let content: @MainActor () -> AnyView
+    var body: some View { content() }
+}
+
 enum LabTaskAnnouncement {
     static func message(_ state: AgentRecord.State) -> String? {
         switch state {
@@ -399,7 +406,7 @@ struct LabView: View {
     }
 
     private var speakingChat: some View {
-        conversation
+        LabViewLayer { AnyView(self.conversation) }
         .accessibilityHidden(talking)
         .allowsHitTesting(!talking)
         .overlay {
@@ -443,7 +450,7 @@ struct LabView: View {
     }
 
     private var activeChat: some View {
-        speakingChat
+        LabViewLayer { AnyView(self.speakingChat) }
         .tint(accent).preferredColorScheme(.dark)
         .onChange(of:phase) { _,state in
             if state != .active { speech.stop() }
@@ -502,8 +509,8 @@ struct LabView: View {
         }
     }
 
-    private var sheets: some View {
-        accountSheets
+    private var profileSheets: some View {
+        LabViewLayer { AnyView(self.accountSheets) }
         .sheet(item: $contextReview) { review in contextPanel(review) }
         .sheet(isPresented:$settings) { preferences }
         .sheet(isPresented:$bots) { LabBots(chat:chat) }
@@ -520,6 +527,10 @@ struct LabView: View {
         }
         .sheet(isPresented:$queue) { LabQueueView(chat:chat) }
         .sheet(isPresented:$tests) { LabTestCenter(chat:chat) }
+    }
+
+    private var workflowSheets: some View {
+        LabViewLayer { AnyView(self.profileSheets) }
         .sheet(item: $textWorkflows) { request in
             NavigationStack {
                 LabWorkflowVersions(owner: request.owner, initialText: request.draft) { result in
@@ -562,6 +573,10 @@ struct LabView: View {
                 }
             }
         }
+    }
+
+    private var sheets: some View {
+        LabViewLayer { AnyView(self.workflowSheets) }
         .fullScreenCover(isPresented:$image) {
             LabImageInput(camera:camera) { result in
                 switch result {
@@ -590,7 +605,7 @@ struct LabView: View {
     }
 
     private var accountSheets: some View {
-        activeChat
+        LabViewLayer { AnyView(self.activeChat) }
         .sheet(isPresented:$cloud,onDismiss:{chat.refreshCloud()}) {
             LabCloudView(owner:chat.bot.id)
         }
@@ -612,7 +627,7 @@ struct LabView: View {
     }
 
     var body: some View {
-        sheets
+        LabViewLayer { AnyView(self.sheets) }
         .modifier(LabDocumentReceiver(inbox: shortcutInbox))
         .labShareInbox(shortcutInbox, phase: phase)
         .sheet(item: $shortcutInbox.review) { item in
