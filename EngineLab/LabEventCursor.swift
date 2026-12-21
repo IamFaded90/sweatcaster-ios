@@ -6,8 +6,18 @@ struct LabEventCursor: Codable, Equatable {
     var checked: Date
     var boundary = Set<String>()
     var pending = 0
+    var paused: Bool?
+    var model: String?
 
-    init(now: Date) { started = now; checked = now }
+    mutating func configure(paused: Bool, model: String?, now: Date) {
+        consent = UUID()
+        self.paused = paused
+        self.model = model
+        checked = now
+        pending = 0
+    }
+
+    init(now: Date, active: Bool = false) { started = now; checked = now; paused = !active }
 
     mutating func complete(ids: Set<String>, nextBoundary: Set<String>, until: Date) {
         guard until >= checked else { return }
@@ -16,5 +26,5 @@ struct LabEventCursor: Codable, Equatable {
         checked = until
     }
 
-    enum CodingKeys: String, CodingKey { case consent, started, checked, boundary, pending }
+    enum CodingKeys: String, CodingKey { case consent, started, checked, boundary, pending, paused, model }
 }

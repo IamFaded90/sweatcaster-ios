@@ -347,8 +347,13 @@ public struct AgentWorkPlan: Codable, Equatable, Sendable {
     // serialized before sleeping. Never retry a denial, write, or unknown result.
     static func canRepeat(_ call: AgentCall, spec: AgentToolSpec, task: AgentRecord, error: Error) -> Bool {
         guard task.automaticReadRetry == nil, !spec.approval, !spec.changesData, spec.replaySafe,
-              ["web_read","web_search"].contains(call.tool), spec.name == call.tool,
+              ["web_read","web_search","mail_find"].contains(call.tool), spec.name == call.tool,
+              task.pending == nil || task.pending == call,
+              !task.deletedResults.contains(call.id),
+              !task.receipts.contains(where: { $0.id == call.id || ($0.changesData && !$0.verified) }),
               !task.currentReceipts.contains(where: { $0.changesData }),
+              call.tool != "mail_find" || (AgentMailEvidence.permitsMailboxAccess(task) &&
+                  AgentMailEvidence.inboxReviewQuery(for: task) == call.input),
               let error = error as? URLError else { return false }
         return [.networkConnectionLost,.timedOut].contains(error.code)
     }

@@ -13,6 +13,11 @@ struct LabReceiptTable {
     }
     let series:[Int:[Sample]]
     let hasMore:Bool
+    private let missing: [[Bool]]
+    func spokenValue(_ row:Int, _ column:Int) -> String {
+        let value = rows[row][column]
+        return missing[row][column] || value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "Ingen værdi" : value
+    }
 
     init?(_ output:String) {
         guard output.utf8.count <= 64000 else { return nil }
@@ -33,7 +38,7 @@ struct LabReceiptTable {
         let keys = first.keys.filter { name in
             !name.isEmpty && name.count <= 48 && !name.contains(where:\.isNewline) &&
             name.range(of:"token|secret|password|authorization|api.?key|cookie",options:[.regularExpression,.caseInsensitive]) == nil &&
-            subset.allSatisfy { row in row[name] is String || row[name] is NSNumber }
+            subset.allSatisfy { row in row[name] is String || row[name] is NSNumber || row[name] is NSNull }
         }.sorted()
         let visible = Array(keys.prefix(6))
         guard !visible.isEmpty else { return nil }
@@ -60,6 +65,7 @@ struct LabReceiptTable {
         }
         columns = visible
         rows = display
+        missing = subset.map { row in visible.map { row[$0] is NSNull } }
         series = values
         hasMore = objects.count > subset.count || subset.contains { $0.count > visible.count }
     }
@@ -78,7 +84,7 @@ struct LabReceiptView:View {
             VStack(alignment:.leading,spacing:10) {
                 if table.rows.count == 1 {
                     ForEach(table.columns.indices,id:\.self) { i in
-                        LabeledContent { Text(verbatim:table.rows[0][i]) } label: { Text(verbatim:table.columns[i]) }
+                        LabeledContent { Text(verbatim:table.rows[0][i]).accessibilityLabel(Text(verbatim:table.spokenValue(0,i))) } label: { Text(verbatim:table.columns[i]) }
                     }
                 } else {
                     if !table.series.isEmpty {
@@ -104,12 +110,14 @@ struct LabReceiptView:View {
                         ScrollView(.horizontal) {
                             Grid(alignment:.leading,horizontalSpacing:14,verticalSpacing:9) {
                                 GridRow {
-                                    ForEach(table.columns,id:\.self) { Text(verbatim:$0).bold() }
+                                    ForEach(table.columns,id:\.self) { Text(verbatim:$0).bold().frame(maxWidth:195,alignment:.leading) }
                                 }
                                 ForEach(table.rows.indices,id:\.self) { i in
                                     GridRow {
                                         ForEach(table.columns.indices,id:\.self) { j in
                                             Text(verbatim:table.rows[i][j]).frame(maxWidth:195,alignment:.leading)
+                                                .accessibilityLabel(Text(verbatim:table.columns[j]))
+                                                .accessibilityValue(Text(verbatim:table.spokenValue(i,j)))
                                         }
                                     }
                                 }

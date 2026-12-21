@@ -263,9 +263,12 @@ public struct AgentRecord: Codable, Equatable, Sendable, Identifiable {
         return message + "\n\nKontrolleret delresultat:\n" + String(result.output.prefix(2_000))
     }
     public var resultsChecked: Bool {
-        state == .completed && !hasUncertainChange && !confirmedWork.isEmpty &&
-        currentReceipts.allSatisfy { $0.verified && !deletedResults.contains($0.id) } &&
-        (deliveryEvidence?.isSubset(of: Set(confirmedWork.map(\.id))) ?? true)
+        guard state == .completed, !hasUncertainChange, pending == nil,
+              let evidence = deliveryEvidence, !evidence.isEmpty,
+              currentReceipts.allSatisfy({ $0.verified && !deletedResults.contains($0.id) }),
+              evidence.isSubset(of: Set(confirmedWork.map(\.id))) else { return false }
+        if let plan = verifiedPlanProgress, plan.done != plan.total { return false }
+        return true
     }
     public init(id: UUID = UUID(), owner: UUID, goal: String, model: String, context: String = "", instructions: String = "") {
         self.id = id; self.owner = owner; self.goal = goal; self.model = model

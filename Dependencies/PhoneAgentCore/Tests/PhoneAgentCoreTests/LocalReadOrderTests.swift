@@ -33,6 +33,18 @@ final class LocalReadOrderTests: XCTestCase {
         XCTAssertEqual(AgentToolDiscovery.localReadOrder(catalog, scores: scores, query: "Kan du lige").first?.name, "read")
     }
 
+    func testLongTurnToolDiscovery() {
+        let generic = (0..<120).map { AgentToolSpec("generic_\($0)", "Billede") }
+        let tools = generic + [AgentToolSpec("events","Kalender"), AgentToolSpec("stock","Lagerstatus"),
+                               AgentToolSpec("write","Kalender",changesData:true), AgentToolDiscovery.spec]
+        let q = String(repeating:"🌊",count:160) + " lagerstatus " + String(repeating:"x ",count:160) + " se kalenderen"
+        let list = AgentToolDiscovery.embeddingCandidates(tools, query:q)
+        XCTAssertEqual(list.count,16)
+        XCTAssertTrue(list.contains { $0.name == "events" })
+        XCTAssertTrue(list.contains { $0.name == "stock" })
+        XCTAssertFalse(list.contains { $0.name == "write" || $0.name == "tool_help" })
+    }
+
     func testBoundedShortlistIncludesLateDanishMatchAndRespectsScope() throws {
         let generic = (0..<21).map { AgentToolSpec("generic_\($0)", "Billede") }
         let calendar = AgentToolSpec("events", "Notater om kalender")

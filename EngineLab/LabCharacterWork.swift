@@ -89,6 +89,29 @@ struct LabCharacterWork: View {
                 Button("Vis alle · \(scope.rawValue)", systemImage: "xmark.circle") { scope = .overview }
                     .font(.subheadline)
             }
+            if scope == .active || scope == .overview {
+                let active = tasks.filter { $0.state == .running || $0.state == .queued }
+                if active.count > 1 {
+                    VStack(alignment: .leading, spacing: 12) {
+                        let running = active.filter { $0.state == .running }.count
+                        Text("\(running) i gang · \(active.count - running) i kø")
+                            .font(.headline).accessibilityAddTraits(.isHeader)
+                        ForEach(active) { row in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(row.goal).lineLimit(2)
+                                if row.state == .queued {
+                                    Label("Venter i kø", systemImage: "clock")
+                                } else if let p = row.verifiedPlanProgress, p.total > 0 {
+                                    ProgressView(value: Double(p.done), total: Double(p.total))
+                                    Text("\(p.done) af \(p.total) trin bekræftet").monospacedDigit()
+                                } else {
+                                    Label("I gang · ingen bekræftede trin endnu", systemImage: "ellipsis.circle")
+                                }
+                            }.accessibilityElement(children: .combine)
+                        }
+                    }.font(.subheadline).padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
+                }
+            }
             if tasks.isEmpty {
                 ContentUnavailableView(emptyTitle, systemImage: "tray")
             } else {
@@ -196,7 +219,7 @@ private struct LabCharacterProgress: View {
     }
 }
 
-private struct LabCharacterTask: View {
+struct LabCharacterTask: View {
     let item: AgentRecord
     let busy: Bool
     let open: () -> Void
@@ -300,7 +323,7 @@ private struct LabCharacterTask: View {
         }
     }
 
-    private static func stepTitle(_ tool: String) -> String {
+    static func stepTitle(_ tool: String) -> String {
         switch tool {
         case "web_search": "Søg på nettet"
         case "web_read": "Læs kilden"

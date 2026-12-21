@@ -104,6 +104,36 @@ final class EightStageTests: XCTestCase {
         XCTAssertFalse(AgentWorkPlan.canRepeat(call,spec:.init("web_read",""),task:result,error:URLError(.timedOut)))
     }
 
+    func testInboxRetryOnlyForPendingUnansweredOverview() {
+        var task = record("Har jeg fået vigtige mails?")
+        let call = AgentCall(tool:"mail_find", input:"in:inbox")
+        let spec = AgentToolSpec("mail_find", "Gmail")
+        task.pending = call
+        XCTAssertTrue(AgentWorkPlan.canRepeat(call, spec:spec, task:task, error:URLError(.timedOut)))
+        XCTAssertFalse(AgentWorkPlan.canRepeat(call, spec:spec, task:task, error:URLError(.userAuthenticationRequired)))
+        XCTAssertFalse(AgentWorkPlan.canRepeat(call, spec:spec, task:record("Find mail fra Liv"), error:URLError(.timedOut)))
+        task.receipts.append(.init(call:call,output:"OK",verified:true))
+        XCTAssertFalse(AgentWorkPlan.canRepeat(call, spec:spec, task:task, error:URLError(.networkConnectionLost)))
+    }
+
+    func testAcceptanceRequiresLiveEvidenceAndCompletePlan() {
+        var task = record("Find filen")
+        let call = AgentCall(tool:"workspace_list", input:"mappe")
+        task.calls = [call]
+        task.receipts = [.init(call:call,output:"OK",verified:true)]
+        task.state = .completed
+        XCTAssertFalse(task.resultsChecked)
+        task.deliveryEvidence = []
+        XCTAssertFalse(task.resultsChecked)
+        task.deliveryEvidence = [call.id]
+        XCTAssertTrue(task.resultsChecked)
+        task.workPlan = AgentWorkPlan(tools:["workspace_list","workspace_read"])
+        XCTAssertFalse(task.resultsChecked)
+        task.workPlan = nil
+        task.deletedResults.insert(call.id)
+        XCTAssertFalse(task.resultsChecked)
+    }
+
     func testInlineDraftDoesNotNeedFictitiousReceipt() {
         let prompt = "Skriv et lille digt til min ven. Gem ikke noget."
         XCTAssertFalse(AgentIntent.needsEvidence(prompt))

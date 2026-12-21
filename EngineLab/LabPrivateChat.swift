@@ -60,54 +60,66 @@ struct LabPrivateScene {
                             .scrollContentBackground(.hidden)
                             .background(LabPalette.dusk.ignoresSafeArea())
                     } else {
-                    List {
-                        if models.isEmpty {
-                            Text("Hent en lokal GGUF-model under Hent model for at bruge privat chat.")
-                        } else {
-                            Picker("Privat model", selection:$selected) {
-                                ForEach(models) { Text($0.name).tag($0.id) }
-                            }.disabled(!turns.isEmpty || work != nil)
-                        }
-                        LabPrivateImages(figure: figure)
-                        DisclosureGroup("Karakter og verden") {
-                            TextField("Hvem spiller modellen?", text:$scene.character, axis:.vertical)
-                            TextField("Din rolle", text:$scene.persona, axis:.vertical)
-                            TextField("Hvor starter scenen?", text:$scene.setting, axis:.vertical)
-                            ForEach($scene.notes) { $note in
-                                VStack(alignment:.leading) {
-                                    TextField("Nøgleord, fx fyrtårnet", text:$note.keyword)
-                                    TextField("Hvad skal modellen vide?", text:$note.detail, axis:.vertical)
-                                    Button("Fjern note", role:.destructive) {
-                                        scene.notes.removeAll { $0.id == note.id }
+                    VStack(spacing: 0) {
+                        ScrollViewReader { reader in
+                            List {
+                                Text("Kun på iPhone. Samtalen ryddes ved lukning og i baggrunden.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                                if models.isEmpty {
+                                    Text("Hent en lokal GGUF-model under Hent model for at bruge privat chat.")
+                                } else {
+                                    Picker("Privat model", selection:$selected) {
+                                        ForEach(models) { Text($0.name).tag($0.id) }
+                                    }.disabled(!turns.isEmpty || work != nil)
+                                }
+                                LabPrivateImages(figure: figure)
+                                DisclosureGroup("Karakter og verden") {
+                                    TextField("Hvem spiller modellen?", text:$scene.character, axis:.vertical)
+                                    TextField("Din rolle", text:$scene.persona, axis:.vertical)
+                                    TextField("Hvor starter scenen?", text:$scene.setting, axis:.vertical)
+                                    ForEach($scene.notes) { $note in
+                                        VStack(alignment:.leading) {
+                                            TextField("Nøgleord, fx fyrtårnet", text:$note.keyword)
+                                            TextField("Hvad skal modellen vide?", text:$note.detail, axis:.vertical)
+                                            Button("Fjern note", role:.destructive) {
+                                                scene.notes.removeAll { $0.id == note.id }
+                                            }
+                                        }
+                                    }
+                                    if scene.notes.count < 8 {
+                                        Button("Tilføj verdensnote") { scene.notes.append(LabWorldNote()) }
+                                    }
+                                }.disabled(work != nil)
+                                if !marks.isEmpty {
+                                    Toggle("Vis kun bogmærker", isOn:$onlyMarks)
+                                }
+                                ForEach(turns.indices.filter { !onlyMarks || marks.contains($0) }, id:\.self) { i in
+                                    VStack(alignment:.leading, spacing:8) {
+                                        Text(turns[i].prompt).bold()
+                                        Text(turns[i].reply)
+                                        Button(marks.contains(i) ? "Fjern bogmærke" : "Sæt bogmærke",
+                                               systemImage:marks.contains(i) ? "bookmark.fill" : "bookmark") {
+                                            if marks.contains(i) { marks.remove(i) } else { marks.insert(i) }
+                                            if marks.isEmpty { onlyMarks = false }
+                                        }.buttonStyle(.borderless)
                                     }
                                 }
                             }
-                            if scene.notes.count < 8 {
-                                Button("Tilføj verdensnote") { scene.notes.append(LabWorldNote()) }
-                            }
-                        }.disabled(work != nil)
-                        if !marks.isEmpty {
-                            Toggle("Vis kun bogmærker", isOn:$onlyMarks)
-                        }
-                        ForEach(turns.indices.filter { !onlyMarks || marks.contains($0) }, id:\.self) { i in
-                            VStack(alignment:.leading, spacing:8) {
-                                Text(turns[i].prompt).bold()
-                                Text(turns[i].reply)
-                                Button(marks.contains(i) ? "Fjern bogmærke" : "Sæt bogmærke",
-                                       systemImage:marks.contains(i) ? "bookmark.fill" : "bookmark") {
-                                    if marks.contains(i) { marks.remove(i) } else { marks.insert(i) }
-                                    if marks.isEmpty { onlyMarks = false }
-                                }.buttonStyle(.borderless)
+                            .scrollDismissesKeyboard(.interactively)
+                            .onChange(of: turns.count) { old, count in
+                                guard count > old else { return }
+                                Task { @MainActor in
+                                    await Task.yield()
+                                    reader.scrollTo(count - 1, anchor: .top)
+                                }
                             }
                         }
-                        TextField("Privat besked", text:$draft, axis:.vertical)
-                            .autocorrectionDisabled()
-                        if work != nil {
-                            Button("Stop svar") { work?.cancel() }
-                        } else {
-                            Button("Send", action:send)
-                                .disabled(models.isEmpty || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        if !notice.isEmpty {
+                            Text(notice).font(.footnote).padding(.horizontal)
                         }
+                        privateComposer
+                            .layoutPriority(1)
+                            .accessibilityIdentifier("private.chat.composer")
                     }
                     }
                 } else {
@@ -119,14 +131,43 @@ struct LabPrivateScene {
             .background(LabPalette.dusk.ignoresSafeArea())
             .navigationTitle(imagesOnly ? "Privat billedstudie" : "Privat chat")
             .safeAreaInset(edge:.bottom) {
-                Text(notice.isEmpty ? (imagesOnly ? "Variationerne ryddes, når du forlader studiet." : "Kun på iPhone. Samtalen ryddes ved lukning og i baggrunden.") : notice)
-                    .font(.footnote).padding()
+                if imagesOnly {
+                    Text(notice.isEmpty ? "Variationerne ryddes, når du forlader studiet." : notice)
+                        .font(.footnote).padding()
+                } else if !unlocked && !notice.isEmpty {
+                    Text(notice).font(.footnote).padding()
+                }
             }
             .toolbar { Button("Luk") { clear(); dismiss() } }
         }
         .onAppear { selected = (models.first(where:{ $0.isDolphin8B }) ?? models.first)?.id ?? "" }
         .onChange(of:phase) { _,next in if next == .background { clear() } }
         .onDisappear { clear() }
+    }
+
+    private var privateComposer: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            Image(systemName: "lock.fill").frame(minHeight: 44).accessibilityLabel("Privat chat")
+            TextField("Privat besked", text:$draft, axis:.vertical)
+                .autocorrectionDisabled()
+                .lineLimit(1...4)
+                .frame(minHeight: 44)
+                .padding(.leading, 14)
+            if work != nil {
+                Button("Stop svar", systemImage: "stop.circle.fill") { work?.cancel() }
+                    .frame(width: 44, height: 44)
+            } else {
+                Button("Send", systemImage: "arrow.up.circle.fill", action: send)
+                    .frame(width: 44, height: 44)
+                    .disabled(models.isEmpty || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .imageScale(.large)
+        .padding(6)
+        .labGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .padding(.horizontal, 12).padding(.bottom, 6)
     }
 
     private func clear() {

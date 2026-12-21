@@ -451,6 +451,29 @@ final class PhoneWeightCache<Weights: AnyObject & Sendable>: @unchecked Sendable
     }
 }
 
+// Keep only an unfinished scalar between tokens, even after long ASCII pieces.
+enum GGUFStreamText {
+    static func consume(_ bytes: inout [UInt8]) -> String {
+        var end = bytes.count
+        for index in bytes.indices.suffix(3).reversed() {
+            let byte = bytes[index]
+            if (0x80...0xbf).contains(byte) { continue }
+            let width: Int
+            switch byte {
+            case 0xc2...0xdf: width = 2
+            case 0xe0...0xef: width = 3
+            case 0xf0...0xf4: width = 4
+            default: width = 1
+            }
+            if bytes.count - index < width { end = index }
+            break
+        }
+        let text = String(decoding: bytes.prefix(end), as: UTF8.self)
+        bytes.removeFirst(end)
+        return text
+    }
+}
+
 enum GGUFPhoneRuntime {
     struct Report: Sendable {
         let firstToken: Double
@@ -869,8 +892,8 @@ enum GGUFPhoneRuntime {
             guard count >= 0, Int(count) <= piece.count else { throw Failure.inference }
             generated += 1
             pendingUTF8.append(contentsOf: piece.prefix(Int(count)).map { UInt8(bitPattern: $0) })
-            if let text = String(bytes: pendingUTF8, encoding: .utf8), !text.isEmpty {
-                pendingUTF8.removeAll(keepingCapacity: true)
+            let text = GGUFStreamText.consume(&pendingUTF8)
+            if !text.isEmpty {
                 reply += text
                 if first == nil {
                     first = clock.now
@@ -886,9 +909,6 @@ enum GGUFPhoneRuntime {
                         await update(visible)
                     }
                 }
-            } else if pendingUTF8.count > 16 {
-                reply += String(decoding: pendingUTF8, as: UTF8.self)
-                pendingUTF8.removeAll(keepingCapacity: true)
             }
             let code = withUnsafeMutablePointer(to: &token) {
                 llama_decode(context, llama_batch_get_one($0, 1))

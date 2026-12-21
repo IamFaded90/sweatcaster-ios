@@ -293,6 +293,15 @@ public final class AgentTaskStore: @unchecked Sendable {
             .filter { $0.count > 2 }.map(String.init))
     }
 
+    static func isStandingMemory(_ key: String) -> Bool {
+        if ["foretrækker", "altid", "priser i", "prefer", "always"].contains(where: key.contains) { return true }
+        // Only explicit standing notes, never infer an obligation from an isolated date.
+        let markers = ["aftalt:", "fast aftale:", "agreed:", "standing agreement:"]
+        return markers.contains { marker in
+            key.hasPrefix(marker) && key.dropFirst(marker.count).contains { !$0.isWhitespace }
+        }
+    }
+
     public func contextMemories(owner: UUID, query: String, taskID: UUID? = nil,
                                 semantic: [UUID: MemoryMatch] = [:]) throws -> [AgentFact] {
         // Check the destination and resolve ownership in the same snapshot as
@@ -308,11 +317,11 @@ public final class AgentTaskStore: @unchecked Sendable {
         // facts and preferences, then rank related facts by overlap and version.
         // Deduplicate only the prompt, never merge or rewrite stored memories.
         let words = Self.terms(query)
-        let preferences = ["foretrækker", "altid", "priser i", "prefer", "always"]
+
         let ranked = eligible.compactMap { fact -> (fact: AgentFact, key: String, priority: Int, score: Int)? in
             let key = AgentMemoryReview.key(fact.text)
             guard !key.isEmpty else { return nil }
-            let priority = fact.scope == .task ? 2 : (preferences.contains(where: key.contains) ? 1 : 0)
+            let priority = fact.scope == .task ? 2 : (Self.isStandingMemory(key) ? 1 : 0)
             // Version and permissions are rechecked after the asynchronous
             // local ranking. A similarity hint cannot bring back an old note.
             let hint = semantic[fact.id]

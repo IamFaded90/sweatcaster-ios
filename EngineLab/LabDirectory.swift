@@ -32,6 +32,8 @@ struct LabPlan: Identifiable, Codable, Equatable {
     var localModel: String?
     var lastRun: Date?
     var lastThread: UUID?
+    var origin: UUID?
+    var eventAccount: UUID?
     func key(_ owner: UUID) -> String { "lab.\(owner).\(id)" }
 }
 
@@ -45,6 +47,7 @@ struct LabThread: Identifiable, Codable, Equatable {
     var title: String
     var pinned: Bool?
     var archived: Bool?
+    var projectName: String?
     var effort: LabEffort?
     var model: String?
     var queue: [LabQueued]?
@@ -223,6 +226,24 @@ struct LabDirectory: Codable, Equatable {
             action(&bot.threads[j])
         }
     }
+    mutating func project(_ name: String?, thread: UUID, owner: UUID) throws {
+        guard owner == active else { throw PhoneAgentError.missing }
+        let value = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard value.count <= 48, !value.contains(where: { $0.isNewline }) else {
+            throw PhoneAgentError.invalid("Vælg et projektnavn på højst 48 tegn.")
+        }
+        try editThread(thread) { $0.projectName = value.isEmpty ? nil : value }
+    }
+
+    mutating func removeProject(_ name: String, owner: UUID) throws {
+        guard owner == active else { throw PhoneAgentError.missing }
+        try editBot(owner) { bot in
+            for index in bot.threads.indices where bot.threads[index].projectName == name {
+                bot.threads[index].projectName = nil
+            }
+        }
+    }
+
     mutating func addThread() {
         let t = LabThread()
         let i = bots.firstIndex { $0.id == active }!

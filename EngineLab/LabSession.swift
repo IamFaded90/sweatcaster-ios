@@ -70,7 +70,11 @@ import PhoneAgentCore
     }
     func start(_ goal:String, model:String, source:String?, prior:AgentRecord?, revising:Bool, cloud:String? = nil, shared:Bool = false) throws -> AgentRecord {
         if let prior, !belongs(prior) { throw PhoneAgentError.missing }
-        if let prior, prior.model == model, source == nil, [.completed,.needsHelp].contains(prior.state) {
+        if revising {
+            guard let prior, prior.model == model, source == nil, prior.pending == nil, !prior.hasUncertainChange,
+                  [.completed,.needsHelp,.paused].contains(prior.state) else { throw PhoneAgentError.missing }
+        }
+        if let prior, prior.model == model, source == nil, [.completed,.needsHelp].contains(prior.state) || (revising && prior.state == .paused) {
             let edit = AgentContinuation.explicitDocumentEdit(goal, previous:prior, hasSharedMaterial:false)
                 ?? AgentContinuation.explicitCostUpdate(goal, previous:prior, hasSharedMaterial:false)
                 ?? AgentContinuation.explicitShortening(goal, previous:prior, hasSharedMaterial:false)
@@ -159,7 +163,7 @@ import PhoneAgentCore
         return AgentReceipt(call:call,output:output,verified:true,changesData:call.tool == "document_create")
     }
 
-    func run(_ item:AgentRecord, model:PhoneAgentLoop.Model, review:PhoneAgentLoop.Model? = nil, web:Bool = false, connection: LabServiceGrant? = nil, onChange:@escaping @MainActor (AgentRecord)->Void) async throws -> AgentRecord {
+    func run(_ item:AgentRecord, model:PhoneAgentLoop.Model, review:PhoneAgentLoop.Model? = nil, web:Bool = false, connection: LabServiceGrant? = nil, beforeFirstTool: (@MainActor (String,AgentRecord) async throws -> Void)? = nil, onChange:@escaping @MainActor (AgentRecord)->Void) async throws -> AgentRecord {
         guard belongs(item), try store.load(item.id,owner:owner) == item else { throw PhoneAgentError.missing }
         let permissions = directory.current.access
         guard (!web || permissions.web), (connection == nil || permissions.services),
@@ -171,6 +175,9 @@ import PhoneAgentCore
         defer { loop.changed = nil }
         let allow = web && item.hasSharedFile != true && item.context.isEmpty && item.revision == nil && item.receipts.isEmpty && item.photoInput == nil
         guard !web || connection == nil else { throw PhoneAgentError.invalid("Vælg kun én forbindelse.") }
+        guard !web || allow else {
+            throw PhoneAgentError.invalid("Web kan ikke bruges i dette trin. Start en ny forespørgsel uden bilag, eller slå web fra.")
+        }
         let plan = try checkpoint(item)
         if let plan, !plan.missing(item).isEmpty, connection == nil {
             throw PhoneAgentError.invalid("Godkend de resterende opslag for at fortsætte.")
@@ -199,8 +206,15 @@ import PhoneAgentCore
         if allow && webSpecs.isEmpty { throw LabWeb.WebFailure.disabled }
         let defaultSpecs = settings.calculator ? specs : specs.filter { $0.name != "calculator" }
         let offered = defaultSpecs + (allow ? webSpecs : (access?.specs ?? []))
+        var firstTool = true
         return try await loop.run(item.id,tools:offered,model:model,review:review,execute:{ call, record in
             try Task.checkCancellation()
+            if firstTool, let beforeFirstTool {
+                try await beforeFirstTool(call.tool,record)
+                try Task.checkCancellation()
+                guard self.belongs(record) else { throw PhoneAgentError.missing }
+                firstTool = false
+            }
             if let access, access.specs.contains(where: { $0.name == call.tool }) {
                 return try await access.perform(call,record:record)
             }

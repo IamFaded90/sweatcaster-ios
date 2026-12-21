@@ -1,8 +1,21 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import PhoneAgentCore
 
+enum LabTaskAnnouncement {
+    static func message(_ state: AgentRecord.State) -> String? {
+        switch state {
+        case .paused: return "Opgaven er sat på pause."
+        case .awaitingApproval: return "Opgaven venter på din godkendelse."
+        case .needsHelp: return "Opgaven kræver din hjælp."
+        default: return nil
+        }
+    }
+}
+
 @main struct EngineLabApp: App {
+    init() { LabReplyHandler.install() }
     @UIApplicationDelegateAdaptor(LabDownloadLifecycle.self) var downloadLifecycle
     var body: some Scene {
         WindowGroup { LabView() }
@@ -115,6 +128,8 @@ struct LabView: View {
     @State private var homeVisible = true
     @State private var firstGreeting = true
     @State private var chatScrolled = false
+    @State private var followReply = true
+    @State private var scrollingManually = false
     @State private var celebration: UUID?
     @State private var turnStarted: Date?
     @StateObject private var solarLocation = LabSolarLocation()
@@ -149,6 +164,13 @@ struct LabView: View {
         let thread: UUID
         let botThreads: Set<UUID>
     }
+    private struct ContextReview: Identifiable {
+        let id = UUID()
+        let thread: UUID
+        let branch: UUID?
+        let text: String
+    }
+    @State private var contextReview: ContextReview?
     @State private var roomContext: RoomContextSheet?
     private struct ServerPanel: Identifiable {
         let id = UUID()
@@ -166,6 +188,14 @@ struct LabView: View {
     @FocusState private var composing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var permission = false
+    @State private var planReview = false
+    @State private var reviewedDraft = ""
+    @State private var reviewedThread: UUID?
+    @State private var reviewedOwner: UUID?
+    @State private var reviewedRoute = ""
+    private var startRoute: String {
+        [chat.cloudLabel ?? chat.current?.name ?? "iPhone", chat.web ? "Web" : "", chat.connection == nil ? "" : "Valgt forbindelse", chat.attachment == nil ? "" : "Bilag"].filter { !$0.isEmpty }.joined(separator:" · ")
+    }
     @State private var pendingDelete: AgentRecord?
     @State private var pendingModel: GGUFPhoneModel?
     @State private var memoryItem: AgentRecord?
@@ -175,71 +205,149 @@ struct LabView: View {
     private var accent: Color {
         Color(hue: LabBackdrop.degrees(themeHue) / 360, saturation: 0.26, brightness: 0.98)
     }
+    private func deferChatScroll(_ reader: ScrollViewProxy) {
+        let target = LabScrollTarget(bot: chat.bot.id, thread: chat.bot.selected, request: chat.mailRequest)
+        Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, phase == .active, !homeVisible, chat.jump == nil,
+                  target.allows(bot: chat.bot.id, thread: chat.bot.selected, request: chat.mailRequest,
+                                manual: scrollingManually, following: followReply) else { return }
+            reader.scrollTo("end", anchor: .bottom)
+        }
+    }
+
+    private struct ChatViewport: Equatable {
+        let nearBottom: Bool
+        let height: CGFloat
+    }
+
     private var conversation: some View {
         NavigationStack {
-            ScrollViewReader { reader in
-                ScrollView {
-                    if homeVisible {
-                        home
-                    } else {
-                    LazyVStack(alignment:.leading,spacing:22) {
-                        if let packet = chat.bot.thread.handoff { LabHandoffCard(chat:chat,packet:packet) }
-                        else if chat.rows.isEmpty && chat.mailRequest == nil { welcome }
-                        ForEach(chat.rows,id:\.id) { item in row(item) }
-                        if let question = chat.mailRequest {
-                            LabGmailPrompt(chat: chat, question: question, edit: focusChat, setup: {
-                                chat.showAccess(gmail: true)
-                            }, chooseModel: { settings = true })
-                            .id(chat.bot.selected)
-                        }
-                        if chat.busy {
-                            HStack {
-                                ProgressView()
-                                Text(chat.status).font(.footnote).foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        if homeVisible {
+                            home
+                        } else {
+                        LazyVStack(alignment:.leading,spacing:22) {
+                            if let packet = chat.bot.thread.handoff { LabHandoffCard(chat:chat,packet:packet) }
+                            else if chat.rows.isEmpty && chat.mailRequest == nil { welcome }
+                            ForEach(chat.rows,id:\.id) { item in row(item) }
+                            if let question = chat.mailRequest {
+                                LabGmailPrompt(chat: chat, question: question, edit: focusChat, setup: {
+                                    chat.showAccess(gmail: true)
+                                }, chooseModel: { settings = true })
+                                .id(chat.bot.selected)
                             }
-                            if !chat.preview.isEmpty { Text(chat.preview) }
-                        }
-                        if !chat.timing.isEmpty { Text(chat.timing).font(.caption).foregroundStyle(.secondary) }
-                        Color.clear.frame(height:1).id("end")
-                    }.padding()
-                    }
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onScrollGeometryChange(for: Bool.self) { scroll in
-                    scroll.contentOffset.y + scroll.contentInsets.top > 5
-                } action: { _, scrolled in chatScrolled = scrolled }
-                .disabled(talking)
-                .onChange(of:chat.rows.count) { _,_ in
-                    if !homeVisible && chat.jump == nil { reader.scrollTo("end") }
-                }
-                .onChange(of:chat.mailRequest) { _,question in
-                    if question != nil {
-                        composing = false
-                        homeVisible = false
-                        Task { @MainActor in await Task.yield(); reader.scrollTo("end", anchor: .bottom) }
-                    }
-                }
-                .onChange(of: homeVisible) { _, home in
-                    if !home && chat.jump == nil && chat.mailRequest == nil {
-                        Task { @MainActor in await Task.yield(); reader.scrollTo("end", anchor: .bottom) }
-                    }
-                }
-                .onChange(of:chat.bot.selected) { _,_ in
-                    if !homeVisible && chat.jump == nil { reader.scrollTo("end") }
-                }
-                .onChange(of:chat.busy) { _,_ in reader.scrollTo("end") }
-                .onChange(of:chat.jump) { _,id in
-                    if let id {
-                        homeVisible = false
-                        Task { @MainActor in
-                            await Task.yield()
-                            reader.scrollTo(id,anchor:.top)
-                            if chat.jump == id { chat.jump = nil }
+                            if chat.busy {
+                                HStack {
+                                    ProgressView()
+                                    Text(chat.status).font(.footnote).foregroundStyle(.secondary)
+                                }
+                                if !chat.preview.isEmpty { Text(chat.preview) }
+                            }
+                            if !chat.timing.isEmpty { Text(chat.timing).font(.caption).foregroundStyle(.secondary) }
+                            Color.clear.frame(height:1).id("end")
+                        }.padding()
                         }
                     }
+                    .scrollDismissesKeyboard(homeVisible ? .interactively : .never)
+                    .onScrollGeometryChange(for: Bool.self) { scroll in
+                        scroll.contentOffset.y + scroll.contentInsets.top > 5
+                    } action: { _, scrolled in chatScrolled = scrolled }
+                    .onScrollPhaseChange { _, phase in
+                        scrollingManually = phase == .interacting || phase == .decelerating
+                    }
+                    .onScrollGeometryChange(for: ChatViewport.self) { scroll in
+                        ChatViewport(nearBottom: scroll.contentOffset.y + scroll.containerSize.height >= scroll.contentSize.height + scroll.contentInsets.bottom - 48,
+                               height: scroll.containerSize.height)
+                    } action: { old, current in
+                        if scrollingManually { followReply = current.nearBottom }
+                        guard followReply, !scrollingManually, old.nearBottom, old.height != current.height, !homeVisible, chat.jump == nil else { return }
+                        reader.scrollTo("end", anchor: .bottom)
+                    }
+                    .disabled(talking)
+                    .onChange(of:chat.rows.count) { _,_ in
+                        if followReply && !scrollingManually && !homeVisible && chat.jump == nil { reader.scrollTo("end") }
+                    }
+                    .onChange(of:chat.mailRequest) { _,question in
+                        if question != nil {
+                            composing = false
+                            homeVisible = false
+                            deferChatScroll(reader)
+                        }
+                    }
+                    .onChange(of: homeVisible) { _, home in
+                        if !home && chat.jump == nil && chat.mailRequest == nil {
+                            deferChatScroll(reader)
+                        }
+                    }
+                    .onChange(of:chat.bot.selected) { _,_ in
+                        followReply = true
+                        if !homeVisible && chat.jump == nil { reader.scrollTo("end") }
+                    }
+                    .onChange(of:chat.busy) { _, busy in
+                        if busy && !scrollingManually { followReply = true }
+                        if followReply && !scrollingManually && !homeVisible && chat.jump == nil { reader.scrollTo("end") }
+                    }
+                    .onChange(of:chat.preview) { _, preview in
+                        if followReply && !scrollingManually && !homeVisible && chat.jump == nil && !preview.isEmpty {
+                            reader.scrollTo("end", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of:chat.jump) { _,id in
+                        if let id {
+                            homeVisible = false
+                            let owner = chat.bot.id
+                            let thread = chat.bot.selected
+                            Task { @MainActor in
+                                await Task.yield()
+                                guard chat.jump == id else { return }
+                                defer { chat.jump = nil }
+                                guard phase == .active, !homeVisible, !scrollingManually,
+                                      owner == chat.bot.id, thread == chat.bot.selected,
+                                      chat.rows.contains(where: { $0.id == id }) else { return }
+                                reader.scrollTo(id,anchor:.top)
+                            }
+                        }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if !homeVisible && !followReply && !talking {
+                            Button {
+                                followReply = true
+                                reader.scrollTo("end", anchor: .bottom)
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .frame(width: 44, height: 44)
+                                    .background(.regularMaterial, in: Circle())
+                            }
+                            .accessibilityLabel("Gå til nyeste besked")
+                            .padding(8)
+                        }
+                    }
+                    .onAppear { reader.scrollTo("end") }
                 }
-                .onAppear { reader.scrollTo("end") }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if homeVisible { homeNavigation }
+                }
+
+                // Keep the composer outside the scrolling viewport and above the keyboard.
+                if !homeVisible && chat.mailRequest == nil {
+                    textComposer
+                        .layoutPriority(1)
+                        .accessibilityIdentifier("chat.composer")
+                        .toolbar {
+                            ToolbarItemGroup(placement: .keyboard) {
+                                Spacer()
+                                Button("Luk tastatur", systemImage: "keyboard.chevron.compact.down") {
+                                    composing = false
+                                }.labelStyle(.iconOnly)
+                            }
+                        }
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .background {
                 ZStack(alignment: .top) {
                     LabPalette.dusk
@@ -248,11 +356,8 @@ struct LabView: View {
             }
             .toolbar(.hidden,for:.navigationBar)
             .safeAreaInset(edge:.top,spacing:0) { if !homeVisible { chatHeader } }
-            .safeAreaInset(edge:.bottom, spacing:0) {
-                if homeVisible { homeNavigation }
-                else if chat.mailRequest == nil { textComposer }
-            }
         }
+        .modifier(LabFrameMeter(streaming: chat.busy && !chat.preview.isEmpty))
         .accessibilityHidden(drawer)
         .overlay(alignment:.leading) {
             if drawer {
@@ -288,7 +393,7 @@ struct LabView: View {
     private var chatInFront: Bool {
         studio == nil && !profile && !work && !computer && !settings && !connections && !catalog && !cloud && !picker && !drawer &&
         !privateChat && !shore && !bots && !image && !downloads && !tests && !queue && resultSheet == nil && pendingDelete == nil &&
-        serverPanel == nil && roomContext == nil && textWorkflows == nil && speech.error == nil &&
+        contextReview == nil && serverPanel == nil && roomContext == nil && textWorkflows == nil && speech.error == nil &&
         memoryItem == nil && !permission && chat.notice.isEmpty && speech.consent == nil &&
         chat.readReview == nil && chat.cloudRequest == nil && chat.mailRequest == nil && chat.assistant == nil
     }
@@ -307,7 +412,12 @@ struct LabView: View {
         .animation(reduced ? nil : .easeInOut(duration: 0.23), value: talking)
         .onChange(of: talking) { _, active in if !active { receiveShortcutDraft() } }
         .voiceEvents(speech)
-        .onChange(of:chatInFront) { _,front in if !front { talking = false } }
+        .onChange(of:chatInFront) { _,front in
+            guard !front else { return }
+            talking = false
+            // stop() also clears the consent sheet. Only interrupt active playback.
+            if speech.active != nil && speech.consent == nil { speech.stop() }
+        }
         .onChange(of:chat.bot.selected) { _,_ in talking = false }
         .onChange(of:chat.spokenReply) { _,id in
             guard let id, phase == .active, chatInFront, !chat.busy,
@@ -352,6 +462,11 @@ struct LabView: View {
                 turnStarted = Date()
             } else {
                 defer { turnStarted = nil }
+                if UIAccessibility.isVoiceOverRunning, phase == .active, chatInFront, !talking,
+                   let turnStarted, let row = chat.rows.max(by: { $0.updated < $1.updated }),
+                   row.updated >= turnStarted, let text = LabTaskAnnouncement.message(row.state) {
+                    UIAccessibility.post(notification: .announcement, argument: text)
+                }
                 if let turnStarted, let row = chat.rows.last, row.state == .completed,
                    row.updated >= turnStarted, phase == .active, !talking {
                     celebration = row.id
@@ -364,6 +479,10 @@ struct LabView: View {
             if celebration == id { celebration = nil }
         }
         .onAppear { _ = LabDownloads.shared }
+        .task(id: phase == .active ? chat.bot.id : nil) {
+            guard phase == .active else { return }
+            await chat.pollEvents()
+        }
         .task(id:phase) {
             guard phase == .active else { return }
             while !Task.isCancelled {
@@ -385,6 +504,7 @@ struct LabView: View {
 
     private var sheets: some View {
         accountSheets
+        .sheet(item: $contextReview) { review in contextPanel(review) }
         .sheet(isPresented:$settings) { preferences }
         .sheet(isPresented:$bots) { LabBots(chat:chat) }
         .sheet(isPresented:$profile,onDismiss: returnFromProfile) { LabProfile(chat:chat) }
@@ -493,6 +613,18 @@ struct LabView: View {
 
     var body: some View {
         sheets
+        .modifier(LabDocumentReceiver(inbox: shortcutInbox))
+        .labShareInbox(shortcutInbox, phase: phase)
+        .sheet(item: $shortcutInbox.review) { item in
+            LabShareReview(item: item, botName: chat.bot.name, busy: chat.busy || talking) {
+                guard !chat.busy, !talking, shortcutInbox.review?.id == item.id else { return }
+                homeVisible = false
+                drawer = false
+                if !chat.draft.isEmpty { chat.draft += "\n\n" }
+                chat.draft += item.text
+                shortcutInbox.review = nil
+            }
+        }
         .onChange(of: shortcutInbox.drafts.first?.id, initial: true) { _, _ in
             receiveShortcutDraft()
         }
@@ -550,7 +682,7 @@ struct LabView: View {
                 }.accessibilityLabel("Ny tråd").disabled(chat.busy)
             }
             if !composing {
-                LabChatRoute(remote: chat.cloudLabel != nil, phone: {
+                LabChatRoute(remote: chat.cloudLabel != nil, computerOpen: serverPanel != nil, phone: {
                     if chat.cloudLabel != nil { chat.useLocal() }
                     else { settings = true }
                 }, pc: {
@@ -695,39 +827,88 @@ struct LabView: View {
                 Button { profile = true } label: { portrait(diameter: 54) }
                     .buttonStyle(.plain).accessibilityLabel("Botprofil · " + chat.bot.name)
                 Button(action: focusChat) {
-                    Text("Hvad vil du lave?")
+                    Text("Skriv til din agent").font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(.white.opacity(0.82))
                         .frame(maxWidth: .infinity, alignment: .leading).padding(18)
-                        .labGlass(in: Capsule())
+                        .labGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 }.buttonStyle(.plain).accessibilityIdentifier("home.compose")
+                    .accessibilityHint("Åbner samtalen med tastaturet klar.")
             }
             .padding(.top, 24)
-            LabShoreCard(edit: { speech.stop(); shore = true }, newChat: newThread,
-                         voice: openVoice, services: { connections = true }, busy: chat.busy)
-                .padding(.top, 32)
+        }
+    }
+
+    private var priorityRows: [AgentRecord] {
+        let active = Set(chat.bot.threads.filter { $0.archived != true }.map(\.id))
+        let rows = LabWorkScope.snapshot(owner: chat.bot.id, stored: chat.ownerRows, live: chat.rows)
+        return Array(LabWorkScope.waiting.ordered(rows.filter {
+            active.contains($0.conversationID ?? LabDirectory.originalThread)
+        }).prefix(3))
+    }
+
+    private func nextStep(_ item: AgentRecord) -> some View {
+        let approval = item.state == .awaitingApproval
+        let title = approval ? "Afventer din godkendelse" : (item.state == .paused ? "På pause" : "Kræver din hjælp")
+        return Button {
+            composing = false
+            if chat.openTask(item) { homeVisible = false }
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Label(title, systemImage: approval ? "checkmark.shield" : "pause.circle")
+                        .foregroundStyle(LabPalette.apricot).font(.headline)
+                    Text(item.goal).font(.body).lineLimit(3).privacySensitive()
+                }.fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").accessibilityHidden(true)
+            }.padding(16).labGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain).disabled(chat.busy)
+        .accessibilityHint("Åbner opgaven i tråden uden at godkende den.")
+    }
+
+    private var botStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 16) {
+                ForEach(chat.directory.bots) { bot in
+                    let selected = bot.id == chat.bot.id
+                    Button {
+                        guard !chat.busy, !selected else { return }
+                        speech.stop()
+                        composing = false
+                        chat.navigate { try $0.select(bot.id) }
+                    } label: {
+                        VStack(spacing: 8) {
+                            LabCompanion(look: bot.look, mood: .idle, animate: false, appearance: bot.appearance, variant: bot.mascotID)
+                                .scaleEffect(0.75).frame(width: 56, height: 56).clipShape(Circle())
+                                .overlay(alignment: .bottomTrailing) {
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.mint, .black)
+                                    }
+                                }
+                            Text(bot.name).font(.callout).lineLimit(2).frame(maxWidth: 100)
+                        }
+                    }.buttonStyle(.plain)
+                     .accessibilityLabel(bot.name)
+                     .accessibilityAddTraits(selected ? .isSelected : [])
+                     .disabled(chat.busy || selected)
+                }
+            }
         }
     }
 
     private var home: some View {
         VStack(alignment: .leading, spacing: 22) {
-            // Let the first screen breathe. The next items stay reachable by
-            // scrolling, including on small phones and with larger text.
-            ZStack(alignment: .top) {
-                Color.clear.containerRelativeFrame(.vertical).accessibilityHidden(true)
-                homeHero
+            homeHero
+            let waiting = priorityRows
+            if !waiting.isEmpty {
+                Text("I dag").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                ForEach(waiting) { item in nextStep(item) }
             }
-            if let recent = chat.ownerRows.max(by: { $0.updated < $1.updated }) {
-                Button {
-                    if chat.openTask(recent) { homeVisible = false }
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: "bubble.left").foregroundStyle(.mint)
-                        Text(recent.goal).font(.subheadline).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Image(systemName: "arrow.up.right").font(.footnote)
-                    }.padding(16).labGlass(in: Capsule())
-                }.buttonStyle(.plain).accessibilityHint("Fortsæt den seneste opgave").disabled(chat.busy)
-            }
+            if !waiting.isEmpty && chat.directory.bots.count > 1 { botStrip }
+            LabShoreCard(edit: { speech.stop(); shore = true }, newChat: newThread,
+                         voice: openVoice, services: { connections = true }, busy: chat.busy)
+            if waiting.isEmpty && chat.directory.bots.count > 1 { botStrip }
             LabEventInbox(chat: chat) { homeVisible = false }
                 .padding(.horizontal, 4)
         }
@@ -764,6 +945,44 @@ struct LabView: View {
         }
     }
 
+    private func approvalCard(_ item: AgentRecord, tool: String, input: String) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("Godkend dette trin?", systemImage: "checkmark.shield")
+                .font(.headline).foregroundStyle(LabPalette.apricot)
+                .accessibilityAddTraits(.isHeader)
+            Text("Værktøj: \(tool)").font(.body.weight(.medium))
+            Text(input.isEmpty ? "Ingen yderligere oplysninger." : input)
+                .font(.body).fixedSize(horizontal: false, vertical: true)
+                .privacySensitive().textSelection(.enabled)
+            Button {
+                composing = false
+                chat.send(resuming: item, approve: true)
+            } label: {
+                Label("Godkend dette trin", systemImage: "checkmark")
+                    .font(.headline).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .foregroundStyle(.black)
+                    .background(LabPalette.apricot.gradient, in: RoundedRectangle(cornerRadius: 15))
+            }.buttonStyle(.plain)
+             .accessibilityHint("Fortsætter opgaven med \(tool).")
+             .accessibilityIdentifier("chat.approval.accept")
+            Button(role: .destructive) {
+                composing = false
+                chat.refuse(item)
+            } label: {
+                Label("Afvis", systemImage: "xmark")
+                    .font(.headline).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+            }.buttonStyle(.bordered)
+             .accessibilityHint("Afviser dette trin uden at udføre det.")
+             .accessibilityIdentifier("chat.approval.reject")
+        }
+        .padding(16)
+        .labGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .disabled(chat.busy)
+    }
+
     @ViewBuilder private func row(_ item:AgentRecord) -> some View {
         VStack(alignment:.leading,spacing:10) {
             Text(item.goal).labBubble(own: true)
@@ -789,29 +1008,32 @@ struct LabView: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if item.state != .completed { Text(item.message).font(.callout).foregroundStyle(.secondary) }
+            let missingInbox = item.state == .needsHelp && item.workPlan?.tools.contains("mail_find") == true &&
+                !item.currentReceipts.contains(where: { $0.tool == "mail_find" && $0.verified && !item.deletedResults.contains($0.id) })
+            if missingInbox {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Gmail · opslag ikke bekræftet", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(LabPalette.apricot).font(.headline)
+                    Text(item.message).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }.accessibilityElement(children: .combine)
+            } else if item.state != .completed {
+                Text(item.message).font(.callout).foregroundStyle(.secondary)
+            }
             if item.state == .awaitingApproval, let action = item.pending {
-                Text(action.tool + "\n" + action.input).font(.caption)
-                Button("Godkend dette trin") { chat.send(resuming:item,approve:true) }.disabled(chat.busy)
-                Button("Afvis",role:.destructive) { chat.refuse(item) }.disabled(chat.busy)
+                approvalCard(item, tool: action.tool, input: action.input)
             } else if item.state == .paused || item.state == .queued || chat.incompleteReads.contains(item.id) {
-                Button("Fortsæt opgave",systemImage:"arrow.clockwise") { chat.send(resuming:item) }.disabled(chat.busy)
+                Button { chat.send(resuming:item) } label: {
+                    Label(missingInbox ? "Prøv igen" : "Fortsæt opgave", systemImage:"arrow.clockwise")
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }
+                .disabled(chat.busy)
+                .accessibilityIdentifier("chat.resume")
+                .accessibilityHint(missingInbox ? "Prøver at hente indbakken igen." : "Fortsætter fra det gemte trin.")
             }
-            if !item.receipts.isEmpty {
-                DisclosureGroup("Værktøjer og dokumenter · \(item.receipts.count)") {
-                    ForEach(item.receipts) { r in
-                        VStack(alignment:.leading) {
-                            Label(r.tool,systemImage:r.verified ? "checkmark.circle" : "questionmark.circle")
-                            if r.verified && (r.tool.hasPrefix("catalog_read") || r.tool.hasPrefix("mcp_read") || r.tool == "service_read") {
-                                LabReceiptView(output:r.output)
-                            } else { Text(verbatim:r.output).font(.caption).textSelection(.enabled) }
-                            if r.tool == "document_create", let url = chat.file(item,r.id) {
-                                ShareLink("Del dokument",item:url)
-                            }
-                        }.frame(maxWidth:.infinity,alignment:.leading)
-                    }
-                }.font(.callout)
+            if item.state == .completed {
+                LabDeliveryView(item: item, file: { chat.file(item,$0) }, speak: { speech.toggle(item,bot:chat.bot) })
             }
+            LabActionHistory(item:item, file:{ chat.file(item,$0) })
             HStack(spacing:18) {
                 if item.state == .completed {
                     Button("Godt svar",systemImage:"hand.thumbsup") { LabPolicy.rate(item,positive:true); votes += 1 }
@@ -840,16 +1062,50 @@ struct LabView: View {
                     }
                     Button("Brug som kladde",systemImage:"pencil") { chat.draft = item.goal }
                     Button("Forgren tråden herfra",systemImage:"arrow.triangle.branch") {
-                        guard let end = chat.rows.firstIndex(where: { $0.id == item.id }) else { return }
-                        let context = chat.rows[...end].map { row in
-                            "Bruger: \(row.goal)\nAssistent: \(row.answer)"
-                        }.joined(separator: "\n\n")
-                        if chat.navigate({ $0.addThread() }) { chat.attachment = context }
-                    }.disabled(item.answer.isEmpty)
+                        showContext(branch: item.id)
+                    }.disabled(item.answer.isEmpty || chat.attachment != nil || chat.revise != nil)
                     Button("Brug forbindelse",systemImage:"link") { connections = true }
                     Button("Slet",systemImage:"trash",role:.destructive) { speech.stop(); pendingDelete = item }
                 } label: { Image(systemName:"ellipsis") }.accessibilityLabel("Flere handlinger")
             }.labelStyle(.iconOnly).buttonStyle(.bordered).disabled(chat.busy)
+        }
+    }
+
+    private func showContext(branch: UUID?) {
+        composing = false
+        contextReview = ContextReview(thread: chat.bot.selected, branch: branch, text: chat.contextPreview(branch: branch))
+    }
+
+    private func contextPanel(_ review: ContextReview) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if review.thread != chat.bot.selected {
+                        Text("Du har skiftet samtale.")
+                    } else if let branch = review.branch {
+                        if review.text.isEmpty {
+                            Text("Du kan kun forgrene almindelige chatsvar. Bilag, delte uddrag og værktøjsresultater holdes adskilt.")
+                        } else {
+                            Text("Op til seks samtalepar fra denne tråd vedhæftes som tekst til én besked. Intet sendes nu.")
+                            Text(review.text).privacySensitive()
+                            Button("Opret gren med denne tekst") {
+                                guard !chat.busy, review.thread == chat.bot.selected, chat.attachment == nil, chat.revise == nil,
+                                      review.text == chat.contextPreview(branch: branch) else { contextReview = nil; return }
+                                if chat.navigate({ $0.addThread() }) {
+                                    chat.attachment = review.text
+                                    contextReview = nil
+                                }
+                            }.buttonStyle(.borderedProminent).disabled(chat.busy)
+                        }
+                    } else {
+                        Text(chat.attachment == nil ? "Mulig historik for den valgte iPhone-model ved almindelig chat. Modelskift, opgavetype og plads kan ændre udvalget. Profil og hukommelse vises separat." : "Tekst vedhæftet din næste besked")
+                        Text(review.text.isEmpty ? "Ingen lokal chathistorik valgt." : review.text).privacySensitive()
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding()
+            }
+            .navigationTitle(review.branch == nil ? "Samtalekontekst" : "Forgren tråd")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Luk") { contextReview = nil } }
         }
     }
 
@@ -889,6 +1145,24 @@ struct LabView: View {
                 chatOptions
                     .padding(.horizontal, 12).labGlass(in: Capsule())
             }
+            if let plan = chat.waitingPlan {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Plan før første værktøj").font(.headline)
+                    ScrollView {
+                        VStack(alignment: .leading) {
+                            ForEach(plan.names.indices, id: \.self) { i in
+                                Text("\(i+1). " + LabCharacterTask.stepTitle(plan.names[i]))
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 104)
+                    Text("Senere trin kan ændre sig. Stopper efter to minutter. Adgange godkendes særskilt.").font(.caption)
+                    HStack {
+                        Button("Stop", role: .cancel) { chat.stop() }
+                        Spacer()
+                        Button("Start første trin") { chat.acceptPlan(plan.id) }.buttonStyle(.borderedProminent)
+                    }
+                }.padding(12).labGlass(in: RoundedRectangle(cornerRadius: 18))
+            }
             if let grant = chat.connection {
                 HStack {
                     Button(grant.label + " · én besked",systemImage:"xmark.circle") { chat.connection = nil }.lineLimit(2)
@@ -906,6 +1180,7 @@ struct LabView: View {
             }
             HStack(alignment:.bottom) {
                 Menu {
+                    Button("Vis samtalekontekst", systemImage: "text.bubble") { showContext(branch: nil) }
                     Button("Botforbindelser", systemImage: "link") {
                         composing = false
                         chat.showAccess()
@@ -942,6 +1217,14 @@ struct LabView: View {
                         }
                     }
                         .disabled(!chat.bot.access.web || chat.connection != nil || chat.attachment != nil || chat.revise != nil)
+                    Toggle("Vent før første værktøj i tekstchat", isOn: $chat.previewTools)
+                    Button("Vis plan før start", systemImage: "list.number") {
+                        reviewedDraft = chat.draft
+                        reviewedOwner = chat.bot.id
+                        reviewedThread = chat.bot.selected
+                        reviewedRoute = startRoute
+                        planReview = true
+                    }.disabled(chat.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     Button("Find værktøj",systemImage:"sparkles") { catalog = true }
                         .disabled(!chat.bot.access.services || chat.attachment != nil || chat.revise != nil)
                     Button("Svar uden at søge efter værktøjer",systemImage:"text.bubble") { chat.send() }
@@ -949,13 +1232,33 @@ struct LabView: View {
                     Button("Hent model",systemImage:"arrow.down.circle") { downloads = true }
                     Button("Læg tekst i kø",systemImage:"text.badge.plus") { chat.queueDraft() }.disabled(chat.draft.isEmpty)
                 } label: { Image(systemName:"plus").frame(width: 44, height: 44) }.accessibilityLabel("Vedhæft og brug værktøjer").disabled(chat.busy)
+                .alert("Gennemse planen", isPresented: $planReview) {
+                    Button("Ret", role: .cancel) { reviewedDraft = ""; composing = true }
+                    Button("Fortsæt") {
+                        defer { reviewedDraft = "" }
+                        guard !chat.busy, reviewedOwner == chat.bot.id, reviewedThread == chat.bot.selected,
+                              reviewedDraft == chat.draft, reviewedRoute == startRoute else {
+                            chat.notice = "Opgaven er ændret. Gennemse planen igen."
+                            return
+                        }
+                        chat.sendFromComposer()
+                    }
+                } message: {
+                    Text("1. Behandl opgaven med \(reviewedRoute)\n\(reviewedDraft)\n\n2. Kontrollér valgte adgange og tilladelser før opslag.\n3. Vis resultat eller fejl i tråden.")
+                }
                 HStack(alignment: .bottom, spacing: 4) {
                 TextField("Skriv en besked…",text:$chat.draft,axis:.vertical)
                     .font(.body).textFieldStyle(.plain)
-                    .lineLimit(1...6).focused($composing).frame(minHeight: 44).padding(.leading, 14)
+                    .lineLimit(1...4).focused($composing).accessibilityLabel("Besked").frame(minHeight: 44).padding(.leading, 14)
                 if chat.busy {
-                    if !chat.draft.isEmpty { Button("Læg i kø",systemImage:"text.badge.plus") { chat.queueDraft() }.labelStyle(.iconOnly) }
-                    Button("Stop",systemImage:"stop.circle.fill") {chat.stop()}.labelStyle(.iconOnly)
+                    if !chat.draft.isEmpty { Button("Læg i kø",systemImage:"text.badge.plus") { chat.queueDraft() }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44) }
+                    if !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button("Stop og ret",systemImage:"pencil.and.outline") {
+                            chat.stopForRevision()
+                            composing = true
+                        }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
+                    }
+                    Button("Stop",systemImage:"stop.circle.fill") {chat.stop()}.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                 } else if chat.draft.isEmpty {
                     Button("Stemmesamtale",systemImage:"waveform.circle.fill",action: openVoice)
                         .labelStyle(.iconOnly).font(.title).frame(minWidth:44,minHeight:44)
@@ -1038,5 +1341,16 @@ struct LabView: View {
                 Button("Annuller",role:.cancel) {}
             } message: { Text("Kun testappens kopi, dens måling og vurderinger fjernes. Originalen og dine samtaler bevares.") }
         }
+    }
+}
+
+
+private struct LabScrollTarget {
+    let bot: UUID
+    let thread: UUID
+    let request: String?
+
+    func allows(bot: UUID, thread: UUID, request: String?, manual: Bool, following: Bool) -> Bool {
+        self.bot == bot && self.thread == thread && self.request == request && !manual && following
     }
 }

@@ -17,10 +17,18 @@ struct LabDrawer: View {
     let tests: () -> Void
     @State private var search = ""
     @State private var archive = false
+    @State private var project: String?
+    @State private var assigning: LabThread?
+    @State private var projectTitle = ""
+    @State private var deletingProject = false
+    @State private var library = false
+    private var projects: [String] {
+        Set(chat.bot.threads.compactMap(\.projectName)).sorted()
+    }
     private var matching: [LabThread] {
         let matches = Set(chat.ownerRows.filter { !search.isEmpty && ($0.goal.localizedCaseInsensitiveContains(search) || $0.answer.localizedCaseInsensitiveContains(search)) }.map { $0.conversationID ?? LabDirectory.originalThread })
         return chat.bot.threads.filter {
-            ($0.archived ?? false) == archive && (search.isEmpty || chat.title($0).localizedCaseInsensitiveContains(search) || matches.contains($0.id))
+            ($0.archived ?? false) == archive && (project == nil || $0.projectName == project) && (search.isEmpty || chat.title($0).localizedCaseInsensitiveContains(search) || matches.contains($0.id))
         }.sorted { $0.pinned == true && $1.pinned != true }
     }
     @State private var rename: LabThread?
@@ -61,6 +69,24 @@ struct LabDrawer: View {
                 Spacer()
                 Button(archive ? "Tilbage" : "Arkiv") { archive.toggle() }
             }
+            if !projects.isEmpty {
+                HStack {
+                    Menu {
+                        Button("Alle projekter") { project = nil }
+                        ForEach(projects, id: \.self) { name in
+                            Button(name) { project = name }
+                        }
+                        if project != nil {
+                            Button("Opløs projekt", role: .destructive) { deletingProject = true }
+                        }
+                    } label: { Label(project ?? "Alle projekter", systemImage: "folder").lineLimit(1) }
+                    Spacer()
+                    if chat.bot.thread.projectName != nil {
+                        Button("Videnssamling", systemImage: "books.vertical") { library = true }
+                            .labelStyle(.iconOnly).frame(width:44,height:44)
+                    }
+                }.disabled(chat.busy)
+            }
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Søg i denne bots tråde", text:$search).textFieldStyle(.plain)
@@ -85,6 +111,15 @@ struct LabDrawer: View {
                                 Button(archive ? "Flyt til tråde" : "Arkivér",systemImage:"archivebox") {
                                     chat.navigate { try $0.editThread(thread.id) { $0.archived = !archive } }
                                 }
+                                Menu("Projekt", systemImage: "folder") {
+                                    Button("Nyt projekt") { projectTitle = ""; assigning = thread }
+                                    ForEach(projects, id: \.self) { name in
+                                        Button(name) { assign(name, to: thread) }
+                                    }
+                                    if thread.projectName != nil {
+                                        Button("Fjern fra projekt") { assign(nil, to: thread) }
+                                    }
+                                }
                                 Button("Omdøb",systemImage:"pencil") { title = chat.title(thread); rename = thread }
                                 Button("Slet tråd",systemImage:"trash",role:.destructive) { removing = thread }
                             } label: { Image(systemName:"ellipsis").frame(width:44,height:44) }
@@ -98,6 +133,30 @@ struct LabDrawer: View {
             }
         }.padding(18).foregroundStyle(.white)
         .background(LabPalette.dusk.ignoresSafeArea())
+        .onChange(of: projects) { _, names in
+            if let project, !names.contains(project) { self.project = nil }
+        }
+        .onChange(of: chat.bot.id) { _, _ in
+            project = nil; assigning = nil; deletingProject = false; library = false
+        }
+        .sheet(isPresented: $library) {
+            LabProjectLibrary(chat: chat, owner: chat.bot.id, thread: chat.bot.selected, open: {
+                library = false
+                enterThread()
+            })
+        }
+        .alert("Nyt projekt", isPresented: Binding(get:{ assigning != nil },set:{ if !$0 { assigning = nil } }), presenting: assigning) { thread in
+            TextField("Projektnavn", text: $projectTitle)
+            Button("Gem") { assign(projectTitle, to: thread) }
+                .disabled(!(1...48).contains(projectTitle.trimmingCharacters(in: .whitespacesAndNewlines).count))
+            Button("Annuller", role:.cancel) {}
+        }
+        .alert("Opløs projekt?", isPresented: $deletingProject) {
+            Button("Opløs", role:.destructive) {
+                if let project, chat.navigate({ try $0.removeProject(project, owner: chat.bot.id) }) { self.project = nil }
+            }
+            Button("Annuller", role:.cancel) {}
+        } message: { Text("Fjerner grupperingen. Tråde og deres bilag bevares.") }
         .alert("Omdøb tråd",isPresented:Binding(get:{rename != nil},set:{if !$0 {rename = nil}})) {
             TextField("Navn",text:$title)
             Button("Gem") { if let rename { chat.navigate { try $0.rename(rename.id,title:title) } } }
@@ -108,6 +167,63 @@ struct LabDrawer: View {
             Button("Annuller",role:.cancel) {}
         } message: { thread in
             Text("Fjerner »\(chat.title(thread))« med beskeder, lokale bilag, resultater og tilknyttede minder. Andre tråde og originaler i Filer bevares.")
+        }
+    }
+    private func assign(_ name: String?, to thread: LabThread) {
+        if chat.navigate({ try $0.project(name, thread: thread.id, owner: chat.bot.id) }) {
+            project = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+}
+
+private struct LabProjectLibrary: View {
+    @ObservedObject var chat: LabChat
+    let owner: UUID
+    let thread: UUID
+    let open: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    private struct Entry: Identifiable {
+        let id: UUID
+        let source: String
+        let text: String
+    }
+    private var entries: [Entry] {
+        guard chat.bot.id == owner, chat.bot.selected == thread,
+              let name = chat.bot.thread.projectName else { return [] }
+        let ids = Set(chat.bot.threads.filter { $0.projectName == name && $0.archived != true }.map(\.id))
+        var seen = Set<UUID>()
+        var items: [Entry] = []
+        for record in chat.ownerRows where record.owner == owner && record.state == .completed &&
+            record.isSharedExcerpt != true && ids.contains(record.conversationID ?? LabDirectory.originalThread) {
+            for file in record.readSharedFiles where seen.insert(file.id).inserted {
+                items.append(Entry(id: file.id, source: record.goal, text: file.text))
+            }
+        }
+        return items
+    }
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("Viser fuldt læste tekstbilag fra aktive tråde i den åbne tråds projekt. Vælg et bilag til én besked.")
+                    if entries.isEmpty { Text("Ingen læste bilag i projektet.").foregroundStyle(.secondary) }
+                } header: { Text(chat.bot.thread.projectName ?? "Videnssamling") }
+                ForEach(entries) { file in
+                    DisclosureGroup {
+                        Text(file.text).privacySensitive()
+                        Button("Vedhæft til næste besked") {
+                            guard !chat.busy, chat.attachment == nil, chat.revise == nil, !chat.web,
+                                  chat.connection == nil, chat.mailRequest == nil,
+                                  entries.contains(where: { $0.id == file.id && $0.text == file.text }) else { return }
+                            chat.attachment = file.text
+                            open()
+                        }.disabled(chat.busy || chat.attachment != nil || chat.revise != nil || chat.web ||
+                            chat.connection != nil || chat.mailRequest != nil)
+                    } label: { Label(file.source, systemImage: "doc.text").lineLimit(2) }
+                }
+            }
+            .navigationTitle("Videnssamling")
+            .toolbar { Button("Luk") { dismiss() } }
         }
     }
 }

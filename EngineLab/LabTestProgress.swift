@@ -43,3 +43,51 @@ struct LabTestProgress {
         reply.trimmingCharacters(in:.whitespacesAndNewlines) == String(value)
     }
 }
+
+#if canImport(UIKit) && canImport(SwiftUI)
+import UIKit
+import SwiftUI
+import QuartzCore
+
+// Opt in via launch argument on a test device. No prompt or response text is logged.
+@MainActor private final class LabFrameSample: NSObject, ObservableObject {
+    private var link: CADisplayLink?
+    private var previous: CFTimeInterval?
+    private var frames = 0, stalls = 0
+    private var longest = 0.0
+
+    func update(_ active: Bool) {
+        guard ProcessInfo.processInfo.arguments.contains("-LabFrameMeter") else { return }
+        if active && link == nil {
+            frames = 0; stalls = 0; longest = 0; previous = nil
+            let timer = CADisplayLink(target: self, selector: #selector(sample(_:)))
+            link = timer
+            timer.add(to: .main, forMode: .common)
+        } else if !active, let timer = link {
+            timer.invalidate()
+            link = nil
+            print("LabFrameMeter intervals=\(frames) over50ms=\(stalls) longestMs=\(Int(longest * 1000))")
+        }
+    }
+
+    @objc private func sample(_ sender: CADisplayLink) {
+        defer { previous = sender.timestamp }
+        guard let last = previous else { return }
+        let dt = sender.timestamp - last
+        frames += 1
+        if dt > 0.05 { stalls += 1 }
+        longest = max(longest, dt)
+    }
+}
+
+struct LabFrameMeter: ViewModifier {
+    let streaming: Bool
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var sample = LabFrameSample()
+    func body(content: Content) -> some View {
+        content.onChange(of: streaming && phase == .active, initial: true) { _, value in
+            sample.update(value)
+        }.onDisappear { sample.update(false) }
+    }
+}
+#endif

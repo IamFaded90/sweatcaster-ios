@@ -72,7 +72,7 @@ import PhoneAgentCore
         var winner: GGUFPhoneModel?
         var best = -Double.infinity
         for model in models where model.bytes > 0 {
-            let required = model.requiredMemoryMiB(taskMode: task) * 1_048_576
+            let required = GGUFPhoneRuntime.routingMiB(for: model, taskMode: task) * 1_048_576
             let fit = PhoneMemoryBudget.assess(required: required, physical: physical, available: available).fit
             guard fit != .unavailable else { continue }
             let data = entries.filter { $0.model == model.uuid }

@@ -107,7 +107,24 @@ func exercise() throws {
     precondition(updated == restored && updated.current.motionLevel == 0.3)
     precondition(updated.current.threads == old.current.threads && updated.current.voice == old.current.voice)
     precondition(updated.personalNotes == old.personalNotes && updated.current.name == "Lumi")
+    let threadID = restored.current.selected
+    let before = restored.current.threads
+    try restored.project("  Rejse  ", thread: threadID, owner: originalID)
+    precondition(restored.current.thread.projectName == "Rejse")
+    let persisted = try JSONDecoder().decode(LabDirectory.self, from: JSONEncoder().encode(restored))
+    precondition(persisted.current.thread.projectName == "Rejse")
     try restored.select(other)
+    do {
+        try restored.removeProject("Rejse", owner: originalID)
+        fatalError("cross-owner project removal")
+    } catch PhoneAgentError.missing {}
+    try restored.project("Rejse", thread: restored.current.selected, owner: other)
+    try restored.select(originalID)
+    try restored.removeProject("Rejse", owner: originalID)
+    precondition(restored.current.threads == before)
+    try restored.select(other)
+    precondition(restored.current.thread.projectName == "Rejse")
+    print("PASS project persistence, bot isolation, non-destructive removal")
     precondition(restored.current.mascotID == "classic" && restored.current.motionLevel == 0.7)
     print("PASS background selection, replace/delete, daylight, older bot data, independent character and thread persistence")
 }

@@ -9,6 +9,8 @@ struct LabRoutineCatalog: View {
         let services: [String]
         var id: String { name }
     }
+    @State private var demoInput = ""
+    @State private var preview = ""
     private let routines = [
         Routine(name: "Morgenpost", example: "Hvilke nye mails kræver min opmærksomhed?", steps: ["Læs de seneste ulæste mails efter tilladelse.", "Saml frister og spørgsmål med afsender og emne.", "Vis de vigtigste tre først."], services: ["Gmail"]),
         Routine(name: "Mødeforberedelse", example: "Hjælp mig med en dagsorden ud fra mine noter.", steps: ["Bed om mødenoter og formål.", "Udtræk beslutninger og åbne spørgsmål.", "Foreslå en kort dagsorden."], services: [])
@@ -17,7 +19,19 @@ struct LabRoutineCatalog: View {
         List(routines) { routine in
             NavigationLink(routine.name) {
                 List {
-                    Section("Eksempel") { Text(routine.example) }
+                    Section("Prøv uden konto") {
+                        Text(routine.example)
+                        TextField("En linje pr. punkt", text: $demoInput, axis: .vertical)
+                            .onChange(of: demoInput) { _,_ in preview = "" }
+                        Button("Kør lokal prøve") {
+                            preview = LabPreview.run(demoInput, mail: !routine.services.isEmpty)
+                        }
+                        if !preview.isEmpty { Text(preview).privacySensitive() }
+                        Text("Enkel sortering af prøvedata uden AI eller opslag.").font(.caption)
+                    }.onAppear {
+                        demoInput = routine.services.isEmpty ? "Budget\nValg af dato\nNæste møde" : "Nyhedsbrev\nSvar i dag\nFrist i morgen"
+                        preview = ""
+                    }
                     Section("Rutine") { ForEach(routine.steps, id: \.self) { Text($0) } }
                     Section("Tjenester") {
                         if routine.services.isEmpty { Text("Kører med dine noter") }
@@ -44,5 +58,17 @@ struct LabRoutineCatalog: View {
                 }.navigationTitle(routine.name)
             }
         }.navigationTitle("Skabeloner")
+    }
+}
+
+enum LabPreview {
+    static func run(_ input: String, mail: Bool) -> String {
+        let lines = input.split(separator:"\n").map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return "Skriv mindst ét punkt." }
+        if mail {
+            let urgent = lines.filter { text in ["frist","svar","i dag","?"].contains { text.localizedCaseInsensitiveContains($0) } }
+            return urgent.isEmpty ? "Ingen tydelige frister eller spørgsmål." : urgent.prefix(3).joined(separator:"\n")
+        }
+        return lines.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator:"\n")
     }
 }

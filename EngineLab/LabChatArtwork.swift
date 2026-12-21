@@ -23,16 +23,17 @@ extension View {
 
 struct LabChatRoute: View {
     let remote: Bool
+    let computerOpen: Bool
     let phone: () -> Void
     let pc: () -> Void
     let cloud: () -> Void
 
     var body: some View {
         HStack(spacing: 0) {
-            action("iPhone", selected: !remote, perform: phone)
-            action("PC", selected: false, perform: pc)
+            action("iPhone", selected: !remote && !computerOpen, perform: phone)
+            action("PC", selected: computerOpen, perform: pc)
                 .accessibilityHint("Åbn PC-modeller eller par en computer")
-            action("Cloud", selected: remote, perform: cloud)
+            action("Cloud", selected: remote && !computerOpen, perform: cloud)
         }.padding(4).labGlass(in: Capsule())
             .frame(maxWidth: 288)
     }
@@ -128,7 +129,7 @@ struct LabGmailPrompt: View {
                     }
                     Spacer(minLength: 0)
                 }
-                if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.orange) }
+                if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.orange).accessibilityIdentifier("gmail.login.notice") }
                 if flow != nil {
                     ProgressView("Venter på Google…")
                 } else if let grant = chat.quickMail {

@@ -35,6 +35,21 @@ final class MailEvidenceTests: XCTestCase {
         }
     }
 
+    func testImportanceWithoutAnActionClause() {
+        for request in ["Kan du kigge om jeg har fået vigtig e-mails", "Vil du lige se, om jeg har modtaget en vigtig mail?",
+                        "Har jeg fået vigtige mails?", "Er der noget vigtigt i min indbakke?",
+                        "Tjek min Gmail for nye vigtige e‑mails"] {
+            XCTAssertEqual(AgentMailEvidence.inboxReviewQuery(request), "in:inbox", request)
+            XCTAssertTrue(AgentMailEvidence.requestsLookup(request), request)
+        }
+        XCTAssertEqual(AgentMailEvidence.inboxReviewQuery("Vis mine vigtige ulæste mails"), "in:inbox is:unread")
+        for request in ["Vis vigtige mails fra Anne", "Har jeg fået vigtig mail i dag?",
+                        "Tjek vigtige mails om skat", "Vis vigtige mails og send dem", "Vis ikke vigtige mails",
+                        "Kan du se min Gmail?", "Oversæt: Har jeg fået vigtig mail?"] {
+            XCTAssertNil(AgentMailEvidence.inboxReviewQuery(request), request)
+        }
+    }
+
     func testAccountStatusIsNeverAnInboxLookup() {
         for text in ["Er du på min Gmail", "Har du adgang til min Gmail?", "Er min Gmail tilsluttet?", "Are you connected to my Gmail?"] {
             XCTAssertTrue(AgentMailEvidence.asksForAccessStatus(text), text)

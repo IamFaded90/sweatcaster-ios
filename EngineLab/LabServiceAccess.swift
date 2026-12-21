@@ -30,6 +30,7 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
     private let grant:LabServiceGrant
     private let task:UUID
     private let thread:UUID?
+    private let approvedMailRequest:String?
     private var invoked = Set<String>()
     private var dynamic = [String:LabServiceGrant]()
     private var failed = false
@@ -42,6 +43,7 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
         self.grant = grant
         task = record.id
         thread = record.conversationID
+        approvedMailRequest = row.service == .gmail ? record.userRequest : nil
         if row.dynamic {
             var reads = [AgentToolSpec]()
             for (index,part) in grant.parts.enumerated() {
@@ -75,10 +77,14 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
     }
 
     func perform(_ call: AgentCall, record:AgentRecord) async throws -> AgentReceipt {
+        try Task.checkCancellation()
         guard record.id == task, record.owner == grant.owner, record.conversationID == thread,
               specs.contains(where: { $0.name == call.tool }) else { throw DirectError.changed }
         if call.tool == "mail_find" || call.tool == "mail_read" {
-            guard AgentMailEvidence.permitsMailboxAccess(record) else { throw DirectError.invalid }
+            guard approvedMailRequest == record.userRequest, AgentMailEvidence.permitsMailboxAccess(record) else { throw DirectError.invalid }
+            if let bound = try AgentMailEvidence.boundAccount(in:record), bound != grant.id.uuidString {
+                throw DirectError.changed
+            }
         }
         var result: AgentReceipt
         if let part = dynamic[call.tool] {
@@ -88,7 +94,8 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
             do {
                 let row = try live(part)
                 guard let tool = part.tool, row.tools.contains(tool) else { throw DirectError.changed }
-                let text = try await LabCatalogTransport.call(row,tool:tool,arguments:part.arguments) { _ = try self.live(part) }
+                let text = try await LabCatalogTransport.call(row,tool:tool,arguments:part.arguments) { try Task.checkCancellation(); _ = try self.live(part) }
+                try Task.checkCancellation()
                 _ = try live(part)
                 guard row.token.access.isEmpty || !text.contains(row.token.access) else { throw DirectError.rejected }
                 let heading = row.mode.rawValue + " · " + tool.name + (text.count > 8000 ? " (uddrag)" : "")
@@ -99,10 +106,22 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
             }
         } else {
             let (row,data) = try await LabServices.verified(owner:grant.owner,id:grant.id)
+            try Task.checkCancellation()
             switch call.tool {
             case "mail_find":
-                let query = AgentMailEvidence.inboxReviewQuery(record.goal)
+                let filtered = AgentMailEvidence.filteredInboxQuery(record.userRequest)
+                let query = AgentMailEvidence.inboxReviewQuery(record.userRequest)
+                    ?? filtered
                     ?? LabServiceRules.inboxQuery(call.input,request:record.userRequest)
+                if let fixed = filtered {
+                    guard fixed == call.input, fixed == query else { throw DirectError.invalid }
+                } else if query == "in:inbox" || query == "in:inbox is:unread" {
+                    // A planner must not erase a filter we cannot parse.
+                    let restriction = #"(?i)\b(?:fra|afsender|emne\w*|i dag|i går|siden|efter|før|markeret|from|subject|today|yesterday|since|after|before)\b|\b(?:e[-‑]?)?mails?\s+om\b|@|\d{4}-\d{2}-\d{2}"#
+                    if record.userRequest.range(of:restriction,options:.regularExpression) != nil {
+                        throw PhoneAgentError.invalid("Jeg kan ikke bekræfte dine mailfiltre. Angiv afsender, emne eller dato.")
+                    }
+                }
                 guard !query.isEmpty, query.utf8.count <= 500 else { throw DirectError.invalid }
                 let output = try await find(row,query,record)
                 result = AgentReceipt(call:call,output:output,verified:true)
@@ -117,17 +136,22 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
             default: throw DirectError.invalid
             }
         }
+        try Task.checkCancellation()
         _ = try live()
         return result
     }
 
     private func gmail(_ row:LabServiceAccount,_ path:String,_ params:[String:String]) async throws -> [String:Any] {
-        _ = try live()
+        try Task.checkCancellation()
+        guard try live() == row else { throw DirectError.changed }
         guard row.service == .gmail,
               path.range(of:#"^(messages|(?:messages|threads)/[a-zA-Z0-9_-]+)$"#,options:.regularExpression) != nil,
               let url = URL(string:"https://gmail.googleapis.com/gmail/v1/users/me/" + path + "?" + LabServiceRules.form(params))
         else { throw DirectError.invalid }
-        return try await LabServices.get(url,row:row)
+        let data = try await LabServices.get(url,row:row)
+        try Task.checkCancellation()
+        guard try live() == row else { throw DirectError.changed }
+        return data
     }
 
     private func find(_ row:LabServiceAccount,_ query:String,_ record:AgentRecord) async throws -> String {
@@ -137,7 +161,7 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
         var headers = [(id:String,sender:String,subject:String)]()
         var previews = [AgentMailEvidence.InboxHeader]()
         var summary = [String](), threads = [String:String]()
-        let review = AgentMailEvidence.inboxReviewQuery(record.goal) == query
+        let review = (AgentMailEvidence.inboxReviewQuery(record.userRequest) ?? AgentMailEvidence.filteredInboxQuery(record.userRequest)) == query
         for item in items.prefix(8) {
             guard let id = item["id"] as? String, let threadID = item["threadId"] as? String,
                   threads[id] == nil else { throw DirectError.rejected }

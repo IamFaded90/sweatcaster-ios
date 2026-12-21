@@ -10,6 +10,9 @@ struct LabSkills: View {
     @State private var replacement:LabSkill?
     @State private var imported = false
     @State private var filling: LabSkill?
+    @State private var toolOwner: UUID?
+    @State private var toolThread: UUID?
+    @State private var toolProblem = ""
     @State private var values: [String: String] = [:]
     private var skills:[LabSkill] { chat.bot.skills ?? [] }
     private func save(_ items:[LabSkill]) -> Bool {
@@ -55,7 +58,13 @@ struct LabSkills: View {
                 Section(skill.name) {
                     if let summary = skill.summary { Text(verbatim:summary).font(.footnote) }
                     Text(verbatim:skill.instructions).lineLimit(5)
-                    Button("Brug opskrift …") { values = [:]; filling = skill }
+                    Button("Brug opskrift …") {
+                        toolOwner = chat.bot.id
+                        toolThread = chat.bot.selected
+                        values = [:]
+                        toolProblem = ""
+                        filling = skill
+                    }
                     Toggle("Aktiv",isOn:Binding(get:{skill.enabled},set:{ value in
                         var list = skills
                         if let i = list.firstIndex(where:{ $0.id == skill.id }) {
@@ -78,6 +87,27 @@ struct LabSkills: View {
                      }
                      if let preview = recipe.fill(values) {
                          Section("Din kladde") { Text(verbatim: preview) }
+                     }
+                     Section("Kør som lokalt tekstværktøj") {
+                         Text("Sender den viste tekst til den valgte model i denne tråd. Ingen scripts eller ny kontoadgang. Resultatet ses i chatten.").font(.footnote)
+                         Button("Kør på iPhone") {
+                             guard toolOwner == chat.bot.id, toolThread == chat.bot.selected,
+                                   !chat.busy, chat.draft.isEmpty, skills.contains(skill), skill.enabled,
+                                   chat.current != nil, chat.cloudLabel == nil, chat.connection == nil,
+                                   !chat.web, chat.attachment == nil, chat.revise == nil,
+                                   chat.bot.thread.handoff == nil,
+                                   let text = recipe.fill(values), !LabSkill.containsSecret(text),
+                                   (1...8000).contains(text.trimmingCharacters(in:.whitespacesAndNewlines).count)
+                             else {
+                                 toolProblem = "Tjek aktiv metode, felter, tom kladde og lokal model uden bilag eller forbindelser."
+                                 return
+                             }
+                             chat.draft = text
+                             chat.send()
+                             filling = nil
+                         }.disabled(!skill.enabled || chat.busy || recipe.fill(values) == nil)
+                         if !skill.enabled { Text("Aktivér metoden efter gennemgang for at køre den.") }
+                         if !toolProblem.isEmpty { Text(toolProblem).foregroundStyle(.secondary) }
                      }
                      Button("Føj til chatkladden") {
                          guard let result = recipe.fill(values) else { return }
@@ -218,11 +248,22 @@ struct LabPlans: View {
         VStack(alignment:.leading,spacing:14) {
             Toggle("Kør automatisk på iPhone",isOn:$automatic).disabled(chat.current == nil || !chat.bot.access.reminders)
             Text(automatic ? "Kører i en ny tråd med \(chat.current?.name ?? "den valgte model"), når denne bot er åben, modellen er valgt, og chatten er ledig. Ingen web-, konto- eller cloudadgang. Ved lukket app venter opgaven til næste åbning." : "Telefonen minder dig om opgaven. Du starter den selv og vælger eventuel adgang i chatten.").font(.footnote).foregroundStyle(.secondary)
+            if let methods = chat.bot.skills, !methods.isEmpty {
+                Menu("Planlæg en gemt metode", systemImage: "calendar.badge.plus") {
+                    ForEach(methods) { method in
+                        Button(method.name) {
+                            prompt = method.name + "\n" + method.instructions
+                            automatic = false
+                        }.disabled(!prompt.isEmpty || LabSkill.containsSecret(method.instructions))
+                    }
+                }
+                Text("Start med et tomt felt. Planen gemmer en kopi. Udfyld felter og vælg påmindelse eller lokal kørsel før du gemmer.").font(.footnote)
+            }
             TextField("Opgave til \(chat.bot.name)",text:$prompt,axis:.vertical).textFieldStyle(.roundedBorder)
             Toggle("Hver dag",isOn:$daily)
             DatePicker("Tid",selection:$date,displayedComponents:daily ? [.hourAndMinute] : [.date,.hourAndMinute])
             Button(automatic ? "Planlæg lokalt" : "Tilføj påmindelse",systemImage:"bell.badge") { add() }
-                .buttonStyle(.borderedProminent).disabled(pending || prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || prompt.count > 8000 || (!daily && date <= Date()) || (automatic && (chat.current == nil || !chat.bot.access.reminders)))
+                .buttonStyle(.borderedProminent).disabled(pending || prompt.contains("{{") || prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || prompt.count > 8000 || (!daily && date <= Date()) || (automatic && (chat.current == nil || !chat.bot.access.reminders)))
             ForEach(plans) { plan in
                 Divider()
                 Text(plan.prompt).font(.headline)
@@ -260,7 +301,8 @@ struct LabPlans: View {
     }
     private func add() {
         let owner = chat.bot.id
-        let plan = LabPlan(prompt:prompt.trimmingCharacters(in:.whitespacesAndNewlines),date:date,daily:daily,localModel:automatic ? chat.current?.id : nil)
+        var plan = LabPlan(prompt:prompt.trimmingCharacters(in:.whitespacesAndNewlines),date:date,daily:daily,localModel:automatic ? chat.current?.id : nil)
+        plan.origin = chat.bot.selected
         pending = true
         Task { @MainActor in
             defer { pending = false }

@@ -94,6 +94,9 @@ struct LabWorkflowVersions: View {
                     ForEach(Array(versions.enumerated()), id: \.element.id) { index, version in
                         VStack(alignment: .leading) {
                             Text(versionTitle(index, version))
+                            Text("Udløser · \((version.trigger ?? .manual).rawValue)")
+                            Text("Handlinger · " + version.steps.map(\.rawValue).joined(separator: " → "))
+                                .font(.footnote)
                             if !version.isManual {
                                 Text("Ældre version. Gem trinnene som en ny version for at køre dem manuelt.")
                                     .font(.footnote).foregroundStyle(.secondary)

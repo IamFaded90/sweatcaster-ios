@@ -11,6 +11,10 @@ public enum FlashMoEPhone {
         case invalidInput, memory, temperature, unavailable, truncated, malformed
     }
 
+    private static func checkHeat(_ heat: ProcessInfo.ThermalState) throws {
+        guard heat != .serious && heat != .critical else { throw Failure.temperature }
+    }
+
     private static let log = Logger(subsystem: "FadedAI", category: "Swiftlet")
 
     // Swiftlet's pressure handler rebuilds the expert cache at 0.4 GiB.
@@ -39,8 +43,7 @@ public enum FlashMoEPhone {
         return try await withTaskCancellationHandler(operation: {
             let worker = Task.detached(priority: .userInitiated) { () throws -> String in
                 guard !control.isCancelled else { throw CancellationError() }
-                let heat = ProcessInfo.processInfo.thermalState
-                guard heat != .serious && heat != .critical else { throw Failure.temperature }
+                try checkHeat(ProcessInfo.processInfo.thermalState)
                 // A critical event during tokenizer/Metal setup must also prevent
                 // prefill. Keep draining Swiftlet before releasing the compute lease.
                 let critical = DispatchSource.makeMemoryPressureSource(eventMask: .critical, queue: .global())
@@ -67,6 +70,8 @@ public enum FlashMoEPhone {
                 defer { pressure.cancel() }
                 await onReady()
                 guard !control.isCancelled else { throw Failure.memory }
+                // Loading and the readiness callback can take several seconds.
+                try checkHeat(ProcessInfo.processInfo.thermalState)
                 // Swiftlet closes the empty thinking block for Qwen3.6 in
                 // freshPromptIds. Never forward a generated control tag.
                 var answer = ""

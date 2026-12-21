@@ -94,6 +94,57 @@ root = obj("root","PBXProject",attributes=dict(LastUpgradeCheck="2600"),
         CLANG_ENABLE_MODULES="YES",SWIFT_VERSION="5.0",SWIFT_OPTIMIZATION_LEVEL="-Onone",DEBUG_INFORMATION_FORMAT="dwarf")),
     compatibilityVersion="Xcode 14.0",developmentRegion="da",hasScannedForEncodings=0,knownRegions=["da","en","Base"],
     mainGroup=group,productRefGroup=product_group,packageReferences=packages,projectDirPath="",projectRoot="",targets=[target])
+# The AltStore update always uses the single-target default. Only generate
+# the extension for a separately provisioned, signed Xcode archive.
+if os.environ.get("LAB_SHARE_EXTENSION") == "1":
+    group_request = {"com.apple.security.application-groups":["group.com.kellyvv.phoneclaw.testshare"]}
+    for name, request in [("Share", group_request), ("Host", {**group_request,
+            "com.apple.developer.kernel.increased-memory-limit":True})]:
+        (project/f"{name}.entitlements").write_bytes(plistlib.dumps(request))
+    (project/"ShareInfo.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier":"$(PRODUCT_BUNDLE_IDENTIFIER)", "CFBundleName":"$(PRODUCT_NAME)",
+        "CFBundleExecutable":"$(EXECUTABLE_NAME)", "CFBundleDisplayName":"FadedAI Test",
+        "CFBundlePackageType":"XPC!", "CFBundleInfoDictionaryVersion":"6.0",
+        "CFBundleShortVersionString":"$(MARKETING_VERSION)", "CFBundleVersion":"$(CURRENT_PROJECT_VERSION)",
+        "NSExtension":{
+            "NSExtensionPointIdentifier":"com.apple.share-services",
+            "NSExtensionPrincipalClass":"$(PRODUCT_MODULE_NAME).ShareController",
+            "NSExtensionAttributes":{"NSExtensionActivationRule":{
+                "NSExtensionActivationSupportsText":True, "NSExtensionActivationSupportsWebURLWithMaxCount":1}}}
+    }))
+    slot = file("EngineLab/Share/LabSharedSlot.swift", "sourcecode.swift")
+    controller = file("EngineLab/Share/ShareController.swift", "sourcecode.swift")
+    objects[group]["children"].extend([slot,controller])
+    sources.append(obj("host-slot","PBXBuildFile",fileRef=slot))
+    for mode in ("Debug","Release"):
+        settings = objects[key("app-config"+mode)]["buildSettings"]
+        settings.update(SWIFT_ACTIVE_COMPILATION_CONDITIONS="$(inherited) LAB_SHARE_EXTENSION",
+                        CODE_SIGN_ENTITLEMENTS="FadedEngine.xcodeproj/Host.entitlements")
+    extension = obj("share-product","PBXFileReference",explicitFileType="wrapper.app-extension",
+        includeInIndex=0,path="TestShare.appex",sourceTree="BUILT_PRODUCTS_DIR")
+    objects[product_group]["children"].append(extension)
+    ext_phase = obj("share-sources","PBXSourcesBuildPhase",buildActionMask=2147483647,
+        files=[obj("ext-slot","PBXBuildFile",fileRef=slot),obj("ext-controller","PBXBuildFile",fileRef=controller)],
+        runOnlyForDeploymentPostprocessing=0)
+    ext_target = obj("share-target","PBXNativeTarget",name="TestShare",productName="TestShare",
+        productType="com.apple.product-type.app-extension",productReference=extension,
+        dependencies=[],buildRules=[],buildPhases=[ext_phase],
+        buildConfigurationList=config("share-config",dict(
+            PRODUCT_BUNDLE_IDENTIFIER="com.kellyvv.phoneclaw.TestShare",PRODUCT_NAME="TestShare",
+            TARGETED_DEVICE_FAMILY="1",IPHONEOS_DEPLOYMENT_TARGET="18.0",MARKETING_VERSION="0.1.0",
+            CURRENT_PROJECT_VERSION="1",SKIP_INSTALL="YES",APPLICATION_EXTENSION_API_ONLY="YES",
+            INFOPLIST_FILE="FadedEngine.xcodeproj/ShareInfo.plist",
+            CODE_SIGN_ENTITLEMENTS="FadedEngine.xcodeproj/Share.entitlements",
+            LD_RUNPATH_SEARCH_PATHS=["$(inherited)","@executable_path/Frameworks","@executable_path/../../Frameworks"])))
+    objects[root]["targets"].append(ext_target)
+    proxy = obj("share-proxy","PBXContainerItemProxy",containerPortal=root,proxyType=1,
+                remoteGlobalIDString=ext_target,remoteInfo="TestShare")
+    objects[target]["dependencies"].append(obj("share-dep","PBXTargetDependency",target=ext_target,targetProxy=proxy))
+    embedded = obj("share-embed","PBXBuildFile",fileRef=extension,settings={"ATTRIBUTES":["RemoveHeadersOnCopy"]})
+    objects[target]["buildPhases"].append(obj("share-copy","PBXCopyFilesBuildPhase",
+        buildActionMask=2147483647,dstPath="",dstSubfolderSpec=13,files=[embedded],
+        name="Embed App Extensions",runOnlyForDeploymentPostprocessing=0))
+
 def pbx(value):
     if isinstance(value,dict):
         return "{ "+" ".join(f"{k} = {pbx(v)};" for k,v in value.items())+" }"
@@ -124,6 +175,9 @@ if google_client:
     scheme = ".".join(reversed(google_client.split(".")))
     google_settings = {"GIDClientID": google_client, "CFBundleURLTypes": [{"CFBundleURLSchemes": [scheme]}]}
 (folder/"Lab-Info.plist").write_bytes(plistlib.dumps({
+    "CFBundleDocumentTypes":[{"CFBundleTypeName":"Tekst til kladde", "CFBundleTypeRole":"Viewer",
+        "LSHandlerRank":"Alternate","LSItemContentTypes":["public.plain-text","com.adobe.pdf"]}],
+    "LSSupportsOpeningDocumentsInPlace":True,
     "NSLocationWhenInUseUsageDescription":"Hjem beregner solens højde på din iPhone ud fra din omtrentlige placering.",
     **google_settings,
     "NSFaceIDUsageDescription": "Lås din private chat op på iPhone.",

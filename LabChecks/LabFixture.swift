@@ -40,6 +40,9 @@ struct GGUFPhoneModel:Sendable {
     func requiredMemoryMiB(taskMode:Bool) -> UInt64 { 4096 }
 }
 enum GGUFPhoneRuntime {
+    static func routingMiB(for model: GGUFPhoneModel, taskMode: Bool) -> UInt64 {
+        model.requiredMemoryMiB(taskMode: taskMode)
+    }
     struct Report { let firstToken:Double; let tokensPerSecond:Double; let reachedLimit:Bool; let reply:String }
     enum Failure:Error { case memoryPressure,thermalPressure,unsupportedModel }
     static func releaseIdleWeights() {}

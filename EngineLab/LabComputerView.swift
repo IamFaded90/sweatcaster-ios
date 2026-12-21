@@ -2,6 +2,7 @@
 import SwiftUI
 import Vision
 import VisionKit
+import PhotosUI
 
 private struct LabPCStatus: Decodable {
     struct File: Decodable, Identifiable { let id: String; let name: String; let bytes: Int; let owned: Bool? }
@@ -103,6 +104,11 @@ struct LabComputerView: View {
 
     var body: some View {
         List {
+            Section("Testcenter") {
+                NavigationLink("Vælg testenhed") {
+                    LabDeviceReview(pc: pc, owner: owner)
+                }
+            }
             Section("FadedAI Test · \(owner.uuidString.prefix(8))") {
                 if let pc {
                     Label(pc.address + " · " + String(pc.id.prefix(8)), systemImage: "lock.shield")
@@ -307,6 +313,7 @@ struct LabComputerView: View {
             }.disabled(prompt.isEmpty || (info.existing != nil && info.status == "unavailable"))
             ForEach(info.jobs) { job in
                 DisclosureGroup(job.label + " · " + String(job.prompt.prefix(52))) {
+                    Text("PC-opgave · " + job.id).font(.caption.monospaced()).textSelection(.enabled)
                     Text(job.prompt)
                     if let result = job.result { Text(result).textSelection(.enabled) }
                     if let verified = job.verified {
@@ -430,6 +437,211 @@ struct LabComputerView: View {
         let result = try JSONDecoder().decode(LabPCStatus.self, from: JSONSerialization.data(withJSONObject: response))
         guard result.existing == pc?.existing else { throw DirectError.changed }
         info = result
+    }
+}
+private struct MaskedDeviceFrame: View {
+    let image: UIImage
+    @State private var hidden = Set<Int>()
+    var body: some View {
+        VStack {
+            Text("Tryk på en række for at skjule eller vise den. Masken gælder samme område, også når indholdet flytter sig.").font(.caption)
+            Image(uiImage: image).resizable().scaledToFit().privacySensitive()
+                .accessibilityHidden(true)
+                .overlay {
+                    VStack(spacing: 0) {
+                        ForEach(0..<16, id: \.self) { row in
+                            Rectangle().fill(hidden.contains(row) ? Color.black : Color.clear)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if !hidden.insert(row).inserted { hidden.remove(row) }
+                                }
+                                .accessibilityLabel("Række " + String(row + 1))
+                                .accessibilityValue(hidden.contains(row) ? "Skjult" : "Synlig")
+                        }
+                    }
+                }
+        }
+    }
+}
+
+private struct LabAndroidMonitor: View {
+    let owner: UUID
+    @Environment(\.scenePhase) private var phase
+    @State private var devices: [String] = []
+    @State private var serial: String?
+    @State private var session = ""
+    @State private var frame: UIImage?
+    @State private var status = ""
+    @State private var refresh = UUID()
+    @State private var reveal = false
+    @State private var protectedRows: Set<Int> = [0,15]
+    private var mask: String { (0..<16).map { protectedRows.contains($0) ? "1" : "0" }.joined() }
+
+    var body: some View {
+        List {
+            Section("Fjern · Android via LocalAI-broen") {
+                Text("Kun til testtelefoner. PC’en skjuler fundne tekstlinjer og dine valgte rækker før overførsel. Tekstgenkendelse kan overse værdier. Brug kun testdata. Stop afslutter billedhentning. Sessionen udløber efter 30 sekunders inaktivitet.").font(.caption)
+                if let serial {
+                    Text(serial + " · " + String(session.prefix(8)))
+                    Button("Stop visning") { stop("Stoppet") }
+                    Toggle("Vis skærmen", isOn: $reveal)
+                    if phase == .active, reveal, let frame {
+                        MaskedDeviceFrame(image: frame)
+                    }
+                } else {
+                    DisclosureGroup("Skjul før overførsel · " + String(protectedRows.count) + " af 16") {
+                        Text("Række 1 er øverst. Vælg mindst én række. Stop visningen for at ændre valget.")
+                        ForEach(0..<16, id: \.self) { i in
+                            Toggle("Skjul række " + String(i + 1), isOn: Binding(get: { protectedRows.contains(i) }, set: { value in
+                                if value { protectedRows.insert(i) } else { protectedRows.remove(i) }
+                            }))
+                        }
+                    }
+                    ForEach(devices, id: \.self) { device in
+                        Button("Start · " + device) { serial = device }.disabled(protectedRows.isEmpty)
+                    }
+                    Button("Find telefoner") { refresh = UUID() }
+                }
+                Text(status)
+            }
+        }
+        .navigationTitle("Testtelefon")
+        .onDisappear { stop("Stoppet") }
+        .onChange(of: phase) { _, value in
+            if value != .active { stop("Afbrudt") }
+        }
+        .task(id: refresh.uuidString + (serial ?? "")) {
+            guard phase == .active else { return }
+            do {
+                guard let link = try LabComputerPairing.load(owner: owner, bridge: true) else {
+                    status = "Par først LocalAI-broen."
+                    return
+                }
+                guard let selected = serial else {
+                    let result = try await LabComputerPairing.request(link, owner: owner, action: "phones", bridge: true)
+                    try Task.checkCancellation()
+                    devices = result["phones"] as? [String] ?? []
+                    if let error = result["error"] as? String { status = error }
+                    else if devices.isEmpty { status = "Ingen godkendte telefoner. Kontrollér ADB og LAB_ANDROID_SERIALS." }
+                    return
+                }
+                status = "Forbinder…"
+                let result = try await LabComputerPairing.request(link, owner: owner, action: "phoneStart", fields: ["serial":selected], bridge: true)
+                try Task.checkCancellation()
+                guard result["maskProtocol"] as? String == "rows16-ocr-v1", let token = result["session"] as? String else { throw DirectError.invalid }
+                session = token
+                while phase == .active && serial == selected {
+                    let reply = try await LabComputerPairing.request(link, owner: owner, action: "phoneFrame", fields: ["session":token,"mask":mask], bridge: true)
+                    try Task.checkCancellation()
+                    guard reply["maskProtocol"] as? String == "rows16-ocr-v1", reply["session"] as? String == token, let raw = reply["image"] as? String,
+                          let bytes = Data(base64Encoded: raw), let next = UIImage(data: bytes) else { throw DirectError.invalid }
+                    if let frame, frame.size != next.size { reveal = false }
+                    frame = next
+                    status = "Seneste billede · " + Date().formatted(date: .omitted, time: .standard)
+                    try await Task.sleep(for: .seconds(1))
+                }
+            } catch {
+                if !Task.isCancelled { stop("Afbrudt · " + error.localizedDescription) }
+            }
+        }
+    }
+
+    private func stop(_ message: String) {
+        serial = nil; frame = nil; session = ""; reveal = false; devices = []; status = message
+    }
+}
+
+private struct LabDeviceReview: View {
+    let pc: LabComputerInvite?
+    let owner: UUID
+    @Environment(\.scenePhase) private var phase
+    @State private var remote = false
+    @State private var selection: PhotosPickerItem?
+    @State private var frame: UIImage?
+    @State private var revealed = false
+    @State private var problem = ""
+    @State private var started = Date()
+    @State private var results: [Bool] = []
+    private let checks = ["Er hele skærmen synlig?", "Er næste handling tydelig?", "Er følsomme værdier skjult?"]
+
+    var body: some View {
+        List {
+            Section("Testenhed") {
+                NavigationLink("Fjern · Android") { LabAndroidMonitor(owner: owner) }
+                Picker("Vælg kilde", selection: $remote) {
+                    Text("Lokal · iPhone").tag(false)
+                    Text("Fjern · Docker").tag(true)
+                }.pickerStyle(.segmented)
+            }
+            if remote {
+                Section("Fjern · PC via parring") {
+                    if let pc {
+                        NavigationLink("Åbn live-skrivebord") { LabComputerScreen(owner: owner, pc: pc) }
+                        Text("Viser PC’ens Docker-skrivebord. Ingen fjernstyring af telefonen.")
+                    } else { Text("Gå tilbage og par denne bot med PC’en først.") }
+                }
+            } else {
+                Section("Manuel gennemgang · kun på iPhone") {
+                    PhotosPicker(selection: $selection, matching: .screenshots) {
+                        Label("Vælg skærmbillede", systemImage: "photo")
+                    }
+                    Text("Billedet bliver på telefonen. Resultaterne slettes, når du forlader visningen eller skifter kilde.")
+                        .font(.footnote)
+                    if !problem.isEmpty { Text(problem) }
+                    if let frame {
+                        Toggle("Vis skærmbillede", isOn: $revealed)
+                        if revealed && phase == .active {
+                            MaskedDeviceFrame(image: frame)
+                                .accessibilityLabel("Valgt skærmbillede")
+                        }
+                    }
+                }
+                if frame != nil {
+                    Section("Kontrol · " + started.formatted(date: .omitted, time: .standard)) {
+                        ProgressView(value: Double(results.count), total: Double(checks.count))
+                        ForEach(results.indices, id: \.self) { i in
+                            Label(checks[i], systemImage: results[i] ? "checkmark.circle" : "exclamationmark.triangle")
+                                .accessibilityValue(results[i] ? "Ja" : "Nej")
+                        }
+                        if results.count < checks.count {
+                            Text(checks[results.count]).font(.headline)
+                            Button("Ja") { record(true) }.disabled(!revealed)
+                            Button("Nej · kræver rettelse") { record(false) }.disabled(!revealed)
+                        } else {
+                            Text("Gennemgået · " + String(results.filter { !$0 }.count) + " til rettelse")
+                        }
+                        Button("Fortryd seneste kontrol") { _ = results.popLast() }.disabled(results.isEmpty)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Testenhed")
+        .onChange(of: phase) { _, value in if value != .active { revealed = false } }
+        .onChange(of: remote) { _, _ in selection = nil; clear() }
+        .task(id: selection) {
+            clear()
+            guard let item = selection, !remote else { return }
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self),
+                      data.count <= 25_000_000, let image = UIImage(data: data)
+                else { throw DirectError.invalid }
+                try Task.checkCancellation()
+                frame = image
+                started = Date()
+            } catch {
+                if !Task.isCancelled { problem = "Kunne ikke åbne billedet. Vælg et skærmbillede på højst 25 MB." }
+            }
+        }
+    }
+
+    private func clear() {
+        frame = nil; results = []; problem = ""; revealed = false
+    }
+
+    private func record(_ value: Bool) {
+        guard revealed, phase == .active, results.count < checks.count else { return }
+        results.append(value)
+        if results.count == checks.count { revealed = false }
     }
 }
 #endif

@@ -1,0 +1,758 @@
+[
+  {
+    "id": 1,
+    "status": "source",
+    "evidence": "LabRoutineCatalog.swift:27,65 · Lokal prøve med egne linjer og enkel sortering, uden AI.",
+    "remaining": "Vis inddata og faktisk eksempelresultat uden konto",
+    "title": "Demonstrér skabelon"
+  },
+  {
+    "id": 2,
+    "status": "source",
+    "evidence": "LabProfile.swift:196 + LabRoutineCatalog.swift:35,48,53 · Rutiner viser trinene før inaktiv lagring",
+    "remaining": "Læs trin og annullér uden at oprette metode",
+    "title": "Gennemse rutiner før import"
+  },
+  {
+    "id": 3,
+    "status": "source",
+    "evidence": "LabProfile.swift:196 + LabRoutineCatalog.swift:27,39,41 · Tjenester vises inden import",
+    "remaining": "Sammenlign Morgenpost og Mødeforberedelse og kontrollér at intet login sker automatisk",
+    "title": "Se tjenester før import"
+  },
+  {
+    "id": 4,
+    "status": "source",
+    "evidence": "LabNavigation.swift:258,261 + LabDirectory.swift:193 · Botvælger skifter aktiv ejer",
+    "remaining": "Skift A-B-A og kontrollér usendt kladde",
+    "title": "Skift bot"
+  },
+  {
+    "id": 5,
+    "status": "source",
+    "evidence": "LabNavigation.swift:99,103 + LabDirectory.swift:190,191 · Tråd vælges inden for ejerens tråde",
+    "remaining": "Skift tråd og kontrollér isolation ved ens titler",
+    "title": "Skift mellem bottens tråde"
+  },
+  {
+    "id": 6,
+    "status": "source",
+    "evidence": "LabView.swift:475 + LabComputerView.swift:189,120 · Computerpanel åbnes med bottens id",
+    "remaining": "Par to bots og kontrollér at korrekt session åbnes",
+    "title": "Åbn dens computer"
+  },
+  {
+    "id": 7,
+    "status": "source",
+    "evidence": "LabProfileEditors.swift:172 + LabChat.swift:210,212 · Ændring af viden går til aktuel bot",
+    "remaining": "Ret et minde, prøv forældet version og forkert ejer",
+    "title": "Redigér gemt viden"
+  },
+  {
+    "id": 8,
+    "status": "source",
+    "evidence": "LabBotWork.swift:75,87 + LabBotPanels.swift:194,153,154 · Kun bekræftede trin indgår i redigerbar, inaktiv metode",
+    "remaining": "Lær af to godkendte trin, afvis ubekræftet kilde og kontrollér at hemmeligheder udelades",
+    "title": "Lær af udførte trin"
+  },
+  {
+    "id": 9,
+    "status": "source",
+    "evidence": "LabProfileEditors.swift:252,310 · Metodekopi til lokal plan eller påmindelse.",
+    "remaining": "Planlæg en navngiven metode og kontrollér valg af kørested og adfærd efter genåbning",
+    "title": "Planlæg metoden med kørested"
+  },
+  {
+    "id": 10,
+    "status": "source",
+    "evidence": "LabCloudView.swift:45,52 · Udbydervalg hentes og gemmes pr. ejer",
+    "remaining": "Gem to forskellige udbydere og genåbn hver bot",
+    "title": "Vælg udbyder pr. bot"
+  },
+  {
+    "id": 11,
+    "status": "source",
+    "evidence": "LabChatArtwork.swift:34 + LabView.swift:644 + LabCloudroom.swift:76,81 · Ruten følger PC-panelet, som viser valgt LocalAI-model og status. Ved lukning gendannes chatvalget.",
+    "remaining": "Kontrollér model før, under og efter PC-kald.",
+    "title": "Se kørested"
+  },
+  {
+    "id": 12,
+    "status": "source",
+    "evidence": "LabProfileEditors.swift:216,217 + LabView.swift:1211 · Kø åbner en kladde og chat sender ved tryk",
+    "remaining": "Åbn kladde, gå tilbage og verificér at ingen besked sendes før eget tryk",
+    "title": "Send en mobilkladde efter eget valg"
+  },
+  {
+    "id": 13,
+    "status": "source",
+    "evidence": "LabEventInbox.swift:69,63,45 · Tilføj, sæt på pause eller fjern Gmail og kalender pr. bot. Begrænset til disse to tjenester.",
+    "remaining": "Tilføj, deaktiver og slet ekstern beskedkanal pr. bot",
+    "title": "Administrér beskedkanaler"
+  },
+  {
+    "id": 14,
+    "status": "source",
+    "evidence": "LabComputerView.swift:114,189 · Parret enheds adresse og identifikation vises",
+    "remaining": "Kontrollér enhed efter parring, afbrydelse og glem",
+    "title": "Se enheden"
+  },
+  {
+    "id": 15,
+    "status": "source",
+    "evidence": "LabProfileEditors.swift:17,44,20 · Skills administreres pr. bot",
+    "remaining": "Slå én metode til og kontrollér anden bots valg",
+    "title": "Skift skills pr. bot"
+  },
+  {
+    "id": 16,
+    "status": "source",
+    "evidence": "LabNavigation.swift:258,264,268 · Botliste indeholder portræt og rolle",
+    "remaining": "Sammenlign to botters navne og ikke-tomme roller med VoiceOver",
+    "title": "Identificér bot ved portræt og rolle"
+  },
+  {
+    "id": 17,
+    "status": "source",
+    "evidence": "LabRooms.swift:455,456,225 · Rum kan optage og fjerne bots og deres tråde",
+    "remaining": "Fjern en bot og afprøv adgang til samme bilag",
+    "title": "Saml bots i rum"
+  },
+  {
+    "id": 18,
+    "status": "source",
+    "evidence": "LabNavigation.swift:196,198,217,218 · Projektets videnssamling vedhæfter kun valgte læste tekstbilag",
+    "remaining": "Vælg et bilag, prøv arkiveret og anden bots tråd og kontrollér afvisning",
+    "title": "Tilknyt en videnssamling"
+  },
+  {
+    "id": 19,
+    "status": "source",
+    "evidence": "LabDirectory.swift:235,238,242 + LabNavigation.swift:193,197 · Projekt grupperer tråde og bilag inden for ejeren",
+    "remaining": "Opløs projekt efter genstart og kontrollér at originale bilag bevares",
+    "title": "Saml tråde og bilag i projekt"
+  },
+  {
+    "id": 20,
+    "status": "source",
+    "evidence": "LabChat.swift:309,297 + LabView.swift:1060,1062 · Gren bekræftes med filtreret kontekst til valgt svar",
+    "remaining": "Forgren midt i tråd og kontrollér fravær af senere svar og værktøjsresultater",
+    "title": "Forgren med kontekst"
+  },
+  {
+    "id": 21,
+    "status": "source",
+    "evidence": "LabView.swift:803,813,982 · Ventende arbejde vises og åbnes uden at godkende",
+    "remaining": "Åbn fra I dag og se præcis samme opgave i tråden",
+    "title": "Vis arbejde til godkendelse"
+  },
+  {
+    "id": 22,
+    "status": "source",
+    "evidence": "LabDeliveryView.swift:205,210 · Åbner tekstkopi af dokument.",
+    "remaining": "Åbn genereret dokument i appen og sammenlign tekst med gemt fil",
+    "title": "Åbn arbejdsdokument"
+  },
+  {
+    "id": 23,
+    "status": "source",
+    "evidence": "LabDeliveryView.swift:215,221 · Linjeredigering. Eksportér inden lukning.",
+    "remaining": "Ret andet af to ens afsnit og sammenlign øvrig tekst",
+    "title": "Ret valgt afsnit"
+  },
+  {
+    "id": 24,
+    "status": "source",
+    "evidence": "LabView.swift:954,956,960,965 · Gamle og nye svar kan gennemgås",
+    "remaining": "Kontrollér at tidligere svar kan kopieres uden overskrivning af kladde",
+    "title": "Sammenlign versioner"
+  },
+  {
+    "id": 25,
+    "status": "source",
+    "evidence": "LabView.swift:527,1230,697 · Foto og tale kan startes fra chat",
+    "remaining": "Afvis derefter giv mikrofon- og kameratilladelse og fortsæt samme tråd",
+    "title": "Fortsæt med foto eller tale"
+  },
+  {
+    "id": 26,
+    "status": "source",
+    "evidence": "LabDeliveryView.swift:246 · Kontrolleret kilde-URL.",
+    "remaining": "Tryk på verificeret kilde og kontrollér adressen samt ugyldig URL",
+    "title": "Åbn kilde"
+  },
+  {
+    "id": 27,
+    "status": "source",
+    "evidence": "LabView.swift:965,486,488 + LabWorkflowVersions.swift:28 · Redigerbar kladde overføres til tekstworkflow med kontrol af oprindelig kladde",
+    "remaining": "Ret svar som kladde i workflow, annullér og gentag med ændret tråd",
+    "title": "Fortsæt i redigerbar flade"
+  },
+  {
+    "id": 28,
+    "status": "source",
+    "evidence": "LabChatShortcut.swift:15,18,36 + LabView.swift:740 · AppIntent åbner chat via Genveje",
+    "remaining": "Start fra Genveje med lukket app og kontrollér kladde uden automatisk afsendelse",
+    "title": "Start fra Genveje"
+  },
+  {
+    "id": 29,
+    "status": "gap",
+    "evidence": "EngineLab/Share · valgfrit delingsmål. Standardpakken til AltStore har fortsat kun genvej.",
+    "remaining": "Kræver separat app-id og App Group. Afprøv deling fra Safari.",
+    "title": "Send fra delingsark"
+  },
+  {
+    "id": 30,
+    "status": "source",
+    "evidence": "LabChatArtwork.swift:33 + LabView.swift:644,1089 · iPhone markeres ved lokalt valg",
+    "remaining": "Vælg lokal model med internet og PC slukket og kontrollér faktisk svar",
+    "title": "Vis lokalt kørested"
+  },
+  {
+    "id": 31,
+    "status": "source",
+    "evidence": "LabView.swift:712,713,632 · Lytning og tale styrer reaktioner",
+    "remaining": "Tal, afbryd og afspil med og uden reduceret bevægelse",
+    "title": "Reager på tale"
+  },
+  {
+    "id": 32,
+    "status": "source",
+    "evidence": "LabView.swift:471,637 + LabProfile.swift:147,171 · Profil åbner karakterstudie og hukommelse",
+    "remaining": "Åbn begge fra portrættet og skift bot",
+    "title": "Åbn personlighed og hukommelse"
+  },
+  {
+    "id": 33,
+    "status": "source",
+    "evidence": "LabView.swift:927,937,930,918 · Godkend og afvis er selvstændige kontroller",
+    "remaining": "Brug kun VoiceOver, afvis og godkend hver sin handling uden gentaget udførelse",
+    "title": "Godkend i tråden"
+  },
+  {
+    "id": 34,
+    "status": "source",
+    "evidence": "LabView.swift:1150,468 + LabChat.swift:302,313,314 · Viser mulig lokal samtalehistorik, ikke den færdige prompt",
+    "remaining": "Sammenlign udvalget med et lokalt kald og kontrollér trådskift",
+    "title": "Se samtalekontekst"
+  },
+  {
+    "id": 35,
+    "status": "source",
+    "evidence": "LabNavigation.swift:29,31 · Søgning omfatter titel, spørgsmål og svar inden for botten",
+    "remaining": "Søg på ord i svaret, skift mellem arkiv og anden bot",
+    "title": "Søg i historik"
+  },
+  {
+    "id": 36,
+    "status": "source",
+    "evidence": "LabProfileEditors.swift:172 + LabChat.swift:212 · Ændringer sendes til lager med omfang og versionskontrol",
+    "remaining": "Ret varig viden, genstart og verificér at anden bot ikke kan genkalde den",
+    "title": "Redigér varig viden"
+  },
+  {
+    "id": 37,
+    "status": "source",
+    "evidence": "LabSession.swift:10 directory.active · LabSession.swift:86 AgentRecord(owner:owner · LabSession.swift:55 store.tasks(owner:owner) · Valgt bot ejer nye opgaver.",
+    "remaining": "Skift bot, start en opgave og kontrollér isoleret historik.",
+    "title": "Tildel ejer"
+  },
+  {
+    "id": 38,
+    "status": "source",
+    "evidence": "LabCloud.swift:262 guard state.usage.attempts < state.settings.dailyCalls · LabCloud.swift:134 throw LabCloudFailure.budget · LabCloud.swift:273 state.usage.attempts += 1 · Dagligt kaldloft, ikke beløbsloft.",
+    "remaining": "Sæt loft til ét og kontrollér ingen ekstra netkald ved andet forsøg.",
+    "title": "Håndhæv forbrugsloft"
+  },
+  {
+    "id": 39,
+    "status": "source",
+    "evidence": "LabCharacterWork.swift:257 Text(item.message) · LabCharacterWork.swift:258 item.pending · LabCharacterWork.swift:288 Gennemgå · LabView.swift:810 Afventer din godkendelse · Ventestatus og forklaring på opgavekort.",
+    "remaining": "Åbn en afventende opgave og kontrollér forklaringen før godkendelse.",
+    "title": "Forklar ventende opgave"
+  },
+  {
+    "id": 40,
+    "status": "source",
+    "evidence": "LabComputerView.swift:274 info.existing · LabComputerView.swift:290 Genoptag det oprindelige · LabComputerView.swift:290 send(\"start\") · Start eller genoptag eksisterende skrivebord.",
+    "remaining": "Afbryd forbindelsen og genåbn samme skrivebord med en markørfil.",
+    "title": "Genåbn arbejdsrum"
+  },
+  {
+    "id": 41,
+    "status": "source",
+    "evidence": "LabComputerView.swift:340 Botfiler på PC · LabComputerView.swift:307 file.name · LabConnections.swift:72 LabServices.accounts(owner) · LabConnections.swift:202 saved(row) · Botfiler og konti findes i separate visninger.",
+    "remaining": "Sammenlign fil- og kontolister for to bots efter genåbning.",
+    "title": "Vis filer og konti"
+  },
+  {
+    "id": 42,
+    "status": "source",
+    "evidence": "LabProfileEditors.swift:91,95,106 · Efter aktivering kan en gemt opskrift kaldes med felter på iPhone. Ingen scriptkørsel.",
+    "remaining": "Gem en metode, genåbn og kontrollér om den kan kaldes som værktøj.",
+    "title": "Gem resultat som værktøj"
+  },
+  {
+    "id": 43,
+    "status": "source",
+    "evidence": "LabCharacterWork.swift:262 item.workPlan · LabCharacterWork.swift:264 ForEach(plan.tools.indices · LabCharacterWork.swift:265 stepTitle(plan.tools[index]) · Viser plan og trin fra opgaven.",
+    "remaining": "Sammenlign værktøjsrækkefølgen med den gemte plan.",
+    "title": "Vis plan"
+  },
+  {
+    "id": 44,
+    "status": "source",
+    "evidence": "LabView.swift:210 LabHandoffCard(chat: · LabBotPanels.swift:211 DisclosureGroup(\"Læs uddraget\") · LabBotPanels.swift:211 packet.excerpt · Modtager kan folde godkendt uddrag ud.",
+    "remaining": "Fold ud og kontrollér at kun valgt uddrag og spørgsmål er delt.",
+    "title": "Fold delegering ud"
+  },
+  {
+    "id": 45,
+    "status": "source",
+    "evidence": "LabCharacterWork.swift:278 Åbn tråden · LabCharacterWork.swift:278 action: open · LabView.swift:953 item.answer · LabView.swift:995 LabReceiptView(output:r.output) · Arbejdsvisning åbner tråden med resultat.",
+    "remaining": "Åbn en gammel opgave i en anden tråd og kontrollér det konkrete svar.",
+    "title": "Åbn resultat"
+  },
+  {
+    "id": 46,
+    "status": "source",
+    "evidence": "LabConnections.swift:106 case .mcp: · LabConnections.swift:107 LabServices.mcp · LabServices.swift:371 LabMCP.catalog · LabServices.swift:372 !tools.isEmpty · MCP kan hentes og tilsluttes som læseværktøj.",
+    "remaining": "Tilslut en testserver og afvis et ikke-læsbart værktøj.",
+    "title": "Tilslut udvidelse"
+  },
+  {
+    "id": 47,
+    "status": "source",
+    "evidence": "LabProfileEditors.swift:29 save(list) · LabProfileEditors.swift:82 LabRecipe(skill.instructions) · LabProfileEditors.swift:88 recipe.fill(values) · LabRecipe.swift:13 fields · LabRecipe.swift:18 func fill · Gemte instrukser fortolkes som felter.",
+    "remaining": "Gem to felter, genåbn og kontrollér begge værdier i kladden.",
+    "title": "Gem opskrift med felter"
+  },
+  {
+    "id": 48,
+    "status": "source",
+    "evidence": "LabBotPanels.swift:26 Godkend resterende opslag · LabBotPanels.swift:26 chat.continueReads(review) · LabBotPanels.swift:30 chat.readReview = nil · Afgrænset godkendelse før genoptagelse.",
+    "remaining": "Afvis først, godkend derefter én gang og optæl opslag.",
+    "title": "Godkend handling"
+  },
+  {
+    "id": 49,
+    "status": "source",
+    "evidence": "LabComputerView.swift:420 Send opgaven og den valgte fil · LabComputerView.swift:420 Dette kan starte Docker · PC-overførsel forklares før afsendelse.",
+    "remaining": "Vælg en fil og kontrollér teksten før afsendelse.",
+    "title": "Forklar computerhandling"
+  },
+  {
+    "id": 50,
+    "status": "source",
+    "evidence": "LabComputerView.swift:378 confirmAction = action · LabComputerView.swift:195 confirmAction?() · LabComputerView.swift:196 role: .cancel) { confirmAction = nil · Bekræftelse eller annullering af PC-opgave.",
+    "remaining": "Kontrollér at annullering giver nul job, bekræftelse ét.",
+    "title": "Godkend den"
+  },
+  {
+    "id": 51,
+    "status": "source",
+    "evidence": "LabComputerView.swift:329 send(\"cancel\" · LabComputerView.swift:318 job.result · LabComputerView.swift:318 Text(result) · Annullering og jobresultat vises, deloutput ikke bevist.",
+    "remaining": "Stop et job og kontrollér tilgængeligt output efter stop.",
+    "title": "Stop og vis output"
+  },
+  {
+    "id": 52,
+    "status": "source",
+    "evidence": "LabBotPanels.swift:140 $0.id != source.task.owner · LabBotPanels.swift:172 Picker(\"Modtager\" · LabBotPanels.swift:174 ForEach(others) · Viser mulige modtagerbots og udelukker afsenderen.",
+    "remaining": "Kontrollér deltagerliste med inaktiv modtager og to ens navne.",
+    "title": "Se deltagere"
+  },
+  {
+    "id": 53,
+    "status": "source",
+    "evidence": "LabRooms.swift · lokal regelanalyse i parallelle opgaver. Overlap og separat stop målt.",
+    "remaining": "Afprøv på iPhone. Flere samtidige sprogmodeller er ikke testet.",
+    "title": "Følg parallelle opgaver"
+  },
+  {
+    "id": 54,
+    "status": "source",
+    "evidence": "LabRooms.swift:486,492,55 · Manuelt godkendte bidrag og noter i samlet tekst.",
+    "remaining": "Få to bots til at bidrage og kontrollér navngivne dele i ét resultat.",
+    "title": "Samlet aflevering med bidrag"
+  },
+  {
+    "id": 55,
+    "status": "source",
+    "evidence": "LabProfileEditors.swift:270 plan.daily · LabProfileEditors.swift:265 Planlæg lokalt · LabBotWork.swift:133 plan.due · LabBotWork.swift:138 lastRun = now · Plan kan tildeles daglig gentagelse.",
+    "remaining": "Lad planen forfalde to gange og kontrollér højst én kørsel pr. periode.",
+    "title": "Gentag opgave"
+  },
+  {
+    "id": 56,
+    "status": "source",
+    "evidence": "LabProfileEditors.swift:270 plan.date.formatted · LabProfileEditors.swift:271 plan.localModel · LabProfileEditors.swift:249 Kør automatisk på iPhone · Tid og lokal model fremgår af planen.",
+    "remaining": "Sammenhold næste lokale klokkeslæt med visningen efter et døgnskift.",
+    "title": "Vis næste kørsel og enhed"
+  },
+  {
+    "id": 57,
+    "status": "source",
+    "evidence": "LabRooms.swift:479,12,23 · Seneste valg og begrundelse pr. navngivet emne.",
+    "remaining": "Få en beslutning ændret og kontrollér at resuméet viser ny beslutning og årsag.",
+    "title": "Opsummér beslutninger"
+  },
+  {
+    "id": 58,
+    "status": "source",
+    "evidence": "LabChat.swift:505,926,511 · Valgfri stop før første værktøj i tekstchat. Senere plantrin kan ændre sig.",
+    "remaining": "Kontrollér at planen kan læses før første værktøjskald.",
+    "title": "Vis plan før start"
+  },
+  {
+    "id": 59,
+    "status": "source",
+    "evidence": "LabComputerView.swift:279 Overtag skrivebordet · LabComputerView.swift:279 LabComputerScreen(owner: · LabComputerScreen.swift:126 Skrivebord i Docker · Åbn PC-skrivebord fra visningen.",
+    "remaining": "Åbn arbejdsvisningen og kontrollér at skærmen opdateres ved input.",
+    "title": "Åbn arbejdsvisning"
+  },
+  {
+    "id": 60,
+    "status": "source",
+    "evidence": "LabDeliveryView.swift:196,288 · Tekstdokumenter, svar, uddrag og log.",
+    "remaining": "Eksportér resultat og kontrollér fil, kildehenvisninger og tilknytning.",
+    "title": "Aflevér filer og kilder samlet"
+  },
+  {
+    "id": 61,
+    "status": "source",
+    "evidence": "LabCharacterWork.swift:272 Udførte trin · LabCharacterWork.swift:273 ForEach(item.receipts) · LabCharacterWork.swift:275 receipt.verified · LabCharacterWork.swift:274 item.deletedResults · Gennemførte trin vises med kvitteringsstatus.",
+    "remaining": "Sammenlign synlige trin med verificerede og slettede kvitteringer.",
+    "title": "Se trin"
+  },
+  {
+    "id": 62,
+    "status": "source",
+    "evidence": "LabProfileEditors.swift:64 values = [:] · LabProfileEditors.swift:88 recipe.fill(values) · LabProfileEditors.swift:115 chat.draft += result · Opskriften udfyldes med nye værdier i en kladde.",
+    "remaining": "Udfyld samme metode to gange og kontrollér ingen tidligere værdier genbruges.",
+    "title": "Genbrug med nye input"
+  },
+  {
+    "id": 63,
+    "status": "source",
+    "evidence": "AgentWorkPlan.swift:349 task.automaticReadRetry == nil · AgentWorkPlan.swift:139 !spec.changesData · AgentWorkPlan.swift:353 !task.receipts.contains(where: · PhoneAgentLoop.swift:1889 AgentWorkPlan.canRepeat · PhoneAgentLoop.swift:1890 task.automaticReadRetry = call.id · LabBotPanels.swift:17 Bekræftede opslag gentages ikke · Afgrænset genforsøg gemmes før gentagelse. Ingen generel garanti om eksterne handlinger.",
+    "remaining": "Afbryd efter første læsning og kontrollér ingen gentagen skrivning eller godkendt læsning.",
+    "title": "Genoptag ved fejl uden gentagelse"
+  },
+  {
+    "id": 64,
+    "status": "source",
+    "evidence": "LabRooms.swift:459,254,255 · Valgt rolle giver en særskilt opgave, som kan medtages i chatten.",
+    "remaining": "Vælg to roller og kontrollér at de styrer arbejdsdelingen.",
+    "title": "Vælg roller"
+  },
+  {
+    "id": 65,
+    "status": "source",
+    "evidence": "LabBotPanels.swift:181 TextField(\"Uddrag\" · LabBotPanels.swift:180 TextField(\"Spørgsmål\" · LabBotPanels.swift:185 chat.share(source.task · LabBotWork.swift:111 guard task.owner == active · LabBotWork.swift:119 guard bot.access.handoff · Spørgsmål og uddrag før godkendt overdragelse.",
+    "remaining": "Kontrollér fravær af vedhæftninger og kontoadgang hos modtager.",
+    "title": "Gennemse overdragelse"
+  },
+  {
+    "id": 66,
+    "status": "source",
+    "evidence": "LabCharacterWork.swift:267 plan.completionCheck · AgentRecord.swift:265 var resultsChecked · AgentRecord.swift:267 !evidence.isEmpty · AgentRecord.swift:270 plan.done != plan.total · Kontrollerer beviser og plantrin. Selve fritekstkriteriet vises kun.",
+    "remaining": "Prøv et besvaret trin med forkert resultat og kontrollér at fagligt kriterium ikke godkendes automatisk.",
+    "title": "Kontrollér acceptkriterium"
+  },
+  {
+    "id": 67,
+    "status": "source",
+    "evidence": "LabSession.swift:54 func records() · LabSession.swift:166 onChange: · LabSession.swift:55 store.tasks(owner:owner) · LabCharacterWork.swift:60 verifiedPlanProgress · Historik pr. ejer og løbende trinstatus.",
+    "remaining": "Lad en lang kørsel gå i baggrunden og kontrollér tråd og status ved retur.",
+    "title": "Følg lang session"
+  },
+  {
+    "id": 68,
+    "status": "source",
+    "evidence": "LabChat.swift:521,533,542 · Tekstjob stoppes før revision af samme id. Kræver manuel afsendelse og ingen usikre handlinger.",
+    "remaining": "Ret en igangværende opgave og kontrollér at den oprindelige retning faktisk stoppes.",
+    "title": "Ret undervejs"
+  },
+  {
+    "id": 69,
+    "status": "source",
+    "evidence": "LabDeliveryView.swift:288,210,280 · Tekstkrav kontrolleres automatisk og eksporteres med før og efter samt valgfri log.",
+    "remaining": "Aflevér ændring med testlog og sammenlign versionerne.",
+    "title": "Aflevér ændringer og testresultater"
+  },
+  {
+    "id": 70,
+    "status": "source",
+    "evidence": "LabDeliveryView.swift:174,178 · Entydig URL på samme linje som påstanden.",
+    "remaining": "Tryk på én påstand og kontrollér at den rigtige kilde åbnes.",
+    "title": "Åbn kilde fra påstand"
+  },
+  {
+    "id": 71,
+    "status": "source",
+    "evidence": "LabDeliveryView.swift:184,185 · Skelner læste sider og søgeresultater.",
+    "remaining": "Åbn besøgshistorik og adskil søgeresultater fra faktisk læste sider.",
+    "title": "Se besøgte sider"
+  },
+  {
+    "id": 72,
+    "status": "source",
+    "evidence": "LabComputerView.swift:279 Overtag skrivebordet · LabComputerScreen.swift:126 Skrivebord i Docker · LabComputerScreen.swift:137 confirmEnter = true · Manuel overtagelse af Docker-skrivebord. Automatisk loginpause ikke dokumenteret.",
+    "remaining": "Overtag login på testkonto og kontrollér at input ikke gemmes i agenthistorik.",
+    "title": "Overtag ved login"
+  },
+  {
+    "id": 73,
+    "status": "source",
+    "evidence": "LabDeliveryView.swift:151,152,153 · Tekst, billedkort eller oplæsning. Ingen lydfil.",
+    "remaining": "Vælg tekst, billede og lyd fra samme opgave på telefonen.",
+    "title": "Vælg leverance"
+  },
+  {
+    "id": 74,
+    "status": "source",
+    "evidence": "EngineLab/LabView.swift:Ret opgave — Redigering peger på opgavens id.",
+    "remaining": "Ret én opgave og kontrollér efter genstart, at ingen anden blev ændret.",
+    "title": "Redigér i opgaven"
+  },
+  {
+    "id": 75,
+    "status": "source",
+    "evidence": "EngineLab/LabView.swift:chat.file — Deling bruger dokumentets kvitterings-id.",
+    "remaining": "Eksportér to revisioner og kontrollér filindhold og ejer.",
+    "title": "Eksportér version"
+  },
+  {
+    "id": 76,
+    "status": "source",
+    "evidence": "LabChat.swift:559,570 · Chatkommando med klokkeslæt.",
+    "remaining": "Skriv en tidsbestemt påmindelse i chat og kontrollér planens tidspunkt.",
+    "title": "Opret påmindelse i chat"
+  },
+  {
+    "id": 77,
+    "status": "source",
+    "evidence": "EngineLab/LabReminders.swift:schedule — Lokale notifikationer med tilladelse og kalendertrigger.",
+    "remaining": "Lås iPhone og kontrollér præcis én notifikation, gentag uden tilladelse.",
+    "title": "Modtag aktiv henvendelse"
+  },
+  {
+    "id": 78,
+    "status": "source",
+    "evidence": "LabChat.swift:233,236,246 · Nye påmindelser. Svar lægges i trådens kø.",
+    "remaining": "Svar fra låst skærm efter skift af bot og kontrollér destinations-id.",
+    "title": "Svar i samme tråd"
+  },
+  {
+    "id": 79,
+    "status": "source",
+    "evidence": "LabEventInbox.swift:39,94,103 · Antalsbaseret plan ved aktivitet og genåbning.",
+    "remaining": "Udløs ny mail med appen lukket, genåbn og kontrollér dubletter og valgt konto.",
+    "title": "Start fra ny mail"
+  },
+  {
+    "id": 80,
+    "status": "source",
+    "evidence": "LabEventInbox.swift:82,94,103 · Kalender tælles ved aktivitet og genåbning.",
+    "remaining": "Udløs kalenderaktivitet med appen lukket, genåbn og kontrollér dubletter og valgt konto.",
+    "title": "Start fra kalenderhændelse"
+  },
+  {
+    "id": 81,
+    "status": "source",
+    "evidence": "EngineLab/LabConnections.swift:SecureField — MCP og OpenAPI har nøgleinput, nulstillet ved ny adresse.",
+    "remaining": "Skift tjeneste, roter testnøgle og kontrollér efter genstart.",
+    "title": "Indsæt API-nøgle pr. tjeneste"
+  },
+  {
+    "id": 82,
+    "status": "source",
+    "evidence": "EngineLab/LabWorkflowVersions.swift:Gem version — Versioner gemmes pr. bot.",
+    "remaining": "Gem to versioner, genstart og skift bot.",
+    "title": "Gem workflowversioner"
+  },
+  {
+    "id": 83,
+    "status": "source",
+    "evidence": "EngineLab/LabWorkflowVersions.swift:divergence — Begge tekstflows bruger samme input.",
+    "remaining": "Sammenlign samme input med to valgte versioner.",
+    "title": "Sammenlign samme input"
+  },
+  {
+    "id": 84,
+    "status": "source",
+    "evidence": "EngineLab/LabTextWorkflow.swift:divergence — Første forskellige eller manglende trin findes.",
+    "remaining": "Afprøv forskellige længder og ens sluttekst efter forskelligt mellemtrin.",
+    "title": "Find første afvigende trin"
+  },
+  {
+    "id": 85,
+    "status": "source",
+    "evidence": "EngineLab/LabWorkflowVersions.swift:purpose — Manuel tekstautomation har formål og trin.",
+    "remaining": "Gem og genåbn en dansk beskrivelse.",
+    "title": "Beskriv automation"
+  },
+  {
+    "id": 86,
+    "status": "source",
+    "evidence": "LabEventInbox.swift:45,50 · Udløser og valgfri lokal handling i kanalen.",
+    "remaining": "Kontrollér både udløser og handling for gemte workflows.",
+    "title": "Se trigger og handling"
+  },
+  {
+    "id": 87,
+    "status": "source",
+    "evidence": "EngineLab/LabWorkflowVersions.swift:sampleResult — Prøvekørsel med egen eksempeltekst.",
+    "remaining": "Kør med flytilstand og kontrollér at kladden ikke sendes.",
+    "title": "Prøvekør med eksempeldata"
+  },
+  {
+    "id": 88,
+    "status": "source",
+    "evidence": "LabComputerView.swift:500,529 · Godkendt Android-testenhed kræver særskilt bro.",
+    "remaining": "Vælg en konkret fysisk testenhed.",
+    "title": "Vælg testenhed"
+  },
+  {
+    "id": 89,
+    "status": "source",
+    "evidence": "EngineLab/LabComputerView.swift:LabDeviceReview — Kildernes placering fremgår eksplicit.",
+    "remaining": "Verificér tydelig lokal og fjern mærkning også uden PC.",
+    "title": "Se lokal/fjern"
+  },
+  {
+    "id": 90,
+    "status": "source",
+    "evidence": "LabComputerView.swift:485,534 · Sessionsstatus i billedvisning.",
+    "remaining": "Følg en telefon fra start til afbrydelse.",
+    "title": "Følg enhedssession"
+  },
+  {
+    "id": 91,
+    "status": "source",
+    "evidence": "LabComputerView.swift:489,539 · Android-billede, endnu ingen fysisk enhed.",
+    "remaining": "Sammenhold fjernbillede og telefon efter rotation.",
+    "title": "Vis enhedsskærm"
+  },
+  {
+    "id": 92,
+    "status": "source",
+    "evidence": "EngineLab/LabComputerView.swift:LabDeviceReview — Næste manuelle kontrol vises i billedgennemgangen.",
+    "remaining": "Bekræft og fortryd trin og kontrollér næste spørgsmål.",
+    "title": "Vis næste kontrol"
+  },
+  {
+    "id": 93,
+    "status": "source",
+    "evidence": "LabBridge/android_monitor.py · lokal tekstmaskering før overførsel. Test med simuleret OCR.",
+    "remaining": "Prøv rigtig OCR og appskift på Android med syntetiske oplysninger.",
+    "title": "Skjul følsomme værdier"
+  },
+  {
+    "id": 94,
+    "status": "source",
+    "evidence": "EngineLab/LabProfile.swift:makeUIView — Indlejret browser.",
+    "remaining": "Åbn en testside og kontrollér navigation.",
+    "title": "Vis browser"
+  },
+  {
+    "id": 95,
+    "status": "source",
+    "evidence": "EngineLab/LabComputerScreen.swift:review.title — Manuelt aktivt felt vises.",
+    "remaining": "Kontrollér trin før og efter feltgodkendelse.",
+    "title": "Vis aktivt trin"
+  },
+  {
+    "id": 96,
+    "status": "source",
+    "evidence": "lab_computer.py og LabComputerScreen.swift · styringsskift på isoleret Test-skrivebord med samme session. Testet med simuleret skrivebord.",
+    "remaining": "Afprøv på parret iPhone og PC. Gamle delte skriveborde bruger fortsat tidligere protokol.",
+    "title": "Overtag og fortsæt"
+  },
+  {
+    "id": 97,
+    "status": "source",
+    "evidence": "EngineLab/LabComputerScreen.swift:BrowserChecklist.save — Genbrugelig manuel liste over felttyper, ikke automatisk genafspilning.",
+    "remaining": "Gem, genstart, tjek anden bot og slet.",
+    "title": "Gem browserforløb"
+  },
+  {
+    "id": 98,
+    "status": "source",
+    "evidence": "EngineLab/LabComputerScreen.swift:BrowserChecklistEditor — Bruger gennemgår felttyper manuelt.",
+    "remaining": "Kontrollér felter mod en testformular med skjulte værdier.",
+    "title": "Gennemse felter"
+  },
+  {
+    "id": 99,
+    "status": "gap",
+    "evidence": "lab_computer.py · lokal prøveformular med accept, afvisning og afvisning af gentagne kald.",
+    "remaining": "Mangler verificeret kvittering fra en rigtig ekstern formular.",
+    "title": "Kvittering for indsendelse"
+  },
+  {
+    "id": 100,
+    "status": "source",
+    "evidence": "LabChecks/UITests/HomeAppearanceTests.swift:testDanishJourney — Gemmer skærmbilleder i XCTest.",
+    "remaining": "Find billedet i resultatpakken.",
+    "title": "Gem UI-skærmbillede"
+  },
+  {
+    "id": 101,
+    "status": "source",
+    "evidence": "LabChecks/UITests/HomeAppearanceTests.swift:testDanishJourney — Registrerer udførte testtrin.",
+    "remaining": "Kontrollér log mod faktisk tryk.",
+    "title": "Registrér betjent kontrol"
+  },
+  {
+    "id": 102,
+    "status": "source",
+    "evidence": "LabChecks/UITests/HomeAppearanceTests.swift:testDanishJourney — Starter rejsen to gange.",
+    "remaining": "Kør to gennemløb med samme starttilstand.",
+    "title": "Gentag brugerrejsen"
+  },
+  {
+    "id": 103,
+    "status": "source",
+    "evidence": "LabChecks/UITests/HomeAppearanceTests.swift:testDanishJourney — Danske testkommandoer med tilladte kontroller.",
+    "remaining": "Kør dansk script og afvis ukendt kontrol.",
+    "title": "Beskriv UI-test på dansk"
+  },
+  {
+    "id": 104,
+    "status": "source",
+    "evidence": "LabChecks/UITests/HomeAppearanceTests.swift:testDanishJourney — Kræver synligt og trykbart slutmål.",
+    "remaining": "Test skjult slutmål.",
+    "title": "Angiv synligt slutmål"
+  },
+  {
+    "id": 105,
+    "status": "source",
+    "evidence": "LabChecks/UITests/HomeAppearanceTests.swift:testDanishJourney — Stopper ved første manglende kontrol.",
+    "remaining": "Fjern anden kontrol og kontrollér fejlens trin-id.",
+    "title": "Find første afvigelse"
+  },
+  {
+    "id": 106,
+    "status": "source",
+    "evidence": "LabChecks/UITests/HomeAppearanceTests.swift:testDanishJourney — Genafspiller registrerede scripttrin, ikke frie fingerbevægelser.",
+    "remaining": "Sammenlign navn og rækkefølge i begge gennemløb.",
+    "title": "Optag og afspil forløb"
+  },
+  {
+    "id": 107,
+    "status": "source",
+    "evidence": "LabChecks/compare_frames.py:compare — Pixelafvigelse og område i referencepar.",
+    "remaining": "Sammenlign native skærmbilleder ved normal og stor tekst.",
+    "title": "Sammenlign referencebillede"
+  },
+  {
+    "id": 108,
+    "status": "source",
+    "evidence": "EngineLab/LabTestProgress.swift:LabFrameSample — Valgfri måling af billedintervaller over 50 ms.",
+    "remaining": "Kør -LabFrameMeter under streaming på fysisk iPhone og kontrollér log.",
+    "title": "Mål hakken mens svar streames"
+  }
+]

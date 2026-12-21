@@ -63,13 +63,65 @@ public struct AgentMailEvidence: Codable, Sendable {
         let inbox = #"(?:(?:e[-‑]?)?mails?(?: i (?:min )?(?:gmail|indbakke))?|(?:noget(?: ulæst)? i )?"# + mailbox + ")"
         let need = #"(?:tage stilling til|svare på|besvare|reagere på|følge op på|gøre noget ved|handle på)"#
         let duty = #"(?:(?:jeg (?:skal|bør|må)|(?:skal|bør) jeg) "# + need + #"|jeg skal svare(?: snarest)?|kræver,? (?:(?:min |mit )?(?:opmærksomhed|svar|handling)|at jeg gør noget))"#
-        let indirect = #"(?:(?:kan|vil|kunne) du (?:lige )?)?(?:se|tjek(?:ke)?|undersøg(?:e)?|find(?:e)? ud af),? om der (?:er|ligger)"#
-        let ask = "(?:(?:" + indirect + #"|er der|ligger der|hvad er der(?: af)?|har jeg(?: fået| modtaget)?|hvilke) |(?:(?:kan|vil) du (?:lige )?)?(?:vis(?: mig)?|tjek|gennemgå|find|se efter) (?:(?:min )?(?:indbakke|gmail) for )?)"#
+        let modal = #"(?:(?:kan|vil|kunne) du (?:lige )?)?"#
+        let inspect = #"(?:se|kig(?:ge)?|tjek(?:ke)?|undersøg(?:e)?|find(?:e)? ud af)"#
+        let indirect = modal + inspect + #",? om (?:der (?:er|ligger)|jeg har (?:fået|modtaget))"#
+        let ask = "(?:(?:" + indirect + #"|er der|ligger der|hvad er der(?: af)?|har jeg(?: fået| modtaget)?|hvilke) |"# + modal + #"(?:vis(?:e)?(?: mig)?|tjek(?:ke)?|gennemgå|find(?:e)?|se efter|kig(?:ge)? efter) (?:(?:min )?(?:indbakke|gmail) for )?)"#
+        // Importance itself expresses a triage request, without a separate duty clause.
+        let importance = ask + #"(?:(?:de|nogle|nogen|nye|ulæste|mine|en) ){0,3}vigtig(?:e)? (?:(?:nye|ulæste) )?(?:e[-‑]?)?mails?(?: i (?:min )?(?:gmail|indbakke))?"#
+        let importantInInbox = ask + #"noget vigtigt i "# + mailbox
         let subjectFirst = ask + scope + inbox + #",? (?:(?:som|der|hvor) )?"# + duty
         let actionFirst = #"(?:skal|bør) jeg "# + need + #" (?:nogen af |nogle af )?"# + scope + inbox
-        let pattern = #"^(?:"# + subjectFirst + "|" + actionFirst + #")(?:\? vis frister og afsendere)?\s*[?.!]*$"#
+        let pattern = #"^(?:"# + subjectFirst + "|" + actionFirst + "|" + importance + "|" + importantInInbox + #")(?:\? vis frister og afsendere)?\s*[?.!]*$"#
         guard value.range(of: pattern, options: .regularExpression) != nil else { return nil }
         return value.contains("ulæst") ? "in:inbox is:unread" : "in:inbox"
+    }
+
+    // Explicit filters are separate from a broad triage request. Every term
+    // must be consumed. A Gmail importance flag is different from asking us
+    // to assess urgency, so request it only when the user names the flag.
+    public static func filteredInboxQuery(_ text: String, now: Date = Date(), calendar: Calendar = .current) -> String? {
+        guard text.utf8.count <= 320 else { return nil }
+        let value = text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator:" ")
+        let intro = #"^(?:(?:kan|vil) du (?:lige )?)?(?:vis(?:e)?(?: mig)?|find(?:e)?|tjek(?:ke)?|har jeg(?: fået| modtaget)?|er der) (?:mine )?(?:nye )?(ulæste )?(?:vigtige? )?(?:e[-‑]?)?mails?"#
+        let flag = #"(?: (?:som gmail har markeret|markeret) som (vigtige?))?"#
+        let sender = #"(?: fra (?!\d{4}-\d{2}-\d{2}\b)([\p{L}\d][\p{L}\d._+-]*(?:@[\p{L}\d.-]+\.[\p{L}]{2,})?))?"#
+        let topic = #"(?: (om|med emnet) ([\p{L}\d][\p{L}\d-]*))?"#
+        let day = #"(?: (?:fra )?(i dag|i går|\d{4}-\d{2}-\d{2}))?[?.!]*$"#
+        guard let regex = try? NSRegularExpression(pattern:intro + flag + sender + topic + day),
+              let result = regex.firstMatch(in:value,range:NSRange(value.startIndex...,in:value)) else { return nil }
+        func field(_ index:Int) -> String? {
+            Range(result.range(at:index),in:value).map { String(value[$0]) }
+        }
+        guard field(2) != nil || field(3) != nil || field(5) != nil || field(6) != nil else { return nil }
+        var terms = ["in:inbox"]
+        if field(1) != nil { terms.append("is:unread") }
+        if field(2) != nil { terms.append("is:important") }
+        if let name = field(3) {
+            guard name != "i", name.range(of:#"^\d{4}-\d{2}-\d{2}$"#,options:.regularExpression) == nil else { return nil }
+            terms.append("from:\"\(name)\"")
+        }
+        if let word = field(5) {
+            terms.append((field(4) == "med emnet" ? "subject:" : "") + "\"\(word)\"")
+        }
+        if let day = field(6) {
+            var local = Calendar(identifier:.gregorian)
+            local.timeZone = calendar.timeZone
+            let start:Date
+            if day == "i dag" || day == "i går" {
+                guard let date = local.date(byAdding:.day,value:day == "i dag" ? 0 : -1,to:now) else { return nil }
+                start = local.startOfDay(for:date)
+            } else {
+                let parts = day.split(separator:"-").compactMap { Int($0) }
+                guard parts.count == 3, parts[0] >= 1970,
+                      let date = local.date(from:DateComponents(year:parts[0],month:parts[1],day:parts[2])),
+                      [.year,.month,.day].map({ local.component($0,from:date) }) == parts else { return nil }
+                start = local.startOfDay(for:date)
+            }
+            guard let end = local.date(byAdding:.day,value:1,to:start) else { return nil }
+            terms += ["after:\(Int(start.timeIntervalSince1970)-1)", "before:\(Int(end.timeIntervalSince1970))"]
+        }
+        return terms.joined(separator:" ")
     }
 
     static func inboxReviewQuery(for task: AgentRecord) -> String? {
@@ -78,13 +130,13 @@ public struct AgentMailEvidence: Codable, Sendable {
               task.hasSharedFile != true, task.photoInput == nil, !task.hasIndexedFilePassages,
               task.messageNotes?.isEmpty != false, task.editKind == nil, task.requiresArtifact != true,
               task.approved == nil, !task.hasUncertainChange else { return nil }
-        return inboxReviewQuery(task.goal)
+        return inboxReviewQuery(task.goal) ?? filteredInboxQuery(task.goal)
     }
 
-    func inboxReview(unread: Bool) throws -> String {
+    func inboxReview(unread: Bool, filtered: Bool = false) throws -> String {
         guard let rows = previewHeaders, rows.count <= 8, rows.map(\.id) == messageIDs,
               Set(messageIDs).count == messageIDs.count, !accountID.isEmpty else { throw PhoneAgentError.missing }
-        let scope = unread ? "ulæste mails i indbakken" : "mails i indbakken"
+        let scope = (unread ? "ulæste mails i indbakken" : "mails i indbakken") + (filtered ? " med dine filtre" : "")
         if rows.isEmpty { return "Gmail fandt ingen \(scope) ved dette opslag." }
         let ranked = rows.enumerated().sorted { ($0.element.priority, $0.offset) < ($1.element.priority, $1.offset) }
         let count = rows.filter { $0.priority < 3 }.count
@@ -114,7 +166,7 @@ public struct AgentMailEvidence: Codable, Sendable {
     /// binding and explicit service grant are still checked at dispatch.
     public static func requestsLookup(_ text: String) -> Bool {
         if asksForAccessStatus(text) || disallowsMailboxIntent(text) { return false }
-        if inboxReviewQuery(text) != nil { return true }
+        if inboxReviewQuery(text) != nil || filteredInboxQuery(text) != nil { return true }
         guard text.utf8.count <= 4_000, requested(in: text),
               text.range(of: #"(?i)[«»“”‘’"'\n]|\b(?:ikke|aldrig|uden|don.t|never|not|without|vedhæft\w*|vedlagte|indsat\w*|nedenstående|attached|pasted|skriv\w*|udkast\w*|formul[eé]r\w*|oversæt\w*|omskriv\w*|draft|compose|write|translate|hvordan|how|adgang|access|(?:denne|følgende|this|following) (?:e[-‑]?)?mail)\b"#, options: .regularExpression) == nil else { return false }
         let action = #"(?i)\b(?:læs(?:e)?|find(?:e)?|gennemgå|gennemse|tjek(?:ke)?|hent(?:e)?|søg(?:e)?|åbn(?:e)?|vis(?:e)?|read|check|fetch|search|show)\b"#
@@ -299,7 +351,7 @@ public struct AgentMailEvidence: Codable, Sendable {
         // for a model-generated proposal. Do not treat quoted verbs as intent.
         let frame = AgentChatIntent.writingFrame(task.goal) ?? task.goal
         let wantsSource = #"(?i)\b(?:læs(?:e)?|find(?:e)?|slå op|hent(?:e)?|tjek(?:ke)?|kig(?:ge)?|gennem(?:gå|se)|undersøg(?:e)?|søg(?:e)?|åbn(?:e)?|vis(?:e)?|sammenhold|sammenlign|brug|opsumm[eé]r|resum[eé]r|besvar|read|check|search|show|summari[sz]e|fetch|look up|from my|i min|in my|fra min|seneste|nyeste|ulæste|har jeg (?:fået|modtaget)|er der|hvad står|hvem har|hvornår|did i receive|unread|latest)\b"#
-        if !referencesThread(frame), inboxReviewQuery(frame) == nil,
+        if !referencesThread(frame), inboxReviewQuery(frame) == nil, filteredInboxQuery(frame) == nil,
            frame.range(of: wantsSource, options: .regularExpression) == nil { return false }
         let direct = #"(?i)\b(?:i (?:min |den )?(?:gmail|indbakke)\b|in (?:my |the )?(?:gmail|mailbox|inbox)\b)"#
         if task.userRequest.range(of: direct, options: .regularExpression) != nil { return true }

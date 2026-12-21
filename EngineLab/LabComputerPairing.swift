@@ -134,7 +134,7 @@ import Security
         request.httpBody = packet.base64EncodedData()
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = bridge ? 230 : action == "start" ? 140 : 20
-        let decrypted = try await exchange(request, url: url, key: key, aad: aad, isScreen: action == "screen")
+        let decrypted = try await exchange(request, url: url, key: key, aad: aad, isScreen: action == "screen" || action == "phoneFrame")
         try Task.checkCancellation()
         guard let result = try JSONSerialization.jsonObject(with: decrypted) as? [String:Any] else {
             throw DirectError.invalid

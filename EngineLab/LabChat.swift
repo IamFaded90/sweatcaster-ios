@@ -66,11 +66,62 @@ struct LabCloudRequest {
     let options:[LabCatalogEntry]
 }
 
+private struct LabStreamGate {
+    private var run: UUID?
+    private var owner: UUID?
+    private var thread: UUID?
+    private var bytes = 0
+
+    mutating func begin(owner: UUID, thread: UUID) -> UUID {
+        let id = UUID()
+        self.owner = owner
+        self.thread = thread
+        run = id
+        bytes = 0
+        return id
+    }
+
+    mutating func end(_ id: UUID) {
+        if run == id { run = nil }
+    }
+
+    mutating func accept(_ id: UUID, owner: UUID, thread: UUID, count: Int) -> Bool {
+        guard run == id, self.owner == owner, self.thread == thread, count > bytes else { return false }
+        bytes = count
+        return true
+    }
+}
+
+private enum LabBotModelChoice {
+    static func key(_ owner: UUID) -> String { "EngineLab.selected." + owner.uuidString }
+
+    static func resolve(owner: UUID, threadChoice: String?, installed: [String],
+                        defaults: UserDefaults = .standard) -> (model: String, automatic: Bool) {
+        let saved = defaults.string(forKey:key(owner))
+        let legacy = defaults.string(forKey:"EngineLab.selected")
+        let requested = threadChoice ?? saved ?? legacy
+        let available = [requested, saved, legacy].compactMap { $0 }
+            .first { installed.contains($0) } ?? installed.first ?? ""
+        return (available, requested == "auto")
+    }
+}
+
+private enum LabHistoryScope {
+    static func matching(_ rows: [AgentRecord], model: String, provider: String?) -> [AgentRecord] {
+        rows.filter { $0.model == model && $0.cloudProvider == provider }
+    }
+}
+
 @MainActor final class LabChat: ObservableObject {
     @Published var models = LabMoEPack.chatModels
-    @Published var selected = UserDefaults.standard.string(forKey:"EngineLab.selected") ?? "" {
-        didSet { UserDefaults.standard.set(selected,forKey:"EngineLab.selected") }
+    @Published var selected = "" {
+        didSet {
+            if !restoringSelection, !selected.isEmpty, session != nil, !autoPick {
+                UserDefaults.standard.set(selected, forKey: LabBotModelChoice.key(bot.id))
+            }
+        }
     }
+    private var restoringSelection = false
     @Published var autoPick = false
     @Published var web = false
     @Published var cloudRequest:LabCloudRequest?
@@ -151,6 +202,7 @@ struct LabCloudRequest {
     @Published var attachment: String?
     @Published var revise: UUID?
     @Published var status = ""
+    private var streamGate = LabStreamGate()
     @Published var preview = ""
     @Published var notice = ""
     @Published var timing = ""
@@ -183,19 +235,28 @@ struct LabCloudRequest {
         if current == nil { selected = models.first?.id ?? "" }
         do {
             session = try LabSession(root:root)
+            #if canImport(UIKit)
+            LabReplyHandler.shared.chat = self
+            #endif
             try refresh()
             restoreModel()
         } catch { notice = error.localizedDescription }
     }
     private func restoreModel() {
-        guard let id = bot.thread.model else { return }
-        autoPick = id == "auto"
-        if !autoPick && models.contains(where:{ $0.id == id }) { selected = id }
+        let choice = LabBotModelChoice.resolve(owner:bot.id, threadChoice:bot.thread.model,
+                                               installed:models.map { $0.id })
+        restoringSelection = true
+        defer { restoringSelection = false }
+        autoPick = choice.automatic
+        selected = choice.model
     }
     func saveModel() {
         let value = autoPick ? "auto" : selected
         let thread = bot.selected
-        navigate { try $0.editThread(thread) { $0.model = value } }
+        let owner = bot.id
+        if !value.isEmpty, navigate({ try $0.editThread(thread) { $0.model = value } }) {
+            UserDefaults.standard.set(value, forKey:LabBotModelChoice.key(owner))
+        }
     }
     func openTask(_ item:AgentRecord) -> Bool {
         guard item.owner == bot.id, ownerRows.contains(where:{ $0.id == item.id }),
@@ -227,6 +288,27 @@ struct LabCloudRequest {
         } catch { notice = "Vælg højst tre forskellige dynamiske opslag, eller fjern først den valgte forbindelse." }
     }
     // Queue only text. Grants, attachments and confirmations never enter the queue.
+    func queueReply(key: String, thread: UUID, text: String) {
+        guard let session, (1...8000).contains(text.count),
+              let owner = directory.bots.first(where: { bot in
+                  bot.plans?.contains { $0.key(bot.id) == key && $0.origin == thread } == true
+              }) else { notice = "Svaret kunne ikke knyttes til en plan."; return }
+        do {
+            try session.update { directory in
+                try directory.editBot(owner.id) { bot in
+                    guard let i = bot.threads.firstIndex(where: { $0.id == thread }),
+                          (bot.threads[i].queue?.count ?? 0) < 20 else {
+                        throw PhoneAgentError.invalid("Tråden mangler, eller køen er fuld.")
+                    }
+                    let queue = bot.threads[i].queue ?? []
+                    bot.threads[i].queue = queue + [LabQueued(text: text)]
+                }
+            }
+            directory = session.directory
+            notice = "Svar gemt i den oprindelige tråds kø hos \(owner.name)."
+        } catch { notice = error.localizedDescription }
+    }
+
     func queueDraft() {
         let text = draft.trimmingCharacters(in:.whitespacesAndNewlines)
         guard let session, !text.isEmpty, text.count <= 8000, (bot.thread.queue?.count ?? 0) < 20,
@@ -263,6 +345,37 @@ struct LabCloudRequest {
         }.map(\.id))
         facts = try session.store.memories(owner:session.owner)
     }
+    private func scopedContext(_ session: LabSession) -> [AgentRecord] {
+        let boundary = UserDefaults.standard.double(forKey:"EngineLab.start")
+        return rows.filter { session.belongs($0) && ($0.conversationID != nil || $0.created.timeIntervalSince1970 >= boundary) }
+    }
+
+    private static func chatTurns(_ records: [AgentRecord], excluding: UUID? = nil) -> [PhoneModels.ChatExchange] {
+        records.filter { $0.state == .completed && $0.id != excluding && $0.hasSharedFile != true &&
+            $0.receipts.isEmpty && $0.isSharedExcerpt != true && $0.revision == nil && !$0.requiresEvidence &&
+            $0.requiresArtifact != true && $0.pending == nil && !$0.answer.isEmpty
+        }.suffix(6).map { PhoneModels.ChatExchange(prompt:$0.goal, reply:$0.answer) }
+    }
+
+    func contextPreview(branch: UUID?) -> String {
+        guard let session else { return "" }
+        let scoped = scopedContext(session)
+        let history: [PhoneModels.ChatExchange]
+        if let branch {
+            guard let index = scoped.firstIndex(where: { $0.id == branch }),
+                  !Self.chatTurns([scoped[index]]).isEmpty else { return "" }
+            let anchor = scoped[index]
+            history = Self.chatTurns(LabHistoryScope.matching(Array(scoped[...index]),
+                                                              model:anchor.model, provider:anchor.cloudProvider))
+        } else {
+            if let attachment { return attachment }
+            guard cloudLabel == nil, !web, connection == nil, revise == nil, let model = current else { return "" }
+            let turns = Self.chatTurns(LabHistoryScope.matching(scoped, model:model.id, provider:nil))
+            history = PhoneModels.ChatExchange.recent(turns, for: draft.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return history.map { "Bruger: \($0.prompt)\nAssistent: \($0.reply)" }.joined(separator:"\n\n")
+    }
+
     @discardableResult func navigate(_ change: (inout LabDirectory) throws -> Void) -> Bool {
         guard !busy, let session else { return false }
         do {
@@ -310,6 +423,10 @@ struct LabCloudRequest {
                 if bot.id == owner { connection = nil }
             }
             try session.purge(owner:owner,thread:thread) { LabPolicy.forget(task:$0) }
+            // Deleting an inactive conversation does not trigger a selection change.
+            let liveThreads = Set(session.directory.bots.flatMap(\.threads).map(\.id))
+            drafts = drafts.filter { liveThreads.contains($0.key) }
+            if thread == nil { UserDefaults.standard.removeObject(forKey: LabBotModelChoice.key(owner)) }
             try syncSelection(session)
         } catch { try? refresh(); notice = error.localizedDescription }
     }
@@ -438,6 +555,59 @@ struct LabCloudRequest {
         } catch { notice = reason(error) }
     }
 
+    struct ToolPlan: Identifiable {
+        let id = UUID()
+        let names: [String]
+    }
+    @Published var previewTools = false
+    @Published private(set) var waitingPlan: ToolPlan?
+    private var acceptedPlan: UUID?
+    func acceptPlan(_ id: UUID) {
+        guard waitingPlan?.id == id else { return }
+        acceptedPlan = id
+    }
+    private func reviewFirstTool(_ tool: String, record: AgentRecord) async throws {
+        let plan = ToolPlan(names: [tool] + (record.workPlan?.tools ?? []).filter { $0 != tool })
+        waitingPlan = plan
+        acceptedPlan = nil
+        defer { waitingPlan = nil; acceptedPlan = nil }
+        let limit = ProcessInfo.processInfo.systemUptime + 120
+        while acceptedPlan != plan.id {
+            try Task.checkCancellation()
+            guard ProcessInfo.processInfo.systemUptime < limit else {
+                work?.cancel()
+                throw CancellationError()
+            }
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+        try Task.checkCancellation()
+    }
+    func stopForRevision() {
+        guard busy, let active = work, let row = rows.last,
+              row.state == .running || row.state == .queued,
+              row.conversationID == bot.selected, row.owner == bot.id,
+              row.cloudProvider == nil, row.pending == nil, row.receipts.isEmpty,
+              row.hasSharedFile != true, row.isSharedExcerpt != true, row.photoInput == nil,
+              !row.hasUncertainChange, draft.count <= 2000, !draft.isEmpty else {
+            notice = "Stop først opgaven og kontrollér eventuelle handlinger før rettelse."
+            return
+        }
+        active.cancel()
+        Task { @MainActor in
+            await active.value
+            guard !busy, bot.id == row.owner, bot.selected == row.conversationID,
+                  let saved = rows.last, saved.id == row.id, saved.runID == row.runID,
+                  saved.pending == nil, saved.receipts.isEmpty, !saved.hasUncertainChange,
+                  [.paused,.needsHelp,.completed].contains(saved.state),
+                  !draft.isEmpty, !web, connection == nil, attachment == nil, revise == nil else {
+                notice = "Kontrollér opgavens status før du fortsætter. Ingen rettelse er sendt."
+                return
+            }
+            revise = saved.id
+            notice = "Gennemgå rettelsen. Send fortsætter samme opgave."
+        }
+    }
+
     func stop() { work?.cancel() }
     // Model selection can only nominate an account. LabServices.access still
     // requires an explicit reviewed grant before making any remote request.
@@ -449,6 +619,34 @@ struct LabCloudRequest {
             send(resuming:nil,approve:false,approved:nil,restored:nil,voiceTurn:voiceTurn)
         }
         let text = draft.trimmingCharacters(in:.whitespacesAndNewlines)
+        #if canImport(UIKit)
+        if voiceTurn == nil, text.lowercased().hasPrefix("/mind "), connection == nil, !web, attachment == nil, revise == nil {
+            let parts = text.split(separator: " ", maxSplits: 2)
+            guard bot.access.reminders, parts.count == 3, parts[2].count <= 8000,
+                  let time = LabReminders.nextTime(String(parts[1]))
+            else { notice = "Tillad påmindelser og skriv fx /mind 15:30 Ring hjem."; return }
+            let owner = bot.id
+            let plan = LabPlan(prompt: String(parts[2]), date: time, daily: false, origin: bot.selected)
+            busy = true
+            work = Task {
+                defer { busy = false; work = nil }
+                do {
+                    guard try await LabReminders.schedule(plan, owner: owner) else {
+                        notice = "Tjek tidspunkt og tillad notifikationer."; return
+                    }
+                    do {
+                        try Task.checkCancellation()
+                        guard let session, bot.id == owner, bot.access.reminders else { throw PhoneAgentError.missing }
+                        try session.update { try $0.editBot(owner) { $0.plans = ($0.plans ?? []) + [plan] } }
+                        directory = session.directory
+                        if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
+                        notice = "Påmindelse gemt i Planer · " + time.formatted()
+                    } catch { LabReminders.remove([plan], owner: owner); throw error }
+                } catch { notice = error.localizedDescription }
+            }
+            return
+        }
+        #endif
         guard !text.isEmpty, connection == nil, !web, attachment == nil, revise == nil, current != nil,
               bot.access.services, bot.access.suggestTools != false,
               !AgentMailEvidence.requestsLookup(text), !Self.accessQuestion(text),
@@ -514,10 +712,21 @@ struct LabCloudRequest {
         } catch { notice = reason(error) }
     }
 
+    private func allowsEvent(_ plan: LabPlan) -> Bool {
+        guard let account = plan.eventAccount else { return true }
+        #if canImport(UIKit)
+        guard bot.access.services, let data = UserDefaults.standard.data(forKey: "lab.watch.\(bot.id).\(account)"),
+              let cursor = try? JSONDecoder().decode(LabEventCursor.self, from: data) else { return false }
+        return cursor.paused == false && cursor.model == plan.localModel
+        #else
+        return false
+        #endif
+    }
+
     func runDue(now:Date = Date()) {
         guard !busy, let session, bot.access.reminders, cloudRequest == nil, readReview == nil,
               connection == nil, !web, mailRequest == nil, assistant == nil, toolChoice == nil, attachment == nil, revise == nil, draft.isEmpty,
-              let plan = bot.plans?.first(where: { $0.due(at:now) && $0.localModel == current?.id }),
+              let plan = bot.plans?.first(where: { $0.due(at:now) && $0.localModel == current?.id && allowsEvent($0) }),
               let current else { return }
         do {
             let (worker,created) = try session.scheduled(plan,model:current.id,now:now)
@@ -630,9 +839,7 @@ struct LabCloudRequest {
         }
         let source = resuming == nil ? attachment : nil
         let wantsWeb = web && resuming == nil && source == nil && revise == nil
-        // Keep the original app's last explicit context reset when opening pre-thread history.
-        let boundary = UserDefaults.standard.double(forKey:"EngineLab.start")
-        let contextRows = rows.filter { session.belongs($0) && ($0.conversationID != nil || $0.created.timeIntervalSince1970 >= boundary) }
+        let contextRows = scopedContext(session)
         let prior = contextRows.last
         let continuing = prior.map { AgentContinuation.explicitDocumentEdit(goal,previous:$0,hasSharedMaterial:source != nil) != nil || AgentContinuation.explicitCostUpdate(goal,previous:$0,hasSharedMaterial:source != nil) != nil || AgentContinuation.explicitShortening(goal,previous:$0,hasSharedMaterial:source != nil) != nil } ?? false
         let editing = resuming == nil ? (revise.flatMap { id in contextRows.first { $0.id == id } } ?? (continuing && grant == nil && !wantsWeb ? prior : nil)) : nil
@@ -687,8 +894,14 @@ struct LabCloudRequest {
                 return
             }
             #endif
-            GGUFPhoneRuntime.releaseIdleWeights()
-            guard let choice = LabPolicy.pick(goal,source:source != nil,models:models) else {
+            // Preserve a reusable model. Retry the estimate once without idle weights
+            // if their memory footprint prevented every candidate from fitting.
+            var candidate = LabPolicy.pick(goal,source:source != nil,models:models)
+            if candidate == nil {
+                GGUFPhoneRuntime.releaseIdleWeights()
+                candidate = LabPolicy.pick(goal,source:source != nil,models:models)
+            }
+            guard let choice = candidate else {
                 #if canImport(UIKit)
                 LabMetrics.shared.mark(.auto,models.isEmpty ? .unavailable : .memory)
                 #endif
@@ -699,7 +912,7 @@ struct LabCloudRequest {
         }
         let model = approved == nil ? current : nil
         guard let modelID = approved?.modelID ?? model?.id else { notice = "Vælg eller hent en model."; return }
-        let previous = contextRows.filter { $0.model == modelID }
+        let previous = LabHistoryScope.matching(contextRows, model:modelID, provider:approved?.label)
         // A model switch must not silently revise an older same-model task.
         let last = (grant != nil || wantsWeb) ? nil : editing
         if let resuming, resuming.model != modelID { notice = "Vælg opgavens oprindelige model først."; return }
@@ -737,8 +950,7 @@ struct LabCloudRequest {
                     item.requiresArtifact != true && item.receipts.isEmpty && item.pending == nil &&
                     AgentChatIntent.classify(item.goal,hasSharedMaterial:false) == .conversation
                 if chat {
-                    let turns = previous.filter { $0.state == .completed && $0.id != item.id && $0.hasSharedFile != true && $0.receipts.isEmpty }
-                        .suffix(6).map { PhoneModels.ChatExchange(prompt:$0.goal, reply:$0.answer) }
+                    let turns = Self.chatTurns(previous, excluding: item.id)
                     try await converse(&item,turns:turns,model:model,session:session,cloud:approved)
                 } else {
                     status = grant.map { "Forbereder opslag · " + $0.label } ?? (wantsWeb ? "Forbereder websøgning" : (approved?.label ?? "Arbejder lokalt"))
@@ -771,6 +983,7 @@ struct LabCloudRequest {
                     }
                     let personalContext = approved == nil && item.cloudProvider == nil && !wantsWeb && grant == nil && item.isSharedExcerpt != true
                         ? session.directory.personalNoteContext(for: goal) : ""
+                    let requireReview = previewTools && voiceTurn == nil
                     _ = try await session.run(item,model:{ [self] prompt, rules in
                         if let approved {
                             self.status = "Cloud · " + approved.label
@@ -780,7 +993,11 @@ struct LabCloudRequest {
                         }
                         guard let model else { throw PhoneAgentError.missing }
                         return try await self.infer(model,prompt:prompt,rules:rules + personalContext,structured:true,history:[])
-                    },review:reviewer,web:wantsWeb,connection:grant,onChange:{ [weak self] task in
+                    },review:reviewer,web:wantsWeb,connection:grant,beforeFirstTool:{ [weak self] tool, record in
+                        guard requireReview else { return }
+                        guard let self else { throw CancellationError() }
+                        try await self.reviewFirstTool(tool, record: record)
+                    },onChange:{ [weak self] task in
                         self?.status = task.message
                         if let index = self?.rows.firstIndex(where:{ $0.id == task.id }) { self?.rows[index] = task }
                     })
@@ -812,6 +1029,12 @@ struct LabCloudRequest {
     }
     #endif
 
+    private func streamPreview(_ partial: String, run: UUID) {
+        guard busy, work?.isCancelled != true,
+              streamGate.accept(run, owner: bot.id, thread: bot.selected, count: partial.utf8.count) else { return }
+        preview = Qwen35HauhauCS.removingEmptyThinkingPrefix(partial, streaming:true)
+    }
+
     private func infer(_ model: GGUFPhoneModel, prompt: String, rules: String, structured: Bool,
                        history: [PhoneModels.ChatExchange], probe: Bool = false) async throws -> String {
         try Task.checkCancellation()
@@ -827,6 +1050,8 @@ struct LabCloudRequest {
         defer { LabVoiceGate.endInference() }
         if probe { GGUFPhoneRuntime.releaseIdleWeights() }
         #endif
+        let streamID = streamGate.begin(owner: bot.id, thread: bot.selected)
+        defer { streamGate.end(streamID) }
         let cap = LabPolicy.limit(model,structured:structured)
         let limit = !structured && bot.thread.effort == .fast ? min(cap,192) : cap
         #if canImport(UIKit)
@@ -839,7 +1064,10 @@ struct LabCloudRequest {
             let answer: String
             do {
                 answer = try await FlashMoEPhone.stream(modelDir:model.url, messages:messages,
-                maxTokens:min(Int(limit),2048), onReady:{}, onText:{ _ in })
+                maxTokens:min(Int(limit),2048), onReady:{}, onText:{ [weak self] partial in
+                    guard !structured, !probe else { return }
+                    Task { @MainActor [weak self] in self?.streamPreview(partial, run: streamID) }
+                })
             } catch FlashMoEPhone.Failure.memory { throw GGUFPhoneRuntime.Failure.memoryPressure }
               catch FlashMoEPhone.Failure.temperature { throw GGUFPhoneRuntime.Failure.thermalPressure }
               catch FlashMoEPhone.Failure.truncated { throw PhoneAgentGenerationError.truncated }
@@ -852,7 +1080,7 @@ struct LabCloudRequest {
         let report = try await GGUFPhoneRuntime.generate(model,prompt:prompt,instructions:rules,history:history,
             maximumTokens:limit,taskContext:structured,objectReply:structured,
             reuseWeights:!probe,recordProfile:!probe) { [weak self] partial in
-                if !structured && !probe { self?.preview = Qwen35HauhauCS.removingEmptyThinkingPrefix(partial,streaming:true) }
+                if !structured && !probe { self?.streamPreview(partial, run: streamID) }
             }
         try Task.checkCancellation()
         #if canImport(UIKit)

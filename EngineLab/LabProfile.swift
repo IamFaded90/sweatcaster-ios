@@ -254,6 +254,10 @@ struct LabProfile: View {
     private var workspace: some View {
         VStack(alignment:.leading,spacing:14) {
             Label("Lokalt arbejdsrum på iPhone",systemImage:"iphone").font(.headline)
+            DisclosureGroup("Del tekst og links fra andre apps") {
+                Text("I Genveje skal du oprette en genvej med handlingen Åbn kladde i FadedAI Test. Slå Vis i delingsark til under Detaljer. Vælg tekst og URL-adresser som input. Sæt handlingens Tekst til Genvejsinput. Gem genvejen som Del med FadedAI.")
+                Text("Vælg Del → Del med FadedAI i Safari eller en anden app. Gennemse indholdet og vælg, om det skal lægges i kladden. Du sender selv beskeden.")
+            }.font(.subheadline)
             Text("Åbn en midlertidig browser. Sider og login deles ikke med chatten eller andre bots. Sessionen lukkes, når du går tilbage.").font(.footnote).foregroundStyle(.secondary)
             Button("Åbn browser",systemImage:"safari") { browser = true }.buttonStyle(.borderedProminent)
             Divider()

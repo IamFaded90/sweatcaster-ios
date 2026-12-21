@@ -16,12 +16,28 @@ public enum AgentToolDiscovery {
         !tool.changesData && !tool.approval && tool.replaySafe && tool.name != spec.name
     }
 
+    // Keep instructions at both ends of a long turn. These excerpts are
+    // ranking hints only; tool authorization and arguments use the full turn.
+    private static func windows(_ text: String) -> [String] {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !value.isEmpty else { return [] }
+        let units = value.utf16
+        if units.count <= 200 { return [value] }
+        let start = String(decoding: units.prefix(200), as: UTF16.self)
+        let end = String(decoding: units.suffix(200), as: UTF16.self)
+        var parts = [start, end]
+        if units.count > 400 {
+            parts.append(String(decoding: units.dropFirst((units.count - 200) / 2).prefix(200), as: UTF16.self))
+        }
+        return parts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
     /// Avoid spending the entire embedding budget on the first 16 entries
     /// in registration order. Preserve registration order on lexical misses.
     public static func embeddingCandidates(_ scoped: [AgentToolSpec], query: String) -> [AgentToolSpec] {
         let reads = scoped.filter(eligible)
         guard reads.count > 16 else { return reads }
-        let preferred = ranked([String(query.prefix(160))], allowed: reads)
+        let preferred = ranked(windows(query), allowed: reads)
         let names = Set(preferred)
         let head = preferred.compactMap { name in reads.first { $0.name == name } }
         return Array((head + reads.filter { !names.contains($0.name) }).prefix(16))
@@ -41,7 +57,7 @@ public enum AgentToolDiscovery {
     private static func preferredRead(_ catalog: [AgentToolSpec], scores: [String: Float],
                                       query: String) -> (winner: Int, slots: [Int])? {
         guard scores.count >= 2 else { return nil }
-        let terms = Set(words(String(query.prefix(360))).filter { $0.count >= 3 && !filler.contains($0) })
+        let terms = Set(windows(query).flatMap(words).filter { $0.count >= 3 && !filler.contains($0) })
         var ranked: [(index: Int, score: Float)] = []
         for (i, tool) in catalog.enumerated() where eligible(tool) {
             guard let similarity = scores[tool.name], similarity.isFinite, (-1...1).contains(similarity) else { continue }
@@ -137,7 +153,7 @@ public enum AgentToolDiscovery {
     /// Kilde/01 discoverTools. Promote full-name matches and plan dependencies
     /// without dropping the remaining authorized choices or supplying arguments.
     static func ordered(_ allowed: [AgentToolSpec], task: AgentRecord, required: Set<String>, semantic: [String:Float] = [:]) -> [AgentToolSpec] {
-        let queries = [task.goal, task.clarifications.last].compactMap { $0.map { String($0.prefix(200)) } }
+        let queries = windows(task.goal) + (task.clarifications.last.map(windows) ?? [])
         let named = ranked(queries, allowed: allowed)
         let terms = Set(queries.flatMap(words))
         let strong = named.filter { words($0).isSubset(of: terms) }
@@ -148,7 +164,7 @@ public enum AgentToolDiscovery {
         // the catalog, including tools the model can explicitly reconsider.
         // Keep the installed embedding's vote when lexical ranking runs again.
         // Kilde SelectedWork.discoverTools: do not activate or add a new tool.
-        let semanticBest = preferredRead(allowed, scores: semantic, query: String(task.userRequest.suffix(360)))
+        let semanticBest = preferredRead(allowed, scores: semantic, query: task.userRequest)
             .map { [allowed[$0.winner].name] } ?? []
         // Off Grid toolEmbeddingRouter: keep a lookup next to its matching
         // detail operation. The local plan's known input edges take priority

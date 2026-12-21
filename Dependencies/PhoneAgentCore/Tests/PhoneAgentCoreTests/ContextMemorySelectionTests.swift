@@ -19,6 +19,17 @@ final class ContextMemorySelectionTests: XCTestCase {
         return item
     }
 
+    func testExplicitAgreementScopeAndRemoval() throws {
+        let db = try AgentTaskStore()
+        let item = try task(db)
+        let note = try remember(db, item, "Aftalt: Vent med at sende.", at: 100)
+        try remember(db, item, "Ikke aftalt: cykeltur fredag", at: 200)
+        XCTAssertEqual(try db.contextMemories(owner: item.owner, query: "musik"), [note])
+        XCTAssertTrue(try db.contextMemories(owner: UUID(), query: "musik").isEmpty)
+        try db.forget(note.id)
+        XCTAssertTrue(try db.contextMemories(owner: item.owner, query: "musik").isEmpty)
+    }
+
     func testLatestMatchingRevisionWinsWithoutChangingOrMergingPersistedRecords() throws {
         let db = try AgentTaskStore()
         let source = try task(db)

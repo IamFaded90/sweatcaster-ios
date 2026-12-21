@@ -650,13 +650,18 @@ import FoundationNetworking
         print("PASS account pinning, bot and thread separation, one grant, Gmail search, message and thread")
 
         let store = try AgentTaskStore(path:":memory:")
-        let ask = AgentRecord(owner:alice,goal:"Har jeg fået nye e-mails som jeg skal tage stilling til?",model:"fixture")
-        try store.save(ask)
-        let inbox = try LabServices.access(for:ask,grant:LabServiceGrant(owner:alice,row:account))!
-        let reviewed = try await PhoneAgentLoop(store:store).run(ask.id,tools:inbox.specs,
-            model:{ _,_ in throw DirectError.rejected },
-            execute:{ try await inbox.perform($0,record:$1) },useMemory:false,requiredReads:["mail_find"],planning:true,compactProfile:true)
-        precondition(reviewed.state == .completed && reviewed.answer.contains("Test"))
+        for goal in ["Har jeg fået nye e-mails som jeg skal tage stilling til?",
+                     "Kan du kigge om jeg har fået vigtig e-mails"] {
+            let ask = AgentRecord(owner:alice,goal:goal,model:"fixture")
+            try store.save(ask)
+            let inbox = try LabServices.access(for:ask,grant:LabServiceGrant(owner:alice,row:account))!
+            let reviewed = try await PhoneAgentLoop(store:store).run(ask.id,tools:inbox.specs,
+                model:{ _,_ in throw DirectError.rejected },
+                execute:{ try await inbox.perform($0,record:$1) },useMemory:false,requiredReads:["mail_find"],planning:true,compactProfile:true)
+            precondition(reviewed.state == .completed && reviewed.answer.contains("Test"))
+            precondition(reviewed.calls.count == 1 && reviewed.calls.first?.tool == "mail_find" &&
+                         reviewed.calls.first?.input == "in:inbox" && reviewed.receipts.count == 1 && reviewed.deliveryEvidence == Set(reviewed.receipts.map { $0.id }))
+        }
         print("PASS PhoneAgentLoop classified Danish Gmail triage, confirmed result from fixture only")
 
         profile = "wrong@example.org"

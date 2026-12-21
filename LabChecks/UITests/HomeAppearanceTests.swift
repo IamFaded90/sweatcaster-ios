@@ -106,3 +106,40 @@ final class HomeAppearanceTests: XCTestCase {
         XCTAssertEqual(slider.value as? String, initial)
     }
 }
+
+extension HomeAppearanceTests {
+    // Danish, allow-listed interaction language. No account or destructive controls.
+    func testDanishJourney() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.kellyvv.phoneclaw")
+        let route = ProcessInfo.processInfo.environment["LAB_REJSE"] ??
+            "Se home.shore\nTryk Botprofil\nSe Rediger profil\nTryk Luk\nTryk Arbejde\nSe Filtrér opgaver"
+        let allowed: Set<String> = ["home.shore","Botprofil","Rediger profil","Luk","Arbejde",
+            "Filtrér opgaver","Åbn menu","Samtale","PC","Stemmesamtale","Afslut samtale"]
+        let steps = route.split(separator:"\n").map { $0.split(separator:" ",maxSplits:1).map(String.init) }
+        guard steps.count <= 40, steps.last?.first == "Se",
+              steps.allSatisfy({ $0.count == 2 && ["Se","Tryk"].contains($0[0]) && allowed.contains($0[1]) }) else {
+            return XCTFail("Brug Tryk eller Se med en kendt kontrol. Afslut med Se.")
+        }
+        var recorded: [String] = []
+        defer {
+            let log = XCTAttachment(string: recorded.joined(separator:"\n"))
+            log.name = "Udførte trin"; log.lifetime = .keepAlways; add(log)
+        }
+        for pass in 1...2 {
+            app.launch()
+            let script = pass == 1 ? steps : recorded.map { $0.split(separator:" ", maxSplits:1).map(String.init) }
+            for (index, step) in script.enumerated() {
+                let name = "\(pass)-\(index+1) " + step.joined(separator:" ")
+                let control = app.buttons[step[1]].firstMatch
+                let visible = control.waitForExistence(timeout:8) && control.isHittable
+                let shot = XCTAttachment(screenshot:app.screenshot())
+                shot.name = name; shot.lifetime = .keepAlways; add(shot)
+                guard visible else { return XCTFail("Første afvigelse ved " + name) }
+                if step[0] == "Tryk" { control.tap() }
+                if pass == 1 { recorded.append(step.joined(separator:" ")) }
+            }
+            app.terminate()
+        }
+    }
+}

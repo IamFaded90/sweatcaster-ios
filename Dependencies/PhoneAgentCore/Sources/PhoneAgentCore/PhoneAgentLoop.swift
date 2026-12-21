@@ -458,7 +458,7 @@ public enum PhoneAgentContextError: LocalizedError {
                               try AgentMailEvidence.boundAccount(in: task) == result.accountID else {
                             throw PhoneAgentError.invalid("Gmail-opslaget kunne ikke bekræftes. Jeg kan ikke vurdere dine mails endnu.")
                         }
-                        task.answer = try result.inboxReview(unread: inboxQuery == "in:inbox is:unread")
+                        task.answer = try result.inboxReview(unread: inboxQuery.split(separator: " ").contains("is:unread"), filtered: AgentMailEvidence.inboxReviewQuery(task.goal) == nil)
                         task.deliveryEvidence = [receipt.id]
                         task.state = .completed
                         task.message = "Gmail-overblik fra søgeresultater"
@@ -1313,7 +1313,11 @@ public enum PhoneAgentContextError: LocalizedError {
                             task.exchanges.append("Metoden mangler verificerede opslag fra " + missing.joined(separator: ", ") + ". Udfør dem eller spørg konkret efter det, der mangler.")
                             if incompleteAnswers >= 3 {
                                 task.state = .needsHelp
-                                task.message = "Jeg kan ikke kontrollere hele opgaven endnu. Mangler " + missing.compactMap { catalog[$0]?.title }.joined(separator: ", ")
+                                if missing.contains("mail_find") {
+                                    task.message = "Jeg kunne ikke bekræfte søgningen i Gmail. Jeg ved derfor ikke, om der er relevante mails. Prøv igen."
+                                } else {
+                                    task.message = "Jeg kan ikke kontrollere hele opgaven endnu. Mangler " + missing.compactMap { catalog[$0]?.title }.joined(separator: ", ")
+                                }
                                 try commit(&task)
                                 return task
                             }
@@ -1657,7 +1661,7 @@ public enum PhoneAgentContextError: LocalizedError {
                 if !spec.changesData, failedReads[call.tool]?.contains(call.input) == true {
                     task.pending = nil; task.needsFreshPlanning = true
                     repeatedReads += 1
-                    task.exchanges.append("Dette opslag mislykkedes i denne kørsel. Brug en anden tilladt kilde, eller bed om den konkrete manglende oplysning.")
+                    task.exchanges.append("Dette opslag mislykkedes i denne kørsel. Erstat ikke kilden. Bed om den konkrete manglende oplysning.")
                     if repeatedReads >= 2 {
                         task.state = .needsHelp
                         task.message = task.currentReceipts.last(where: { !$0.verified && $0.tool == call.tool })?.output ?? "Opslaget lykkedes ikke."
@@ -1939,7 +1943,7 @@ public enum PhoneAgentContextError: LocalizedError {
                     let names = try AgentToolDiscovery.names(call.input, allowed: allowedTools)
                     task.describedTools = Array(Set((task.describedTools ?? []) + names)).sorted()
                 }
-                task.exchanges.append(receipt.verified ? "Udført trin: \(call.tool). Kvittering \(call.id)." : "Ubekræftet trin: \(call.tool). Brug det ikke som bevis. Vælg et andet tilladt opslag eller en kortere forespørgsel på samme kilde. Du kan rette plan på næste læsekald. Spørg ved en afgørende mangel.")
+                task.exchanges.append(receipt.verified ? "Udført trin: \(call.tool). Kvittering \(call.id)." : "Ubekræftet trin: \(call.tool). Brug det ikke som bevis. Erstat ikke kilden. Følg fejlbeskeden, og spørg brugeren ved manglende oplysninger.")
                 result.toolCallId = call.id.uuidString; result.messageId = UUID().uuidString; result.role = "tool"; result.content = receipt.output
                 try commit(&task, events: [result])
                 if task.state == .needsHelp || task.state == .paused { return task }

@@ -67,7 +67,7 @@ extension AgentRecord {
             if let i = remaining.firstIndex(of: name) { remaining.remove(at: i) }
         }
         for item in current.reversed() where pending?.id != item.id && used.insert(item.id).inserted {
-            consume(item.tool)
+            if item.verified { consume(item.tool) }
             result.append(.init(id: item.id.uuidString, name: item.tool, phase: item.verified ? .verified : .unconfirmed))
         }
         result.reverse()

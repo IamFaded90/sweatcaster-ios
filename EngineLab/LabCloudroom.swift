@@ -73,6 +73,14 @@ struct LabCloudroom: View {
 
     var body: some View {
         Form {
+            Section("Kørested") {
+                Label(localAI ? "PC · LocalAI" : "PC · Cloudroom", systemImage: "desktopcomputer")
+                if localAI && connected {
+                    Text(selected.isEmpty ? "Vælg først en model" : selected).font(.headline)
+                }
+                if busy { ProgressView("Kontakter serveren") }
+                Text("Når du lukker, bruges chattens tidligere valg igen.").font(.footnote)
+            }
             NavigationLink("Via Tailscale · par med PC") {
                 BridgePanel(owner: owner, cloud: !localAI, text: prompt, useAnswer: useAnswer)
             }
@@ -96,7 +104,7 @@ struct LabCloudroom: View {
                 }
                 Section(localAI ? "Prøv et spørgsmål uden historik" : "Agent på serveren") {
                     if localAI {
-                        Picker("Model", selection: $selected) {
+                        Picker("Model", selection: Binding(get: { selected }, set: { if !busy { selected = $0 } })) {
                             Text("Vælg model").tag("")
                             ForEach(models, id: \.self) { Text($0).tag($0) }
                         }
