@@ -123,6 +123,43 @@ private enum LabHistoryScope {
     }
     private var restoringSelection = false
     @Published var autoPick = false
+    struct SearchOffer: Identifiable {
+        let id = UUID()
+        let owner: UUID
+        let thread: UUID
+        let draft: String
+        let query: String
+        let exa: Bool
+    }
+    @Published var searchOffer: SearchOffer?
+
+    func offerSearch(_ query: String) {
+        guard !busy, !web, connection == nil, attachment == nil, revise == nil else {
+            notice = "Start et nyt opslag uden bilag eller anden forbindelse."; return
+        }
+        guard bot.access.web, LabWeb.Settings().search else {
+            notice = "Websøgning er slået fra for denne bot eller under Værktøjer."; return
+        }
+        guard cloudLabel == nil, current != nil else {
+            notice = "Tryk på iPhone øverst i chatten, og vælg en model på telefonen. Så kan jeg søge på nettet."; return
+        }
+        let exa = LabWeb.Settings().exa || (try? LabWeb.braveCredential()) == nil
+        searchOffer = SearchOffer(owner: bot.id, thread: bot.selected, draft: draft, query: query, exa: exa)
+    }
+
+    func confirmSearch(_ request: SearchOffer, terms: String) {
+        let value = terms.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.count <= 400, request.owner == bot.id, request.thread == bot.selected,
+              request.draft == draft, !busy, !web, connection == nil, attachment == nil, revise == nil,
+              bot.access.web, LabWeb.Settings().search, current != nil, cloudLabel == nil,
+              cloudRequest == nil, session != nil else {
+            notice = "Jeg har ikke søgt endnu. Åbn søgningen igen, og tjek teksten, før du fortsætter."; return
+        }
+        draft = "Søg på nettet efter " + value
+        send(resuming: nil, approve: false, approved: nil, restored: nil, searchExa: request.exa)
+        if !busy { draft = request.draft }
+    }
+
     @Published var web = false
     @Published var cloudRequest:LabCloudRequest?
     @Published var readReview:LabReadReview?
@@ -647,6 +684,22 @@ private enum LabHistoryScope {
             return
         }
         #endif
+        if voiceTurn == nil, !text.isEmpty, !web, connection == nil, attachment == nil,
+           revise == nil, !AgentMailEvidence.requestsLookup(text), let session {
+            let last = scopedContext(session).last
+            let previous = last.flatMap { row -> String? in
+                guard row.state == .completed, row.hasSharedFile != true, row.isSharedExcerpt != true,
+                      row.receipts.allSatisfy({ $0.tool == "web_search" || $0.tool == "web_read" }),
+                      row.context.isEmpty, row.photoInput == nil, row.revision == nil,
+                      !AgentMailEvidence.requestsLookup(row.goal), row.goal.count <= 400 else { return nil }
+                return row.goal
+            }
+            if let query = LabSearchIntent.query(text, previous: previous,
+                    currentTopic: AgentChatIntent.classify(text, hasSharedMaterial: false) == .publicLookup) {
+                offerSearch(query)
+                return
+            }
+        }
         guard !text.isEmpty, connection == nil, !web, attachment == nil, revise == nil, current != nil,
               bot.access.services, bot.access.suggestTools != false,
               !AgentMailEvidence.requestsLookup(text), !Self.accessQuestion(text),
@@ -801,8 +854,10 @@ private enum LabHistoryScope {
     func send(resuming:AgentRecord? = nil,approve:Bool = false) {
         send(resuming:resuming,approve:approve,approved:nil,restored:nil)
     }
-    private func send(resuming:AgentRecord?,approve:Bool,approved:LabCloudRun?,restored:LabServiceGrant?,confirmedEdit:AgentRecord? = nil,voiceTurn:UUID? = nil) {
+    private func send(resuming:AgentRecord?,approve:Bool,approved:LabCloudRun?,restored:LabServiceGrant?,confirmedEdit:AgentRecord? = nil,voiceTurn:UUID? = nil,searchExa:Bool? = nil) {
         guard !busy, let session else { return }
+        let useWeb = self.web || searchExa != nil
+        if searchExa != nil && (self.web || connection != nil || revise != nil || attachment != nil || cloudLabel != nil) { return }
         if let resuming {
             guard session.belongs(resuming),
                   let saved = try? session.store.load(resuming.id,owner:session.owner),
@@ -817,11 +872,11 @@ private enum LabHistoryScope {
         }
         let goal = draft.trimmingCharacters(in:.whitespacesAndNewlines)
         guard resuming != nil || !goal.isEmpty else { return }
-        if resuming == nil, revise == nil, attachment == nil, !web, Self.accessQuestion(goal) {
+        if resuming == nil, revise == nil, attachment == nil, !useWeb, Self.accessQuestion(goal) {
             showAccess(gmail:AgentMailEvidence.asksForAccessStatus(goal),statusOnly:true)
             return
         }
-        if resuming == nil, revise == nil, attachment == nil, !web,
+        if resuming == nil, revise == nil, attachment == nil, !useWeb,
            connection == nil && AgentMailEvidence.requestsLookup(goal) {
             guard bot.access.services else { showAccess(gmail:true); return }
             quickMail = LabServices.quickGmail(owner:bot.id)
@@ -829,16 +884,16 @@ private enum LabHistoryScope {
             return
         }
         let grant = resuming == nil ? connection : restored
-        guard (grant == nil || bot.access.services), (!web || bot.access.web) else {
+        guard (grant == nil || bot.access.services), (!useWeb || bot.access.web) else {
             notice = "Kontrollér rettighederne i botprofilen."
             return
         }
-        if let grant, grant.owner != bot.id || (resuming == nil && (web || revise != nil || attachment != nil)) {
+        if let grant, grant.owner != bot.id || (resuming == nil && (useWeb || revise != nil || attachment != nil)) {
             notice = "Vælg forbindelsen igen i en ny besked uden bilag."
             return
         }
         let source = resuming == nil ? attachment : nil
-        let wantsWeb = web && resuming == nil && source == nil && revise == nil
+        let wantsWeb = useWeb && resuming == nil && source == nil && revise == nil
         let contextRows = scopedContext(session)
         let prior = contextRows.last
         let continuing = prior.map { AgentContinuation.explicitDocumentEdit(goal,previous:$0,hasSharedMaterial:source != nil) != nil || AgentContinuation.explicitCostUpdate(goal,previous:$0,hasSharedMaterial:source != nil) != nil || AgentContinuation.explicitShortening(goal,previous:$0,hasSharedMaterial:source != nil) != nil } ?? false
@@ -847,7 +902,7 @@ private enum LabHistoryScope {
             notice = "Opgaven til rettelse er ændret. Gennemgå beskeden igen."
             return
         }
-        if approved == nil, bot.access.cloud, resuming?.isSharedExcerpt != true {
+        if approved == nil, searchExa == nil, bot.access.cloud, resuming?.isSharedExcerpt != true {
             do {
                 if let run = try LabCloud.prepare(owner:bot.id,prompt:resuming?.goal ?? goal,resuming:resuming?.model ?? editing?.model) {
                     var options = [LabCatalogEntry]()
@@ -888,7 +943,7 @@ private enum LabHistoryScope {
                         if let voiceTurn { voiceResponse = VoiceResponse(turn:voiceTurn,answer:nil) }
                         return
                     }
-                    send(resuming:nil,approve:approve,approved:nil,restored:nil,voiceTurn:voiceTurn)
+                    send(resuming:nil,approve:approve,approved:nil,restored:nil,voiceTurn:voiceTurn,searchExa:searchExa)
                     if !busy, let voiceTurn { voiceResponse = VoiceResponse(turn:voiceTurn,answer:nil) }
                 }
                 return
@@ -993,7 +1048,7 @@ private enum LabHistoryScope {
                         }
                         guard let model else { throw PhoneAgentError.missing }
                         return try await self.infer(model,prompt:prompt,rules:rules + personalContext,structured:true,history:[])
-                    },review:reviewer,web:wantsWeb,connection:grant,beforeFirstTool:{ [weak self] tool, record in
+                    },review:reviewer,web:wantsWeb,connection:grant,searchExa:searchExa,beforeFirstTool:{ [weak self] tool, record in
                         guard requireReview else { return }
                         guard let self else { throw CancellationError() }
                         try await self.reviewFirstTool(tool, record: record)

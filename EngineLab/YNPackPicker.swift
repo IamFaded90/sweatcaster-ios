@@ -33,7 +33,6 @@ private struct JBDancePreview: View {
                     ContentUnavailableView("Klippet mangler", systemImage: "film")
                 } else if let player {
                     VideoPlayer(player: player)
-                        .saturation(0).colorMultiply(Color(white: 0.32))
                         .aspectRatio(9.0 / 16.0, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 24))
                         .padding()

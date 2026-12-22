@@ -91,7 +91,9 @@ def validate():
     pins = json.loads(lock.read_bytes())["pins"]
     voice_pins = json.loads((ROOT / "Dependencies/ClonedVoiceRuntime/Package.resolved").read_bytes())["pins"]
     require(all(pin in pins for pin in voice_pins), "voice pins differ")
-    require(len(pins) == len({p["identity"] for p in pins}) == len(voice_pins) + 1, "pin count")
+    require(len(pins) == len({p["identity"] for p in pins}) == len(voice_pins) + 2, "pin count")
+    soup = next(p for p in pins if p["identity"] == "swiftsoup")
+    require(soup["state"]["revision"] in pbx and soup["location"] in pbx, "SwiftSoup reference")
     manifest = (ROOT / "Dependencies/PhoneAgentCore/Package.swift").read_text(encoding="utf-8")
     grdb = next(p for p in pins if p["identity"] == "grdb.swift")
     require(grdb["state"]["revision"] in manifest and all(

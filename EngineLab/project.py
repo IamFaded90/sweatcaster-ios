@@ -18,6 +18,9 @@ grdb = re.search(r'\.package\(url:\s*"([^"]+/GRDB\.swift\.git)",\s*revision:\s*"
 assert grdb and all(re.fullmatch(r"[a-f0-9]{40}",p["state"]["revision"]) for p in voice_pins)
 pins = voice_pins + [{"identity":"grdb.swift","kind":"remoteSourceControl",
                       "location":grdb[1],"state":{"revision":grdb[2]}}]
+soup_url = "https://github.com/scinfu/SwiftSoup.git"
+soup_revision = "55eb40465437a832f1d1c8b633fae1ee4adac5f4"
+pins.append({"identity":"swiftsoup","kind":"remoteSourceControl","location":soup_url,"state":{"revision":soup_revision}})
 assert len({pin["identity"] for pin in pins}) == len(pins)
 swiftpm = project/"project.xcworkspace/xcshareddata/swiftpm"
 swiftpm.mkdir(parents=True,exist_ok=True)
@@ -64,6 +67,12 @@ for path,product in [("Dependencies/PhoneAgentCore","PhoneAgentCore"),("EngineLa
     prod = obj(product,"XCSwiftPackageProductDependency",package=package,productName=product)
     products.append(prod)
     link.append(obj("link"+product,"PBXBuildFile",productRef=prod))
+soup = obj("swiftsoup","XCRemoteSwiftPackageReference",repositoryURL=soup_url,
+           requirement={"kind":"revision","revision":soup_revision})
+packages.append(soup)
+soup_product = obj("SwiftSoupProduct","XCSwiftPackageProductDependency",package=soup,productName="SwiftSoup")
+products.append(soup_product)
+link.append(obj("linkSwiftSoup","PBXBuildFile",productRef=soup_product))
 media = obj("media-generation-kit","XCRemoteSwiftPackageReference",
             repositoryURL="https://github.com/drawthingsai/media-generation-kit.git",
             requirement={"kind":"revision","revision":"37e0b70092ad1a0c1d4c6b24f16e17b73f1b1fb3"})

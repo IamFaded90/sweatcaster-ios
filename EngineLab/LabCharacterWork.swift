@@ -163,8 +163,7 @@ struct LabCharacterWork: View {
                     }
                 Spacer()
             }.frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 22).blur(radius: 2.5)
-            // Show a still at the desk for the empty state, only animate a real task.
-            LabCharacterPreview(bot: chat.bot, mood: mood == .idle ? .working : mood,
+            LabCharacterPreview(bot: chat.bot, mood: mood,
                                 portrait: false, animate: mood != .idle)
                 .frame(width: 292, height: 292)
                 .offset(y: 14)

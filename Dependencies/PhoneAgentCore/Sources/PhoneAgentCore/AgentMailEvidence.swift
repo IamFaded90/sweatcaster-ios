@@ -38,7 +38,9 @@ public struct AgentMailEvidence: Codable, Sendable {
             if subject.range(of: #"(?i)\b(?:nyhedsbrev|newsletter|rabat|udsalg|webinar|sale|unsubscribe)\b"#, options: .regularExpression) != nil { return 3 }
             if text.range(of: #"(?i)\b(?:frist(?:en)?|deadline|forfald\w*|rykker|senest|haster|urgent|overdue|due today|sidste frist)\b"#, options: .regularExpression) != nil { return 1 }
             if text.range(of: #"(?i)\b(?:ingen handling|kræver ikke svar|skal ikke svare|no action required|do not reply)\b"#, options: .regularExpression) != nil { return 3 }
-            if text.range(of: #"(?i)\b(?:svar|besvar|godkend|bekræft|kræver handling|afventer|underskrift|tilmelding|invitation|faktura|action required|please respond|please confirm|approval|invoice|rsvp)\b"#, options: .regularExpression) != nil { return 2 }
+            if text.range(of: #"(?i)\b(?:svar|besvar|godkend|bekræft|kræver handling|afventer|underskrift|tilmelding|invitation|action required|please respond|please confirm|approval|rsvp)\b"#, options: .regularExpression) != nil { return 2 }
+            if subject.range(of: #"(?i)\b(?:faktura|invoice)\b"#, options: .regularExpression) != nil,
+               text.range(of: #"(?i)\b(?:kvittering|receipt|betalt|paid|payment received)\b"#, options: .regularExpression) == nil { return 2 }
             return 3
         }
     }
@@ -140,18 +142,27 @@ public struct AgentMailEvidence: Codable, Sendable {
         if rows.isEmpty { return "Gmail fandt ingen \(scope) ved dette opslag." }
         let ranked = rows.enumerated().sorted { ($0.element.priority, $0.offset) < ($1.element.priority, $1.offset) }
         let count = rows.filter { $0.priority < 3 }.count
-        let intro = count == 0 ? "Jeg ser ingen tydelige tegn på, at du skal reagere, i de viste oplysninger."
-            : "\(count) af \(rows.count) kan kræve din opmærksomhed."
-        let entries = ranked.map { item -> String in
+        let intro = count == 0 ? "Jeg ser ingen tydelige tegn på, at du skal reagere blandt de \(rows.count) viste mails."
+            : "\(count) af \(rows.count) mails er værd at tjekke."
+        let entries = ranked.filter { filtered || $0.element.priority < 3 }.map { item -> String in
             let header = item.element
-            let reason = ["Tjek sikkerheden i selve tjenesten", "Mulig frist", "Muligt svar eller valg", "Uafklaret"][header.priority]
-            let excerpt = header.snippet.flatMap { $0.isEmpty ? nil : "\nUddrag fra mailen: “\($0)”" } ?? ""
-            return "• \(reason) · \(header.sender.isEmpty ? "Ukendt afsender" : header.sender) · “\(header.subject.isEmpty ? "Uden emne" : header.subject)”\(excerpt)"
+            let sender = header.sender.components(separatedBy: "<")[0].trimmingCharacters(in: .whitespaces)
+            let name = sender.isEmpty ? (header.sender.isEmpty ? "Ukendt afsender" : header.sender) : sender
+            let subject = header.subject.isEmpty ? "Uden emne" : header.subject
+            let level = header.priority
+            let reason = ["Sikkerhed", "Mulig frist", "Mulig handling", "Mail"][level]
+            var line = "• \(reason) · \(name)\n\(subject)"
+            if level == 0 && subject.range(of: #"(?i)\bapi[ -]?key (?:was )?(?:created|generated)\b"#, options: .regularExpression) != nil {
+                line += "\nEn ny API-nøgle er oprettet. Tjek den i tjenesten, hvis du ikke genkender den."
+            } else if level < 3, let snippet = header.snippet, !snippet.isEmpty, !snippet.contains("@"),
+                      !snippet.lowercased().hasPrefix(subject.lowercased()) {
+                let brief = String(snippet.prefix(95))
+                line += "\n“" + brief + (brief.count < snippet.count ? "…" : "") + "”"
+            }
+            return line
         }
-        let snippets = rows.filter { $0.snippet?.isEmpty == false }.count
-        let excerpts = snippets == 0 ? "" : (snippets == 1 ? " og ét kort uddrag" : " og \(snippets) korte uddrag")
-        let coverage = "Gmail · \(scope) · \(rows.count) af højst 8 resultater. Jeg har kun set afsender og emne\(excerpts). Jeg har ikke åbnet hele mails."
-        return ([intro, coverage] + entries + ["Bed mig åbne en bestemt mail for at tjekke indhold og frister."]).joined(separator: "\n\n")
+        let coverage = "Gmail · \(scope). Jeg har kun set afsendere, emner og eventuelle uddrag, ikke åbnet hele mails."
+        return ([intro] + entries + [coverage]).joined(separator: "\n\n")
     }
     public init(accountID: String, messageIDs: [String], summary: String, threadIDs: [String]? = nil, messageThreads: [String:String]? = nil) {
         self.accountID = accountID; self.messageIDs = messageIDs; self.summary = summary; self.threadIDs = threadIDs

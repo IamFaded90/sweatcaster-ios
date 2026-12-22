@@ -42,15 +42,17 @@ private struct LabToolPreferences: View {
         Form {
             Section {
                 Toggle("Websøgning", isOn: $search)
-                Toggle("URL Reader", isOn: $reader)
+                Toggle("Læs hjemmesider", isOn: $reader)
                 Toggle("Lommeregner", isOn: $calculator)
             } footer: {
-                Text("Du skal stadig tillade web til den enkelte besked. URL Reader bruger Exa, når Exa er slået til.")
+                Text("Du godkender hvert opslag i chatten. Slå Læs hjemmesider til, hvis du også vil kunne få en offentlig side læst og forklaret.")
             }
             Section("Søgetjeneste") {
-                Toggle("Brug Exa MCP", isOn: $exa)
+                Toggle("Søg uden egen nøgle", isOn: $exa)
+                Text(exa ? "Exa søger på nettet for dig. Der er en grænse for, hvor mange gange du kan søge gratis." : "Brave er en anden søgetjeneste. Indsæt din personlige adgangsnøgle her. Uden en nøgle kan du stadig vælge gratis søgning i chatten.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 if !exa {
-                    SecureField(hasKey ? "Skift Brave-nøgle" : "Brave API-nøgle", text: $key)
+                    SecureField(hasKey ? "Skift Brave-nøgle" : "Adgangsnøgle fra Brave", text: $key)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Button("Gem Brave-nøgle") { saveKey(key.trimmingCharacters(in: .whitespacesAndNewlines)) }
@@ -401,7 +403,7 @@ struct LabView: View {
         studio == nil && !profile && !work && !computer && !settings && !connections && !catalog && !cloud && !picker && !drawer &&
         !privateChat && !shore && !bots && !image && !downloads && !tests && !queue && resultSheet == nil && pendingDelete == nil &&
         contextReview == nil && serverPanel == nil && roomContext == nil && textWorkflows == nil && speech.error == nil &&
-        memoryItem == nil && !permission && chat.notice.isEmpty && speech.consent == nil &&
+        memoryItem == nil && chat.searchOffer == nil && !permission && chat.notice.isEmpty && speech.consent == nil &&
         chat.readReview == nil && chat.cloudRequest == nil && chat.mailRequest == nil && chat.assistant == nil
     }
 
@@ -614,6 +616,9 @@ struct LabView: View {
                              initialID:chat.toolChoice,allowCloud:chat.cloudLabel != nil && chat.bot.access.cloud) { chat.grant($0) }
         }
         .sheet(item:$resultSheet) { LabResultReview(chat:chat,source:$0) }
+        .sheet(item: $chat.searchOffer) { offer in
+            LabSearchReview(chat: chat, offer: offer)
+        }
         .sheet(item:$chat.assistant,onDismiss:{ if chat.connection != nil { composing = true } }) { request in
             LabConnectionAssistant(chat:chat,request:request)
         }
@@ -1046,6 +1051,7 @@ struct LabView: View {
                 .accessibilityHint(missingInbox ? "Prøver at hente indbakken igen." : "Fortsætter fra det gemte trin.")
             }
             if item.state == .completed {
+                LabSearchLinks(item:item)
                 LabDeliveryView(item: item, file: { chat.file(item,$0) }, speak: { speech.toggle(item,bot:chat.bot) })
             }
             LabActionHistory(item:item, file:{ chat.file(item,$0) })
@@ -1142,11 +1148,32 @@ struct LabView: View {
                         Button(effort.rawValue) { chat.navigate { try $0.editThread(chat.bot.selected) { $0.effort = effort } } }
                     }
                 } label: { Label((chat.bot.thread.effort ?? .auto).rawValue,systemImage:"gauge.with.dots.needle.50percent") }
-                Button("Botforbindelser",systemImage:"link") {
-                    composing = false
-                    chat.showAccess()
-                }.labelStyle(.iconOnly).frame(minWidth:42,minHeight:42)
+                Menu {
+                    quickTools
+                } label: {
+                    Label("Værktøjer", systemImage: "wrench.and.screwdriver")
+                        .labelStyle(.iconOnly).frame(minWidth: 42, minHeight: 44)
+                }
             }.font(.footnote.bold()).disabled(chat.busy)
+    }
+
+    @ViewBuilder private var quickTools: some View {
+        Button("Søg på nettet", systemImage: "globe") {
+            composing = false
+            chat.offerSearch(chat.draft)
+        }
+        Button("Gmail", systemImage: "envelope") {
+            composing = false
+            chat.showAccess(gmail: true)
+        }
+        Button("Botforbindelser", systemImage: "link") {
+            composing = false
+            chat.showAccess()
+        }
+        Button("Find værktøj", systemImage: "sparkles") {
+            composing = false
+            catalog = true
+        }.disabled(!chat.bot.access.services || chat.attachment != nil || chat.revise != nil)
     }
 
     private var textComposer: some View {
@@ -1195,11 +1222,8 @@ struct LabView: View {
             }
             HStack(alignment:.bottom) {
                 Menu {
+                    Section("Værktøjer") { quickTools }
                     Button("Vis samtalekontekst", systemImage: "text.bubble") { showContext(branch: nil) }
-                    Button("Botforbindelser", systemImage: "link") {
-                        composing = false
-                        chat.showAccess()
-                    }
                     Button("Stemmestudie", systemImage: "waveform") { studio = StudioSheet() }
                     Button("Fra Filer",systemImage:"folder") { picker = true }
                     Button("Brug arbejdsrum", systemImage: "folder.badge.plus") {
@@ -1226,7 +1250,7 @@ struct LabView: View {
                         let settings = LabWeb.Settings()
                         let brave = (try? LabWeb.braveCredential()) != nil
                         if settings.enabledSpecs(brave: brave).isEmpty {
-                            chat.notice = "Aktivér Exa eller tilføj en Brave-nøgle under Indstillinger → Værktøjer."
+                            chat.notice = "Åbn Indstillinger → Værktøjer, og slå Websøgning og Søg uden egen nøgle til."
                         } else {
                             permission = true
                         }
@@ -1240,8 +1264,6 @@ struct LabView: View {
                         reviewedRoute = startRoute
                         planReview = true
                     }.disabled(chat.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                    Button("Find værktøj",systemImage:"sparkles") { catalog = true }
-                        .disabled(!chat.bot.access.services || chat.attachment != nil || chat.revise != nil)
                     Button("Svar uden at søge efter værktøjer",systemImage:"text.bubble") { chat.send() }
                         .disabled(chat.draft.isEmpty || chat.connection != nil || chat.web)
                     Button("Hent model",systemImage:"arrow.down.circle") { downloads = true }
@@ -1367,5 +1389,92 @@ private struct LabScrollTarget {
 
     func allows(bot: UUID, thread: UUID, request: String?, manual: Bool, following: Bool) -> Bool {
         self.bot == bot && self.thread == thread && self.request == request && !manual && following
+    }
+}
+
+
+@MainActor private struct LabSearchReview: View {
+    @ObservedObject var chat: LabChat
+    let offer: LabChat.SearchOffer
+    @State private var terms: String
+    @Environment(\.dismiss) private var dismiss
+
+    init(chat: LabChat, offer: LabChat.SearchOffer) {
+        self.chat = chat
+        self.offer = offer
+        _terms = State(initialValue: offer.query)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Søgeord") {
+                    TextField("Hvad skal jeg slå op?", text: $terms, axis: .vertical)
+                        .lineLimit(1...5)
+                    if terms.count > 400 { Text("Brug højst 400 tegn.").foregroundStyle(.secondary) }
+                }
+                Section {
+                    Button("Søg på nettet", systemImage: "globe") {
+                        dismiss()
+                        chat.confirmSearch(offer, terms: terms)
+                    }.disabled(terms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || terms.count > 400 || chat.busy)
+                } footer: {
+                    Text("\(terms.count <= 180 ? "Har du tilsluttet en PC, prøver jeg den først. Hvis den ikke svarer eller ikke finder noget, søger din iPhone selv." : "Din iPhone søger selv, da søgningen er over 180 tegn.") Fjern private oplysninger fra søgefeltet. Jeg kan genbruge samme søgning i denne samtale i to minutter.")
+                    Text(offer.exa && LabWeb.Settings().reader
+                        ? "Jeg prøver DuckDuckGo og derefter Exa, hvis der mangler svar. Exa kan også læse op til to offentlige sider for at sammenligne oplysninger."
+                        : "Hvis din iPhone skal søge, prøver den DuckDuckGo og derefter \(offer.exa ? "Exa" : "Brave").")
+                    DisclosureGroup("Hvem får mine søgeord?") {
+                        Text(offer.exa ? "På iPhone bruger jeg Exa, en søgetjeneste med et begrænset antal gratis opslag." : "På iPhone bruger jeg Brave, en søgetjeneste med din egen adgangsnøgle.")
+                        if terms.count <= 180 { Text("En tilsluttet PC kan sende søgeordene videre til flere søgemaskiner.") }
+                    }
+                    Text("Du godkender kun dette opslag.")
+                }
+            }
+            .navigationTitle("Søg på nettet")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } } }
+        }.presentationDetents([.medium, .large])
+    }
+}
+
+private struct LabSearchLinks: View {
+    let item: AgentRecord
+
+    private func price(_ source: LabDeliverySource) -> String? {
+        let pattern = #"(?i)(?<![\d.,])(?:\d{1,3}(?:[. ]\d{3})+|\d{1,7})(?:,\d{1,2})?\s*(?:kr\b\.?|dkk\b|eur\b|€)"#
+        guard let range = source.excerpt.range(of:pattern,options:.regularExpression) else { return nil }
+        return String(source.excerpt[range])
+    }
+
+    var body: some View {
+        let sources = LabDeliverySource.sources(item.currentReceipts)
+        if !sources.isEmpty {
+            let shopping = item.goal.range(of:#"(?i)\b(pris\w*|koster|billigst\w*|tilbud|price\w*|cheapest)\b"#,options:.regularExpression) != nil
+            let count = Set(sources.compactMap { $0.url.host?.lowercased() }).count
+            VStack(alignment:.leading,spacing:6) {
+                Text(count == 1 ? "Kun én hjemmeside fundet" : "\(count) hjemmesider fundet")
+                    .font(.caption).foregroundStyle(.secondary)
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack {
+                        ForEach(sources.prefix(5)) { source in
+                            Link(destination:source.url) {
+                                VStack(alignment:.leading,spacing:4) {
+                                    Label(source.url.host ?? "Åbn kilde",systemImage:"link")
+                                    if shopping {
+                                        Text(price(source) ?? "Ingen tydelig pris").bold()
+                                        Text(source.excerpt).lineLimit(3).frame(width:210,alignment:.leading)
+                                    }
+                                }
+                                .font(.footnote).padding(10).background(.thinMaterial,in:RoundedRectangle(cornerRadius:14))
+                            }
+                        }
+                    }
+                }
+                if shopping {
+                    Text("Beløbene er fra uddrag. Tjek variant, stand og fragt hos forhandleren.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }

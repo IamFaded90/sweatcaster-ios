@@ -23,6 +23,9 @@ def declaration(text, start, end):
 
 
 def probe():
+    work = source("EngineLab/LabCharacterWork.swift")
+    stage = declaration(work, "private func stage(", "private struct LabCharacterProgress")
+    assert "LabCharacterPreview(bot: chat.bot, mood: mood," in stage, "Keep idle pose on an empty work screen"
     record = source("Dependencies/PhoneAgentCore/Sources/PhoneAgentCore/AgentRecord.swift")
     return "\n".join([
         "import Foundation",

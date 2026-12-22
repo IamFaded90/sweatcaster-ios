@@ -296,6 +296,7 @@ public enum AgentIntent {
     }
     public static func forbidsSavedArtifact(_ text: String) -> Bool {
         let value = text.lowercased()
+        if value.range(of: #"\b(?:saml (?:det |dem |det hele )?(?:ikke|aldrig)|(?:ikke|aldrig|uden at|undlad at|lad være med at) saml\w*)\b"#, options:.regularExpression) != nil { return true }
         if value.range(of:#"\b(?:(?:ikke|aldrig|undlad at|uden at|lad være med at|do not|don't|never)\s+(?:at )?(?:læg\w*|opret\w*|skriv\w*|levere?|aflev\w*|eksport\w*|put|store|create|deliver)|(?:læg|opret|skriv|lev[eé]r|aflev[eé]r|eksport[eé]r)\s+(?:det |den )?(?:ikke|aldrig)|ikke (?:i|som))\b[^.!?\n]{0,80}\b(?:tekstfil|fil|dokument|note|kopi|file|document)\b"#,options:.regularExpression) != nil { return true }
         return value.range(of: #"\b(?:gem (?:den |det |filen |kladden |noget |noget som helst )?(?:ikke|intet|aldrig)|ingen (?:ny |nyt )?(?:fil|dokument|note)|kun (?:et )?svar (?:her|i chatten)|ikke gem(?:me)?|uden at gemme|lad være med at gemme|(?:vis|svar) kun (?:her|i chatten)|(?:do not|never) (?:write|save|create a file)|don't save)\b"#, options: .regularExpression) != nil
     }
@@ -314,13 +315,15 @@ public enum AgentIntent {
     }
     /// A completion requirement, never a command route or a choice of tools.
     public static func needsSavedArtifact(_ text: String) -> Bool {
+        if let last = AgentTaskList.steps(text).last, !forbidsSavedArtifact(text),
+           AgentTaskList.isDelivery(last), needsSavedArtifact(last) { return true }
         // Imperatives inside the single passage being translated or paraphrased
         // describe the text, not an instruction to create an artifact.
         if AgentTaskShape.quotedWriting(text) || AgentChatIntent.selfServiceGuide(text) { return false }
         let value = (AgentChatIntent.writingFrame(text) ?? text.lowercased())
             .replacingOccurrences(of: #"(?i)(?:»[^«»\n]+«|«[^«»\n]+»|“[^“”\n]+”|"[^"\n]+"|'[^'\n]+')"#, with: " ", options:.regularExpression)
         let create = #"\b(?:opret|lav|udarbejd|skriv|eksport[eé]r|udskriv|create|make|write)\s+(?:(?:mig|gerne|et|en|nyt|ny|lille|kort|a|an|new)\s+){0,4}(?:dokument|note|fil|rapport|file|document)\b|\b(?:læg|skriv|lev[eé]r|aflev[eé]r|giv|ønsker|vil have|skal bruge|kopi[eé]r|saml|put|write|deliver|copy)\b[^.!?\n]{0,100}\b(?:i|som|til|into|as)\s+(?:en|et|a)\s+(?:ny|nyt|new)\s+(?:fil|note|dokument|file|document)\b"#
-        let output = #"\b(?:gem|save)\b|\b(?:skriv|læg|lever|aflev[eé]r|giv|put|deliver|write)\b[^.!?\n]{0,80}\b(?:i|som|in|as) (?:en|et|a) (?:fil|dokument|file|document)\b|\b(?:skal bruge|vil have|want|need) (?:en |et |a )(?:fil|dokument|file|document) (?:med|der|with|containing)\b"#
+        let output = #"\b(?:gem|save)\b|\b(?:skriv|læg|lever|aflev[eé]r|giv|saml|put|deliver|write)\b[^.!?\n]{0,80}\b(?:i|som|in|as) (?:en|et|a) (?:fil|dokument|file|document)\b|\b(?:skal bruge|vil have|want|need) (?:en |et |a )(?:fil|dokument|file|document) (?:med|der|with|containing)\b"#
         let fileDestination = #"\b(?:(?:skal du|kan du|vil du)\b[^.!?\n]{0,115}\bgemme|skal jeg have|vil jeg have)\b[^.!?\n]{0,65}\b(?:i|som) (?:en|et) (?:ny |nyt )?(?:fil|dokument|note)\b"#
         // A first-person passive delivery request is different from asking
         // whether a file has already been saved. Only the user's frame counts.
@@ -456,5 +459,175 @@ public enum AgentIntent {
         if lower.range(of:#"\b(?:filen|dokumentet|teksten|notatet)\s+(?:er|blev)\s+(?:nu )?(?:gemt|oprettet)\b"#,options:.regularExpression) != nil,
            tools.isDisjoint(with:["document_create","workspace_write","document_update"]) { return false }
         return !tools.isEmpty || !claims("gemt|saved|oprettet|created")
+    }
+}
+
+
+// Recognize a whole checklist only. Never strip quotations from embedded source text.
+public enum AgentPublicPrice {
+    public static func query(_ text:String, previous:String?) -> String? {
+        func safe(_ value:String) -> Bool {
+            value.count <= 150 && value.range(of:#"^[\p{L}\d .?+-]+$"#,options:.regularExpression) != nil &&
+            value.range(of:#"(?i)\b(min|mit|mine|vores|my|konto|privat|egen|mail|gmail|adresse|password|token|key|kode|cpr|ikke|uden|offline|never|without|hemmelig|telefonnummer)\b|\d{7}|[\p{L}\d-]{32}|\.\p{L}"#,options:.regularExpression) == nil
+        }
+        let price = #"(?i)^(?:hvad koster |hvad er prisen på |pris på |how much is |price of )\p{L}"#
+        guard safe(text) else { return nil }
+        if text.range(of:price,options:.regularExpression) != nil { return text }
+        guard let previous, safe(previous), previous.range(of:price,options:.regularExpression) != nil else { return nil }
+        let detail = text.replacingOccurrences(of:#"(?i)^(?:(?:kan du |vil du )?(?:finde?|vise?) (?:en|et|den|det) |(?:can you )?find one )"#,with:"",options:.regularExpression)
+        guard detail.range(of:#"(?i)^(med|under|til højst|with|below) .+"#,options:.regularExpression) != nil else { return nil }
+        return previous.trimmingCharacters(in:CharacterSet(charactersIn:"?.")) + " " + detail
+    }
+}
+
+enum AgentTaskList {
+    static func steps(_ text: String) -> [String] {
+        guard text.utf8.count <= 8000 else { return [] }
+        let source = text.trimmingCharacters(in:.whitespacesAndNewlines)
+        var lines = source.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if lines.count == 1, source.range(of:#"^1\)\s+"#,options:.regularExpression) != nil {
+            lines = source.replacingOccurrences(of:#"\s+(?=\d{1,2}\)\s+)"#,with:"\n",options:.regularExpression).components(separatedBy:"\n")
+            guard lines.enumerated().allSatisfy({ $0.element.hasPrefix("\($0.offset+1))") }) else { return [] }
+        }
+        guard (2...16).contains(lines.count) else { return [] }
+        var result: [String] = []
+        for line in lines {
+            guard let marker = line.range(of: #"^(?:[-*•]|\d{1,2}[.)])\s+"#, options: .regularExpression) else { return [] }
+            var part = String(line[marker.upperBound...])
+            if let first = part.first, let last = part.last, part.count >= 2,
+               ["»«","«»","“”","\"\""].contains(String(first) + String(last)) {
+                part = String(part.dropFirst().dropLast()).trimmingCharacters(in:.whitespaces)
+            }
+            guard !part.isEmpty, part.range(of: #"(?i)^(?:oversæt|omskriv|citer|gengiv|analysér|translate|rewrite|quote)\b.*:\s*$"#, options:.regularExpression) == nil else { return [] }
+            result.append(part)
+        }
+        return result
+    }
+
+    static func isDelivery(_ step: String) -> Bool {
+        step.range(of: #"(?i)^(?:saml|gem|lav|opret|skriv|save|create|make)\b[^!?]*\b(?:dokument|fil|rapport|note|document|file)\b[.!]?$"#, options:.regularExpression) != nil &&
+        step.range(of: #"(?i)\b(?:ikke|hvis|aldrig|if|never|unless|not)\b"#, options:.regularExpression) == nil
+    }
+
+    static func guide(_ text: String, document: Bool) -> String {
+        var parts = steps(text)
+        if parts.isEmpty, !document, text.utf8.count <= 4000, text.trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("?") {
+            let questions = text.split(separator:"?").map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            if (2...8).contains(questions.count), questions.allSatisfy({
+                $0.range(of:#"(?i)^(hvad|hvor\p{L}*|hvordan|hvem|hvilke\p{L}*|kan|er|skal|what|how|where|why|when|who|can|is|do)\s+"#,options:.regularExpression) != nil
+            }) { parts = questions.map { $0 + "?" } }
+        }
+        guard !parts.isEmpty else { return "" }
+        let list = parts.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator:"\n")
+        var hint = "\nUdfør punkterne i rækkefølge. Senere ændringer gælder det foregående resultat. Giv et konkret svar på hvert punkt. Hvis ét trin er blokeret, udfør de øvrige.\n" + list
+        if document { hint += "\nBrug document_create med title og text. Skriv ét nummereret afsnit pr. indholdsopgave med en kort overskrift og højst 60 ord. Ingen gentagelser. Ingen kvittering i teksten. Ved planer: brug ugedage og konkrete aktiviteter uden opdigtede datoer. Ved besparelser i kroner: brug en tabel | Post | Før | Efter | med ét heltal pr. pris. Ingen sumrække. Appen summerer. Efter skal være billigere. Afslut med den sidste indholdsopgave." }
+        return hint
+    }
+
+    static func wantsSavings(_ goal: String) -> Bool {
+        !steps(goal).isEmpty && goal.range(of: #"(?i)\b(?:billigere|besparelse|spar penge|reduc[eé]r prisen|cheaper|reduce costs)\b"#, options:.regularExpression) != nil &&
+        goal.range(of: #"(?i)\b(?:kr|kroner|DKK)\b"#, options:.regularExpression) != nil
+    }
+
+    struct BudgetDraft: Decodable {
+        struct Item: Decodable { let name:String; let before:Int; let after:Int }
+        let title:String
+        let sections:[String:String]
+        struct Prices:Decodable { let costs:[Item] }
+    }
+
+    static func budgetLimit(_ goal:String) -> Int? {
+        let first = steps(goal).first ?? ""
+        let prices = first.matches(of: #/(?i)\b[0-9]+(?:\.[0-9]{3})*\s*(?:kr|dkk|kroner)\b/#)
+        guard prices.count == 1, let match = prices.first,
+              !first.contains(","), let amount = Int(match.output.filter(\.isNumber)), amount > 0 else { return nil }
+        return amount
+    }
+
+    static func duration(_ goal:String) -> Int? {
+        let first = steps(goal).first?.lowercased() ?? ""
+        if let n = first.firstMatch(of:#/\b([1-7])\s*(?:dage|days|dages)\b/#) { return Int(n.1) }
+        return first.contains("weekend") ? 2 : nil
+    }
+
+    static func budgetRequest(_ goal:String) -> String? {
+        let parts = steps(goal)
+        guard wantsSavings(goal), let limit = budgetLimit(goal), parts.count >= 3,
+              let last = parts.last, isDelivery(last),
+              goal.range(of:#"(?i)\b(mail|gmail|send|søg|online|nettet|web|aktuelle|book|bestil|køb|kalender|hent|læs|filen|search|email|https?)\b"#,options:.regularExpression) == nil else { return nil }
+        let keys = parts.dropLast().map { "\"\($0.replacingOccurrences(of:"\"",with:""))\":\"...\"" }.joined(separator:",")
+        return """
+        Udfyld denne JSON på dansk. Bevar nøglerne ordret. Erstat hver ... med det konkrete svar på den tilhørende opgave.
+        {"title":"...","sections":{\(keys)}}
+        \(duration(goal).map { count in "Første svar skal indeholde alle disse overskrifter med en aktivitet under hver: " + (1...count).map { "Dag \($0):" }.joined(separator:" ") } ?? "")
+        For planer angiv aktiviteter dag for dag. For lister skriv mindst fem konkrete ting adskilt af komma. Beskriv ændringer uden tal. Beløb og besparelser beregnes separat. Ingen datoer eller priser i tekst. Antag aldrig at en tjeneste er gratis. Undgå påstande om priser og åbningstider. Budgetramme \(limit).
+        """
+
+    }
+
+    static func costRequest(_ raw:String, goal:String) -> String? {
+        guard let draft = try? JSONDecoder().decode(BudgetDraft.self,from:Data(raw.utf8)),
+              let limit = budgetLimit(goal), raw.count < 4000 else { return nil }
+        return """
+        Estimér samtlige udgifter i kroner for oplægget nedenfor. Medtag alle aktiviteter og transport, mad og overnatning hvis relevant. Medtag mindst to poster. Oplys hele beløb før og efter besparelsen. Summen før må højst være \(limit). Efter skal være billigere. Ingen sumrække. Kun JSON som {"costs":[{"name":"post A","before":100,"after":80},{"name":"post B","before":50,"after":30}]}.
+        \(draft.title)
+        \(draft.sections.sorted(by: { $0.key < $1.key }).map(\.value).joined(separator:"\n"))
+        """
+    }
+
+    static func budgetCall(_ raw:String, costs:String, goal:String) -> String? {
+        guard let prices = try? JSONDecoder().decode(BudgetDraft.Prices.self,from:Data(costs.utf8)) else { return nil }
+        guard let draft = try? JSONDecoder().decode(BudgetDraft.self,from:Data(raw.utf8)),
+              let limit = budgetLimit(goal), draft.sections.count == steps(goal).count-1,
+              (2...30).contains(prices.costs.count), (1...90).contains(draft.title.count) else { return nil }
+        let tasks = steps(goal).dropLast()
+        let parts = tasks.compactMap { draft.sections[$0.replacingOccurrences(of:"\"",with:"")]?.trimmingCharacters(in:.whitespacesAndNewlines) }
+        guard parts.count == tasks.count else { return nil }
+        if let days = duration(goal), let first = parts.first {
+            guard (1...days).allSatisfy({ first.lowercased().contains("dag \($0):") }) else { return nil }
+        }
+        guard Set(parts.map { $0.lowercased() }).count == parts.count,
+              parts.allSatisfy({ (10...800).contains($0.count) && !$0.contains("|") &&
+                $0.range(of:#"(?i)\d\s*(kr|dkk|kroner)\b"#,options:.regularExpression) == nil }) else { return nil }
+        var names = Set<String>()
+        var text = parts.enumerated().map { "\($0.offset+1). \($0.element)" }.joined(separator:"\n\n")
+        text += "\n\nBudgetoverslag i kr. (ikke livepriser)\n| Post | Før | Efter |\n| --- | --- | --- |"
+        for row in prices.costs {
+            let name = row.name.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard (1...65).contains(name.count), !name.contains("|"), !name.contains(where:\.isNewline),
+                  names.insert(name.lowercased()).inserted, (0...999999999).contains(row.before),
+                  (0...999999999).contains(row.after) else { return nil }
+            text += "\n| \(name) | \(row.before) | \(row.after) |"
+        }
+        guard checkedTable(text,requireSavings:true,limit:limit) != nil,
+              let data = try? JSONSerialization.data(withJSONObject:["tool":"document_create","input":["title":draft.title,"text":text]]) else { return nil }
+        return String(data:data,encoding:.utf8)
+    }
+
+    static func checkedTable(_ text: String, requireSavings: Bool = false, limit:Int? = nil) -> String? {
+        var lines = text.components(separatedBy: "\n")
+        func cells(_ line: String) -> [String] {
+            line.split(separator: "|").map { $0.replacingOccurrences(of:"*",with:"").trimmingCharacters(in:.whitespaces) }
+        }
+        guard let start = lines.firstIndex(where: { cells($0.lowercased()) == ["post","før","efter"] }) else { return nil }
+        var i = start + 1
+        var before = 0, after = 0, count = 0
+        while i < lines.count, lines[i].contains("|") {
+            let row = cells(lines[i])
+            guard row.count == 3 else { return nil }
+            if row.allSatisfy({ $0.allSatisfy { "-:".contains($0) } }) { i += 1; continue }
+            if ["sum","total","i alt","samlet pris","samlet","totalt","totalpris","samlet beløb"].contains(row[0].lowercased()) { lines.remove(at:i); continue }
+            func number(_ value: String) -> Int? {
+                guard value.range(of:#"^\d{1,9}(?:\.\d{3}){0,2}(?: kr\.?)?$"#,options:.regularExpression) != nil,
+                      let n = Int(value.filter(\.isNumber)), n <= 999999999 else { return nil }
+                return n
+            }
+            guard count < 100, let x = number(row[1]), let y = number(row[2]) else { return nil }
+            before += x; after += y; count += 1; i += 1
+        }
+        guard count > 0, before <= (limit ?? Int.max), !requireSavings || after < before else { return nil }
+        lines.insert("| I alt | \(before) | \(after) |",at:i)
+        if before > after { lines.insert("\nBesparelse: \(before - after) kr.",at:i+1) }
+        return lines.joined(separator:"\n")
     }
 }

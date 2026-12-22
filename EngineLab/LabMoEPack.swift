@@ -143,3 +143,71 @@ enum LabMoEPack {
         try fm.moveItem(at: stage, to: folder)
     }
 }
+extension LabMoEPack {
+    @MainActor static var changing = false
+    static var partial: Bool { FileManager.default.fileExists(atPath: staging.path) }
+    static var installedFiles: Bool { FileManager.default.fileExists(atPath: folder.path) }
+    static let sourceURL = URL(string: "https://huggingface.co/jbenzaquen/Qwen3.6-35B-A3B-Uncensored-Heretic-QPack/resolve/15d6c8355e798f312417b460eb116f623f3b81fe/")!
+
+    @MainActor static func removeLocal() throws {
+        guard !changing, !LabVoiceGate.busy else { throw LabVoiceFailure.busy }
+        if partial { try FileManager.default.removeItem(at: staging) }
+        if installedFiles { try FileManager.default.removeItem(at: folder) }
+    }
+
+    private static func valid(_ url: URL, bytes: Int64, digest: String) throws -> Bool {
+        let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true, info.fileSize == Int(bytes) else { return false }
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        var hash = SHA256()
+        while let chunk = try input.read(upToCount: 4 * 1_048_576), !chunk.isEmpty {
+            try Task.checkCancellation()
+            hash.update(data: chunk)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined() == digest
+    }
+
+    static func download(progress: @escaping @MainActor @Sendable (Int, Int64) -> Void) async throws {
+        let fm = FileManager.default
+        guard !installedFiles, !files.isEmpty else { throw PhoneModelError.invalidBundle }
+        var stage = staging
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try stage.setResourceValues(flags)
+        try fm.createDirectory(at: stage.appendingPathComponent("packed_experts"), withIntermediateDirectories: true)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        var completed: Int64 = 0
+        var checkedSpace = false
+        for (index, entry) in files.enumerated() {
+            try Task.checkCancellation()
+            let (path, count, digest) = entry
+            let target = stage.appendingPathComponent(path)
+            await progress(index, completed)
+            if fm.fileExists(atPath: target.path) {
+                if try valid(target, bytes: count, digest: digest) {
+                    completed += count
+                    continue
+                }
+                try fm.removeItem(at: target)
+            }
+            if !checkedSpace {
+                if let free = try stage.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+                   free < packageBytes - completed + 1_073_741_824 { throw CocoaError(.fileWriteOutOfSpace) }
+                checkedSpace = true
+            }
+            let (temp, response) = try await session.download(from: sourceURL.appendingPathComponent(path))
+            defer { try? fm.removeItem(at: temp) }
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  try valid(temp, bytes: count, digest: digest) else { throw PhoneModelError.invalidBundle }
+            try fm.moveItem(at: temp, to: target)
+            completed += count
+        }
+        try Task.checkCancellation()
+        try Data().write(to: stage.appendingPathComponent(".verified-v1"))
+        try fm.moveItem(at: stage, to: folder)
+        await progress(files.count, completed)
+    }
+}

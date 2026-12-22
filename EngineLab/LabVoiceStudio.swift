@@ -58,6 +58,7 @@ import SwiftUI
     @ObservedObject private var pocket = LabPicoPack.pocket
     @ObservedObject private var danish = DanishDownloads.shared
     @State private var removeDanish: LabDanishWeight?
+    @State private var openPacks = Set<String>()
     @State private var removePocket = false
     @ObservedObject private var pico = LabPicoPack.shared
     @State private var removePico = false
@@ -172,7 +173,7 @@ import SwiftUI
             favorites(bot)
             danishPacks
             englishPack
-            Section("Plapre Pico · dansk") {
+            packSection("Plapre Pico", "Dansk", ready: pico.ready, partial: pico.partial, busy: pico.progress != nil) {
                 Text("Fem faste danske stemmer · ca. 693 MB. Lokal tale uden PC. Kan ikke klone din optagelse.").font(.caption)
                 if let progress = pico.progress {
                     ProgressView(value:progress)
@@ -189,7 +190,7 @@ import SwiftUI
                             }
                         }
                     } else { Button(pico.partial ? "Fortsæt med gemte filer" : "Hent Plapre Pico") { pico.start() } }
-                    if pico.partial {
+                    if pico.ready || pico.partial {
                         Button("Slet kun Plapre Pico",role:.destructive) { removePico = true }
                             .confirmationDialog("Fjern model og delvise filer? Gemte lydklip bevares.",isPresented:$removePico) {
                                 Button("Slet Pico",role:.destructive) { pico.remove() }
@@ -199,26 +200,24 @@ import SwiftUI
                 if let notice = pico.notice { Text(notice) }
                 Link("syvai og 42futures · tilpasset fra Core ML-udgaven · CC BY 4.0",destination:URL(string:"https://huggingface.co/42futures/plapre-pico-coreml")!)
             }
-            if draft.choice.kind == .clone || LabDanishWeight.small.present || danish.active != nil || turbo.installed || turbo.partial || turbo.progress != nil {
-                Section("Chatterbox Turbo · engelsk") {
-                    Text("Vælg en godkendt egen stemme og Engelsk (USA). Vælg derefter Turbo under Motor og udtryk. Turbo bruges også af Røst 350M. Accenten afhænger af din optagelse.").font(.caption)
-                    if let progress = turbo.progress {
-                        ProgressView(value:progress)
-                        Button("Sæt hentning på pause") { turbo.pause() }
-                    } else {
-                        if !turbo.installed {
-                            Button(turbo.partial ? "Genoptag Turbo" : "Hent Turbo") { turbo.download() }
-                        }
-                        if turbo.installed || turbo.partial {
-                            Button("Slet kun Turbo",role:.destructive) { removeTurbo = true }
-                                .confirmationDialog("Kun Turbo-filer fjernes. Stemmer og den flersprogede model bevares.",isPresented:$removeTurbo) {
-                                    Button("Slet Turbo",role:.destructive) { Task { await turbo.removeModel() } }
-                                }
-                        }
+            packSection("Chatterbox Turbo", "Engelsk", ready: turbo.installed, partial: turbo.partial, busy: turbo.progress != nil) {
+                Text("Vælg en godkendt egen stemme og Engelsk (USA). Vælg derefter Turbo under Motor og udtryk. Turbo bruges også af Røst 350M. Accenten afhænger af din optagelse.").font(.caption)
+                if let progress = turbo.progress {
+                    ProgressView(value:progress)
+                    Button("Sæt hentning på pause") { turbo.pause() }
+                } else {
+                    if !turbo.installed {
+                        Button(turbo.partial ? "Genoptag Turbo" : "Hent Turbo") { turbo.download() }
                     }
-                    if let notice = turbo.notice { Text(notice) }
-                }.disabled(turbo.removing)
-            }
+                    if turbo.installed || turbo.partial {
+                        Button("Slet kun Turbo",role:.destructive) { removeTurbo = true }
+                            .confirmationDialog("Kun Turbo-filer fjernes. Stemmer og den flersprogede model bevares.",isPresented:$removeTurbo) {
+                                Button("Slet Turbo",role:.destructive) { Task { await turbo.removeModel() } }
+                            }
+                    }
+                }
+                if let notice = turbo.notice { Text(notice) }
+            }.disabled(turbo.removing)
             sources
             settings
             library
@@ -307,8 +306,37 @@ import SwiftUI
         Binding(get:{ draft[keyPath:key] },set:{ value in modify { $0[keyPath:key] = value } })
     }
 
+    private func packSection<Rows: View>(_ title: String, _ language: String, ready: Bool,
+                                        partial: Bool = false, busy: Bool, detail: String? = nil, @ViewBuilder rows: () -> Rows) -> some View {
+        Section {
+            DisclosureGroup(isExpanded: Binding(get: { openPacks.contains(title) }, set: { expand in
+                if expand { openPacks.insert(title) } else { openPacks.remove(title) }
+            })) {
+                rows().buttonStyle(.borderless)
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title).font(.headline)
+                        Text(language).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if busy {
+                        ProgressView().accessibilityLabel("Henter")
+                    } else if ready {
+                        Label("Hentet", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.mint)
+                    } else if let detail {
+                        Text(detail).font(.caption).foregroundStyle(.secondary)
+                    } else if partial {
+                        Text("Delvist hentet").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.padding(.vertical, 4)
+            }
+        }
+    }
+
     private var danishPacks: some View {
-        Section("Røst V3 · dansk · forsøg") {
+        packSection("Røst V3", "Dansk · forsøg", ready: LabDanishWeight.allCases.allSatisfy { $0.present },
+                    partial: false, busy: danish.active != nil, detail: LabDanishWeight.allCases.contains { $0.present } ? "1 af 2 hentet" : nil) {
             Text("Vælg en godkendt egen stemme, Dansk og derefter Motor og udtryk. Lokal CPU-afspilning kan være langsom. Stop andre lokale modeller først.").font(.caption)
             ForEach(LabDanishWeight.allCases,id:\.self) { weight in
                 VStack(alignment:.leading,spacing:6) {
@@ -337,7 +365,7 @@ import SwiftUI
     }
 
     private var englishPack: some View {
-            Section("Pocket TTS · engelsk") {
+            packSection("Pocket TTS", "Engelsk", ready: pocket.ready, partial: pocket.partial, busy: pocket.progress != nil) {
                 Text("Seks engelske stemmer til lokal oplæsning uden PC. Vurdér selv accenten. Pakkestørrelsen er ikke målt.").font(.caption)
                 if pocket.progress != nil {
                     ProgressView("Henter stemmepakken…")
@@ -354,7 +382,7 @@ import SwiftUI
                             }
                         }
                     } else { Button(pocket.partial ? "Fortsæt med gemte filer" : "Hent Pocket TTS") { pocket.start() } }
-                    if pocket.partial {
+                    if pocket.ready || pocket.partial {
                         Button("Slet kun Pocket TTS",role:.destructive) { removePocket = true }
                             .confirmationDialog("Fjern model og delvise filer? Gemte lydklip bevares.",isPresented:$removePocket) {
                                 Button("Slet Pocket",role:.destructive) { pocket.remove() }

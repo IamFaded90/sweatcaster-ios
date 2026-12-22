@@ -1,5 +1,8 @@
 import Foundation
 import PhoneAgentCore
+#if canImport(SwiftSoup)
+import SwiftSoup
+#endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -51,15 +54,16 @@ enum LabWeb {
         return url
     }
     enum WebFailure: LocalizedError {
-        case publicURLRequired, noSources, unavailable, disabled, keyStorage
+        case publicURLRequired, noSources, unavailable, disabled, keyStorage, quota
 
         var errorDescription: String? {
             switch self {
-            case .publicURLRequired: "Brug et offentligt HTTPS-link uden adgangsnøgle eller privat deling."
+            case .publicURLRequired: "Indsæt et link til en offentlig hjemmeside. Linket skal begynde med https:// og må ikke indeholde en adgangskode."
             case .noSources: "Søgningen gav ingen læsbare kilder. Prøv et andet søgeord eller link."
-            case .unavailable: "Webtjenesten svarede ikke. Kontrollér forbindelsen og eventuel API-nøgle."
+            case .unavailable: "Jeg kunne ikke søge på nettet. Tjek din internetforbindelse, og prøv igen."
             case .disabled: "Værktøjet er slået fra eller mangler en forbindelse under Værktøjer."
-            case .keyStorage: "Brave-nøglen kunne ikke gemmes eller hentes fra Nøglering."
+            case .quota: "Du har brugt de opslag, du har adgang til lige nu. Prøv igen senere, eller skift søgetjeneste i Indstillinger → Værktøjer."
+            case .keyStorage: "Din iPhone kunne ikke gemme eller læse adgangsnøglen til søgning."
             }
         }
     }
@@ -118,7 +122,7 @@ enum LabWeb {
               record.memoryInputs?.isEmpty != false, record.cloudProvider == nil,
               (record.revision ?? 0) == 0, record.clarifications.isEmpty,
               record.currentReceipts.allSatisfy({ ["web_search","web_read","receipt_read","calculator","tool_help"].contains($0.tool) && !$0.changesData })
-        else { throw PhoneAgentError.invalid("Web er kun til en ny, offentlig tekstforespørgsel uden bilag eller privat kontekst.") }
+        else { throw PhoneAgentError.invalid("Skriv det, du vil søge efter, i en ny besked uden filer eller private oplysninger.") }
         switch call.tool {
         case "web_search":
             guard AgentIntent.publicQuery(input, original:record.goal),
@@ -132,6 +136,132 @@ enum LabWeb {
             return link
         default: throw PhoneAgentError.missing
         }
+    }
+
+    // Only the explicit, single-query chat review enables the multi-provider route.
+    // No disk cache, cookies, redirect following or challenge retries.
+    struct Recent {
+        private var entry: (UUID,UUID,String,Bool,TimeInterval,[Page],Bool)?
+        mutating func remember(_ pages:[Page], owner:UUID, thread:UUID, query:String, exa:Bool,reader:Bool) {
+            guard !pages.isEmpty else { return }
+            entry = (owner,thread,query,exa,ProcessInfo.processInfo.systemUptime,pages,reader)
+        }
+        mutating func lookup(owner:UUID, thread:UUID, query:String, exa:Bool,reader:Bool) -> [Page]? {
+            guard let e = entry else { return nil }
+            guard ProcessInfo.processInfo.systemUptime - e.4 < 120, e.0 == owner, e.1 == thread else {
+                entry = nil
+                return nil
+            }
+            return e.2 == query && e.3 == exa && e.6 == reader ? e.5 : nil
+        }
+    }
+
+    static func diverse(_ pages:[Page]) -> [Page] {
+        var seen = Set<String>(), links = Set<URL>()
+        var first = [Page](), rest = [Page]()
+        for page in pages where links.insert(page.url).inserted {
+            let host = (page.url.host ?? "").lowercased().replacingOccurrences(of:"^www\\.",with:"",options:.regularExpression)
+            if seen.insert(host).inserted { first.append(page) } else { rest.append(page) }
+        }
+        return Array((first + rest).prefix(5))
+    }
+
+    #if canImport(SwiftSoup)
+    static func duckPages(_ data:Data) throws -> [Page] {
+        guard data.count <= 512_000, let html = String(data:data,encoding:.utf8),
+              !html.contains("anomaly.js") else { throw WebFailure.unavailable }
+        let doc = try SwiftSoup.parse(html)
+        var pages = [Page]()
+        for row in try doc.select("div.result").prefix(14) {
+            guard !row.hasClass("result--ad"),
+                  let anchor = try row.select("a.result__a").first(),
+                  let snippet = try row.select(".result__snippet").first() else { continue }
+            let href = try anchor.attr("href")
+            var target = href
+            if let parts = URLComponents(string:href), parts.path == "/l/",
+               ["duckduckgo.com","html.duckduckgo.com"].contains(parts.host ?? ""),
+               let raw = parts.queryItems?.first(where: { $0.name == "uddg" })?.value { target = raw }
+            guard let link = exaURL(target), let host = link.host?.lowercased(),
+                  host != "duckduckgo.com", !host.hasSuffix(".duckduckgo.com") else { continue }
+            let title = String(try anchor.text().prefix(160))
+            let excerpt = String(try snippet.text().prefix(500))
+            guard !title.isEmpty, !excerpt.isEmpty else { continue }
+            pages.append(Page(title:title,url:link,text:excerpt,readPage:false))
+        }
+        guard !pages.isEmpty else { throw WebFailure.noSources }
+        return diverse(pages)
+    }
+
+    private static func duckSearch(_ query:String) async throws -> [Page] {
+        var endpoint = URLComponents(string:"https://html.duckduckgo.com/html/")
+        endpoint?.queryItems = [URLQueryItem(name:"q",value:query),URLQueryItem(name:"kl",value:"dk-da")]
+        guard let link = endpoint?.url else { throw WebFailure.unavailable }
+        let client = session()
+        defer { client.invalidateAndCancel() }
+        var message = URLRequest(url:link,timeoutInterval:7)
+        message.setValue("FadedAI/1.0",forHTTPHeaderField:"User-Agent")
+        return try duckPages(await response(message,session:client))
+    }
+    #endif
+
+    static func firstAvailable(_ primary: () async throws -> [Page],
+                               backup: () async throws -> [Page]) async throws -> [Page] {
+        try Task.checkCancellation()
+        do {
+            let pages = try await primary()
+            try Task.checkCancellation()
+            if !pages.isEmpty { return pages }
+        } catch is CancellationError { throw CancellationError() }
+        catch let e as URLError where e.code == .cancelled { throw e }
+        catch is URLError {}
+        catch WebFailure.noSources {}
+        catch WebFailure.unavailable {}
+        catch WebFailure.quota {}
+        try Task.checkCancellation()
+        return try await backup()
+    }
+
+    static func phoneSearch(_ query:String, exa:Bool, key:String?) async throws -> [Page] {
+        try await firstAvailable({
+            #if canImport(SwiftSoup)
+            return try await duckSearch(query)
+            #else
+            return []
+            #endif
+        }, backup: {
+            guard Settings().search else { throw WebFailure.disabled }
+            if !exa {
+                guard let key else { throw WebFailure.disabled }
+                return try await braveSearch(query,key:key)
+            }
+            let response = try await request(tool:"web_search_exa",arguments:["query":query,"numResults":5])
+            return try exaPages(response,readURL:nil)
+        })
+    }
+
+    static func enrich(_ hits:[Page], enabled:Bool) async throws -> [Page] {
+        var pages = diverse(hits)
+        guard enabled else { return pages }
+        var sites = Set<String>()
+        for i in pages.indices {
+            try Task.checkCancellation()
+            let hit = pages[i]
+            guard sites.count < 2, let target = exaURL(hit.url.absoluteString),
+                  let host = target.host?.lowercased(), sites.insert(host).inserted else { continue }
+            guard Settings().search, Settings().reader else { break }
+            do {
+                let blocks = try await request(tool:"web_fetch_exa",arguments:["urls":[target.absoluteString],"maxCharacters":2500])
+                guard let page = try exaPages(blocks,readURL:target).first else { continue }
+                let excerpt = page.text.split(whereSeparator:\.isWhitespace).joined(separator:" ")
+                // Still an excerpt. Never issue a separate full-page receipt.
+                pages[i] = Page(title:hit.title,url:target,text:"Uddrag fra siden · " + String(excerpt.prefix(850)),readPage:false)
+            } catch is CancellationError { throw CancellationError() }
+            catch let e as URLError where e.code == .cancelled { throw e }
+            catch WebFailure.quota { break }
+            catch { continue }
+        }
+        try Task.checkCancellation()
+        return pages
     }
 
     static func perform(_ call: AgentCall, record: AgentRecord, settings: Settings = Settings(),
@@ -202,6 +332,7 @@ enum LabWeb {
         defer { session.invalidateAndCancel() }
         var message = URLRequest(url:URL(string:"https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa")!)
         message.httpMethod = "POST"
+        if tool == "web_fetch_exa" { message.timeoutInterval = 7 }
         message.setValue("application/json",forHTTPHeaderField:"Content-Type")
         message.setValue("application/json, text/event-stream",forHTTPHeaderField:"Accept")
         message.setValue("2025-03-26",forHTTPHeaderField:"MCP-Protocol-Version")
@@ -301,6 +432,7 @@ enum LabWeb {
         throw WebFailure.unavailable
         #else
         let (bytes, headers) = try await session.bytes(for:message)
+        if (headers as? HTTPURLResponse)?.statusCode == 429 { throw WebFailure.quota }
         guard let http = headers as? HTTPURLResponse, http.statusCode == 200,
               headers.expectedContentLength <= 512_000 else { throw WebFailure.unavailable }
         let sse = headers.mimeType == "text/event-stream"
@@ -312,7 +444,9 @@ enum LabWeb {
             guard total <= 512_000 else { throw PhoneAgentError.tooLarge }
             data.append(byte)
             if sse && byte == 10 && (data.suffix(2).elementsEqual([10,10]) || data.suffix(4).elementsEqual([13,10,13,10])) {
-                if (try? decode(data)) != nil { break }
+                do { _ = try decode(data); break }
+                catch WebFailure.quota { throw WebFailure.quota }
+                catch {}
                 events += 1
                 guard events < 32 else { throw WebFailure.unavailable }
                 data.removeAll(keepingCapacity:true)
@@ -329,11 +463,45 @@ enum LabWeb {
         for item in responses.prefix(32) {
             guard let object = try? JSONSerialization.jsonObject(with: Data(item.utf8)) as? [String:Any],
                   object["jsonrpc"] as? String == "2.0", object["id"] as? Int == 1,
-                  object["error"] == nil, let result = object["result"] as? [String:Any],
+                  object["error"] == nil, let result = object["result"] as? [String:Any] else { continue }
+            if (result["_meta"] as? [String:Any])?["ai.exa/rateLimited"] as? Bool == true { throw WebFailure.quota }
+            guard
                   result["isError"] as? Bool != true, let content = result["content"] as? [[String:Any]] else { continue }
             let values = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
             if !values.isEmpty { return values }
         }
         throw WebFailure.unavailable
+    }
+}
+
+
+// Only proposes a query. Network access still requires a user action.
+enum LabSearchIntent {
+    static func query(_ text: String, previous: String?, currentTopic: Bool) -> String? {
+        let lower = text.lowercased()
+        func has(_ pattern: String) -> Bool { lower.range(of: pattern, options: .regularExpression) != nil }
+        guard !has(#"\b(uden|ikke|aldrig|offline|privat|never|without|don't|do not)\b|[«»“”"]"#) else { return nil }
+        if let query = AgentPublicPrice.query(text,previous:previous) { return query }
+        let price = #"(?i)^(?:hvad koster |hvad er prisen på |pris på |how much (?:is|does) |price of |(?:(?:kan du |vil du )?(?:finde?|sammenlign|sammenligne|tjek|tjekke) (?:prisen på|priser på|priserne på|et tilbud på|den billigste|det billigste|billigste|tilbud på)|find the cheapest|compare prices for) )"#
+        if !text.contains("\n"), !has(#"@|://|\b(min|mit|mine|vores|my|konto|privat|egen)\b"#) {
+            if text.range(of: price, options:.regularExpression) != nil { return text }
+            if has(#"^(?:kan du |vil du )?(?:sammenlign|sammenligne|find|finde|tjek|tjekke) .+ (?:pris|priser|tilbud|i butikkerne)\??$"#) { return text }
+            if let previous, !previous.contains("\n"),
+               !previous.lowercased().contains("@"),
+               previous.range(of:#"(?i)\b(min|mit|mine|vores|my|konto|privat|egen|password|token|kode|cpr)\b"#,options:.regularExpression) == nil,
+               has(#"^(?:(?:kan du |vil du )?(?:finde?|vise?|søge efter) (?:en|et|den|det) |(?:can you )?find one )?(?:med|uden|under|til højst|with|without|below) .+"#) {
+                let prior = previous.replacingOccurrences(of: #"^Søg på nettet efter "#, with:"", options:.regularExpression)
+                if prior.range(of: price, options:.regularExpression) != nil {
+                    let detail = text.replacingOccurrences(of: #"(?i)^(?:(?:kan du |vil du )?(?:finde?|vise?|søge efter) (?:en|et|den|det) |(?:can you )?find one )"#, with:"", options:.regularExpression)
+                    return prior.trimmingCharacters(in:CharacterSet(charactersIn:"?.!")) + " " + detail
+                }
+            }
+        }
+        if has(#"\b(slå (det|den|dette) op|søg efter det|tjek det (på nettet|online)|look (it|that) up|search for (it|that))\b"#)
+            || has(#"^(?:kan du |vil du )?(?:søg|søge|tjek|tjekke|kig|kigge) (?:på nettet|på internettet|online)[?.! ]*$"#) {
+            return previous ?? ""
+        }
+        guard currentTopic || has(#"\b(søg|søge|tjek|find|kig|undersøg|søgning|search|check|finde)\b.*\b(nettet|internettet|online|web|internet)\b|\bslå .+ op (på nettet|online)|^look up "#) else { return nil }
+        return text
     }
 }

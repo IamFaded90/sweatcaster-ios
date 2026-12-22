@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -179,5 +180,33 @@ actor YNLibrary {
         guard !Task.isCancelled,
               let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
         return Self.thumbnail(source, side: side)
+    }
+
+    private lazy var coatContext = CIContext(options:[.cacheIntermediates:false, .workingColorSpace:NSNull()])
+    private lazy var coatTable: Data = {
+        var values = [Float]()
+        for blue in 0...32 {
+            for green in 0...32 {
+                for red in 0...32 {
+                    let r = Float(red)/32, g = Float(green)/32, b = Float(blue)/32
+                    // Restrict the coat to pale warm tones. Preserve saturated props,
+                    // transparency, dark outlines and the original strand highlights.
+                    let light = min(1,max(0,(r-0.44)*6))
+                    let warmth = min(1,max(0,(r-b+0.01)*14))
+                    let neutral = min(1,max(0,(0.39-abs(r-b))*10))
+                    let mix = light * warmth * neutral * min(1,max(0,(0.24-abs(r-g))*12))
+                    let gray = 0.035 + powf(g,5)*0.27
+                    values.append(contentsOf:[r*(1-mix)+gray*mix,g*(1-mix)+gray*mix,b*(1-mix)+(gray+0.015)*mix,1])
+                }
+            }
+        }
+        return values.withUnsafeBytes { Data($0) }
+    }()
+
+    func museCoat(_ frame: CGImage?) -> CGImage? {
+        guard let frame, !Task.isCancelled else { return nil }
+        let source = CIImage(cgImage:frame)
+        let tinted = source.applyingFilter("CIColorCube",parameters:["inputCubeDimension":33,"inputCubeData":coatTable])
+        return coatContext.createCGImage(tinted,from:source.extent)
     }
 }

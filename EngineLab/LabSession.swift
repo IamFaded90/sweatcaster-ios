@@ -10,6 +10,7 @@ import PhoneAgentCore
     var owner: UUID { directory.active }
     var thread: UUID { directory.current.selected }
     private let loop: PhoneAgentLoop
+    private var recent = LabWeb.Recent()
     init(root: URL) throws {
         self.root = root
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -163,7 +164,7 @@ import PhoneAgentCore
         return AgentReceipt(call:call,output:output,verified:true,changesData:call.tool == "document_create")
     }
 
-    func run(_ item:AgentRecord, model:PhoneAgentLoop.Model, review:PhoneAgentLoop.Model? = nil, web:Bool = false, connection: LabServiceGrant? = nil, beforeFirstTool: (@MainActor (String,AgentRecord) async throws -> Void)? = nil, onChange:@escaping @MainActor (AgentRecord)->Void) async throws -> AgentRecord {
+    func run(_ item:AgentRecord, model:PhoneAgentLoop.Model, review:PhoneAgentLoop.Model? = nil, web:Bool = false, connection: LabServiceGrant? = nil, searchExa: Bool? = nil, beforeFirstTool: (@MainActor (String,AgentRecord) async throws -> Void)? = nil, onChange:@escaping @MainActor (AgentRecord)->Void) async throws -> AgentRecord {
         guard belongs(item), try store.load(item.id,owner:owner) == item else { throw PhoneAgentError.missing }
         let permissions = directory.current.access
         guard (!web || permissions.web), (connection == nil || permissions.services),
@@ -200,7 +201,14 @@ import PhoneAgentCore
         if let connection, connection.hasDynamicReads, plan == nil {
             try rememberReads(LabReadCheckpoint(record:item,grant:connection))
         }
-        let settings = LabWeb.Settings()
+        var selected = LabWeb.Settings()
+        let allowPageExcerpts = searchExa == true && selected.reader
+        if let searchExa {
+            guard allow, selected.search, item.cloudProvider == nil else { throw LabWeb.WebFailure.disabled }
+            selected.exa = searchExa
+            selected.reader = false
+        }
+        let settings = selected
         let braveKey = allow && !settings.exa && settings.search ? try LabWeb.braveCredential() : nil
         let webSpecs = allow ? settings.enabledSpecs(brave: braveKey != nil) : []
         if allow && webSpecs.isEmpty { throw LabWeb.WebFailure.disabled }
@@ -219,14 +227,62 @@ import PhoneAgentCore
                 return try await access.perform(call,record:record)
             }
             if allow, call.tool == "web_read" || call.tool == "web_search" {
-                let current = LabWeb.Settings()
+                var current = LabWeb.Settings()
+                if let searchExa {
+                    current.exa = searchExa
+                    current.reader = false
+                }
                 guard current.exa == settings.exa else { throw LabWeb.WebFailure.disabled }
+                var computerHits = [LabWeb.Page]()
+                if let searchExa, call.tool == "web_search" {
+                    _ = try LabWeb.validated(call,record:record)
+                    guard self.belongs(record), self.directory.current.access.web, current.search else { throw LabWeb.WebFailure.disabled }
+                    if let matches = self.recent.lookup(owner:self.owner,thread:self.thread,query:call.input,exa:searchExa,reader:allowPageExcerpts && LabWeb.Settings().reader) {
+                        return try LabWeb.receipt(call,pages:matches)
+                    }
+                }
+                #if canImport(UIKit)
+                if searchExa != nil, call.tool == "web_search", call.input.count <= 180,
+                   let pc = try LabComputerPairing.load(owner: self.owner) {
+                    _ = try LabWeb.validated(call, record:record)
+                    guard self.belongs(record), self.directory.current.access.web, current.search else { throw LabWeb.WebFailure.disabled }
+                    let reply: [String:Any]
+                    do {
+                        reply = try await LabComputerPairing.request(pc, owner:self.owner, action:"searchWeb", fields:["query":call.input])
+                    } catch let error as URLError where [.timedOut,.cannotConnectToHost,.networkConnectionLost,.notConnectedToInternet,.cannotFindHost].contains(error.code) {
+                        reply = [:]
+                    }
+                    try Task.checkCancellation()
+                    guard self.belongs(record), self.directory.current.access.web, LabWeb.Settings().search,
+                          try LabComputerPairing.load(owner:self.owner)?.id == pc.id else { throw DirectError.changed }
+                    let rows = reply["results"] as? [[String:String]] ?? []
+                    let pages = rows.prefix(4).compactMap { row -> LabWeb.Page? in
+                        guard let link = row["url"], let url = LabWeb.url(link),
+                              let title = row["title"], !title.isEmpty else { return nil }
+                        return LabWeb.Page(title:String(title.prefix(100)),url:url,text:String((row["snippet"] ?? "").prefix(220)),readPage:false)
+                    }
+                    computerHits = pages
+                }
+                #endif
                 let key = !current.exa && current.search ? try LabWeb.braveCredential() : nil
+                if let searchExa, call.tool == "web_search" {
+                    let hits: [LabWeb.Page]
+                    if computerHits.isEmpty {
+                        hits = try await LabWeb.phoneSearch(call.input,exa:searchExa,key:key)
+                    } else { hits = computerHits }
+                    try Task.checkCancellation()
+                    guard self.belongs(record), self.directory.current.access.web, LabWeb.Settings().search else { throw DirectError.changed }
+                    let pages = try await LabWeb.enrich(hits,enabled:allowPageExcerpts)
+                    try Task.checkCancellation()
+                    guard self.belongs(record), self.directory.current.access.web, LabWeb.Settings().search else { throw DirectError.changed }
+                    self.recent.remember(pages,owner:self.owner,thread:self.thread,query:call.input,exa:searchExa,reader:allowPageExcerpts)
+                    return try LabWeb.receipt(call,pages:pages)
+                }
                 return try await LabWeb.perform(call, record:record, settings:current, braveKey:key)
             }
             return try self.perform(call,record:record)
         }, useMemory: !allow && access == nil && plan == nil && item.cloudProvider == nil && item.isSharedExcerpt != true,
-           requiredReads:access?.requiredReads ?? Set(plan?.steps.map(\.alias) ?? []),
+           requiredReads:searchExa != nil ? Set(["web_search"]) : (access?.requiredReads ?? Set(plan?.steps.map(\.alias) ?? [])),
            fixedReads:connection?.hasDynamicReads == true ? access?.specs.map(\.name) ?? [] : [],
            planning:true,compactProfile:true)
     }
