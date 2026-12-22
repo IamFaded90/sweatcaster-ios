@@ -15,8 +15,16 @@ extension Notification.Name {
 }
 
 @MainActor final class LabDownloadLifecycle: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        SwiftletTransfer.shared.restore()
+        return true
+    }
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
+        if identifier == SwiftletTransfer.identifier {
+            SwiftletTransfer.shared.restore(completionHandler)
+            return
+        }
         guard identifier == GGUFModelDownloads.backgroundIdentifier else { completionHandler(); return }
         LabDownloads.shared.handleBackgroundEvents(completion: completionHandler)
     }

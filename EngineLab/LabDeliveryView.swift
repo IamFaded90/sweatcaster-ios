@@ -17,9 +17,33 @@ struct LabDeliverySource: Codable, Identifiable {
         }
     }
 
-    static func sources(_ receipts: [AgentReceipt]) -> [Self] {
+    // A literal comparison only. Matching digits do not establish that the claim is true.
+    private static let figure = try? NSRegularExpression(
+        pattern: #"(?<![\p{L}\d])[-−+]?\d+(?:[.,:/–-]\d+)*(?:\s*(?:%|kr\.?|dkk|eur|usd|gb|tb|kg|km|cm|mg|ml|millioner|milliarder)(?!\p{L}))?"#,
+        options: .caseInsensitive)
+
+    func unmatchedFigures(in answer: String) -> [String] {
+        guard read, let pattern = Self.figure else { return [] }
+        func values(_ text: String) -> [String] {
+            let clean = text.replacingOccurrences(of: #"https?://\S+"#, with: " ", options:.regularExpression)
+            let ns = clean as NSString
+            return pattern.matches(in:clean,range:NSRange(location:0,length:ns.length)).map { ns.substring(with:$0.range) }
+        }
+        func key(_ value:String) -> String {
+            value.lowercased().filter { !$0.isWhitespace }.replacingOccurrences(of:"−",with:"-")
+                .replacingOccurrences(of:#"(?:kr\.?|dkk)$"#,with:"dkk",options:.regularExpression)
+        }
+        let cited = citations(in:answer)
+        guard !cited.isEmpty else { return [] }
+        var seen = Set(values(excerpt).map(key))
+        return cited.flatMap { line in
+            values(line.replacingOccurrences(of: #"^\s*(?:\d+[.)]\s+|\[\d+\]\s*)"#,with:"",options:.regularExpression))
+        }.filter { seen.insert(key($0)).inserted }
+    }
+
+    static func sources(_ receipts: [AgentReceipt], excluding deleted: Set<UUID> = []) -> [Self] {
         var result = [Self]()
-        for r in receipts where r.verified && ["web_read", "web_search"].contains(r.tool) {
+        for r in receipts where !deleted.contains(r.id) && r.verified && ["web_read", "web_search"].contains(r.tool) {
             let read = r.tool == "web_read"
             let payload = try? JSONDecoder().decode([String:String].self, from: Data(r.output.utf8))
             let lines = r.output.components(separatedBy: "\n")
@@ -207,8 +231,11 @@ struct LabDeliveryView: View {
         if !item.answer.isEmpty || item.currentReceipts.contains(where: {
             $0.verified && ["document_create","web_read","web_search"].contains($0.tool)
         }) {
+            if item.state == .completed, let gap = item.deliveryGap {
+                Label(gap,systemImage:"exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
+            }
             #if canImport(MessageUI)
-            if item.state == .completed && !item.answer.isEmpty && !item.hasUncertainChange {
+            if item.deliveryGap == nil && !item.answer.isEmpty {
                 LabExternalActions(answer:item.answer).id(item.id)
             }
             #endif
@@ -227,7 +254,9 @@ private struct LabDeliverySheet: View {
     let speak: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var docs = [LabDeliveryPackage.Document]()
-    @State private var sources = [LabDeliverySource]()
+    private var sources: [LabDeliverySource] {
+        LabDeliverySource.sources(item.currentReceipts, excluding:item.deletedResults)
+    }
     @State private var log = ""
     @State private var status = ""
     @State private var exporting = false
@@ -286,6 +315,15 @@ private struct LabDeliverySheet: View {
                             Link(destination: source.url) {
                                 Text(verbatim: source.citations(in: item.answer).joined(separator: "\n"))
                             }
+                            if !source.read {
+                                Text("Kun søgeuddrag. Siden er ikke læst.").font(.caption)
+                            } else {
+                                let absent = source.unmatchedFigures(in:item.answer)
+                                if !absent.isEmpty {
+                                    Text("Tjek selv · findes ikke i samme form i den læste tekst: " + absent.prefix(6).joined(separator:", "))
+                                        .font(.caption).foregroundStyle(.orange)
+                                }
+                            }
                         }
                     }
                 }
@@ -309,7 +347,6 @@ private struct LabDeliverySheet: View {
             .onAppear {
                 guard !initialized else { return }
                 initialized = true
-                sources = LabDeliverySource.sources(item.currentReceipts)
                 for id in documentIDs {
                     guard let url = file(id), let text = try? String(contentsOf: url, encoding: .utf8) else {
                         status = "Et dokument kunne ikke læses. Samlet eksport er blokeret."
@@ -391,6 +428,12 @@ private struct LabDeliverySheet: View {
                 else { throw CocoaError(.fileReadCorruptFile) }
                 checks.append("\(doc.receipt) · original matcher gemt fil byte for byte")
             }
+            for source in sources where source.read {
+                let absent = source.unmatchedFigures(in:item.answer)
+                if !absent.isEmpty {
+                    checks.append("Tjek tal og datoer ved \(source.id) · ingen direkte tekstmatch for " + absent.prefix(6).joined(separator:", "))
+                }
+            }
             let package = LabDeliveryPackage(task: item.id, revision: item.revision ?? 0,
                 previousAnswer: item.previousAnswer, answer: item.answer, documents: docs,
                 sources: sources, checks: checks, manualTestLog: log.isEmpty ? nil : log)
@@ -434,6 +477,12 @@ struct LabActionHistory: View {
     var body: some View {
         let steps = item.workTimeline
         let count = steps.filter { $0.phase == .verified }.count
+        if let plan = item.verifiedPlanProgress, plan.total > 1 {
+            ProgressView(value: Double(plan.done), total: Double(plan.total)) {
+                Text("Plan · \(plan.done) af \(plan.total) trin bekræftet")
+            }
+            .accessibilityIdentifier("chat.plan.progress")
+        }
         if !steps.isEmpty {
             DisclosureGroup("Handlinger · \(count) af \(steps.count) bekræftet") {
                 ForEach(steps) { step in
@@ -481,6 +530,8 @@ enum FadedEvidence {
     struct Report {
         var unique = 0
         var copies = 0
+        var similar = 0
+        var pricePairs = [(Int,Int)]()
         var weakMatch = false
         var timeSensitive = false
         var recent = false
@@ -494,6 +545,7 @@ enum FadedEvidence {
             if hosts.count == 1 && unique > 1 { note += " Kun ét værtsnavn." }
             if repeatedClaim && conflicts.isEmpty { note += " Samme udsagn findes flere steder. Kilderne kan have fælles ophav." }
             if copies > 0 { note += " Gentagne uddrag tæller kun én gang." }
+            if similar > 0 { note += " Næsten ens tekster tæller ikke som uafhængige kilder." }
             if !conflicts.isEmpty { note = "Mulig uenighed mellem kilder. Sammenlign uddragene. " + note }
             if differentPrices { note += " Forskellige priser for samme betegnelse. Tjek variant, dato og forhandler." }
             if weakMatch { note += " Ingen direkte træffere på søgeordene i de læste uddrag." }
@@ -501,6 +553,26 @@ enum FadedEvidence {
             return note
         }
     }
+    // Compare only bounded, actually read passages. Do not equate different
+    // prices, units, dates or negations merely because the boilerplate matches.
+    private struct Passage {
+        let phrases: Set<String>
+        let anchors: [String]
+        init(_ text: String) {
+            let tokens = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            let guards: Set<String> = ["ikke","ingen","aldrig","uden","kun","nej","not","never","no","without","only","kr","dkk","usd","eur","gb","tb","mg","kg"]
+            anchors = tokens.filter { guards.contains($0) || $0.contains(where: \.isNumber) }
+            phrases = tokens.count < 16 ? [] : Set((0..<(tokens.count - 3)).map {
+                tokens[$0...($0 + 3)].joined(separator: " ")
+            })
+        }
+        func resembles(_ other: Passage) -> Bool {
+            guard anchors == other.anchors, phrases.count >= 10, other.phrases.count >= 10 else { return false }
+            let common = phrases.intersection(other.phrases).count
+            return common * 100 >= 85 * max(phrases.count, other.phrases.count)
+        }
+    }
+
     static func assess(_ sources: [Input], query:String = "", now:Date = Date()) -> Report {
         var report = Report()
         func words(_ value:String) -> Set<String> {
@@ -522,7 +594,8 @@ enum FadedEvidence {
             let negative: Bool
         }
         var rows: [Evidence] = []
-        var prices = [String:[(String,Int)]]()
+        var prices = [String:[(String,Int,Int)]]()
+        var passages = [Passage]()
         let pricePattern = try? NSRegularExpression(pattern: #"^([\p{L}\d][\p{L}\d +_-]{3,88}) (koster|costs) ([1-9]\d{0,6}(?:[.,]\d{2})?|[1-9]\d{0,2}(?:\.\d{3}){1,2}(?:,\d{2})?) (kr|dkk|eur|usd|nok|sek)\.?$"#)
         func cents(_ raw:String, danish:Bool) -> Int? {
             let decimal: Character = danish ? "," : "."
@@ -534,7 +607,9 @@ enum FadedEvidence {
                   let whole = Int(groups.joined()), whole <= 999999999 else { return nil }
             return whole * 100 + (pieces.count == 2 ? Int(pieces[1]) ?? 0 : 0)
         }
-        for (i, source) in sources.prefix(12).enumerated() where source.read {
+        // Keep original indices for comparison links. A search snippet cannot
+        // consume one of the twelve slots for pages actually read.
+        for (i, source) in sources.enumerated().lazy.filter({ $0.element.read }).prefix(12) {
             guard var host = source.url.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".")),
                   !host.isEmpty, source.url.user == nil, source.url.password == nil,
                   ["https","http"].contains(source.url.scheme?.lowercased() ?? "") else { continue }
@@ -542,13 +617,16 @@ enum FadedEvidence {
             let key = excerpt.lowercased().split(whereSeparator:\.isWhitespace).joined(separator:" ")
             guard key.contains(where: \.isLetter) else { continue }
             guard seen.insert(key).inserted else { report.copies += 1; continue }
-            report.unique += 1
+            let passage = Passage(excerpt)
+            let similar = passages.contains { passage.resembles($0) }
+            if similar { report.similar += 1 }
+            else { passages.append(passage); report.unique += 1 }
             if topics.isEmpty || !words(excerpt).isDisjoint(with:topics) {
                 match = true
-                if let date = source.published, (0...86400).contains(now.timeIntervalSince(date)) { report.recent = true }
+                if !similar, let date = source.published, (0...86400).contains(now.timeIntervalSince(date)) { report.recent = true }
             }
             if host.hasPrefix("www.") { host.removeFirst(4) }
-            report.hosts.insert(host)
+            if !similar { report.hosts.insert(host) }
             guard !excerpt.contains("?"), !excerpt.contains("“"), !excerpt.contains("\"") else { continue }
             for segment in excerpt.components(separatedBy:"\n") {
                 let text = segment.lowercased().split(whereSeparator:\.isWhitespace).joined(separator:" ")
@@ -559,10 +637,11 @@ enum FadedEvidence {
                 guard subject.split(separator:" ").count >= 2 else { continue }
                 let currency = value.substring(with:match.range(at:4))
                 let key = subject + "|" + (currency == "kr" ? "dkk" : currency)
-                if prices[key]?.contains(where:{ !related($0.0,host) && $0.1 != amount }) == true {
+                if let other = prices[key]?.first(where:{ !related($0.0,host) && $0.1 != amount }) {
+                    report.pricePairs.append((other.2,i))
                     report.differentPrices = true
                 }
-                prices[key,default:[]].append((host,amount))
+                prices[key,default:[]].append((host,amount,i))
             }
             let lines = String(excerpt.prefix(350)).components(separatedBy: CharacterSet(charactersIn: ".!\n"))
             for line in lines.dropLast() {
@@ -593,7 +672,9 @@ enum FadedEvidence {
             guard let right = rows.first(where: { $0.negative && !related($0.host,left.host) && $0.positive == left.positive }),
                   !rows.contains(where: { $0.positive == left.positive && ((related($0.host,left.host) && $0.negative) || (related($0.host,right.host) && !$0.negative)) })
             else { continue }
-            report.conflicts.append((left.index,right.index,left.sentence))
+            if !report.conflicts.contains(where: { $0.0 == left.index && $0.1 == right.index }) {
+                report.conflicts.append((left.index,right.index,left.sentence))
+            }
         }
         return report
     }

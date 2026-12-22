@@ -131,7 +131,11 @@ struct LabDirectory: Codable, Equatable {
                 .split { !$0.isLetter && !$0.isNumber }
                 .filter { $0.count > 2 }.map(String.init))
         }
-        let topics = words(question)
+        // Common question words should not bring unrelated private notes into a reply.
+        let noise: Set<String> = ["kan","skal","vil","jeg","mig","min","mit","mine","hvad","hvor","hvordan",
+            "har","det","den","der","som","med","for","til","også","ikke","eller","dig","din","fra","ved","detaljer",
+            "you","your","the","for","and","what","how","can","about","with","that","please"]
+        let topics = words(question).subtracting(noise)
         let ranked = personalNotes.split(whereSeparator: \.isNewline).enumerated().compactMap { index, line -> (Int, Int, String)? in
             let raw = line.trimmingCharacters(in: .whitespacesAndNewlines)
             let pinned = raw.hasPrefix("*")

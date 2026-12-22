@@ -481,7 +481,7 @@ public enum AgentPublicPrice {
     }
 }
 
-enum AgentTaskList {
+public enum AgentTaskList {
     static func steps(_ text: String) -> [String] {
         guard text.utf8.count <= 8000 else { return [] }
         let source = text.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -516,7 +516,7 @@ enum AgentTaskList {
         step.range(of: #"(?i)\b(?:ikke|hvis|aldrig|if|never|unless|not)\b"#, options:.regularExpression) == nil
     }
 
-    static func guide(_ text: String, document: Bool) -> String {
+    private static func partsForPlanning(_ text: String, document: Bool) -> [String] {
         var parts = steps(text)
         if parts.isEmpty, !document, text.utf8.count <= 4000, text.trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("?") {
             let questions = text.split(separator:"?").map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -524,6 +524,28 @@ enum AgentTaskList {
                 $0.range(of:#"(?i)^(hvad|hvor\p{L}*|hvordan|hvem|hvilke\p{L}*|kan|er|skal|what|how|where|why|when|who|can|is|do)\s+"#,options:.regularExpression) != nil
             }) { parts = questions.map { $0 + "?" } }
         }
+        // Planning hint only. Never infer permission to create a file or run a tool.
+        if parts.isEmpty, !document, text.utf8.count <= 4000,
+           text.range(of: #"[:"“”»«\n;]|(?i:\b(?:hvis|ikke|aldrig|medmindre)\b)"#, options: .regularExpression) == nil {
+            let action = #"(?i)^(?:planlæg|find|sammenlign|beregn|forklar|beskriv|opsummér|opsummer|lav|gør|foreslå|vurder)\s+\S"#
+            let clauses = text.replacingOccurrences(of: #"(?i)(?:[.!?]\s+|,\s*|\s+og\s+)(?:og\s+)?(?:derefter\s+|så\s+|til sidst\s+)?"#, with:"\n", options:.regularExpression)
+                .components(separatedBy:"\n").map { $0.trimmingCharacters(in:.whitespaces) }
+            if (2...8).contains(clauses.count), clauses.allSatisfy({ $0.range(of:action,options:.regularExpression) != nil }) {
+                parts = clauses
+            }
+        }
+        return parts
+    }
+
+    /// Keep the user's text in the user message, not in the chat's higher-priority rules.
+    public static func conversationHint(_ text: String) -> String {
+        let count = partsForPlanning(text, document: false).count
+        guard count > 1 else { return "" }
+        return "\nBeskeden har \(count) dele. Besvar dem i rækkefølge og brug tidligere delresultater. Hvis en del er blokeret, så forklar det kort og besvar resten. Påstå ikke, at du har udført handlinger."
+    }
+
+    static func guide(_ text: String, document: Bool) -> String {
+        let parts = partsForPlanning(text, document: document)
         guard !parts.isEmpty else { return "" }
         let list = parts.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator:"\n")
         var hint = "\nUdfør punkterne i rækkefølge. Senere ændringer gælder det foregående resultat. Giv et konkret svar på hvert punkt. Hvis ét trin er blokeret, udfør de øvrige.\n" + list

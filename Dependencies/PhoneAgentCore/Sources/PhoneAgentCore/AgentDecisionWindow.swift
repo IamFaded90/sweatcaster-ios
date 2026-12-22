@@ -21,6 +21,26 @@ import Foundation
 /// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 /// SOFTWARE.
 struct AgentDecisionWindow {
+    // Per run, not per conversation. A lookup of tool descriptions is not evidence.
+    private var seen = Set<UUID>()
+    private var attempts = 0
+    private var started: TimeInterval?
+    enum Limit: Equatable { case stalled, elapsed }
+
+    mutating func beforeDecision(verified: Set<UUID>, now: TimeInterval,
+                                 timeLimit: TimeInterval = 900) -> Limit? {
+        if let started {
+            if now - started >= timeLimit { return .elapsed }
+        } else { started = now }
+        if !verified.isSubset(of: seen) {
+            seen.formUnion(verified)
+            attempts = 0
+        }
+        guard attempts < 3 else { return .stalled }
+        attempts += 1
+        return nil
+    }
+
     private struct Proposal: Equatable {
         let tool: String
         let input: String

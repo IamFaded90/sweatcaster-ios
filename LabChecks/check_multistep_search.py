@@ -5,8 +5,18 @@ import subprocess
 root = Path(__file__).resolve().parents[1]
 src = (root/'Dependencies/PhoneAgentCore/Sources/PhoneAgentCore/AgentIntent.swift').read_text(encoding="utf8")
 session = (root/'EngineLab/LabSession.swift').read_text(encoding="utf8")
+chat = (root/"EngineLab/LabChat.swift").read_text(encoding="utf8").split("private func converse(")[1]
+assert chat.count("+ partsHint")==3 and "partsHint.isEmpty, let local" in chat and "item.isSharedExcerpt == true" in chat
 route = session[session.index("                if searchExa != nil, call.tool"):].split("#endif")[0]
 probe = "import Foundation\n"+src[src.index("public enum AgentPublicPrice"):]+r"""
+let hint = AgentTaskList.conversationHint("Planlæg en tur for 3.000 kr. Gør den billigere og lav en pakkeliste")
+precondition(hint.contains("3 dele") && !hint.contains("pakkeliste"))
+precondition(AgentTaskList.conversationHint("Hvad er det? Hvad skal jeg bruge?").contains("2 dele"))
+precondition(AgentTaskList.conversationHint("Forklar forskellen på A og B").isEmpty)
+precondition(AgentTaskList.conversationHint("Oversæt: Hvad er det? Hvad skal jeg bruge?").isEmpty)
+precondition(AgentTaskList.conversationHint("1. Find sko\n2. Sammenlign priser").contains("2 dele"))
+precondition(AgentTaskList.conversationHint("1. Find sko\n3. Bestil").isEmpty)
+print("PASS direct chat hints: clauses, questions, single request, translation, numbered and broken lists")
 precondition(AgentTaskList.steps("1. Find en cykel til 3.000 kr. 2. Sammenlign 3. Gem som fil").count == 3)
 precondition(AgentTaskList.steps("1. Planlæg 3. Gem som fil").isEmpty)
 precondition(AgentTaskList.steps("1. Planlæg\n1. Gem som fil").isEmpty)
@@ -21,6 +31,11 @@ precondition(AgentTaskList.steps("1. Find fejl 2. Marker dem").count == 2)
 let goal = "* »Planlæg en weekendtur til København for 3.000 kr.«\n* »Gør den billigere.«\n* »Lav en pakkeliste til turen.«\n* »Saml det hele i et dokument.«"
 precondition(AgentTaskList.steps("1) Lav en plan 2) Gør den kortere 3) Gem som fil").count == 3)
 precondition(AgentTaskList.steps("1) Lav en plan 3) Gem som fil").isEmpty)
+precondition(AgentTaskList.guide("Planlæg en tur for 3.000 kr. Gør den billigere og lav en pakkeliste",document:false).contains("3. lav en pakkeliste"))
+precondition(AgentTaskList.guide("Find en cykel og sammenlign priser",document:false).contains("2. sammenlign"))
+precondition(AgentTaskList.guide("Find en cykel og en hjelm",document:false).isEmpty)
+precondition(AgentTaskList.guide("Find en cykel og lav ikke en ordre",document:false).isEmpty)
+precondition(AgentTaskList.guide("Find en cykel og lav en liste",document:true).isEmpty)
 precondition(AgentTaskList.guide("Hvor går vi hen? Hvad skal vi have med?",document:false).contains("2. Hvad"))
 precondition(AgentTaskList.guide("Oversæt: Hvor går vi hen? Hvad skal vi have med?",document:false).isEmpty)
 let alternate = "1. Planlæg en fest for 2.000 kr.\n2. Gør den billigere.\n3. Lav en indkøbsliste.\n4. Gem som fil"

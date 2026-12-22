@@ -15,6 +15,7 @@ import PhoneAgentCore
         let model: UUID
         let role: Role
         let positive: Bool
+        var owner: UUID? = nil
     }
     private static let key = "engineLab.explicitVotes.v1"
 
@@ -39,7 +40,7 @@ import PhoneAgentCore
     }
 
     static func rate(_ item: AgentRecord, positive: Bool) {
-        guard item.state == .completed, !item.answer.isEmpty, item.cloudProvider == nil else { return }
+        guard item.eligibleForModelFeedback, !item.answer.isEmpty, item.cloudProvider == nil else { return }
         let model: UUID
         #if canImport(UIKit)
         if let installed = LabMoEPack.chatModels.first(where: { $0.id == item.model }) {
@@ -53,7 +54,7 @@ import PhoneAgentCore
         var entries = votes().filter { $0.task != item.id }
         entries.append(Vote(task: item.id, model: model,
                             role: role(item.goal, source: item.hasSharedFile == true),
-                            positive: positive))
+                            positive: positive, owner: item.owner))
         save(entries)
     }
 
@@ -61,8 +62,8 @@ import PhoneAgentCore
     static func forget(task id: UUID) { save(votes().filter { $0.task != id }) }
     static func forget(model: GGUFPhoneModel) { save(votes().filter { $0.model != model.uuid }) }
 
-    static func summary(_ model: GGUFPhoneModel) -> String {
-        let entries = votes().filter { $0.model == model.uuid }
+    static func summary(_ model: GGUFPhoneModel, owner: UUID) -> String {
+        let entries = votes().filter { $0.owner == owner && $0.model == model.uuid }
         let labels = Role.allCases.compactMap { role -> String? in
             let group = entries.filter { $0.role == role }
             guard !group.isEmpty else { return nil }
@@ -71,12 +72,12 @@ import PhoneAgentCore
         return labels.isEmpty ? "Ingen vurderinger" : "Dine positive vurderinger · " + labels.joined(separator: " · ")
     }
 
-    static func pick(_ question: String, source: Bool, models: [GGUFPhoneModel]) -> GGUFPhoneModel? {
+    static func pick(_ question: String, source: Bool, owner: UUID, models: [GGUFPhoneModel]) -> GGUFPhoneModel? {
         let purpose = role(question, source: source)
         let task = purpose == .task || purpose == .source
         let available = LocalCompute.headroom
         let physical = ProcessInfo.processInfo.physicalMemory
-        let entries = votes().filter { $0.role == purpose }
+        let entries = votes().filter { $0.owner == owner && $0.role == purpose }
         var winner: GGUFPhoneModel?
         var best = -Double.infinity
         for model in models where model.bytes > 0 {
@@ -105,6 +106,14 @@ import PhoneAgentCore
             } else if PhoneMemoryBudget.CompactQwen9B.isXXS(filename: file, bytes: model.bytes) {
                 score += task ? 0.05 : 0.08
             }
+            #if canImport(UIKit)
+            let engine = LabMetrics.engine(model)
+            // Measurements identify a runtime family, not a file or bot.
+            if engine != .gguf && models.filter({ LabMetrics.engine($0) == engine }).count == 1 {
+                let recent = LabMetrics.shared.rows.filter { $0.engine == engine }
+                score -= LabRuntimeCost.penalty(recent, savingPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
+            }
+            #endif
             if fit == .tight { score -= 0.12 }
             if score > best || (score == best && model.bytes < (winner?.bytes ?? Int64.max)) {
                 winner = model
@@ -123,5 +132,81 @@ import PhoneAgentCore
             return (context ?? 0) >= 2048 ? 512 : 320
         }
         return model.usesCompactQwenProfile ? 384 : 320
+    }
+}
+
+enum LabAttention: Int {
+    case uncertain, approval, blocked, incomplete, paused, followUp
+
+    static func classify(uncertain: Bool, approval: Bool, blocked: Bool, incomplete: Bool, paused: Bool, due: Bool = false) -> Self? {
+        if uncertain { return .uncertain }
+        if approval { return .approval }
+        if blocked { return .blocked }
+        if incomplete { return .incomplete }
+        if paused { return .paused }
+        return due ? .followUp : nil
+    }
+    var title: String {
+        switch self {
+        case .uncertain: return "Tjek om handlingen gik igennem"
+        case .approval: return "En handling venter på dit svar"
+        case .blocked: return "En opgave kræver din hjælp"
+        case .incomplete: return "Et resultat mangler bekræftelse"
+        case .paused: return "En opgave er sat på pause"
+        case .followUp: return "Det er tid til at følge op"
+        }
+    }
+}
+
+extension AgentRecord {
+    var eligibleForModelFeedback: Bool {
+        deliveryGap == nil && !executing
+    }
+
+    var safeHistoryResult: Bool {
+        eligibleForModelFeedback && deliveryEvidence == nil && verifiedPlanProgress == nil
+    }
+
+    // A verified action alone is not proof of the requested delivery.
+    var deliveryGap: String? {
+        if hasUncertainChange { return "Tjek den sidste handling, før du prøver igen." }
+        if pending != nil { return "Et trin venter stadig på dig." }
+        guard state == .completed else { return "Opgaven er ikke afsluttet." }
+        if let plan = verifiedPlanProgress, plan.done < plan.total {
+            return "Kun \(plan.done) af \(plan.total) plantrin er bekræftet."
+        }
+        if requiresArtifact == true {
+            guard let id = deliveredDocumentID, !deletedResults.contains(id),
+                  currentReceipts.contains(where: { $0.id == id && $0.tool == "document_create" && $0.verified })
+            else { return "Det ønskede dokument er ikke bekræftet." }
+        }
+        if (requiresEvidence || deliveryEvidence != nil || !currentReceipts.isEmpty) && !resultsChecked {
+            return "Hele svaret kunne ikke bekræftes. Se de enkelte trin."
+        }
+        return nil
+    }
+}
+
+// Small bounded tie-breaker. User ratings and hard memory limits still take precedence.
+enum LabRuntimeCost {
+    static func penalty(_ samples: [LabObservation], savingPower: Bool) -> Double {
+        let recent = samples.filter {
+            switch $0.code {
+            case .ok, .memory, .heat, .pressure: return true
+            default: return false
+            }
+        }.prefix(5)
+        guard recent.count >= 3 else { return 0 }
+        let stressed = recent.filter { $0.code != .ok || $0.warnings > 0 }.count
+        let times = recent.compactMap { $0.code == .ok ? $0.firstTokenMS : nil }.sorted()
+        let slow = times.count >= 3 && times[times.count / 2] > 6000
+        return min(0.16, Double(stressed) * 0.04 + (slow ? (savingPower ? 0.08 : 0.03) : 0))
+    }
+}
+
+enum LabLocalRetry {
+    static func allowed(auto: Bool, local: Bool, fresh: Bool, history: Bool,
+                        untouched: Bool, cancelled: Bool) -> Bool {
+        auto && local && fresh && !history && untouched && !cancelled
     }
 }

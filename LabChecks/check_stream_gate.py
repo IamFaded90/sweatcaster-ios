@@ -23,7 +23,8 @@ print("PASS stream generation, duplicate, reordered, wrong owner/thread, late te
 '''
 view=(Path(__file__).resolve().parents[1]/'EngineLab/LabView.swift').read_text(encoding='utf8')
 assert view.count('deferChatScroll(reader)')==2
-code+=view[view.index('private struct LabScrollTarget'):]+"""
+start=view.index('private struct LabScrollTarget')
+code+=view[start:view.index('\n}',start)+2]+"""
 private let target = LabScrollTarget(bot:owner,thread:thread,request:"A")
 precondition(target.allows(bot:owner,thread:thread,request:"A",manual:false,following:true))
 precondition(!target.allows(bot:UUID(),thread:thread,request:"A",manual:false,following:true))

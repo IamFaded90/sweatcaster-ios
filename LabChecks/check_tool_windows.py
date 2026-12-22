@@ -21,7 +21,7 @@ testLongTurnToolDiscovery()
 let options = [AgentToolSpec("notes","Noter"), AgentToolSpec("kalender","Aftaler")]
 let scores:[String:Float] = ["notes":0.86, "kalender":0.86]
 let gap = String(repeating:"baggrund ",count:100)
-for query in ["kalender " + gap, gap + " kalender " + gap, gap + " kalender"] {
+for query in [gap + " kalender " + gap + gap + gap, "kalender " + gap, gap + " kalender " + gap, gap + " kalender"] {
     precondition(AgentToolDiscovery.localReadOrder(options,scores:scores,query:query).first?.name == "kalender")
 }
 precondition(AgentToolDiscovery.localReadOrder(options,scores:["notes":0.77,"kalender":0.77],query:gap+" kalender").first?.name == "notes")

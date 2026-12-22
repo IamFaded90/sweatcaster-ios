@@ -231,6 +231,10 @@ enum LabPCResponse {
         guard try JSONSerialization.data(withJSONObject: fields).count < 64500 else {
             throw PhoneAgentError.invalid("Opgaven er for stor til PC’en. Forkort teksten eller start en ny tråd.")
         }
+        let began = ProcessInfo.processInfo.systemUptime
+        let observation = LabMetrics.shared.begin(.connection)
+        var outcome: LabObservation.Code = .failed
+        defer { LabMetrics.shared.end(observation, Task.isCancelled ? .cancelled : outcome) }
         do {
             let response = try await LabComputerPairing.request(link, owner: owner, action:"agentChat", fields:fields, bridge:true)
             try Task.checkCancellation()
@@ -240,7 +244,9 @@ enum LabPCResponse {
                   let answer = response["text"] as? String, !answer.isEmpty else {
                 throw LabComputerError("Tjek PC’ens version af FadedAI.")
             }
-            timing = "Seneste kald · PC · LocalAI"
+            outcome = .ok
+            let elapsed = ProcessInfo.processInfo.systemUptime - began
+            timing = "Seneste kald · PC · LocalAI · " + elapsed.formatted(.number.precision(.fractionLength(1))) + " sek."
             return LabPCResponse.text(answer, structured:structured)
         } catch is URLError {
             try Task.checkCancellation()
@@ -340,7 +346,45 @@ enum LabPCResponse {
     @Published var status = ""
     private var streamGate = LabStreamGate()
     @Published var preview = ""
-    @Published var notice = ""
+    private struct PhoneRecovery {
+        let runID: UUID
+        let goal: String
+        let task: UUID
+        let owner: UUID
+        let thread: UUID
+        let model: String
+    }
+    private var recovery: PhoneRecovery?
+    private func recoverable(reload: Bool) -> AgentRecord? {
+        guard !busy, let recovery, let session, bot.id == recovery.owner,
+              bot.selected == recovery.thread, pcModelID == recovery.model,
+              draft.isEmpty, attachment == nil, revise == nil, connection == nil, !web,
+              let item = reload ? (try? session.store.load(recovery.task,owner:recovery.owner))
+                                : rows.first(where: { $0.id == recovery.task }),
+              !item.executing,
+              item.runID == recovery.runID, item.goal == recovery.goal,
+              session.belongs(item), item.model == recovery.model, item.state == .paused,
+              item.answer.isEmpty, item.receipts.isEmpty, item.calls.isEmpty, item.pending == nil,
+              !item.hasUncertainChange, item.isSharedExcerpt != true, item.hasSharedFile != true,
+              item.cloudProvider == nil, item.revision == nil else { return nil }
+        return item
+    }
+    var canRecoverOnPhone: Bool { recovery != nil && recoverable(reload:false) != nil && !models.isEmpty }
+    func recoverOnPhone() {
+        guard let item = recoverable(reload:true) else { notice = "Opgaven er ændret. Åbn samtalen igen."; return }
+        guard let choice = LabPolicy.pick(item.goal,source:false,owner:bot.id,models:models) else {
+            notice = "Ingen lokal model er klar. Beskeden er bevaret i samtalen."
+            return
+        }
+        useLocal()
+        guard pcModelID == nil, cloudLabel == nil, draft.isEmpty else { return }
+        choose(choice)
+        draft = item.goal
+        recovery = nil
+    }
+    @Published var notice = "" {
+        didSet { if !notice.isEmpty { recovery = nil } }
+    }
     @Published var timing = ""
     @Published var busy = false
     // Transient event. Opening a conversation, a notification or a saved answer never replays it.
@@ -489,7 +533,7 @@ enum LabPCResponse {
     private static func chatTurns(_ records: [AgentRecord], excluding: UUID? = nil) -> [PhoneModels.ChatExchange] {
         records.filter { $0.state == .completed && $0.id != excluding && $0.hasSharedFile != true &&
             $0.receipts.isEmpty && $0.isSharedExcerpt != true && $0.revision == nil && !$0.requiresEvidence &&
-            $0.requiresArtifact != true && $0.pending == nil && !$0.answer.isEmpty
+            $0.requiresArtifact != true && $0.pending == nil && !$0.answer.isEmpty && $0.safeHistoryResult
         }.suffix(6).map { PhoneModels.ChatExchange(prompt:$0.goal, reply:$0.answer) }
     }
 
@@ -525,6 +569,7 @@ enum LabPCResponse {
         if bot.id != session.owner { LabMetrics.shared.clear() }
         #endif
         if bot.id != session.owner || bot.selected != session.thread {
+            recovery = nil
             endMailSession()
             spokenReply = nil
             drafts[bot.selected] = draft
@@ -1079,10 +1124,10 @@ enum LabPCResponse {
             #endif
             // Preserve a reusable model. Retry the estimate once without idle weights
             // if their memory footprint prevented every candidate from fitting.
-            var candidate = LabPolicy.pick(goal,source:source != nil,models:models)
+            var candidate = LabPolicy.pick(goal,source:source != nil,owner:bot.id,models:models)
             if candidate == nil {
                 GGUFPhoneRuntime.releaseIdleWeights()
-                candidate = LabPolicy.pick(goal,source:source != nil,models:models)
+                candidate = LabPolicy.pick(goal,source:source != nil,owner:bot.id,models:models)
             }
             guard let choice = candidate else {
                 #if canImport(UIKit)
@@ -1101,12 +1146,14 @@ enum LabPCResponse {
         if let resuming, resuming.model != modelID { notice = "Vælg opgavens oprindelige model først."; return }
         if resuming == nil, (revise != nil || editing != nil), editing?.model != modelID { notice = "Vælg opgavens oprindelige model for at rette den."; return }
         if resuming == nil { web = false; connection = nil }
+        recovery = nil
         busy = true
         timing = ""
         status = "Forbereder"
         spokenReply = nil
         work = Task {
             var answerID:UUID?
+            var failedPC: PhoneRecovery?
             defer {
                 busy = false; preview = ""; status = ""; work = nil
                 LocalCompute.didLoadModel()
@@ -1141,7 +1188,42 @@ enum LabPCResponse {
                     AgentChatIntent.classify(item.goal,hasSharedMaterial:false) == .conversation
                 if chat {
                     let turns = Self.chatTurns(previous, excluding: item.id)
-                    try await converse(&item,turns:turns,model:model,session:session,cloud:approved)
+                    do {
+                        try await converse(&item,turns:turns,model:model,session:session,cloud:approved)
+                    } catch {
+                        if pcID != nil, resuming == nil, voiceTurn == nil, !Task.isCancelled,
+                           !(error is CancellationError), session.belongs(item), item.state == .paused {
+                            failedPC = PhoneRecovery(runID:item.runID,goal:item.goal,task:item.id,owner:item.owner,thread:session.thread,model:item.model)
+                        }
+                        // Only the plain, local conversation branch can fail over.
+                        // Never retry an operation, a partial response or a different context.
+                        switch error {
+                        case LocalComputeError.lowMemory, GGUFPhoneRuntime.Failure.memoryPressure:
+                            guard let model, selected == model.id, session.belongs(item),
+                                  LabLocalRetry.allowed(auto:autoPick,
+                                    local:pcID == nil && approved == nil && item.cloudProvider == nil,
+                                    fresh:resuming == nil && voiceTurn == nil && !continuing && source == nil && item.isSharedExcerpt != true,
+                                    history:!turns.isEmpty,
+                                    untouched:preview.isEmpty && item.state == .paused && item.calls.isEmpty &&
+                                        !item.executing && !item.hasUncertainChange && item.pending == nil && item.receipts.isEmpty,
+                                    cancelled:Task.isCancelled) else { throw error }
+                            GGUFPhoneRuntime.releaseIdleWeights()
+                            let alternatives = models.filter { $0.id != model.id && $0.bytes > 0 && $0.bytes < model.bytes }
+                            guard let next = LabPolicy.pick(goal,source:false,owner:bot.id,models:alternatives),
+                                  let live = try? session.store.load(item.id,owner:bot.id),
+                                  session.belongs(live), live.runID == item.runID, live.model == model.id,
+                                  live.state == .paused, live.goal == item.goal, live.answer.isEmpty,
+                                  live.pending == nil, live.calls.isEmpty, live.receipts.isEmpty,
+                                  live.revision == nil, !live.executing, !live.hasUncertainChange else { throw error }
+                            try Task.checkCancellation()
+                            item.model = next.id
+                            selected = next.id
+                            timing = ""
+                            try await converse(&item,turns:[],model:next,session:session)
+                            timing = "Skiftede til en mindre model på iPhone · " + timing
+                        default: throw error
+                        }
+                    }
                 } else {
                     status = grant.map { "Forbereder opslag · " + $0.label } ?? (wantsWeb ? "Forbereder websøgning" : (approved?.label ?? "Arbejder lokalt"))
                     var reviewer: PhoneAgentLoop.Model?
@@ -1163,7 +1245,7 @@ enum LabPCResponse {
                             #endif
                             return value
                         }
-                    } else if second, let model, let other = LabPolicy.pick(goal,source:true,models:models.filter({ $0.id != model.id })) {
+                    } else if second, let model, let other = LabPolicy.pick(goal,source:true,owner:bot.id,models:models.filter({ $0.id != model.id })) {
                         reviewer = { [self] prompt, rules in
                             self.status = "Kontrol · " + other.name
                             GGUFPhoneRuntime.releaseIdleWeights()
@@ -1178,9 +1260,9 @@ enum LabPCResponse {
                         var guidance = rules
                         if wantsWeb, let latest = try? session.store.load(taskID,owner:self.bot.id),
                            session.belongs(latest), latest.goal == goal {
-                            let hits = LabDeliverySource.sources(latest.currentReceipts.filter { !latest.deletedResults.contains($0.id) })
+                            let hits = LabDeliverySource.sources(latest.currentReceipts, excluding:latest.deletedResults)
                             if !hits.isEmpty {
-                                let report = FadedEvidence.assess(hits.prefix(12).map { .init(url:$0.url,text:$0.excerpt,read:$0.read) },query:goal)
+                                let report = FadedEvidence.assess(hits.map { .init(url:$0.url,text:$0.excerpt,read:$0.read) },query:goal)
                                 guidance += "\nKildekontrol af op til 12 uddrag. " + report.summary + " Skeln mellem fund og læste sider. Angiv usikkerhed ved modstrid og gæt ikke på aktuelle priser."
                             }
                         }
@@ -1206,11 +1288,16 @@ enum LabPCResponse {
                 }
                 if !Task.isCancelled, (voiceTurn != nil || bot.speech.readsNewAnswers),
                    let saved = try? session.store.load(taskID,owner:bot.id),
-                   saved.state == .completed, session.belongs(saved), !saved.answer.isEmpty {
+                   saved.deliveryGap == nil, session.belongs(saved), !saved.answer.isEmpty {
                     if voiceTurn != nil { answerID = taskID }
                     else { spokenReply = taskID }
                 }
-            } catch { if !(error is CancellationError) { notice = reason(error) } }
+            } catch {
+                if !(error is CancellationError), !Task.isCancelled {
+                    notice = reason(error)
+                    recovery = failedPC
+                }
+            }
         }
     }
 
@@ -1327,26 +1414,27 @@ enum LabPCResponse {
         try session.store.save(item)
         do {
             let question = item.goal
+            let partsHint = item.isSharedExcerpt == true ? "" : AgentTaskList.conversationHint(question)
             if item.model.hasPrefix("pc:") {
                 let base = "Svar direkte og naturligt på dansk, medmindre andet er ønsket." + LabAnswerPolicy.grounding + session.directory.current.guidance(for:question)
-                let rules = AgentLanguage.instructions(for:question,base:base,structured:false) ?? base
+                let rules = (AgentLanguage.instructions(for:question,base:base,structured:false) ?? base) + partsHint
                 let history = PhoneModels.ChatExchange.recent(turns,for:question)
                 let reply = try await pcReply(item.model, prompt:question, rules:rules, structured:false, history:history)
                 item.answer = reply
-            } else if cloud == nil, let local = AgentLanguage.localAnswer(for:question) ?? AgentLanguage.checkedSpelling(for:question) {
+            } else if cloud == nil, partsHint.isEmpty, let local = AgentLanguage.localAnswer(for:question) ?? AgentLanguage.checkedSpelling(for:question) {
                 item.answer = local
                 timing = "Lokal sprogkontrol · uden modelkald"
             } else if let cloud {
                 status = "Cloud · " + cloud.label
                 item.answer = try await cloud.generate(taskID:item.id,prompt:question,
-                    rules:"Svar direkte og naturligt på dansk, medmindre et andet sprog er ønsket. Du har ingen værktøjer i denne samtale." + LabAnswerPolicy.grounding,structured:false)
+                    rules:"Svar direkte og naturligt på dansk, medmindre et andet sprog er ønsket. Du har ingen værktøjer i denne samtale." + LabAnswerPolicy.grounding + partsHint,structured:false)
                 item.cloudProvider = cloud.label
                 timing = "Seneste kald · " + cloud.label
             } else {
                 guard let model else { throw PhoneAgentError.missing }
                 status = "Skriver på iPhone"
                 let base = "Svar direkte og naturligt på dansk, medmindre andet er ønsket. Du har ingen eksterne værktøjer i denne samtale." + LabAnswerPolicy.grounding + session.directory.current.guidance(for:question)
-                var rules = AgentLanguage.instructions(for:question,base:base,structured:false) ?? base
+                var rules = (AgentLanguage.instructions(for:question,base:base,structured:false) ?? base) + partsHint
                 if item.isSharedExcerpt != true {
                     rules += session.directory.personalNoteContext(for: question)
                 }
@@ -1367,6 +1455,13 @@ enum LabPCResponse {
                 item.answer = text
             }
             try Task.checkCancellation()
+            // All three conversation adapters must return text, never an unverified action.
+            guard !item.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw PhoneAgentError.invalid("Modellen gav et tomt svar. Prøv igen.")
+            }
+            guard !AgentIntent.claimsEffect(item.answer) else {
+                throw PhoneAgentError.invalid("Jeg kan ikke bekræfte handlingen. Tjek resultatet, før du prøver igen.")
+            }
             item.state = .completed
             item.message = "Svar klar"
         } catch {

@@ -5,13 +5,19 @@ src=(root/"EngineLab/LabChat.swift").read_text()
 assert "GGUFPhoneRuntime.routingMiB(for: model" in (root/"EngineLab/LabPolicy.swift").read_text()
 body=src[src.index("var candidate = LabPolicy.pick"):].split("guard let choice = candidate")[0]
 code="""
+import Foundation
+struct TestBot { let id = UUID() }
+let bot = TestBot()
 enum GGUFPhoneRuntime {
     static var drops = 0
     static func releaseIdleWeights() { drops += 1 }
 }
 enum LabPolicy {
     static var choices: [Int?] = []
-    static func pick(_ q:String, source:Bool, models:[Int]) -> Int? { choices.removeFirst() }
+    static func pick(_ q:String, source:Bool, owner:UUID, models:[Int]) -> Int? {
+        precondition(owner == bot.id)
+        return choices.removeFirst()
+    }
 }
 func route(_ choices:[Int?]) -> Int? {
     LabPolicy.choices = choices

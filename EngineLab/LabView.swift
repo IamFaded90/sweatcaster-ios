@@ -249,6 +249,9 @@ struct LabView: View {
     private var conversation: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                if !homeVisible && !chat.busy && chat.mailRequest == nil && !privateChat && !talking {
+                    LabAttentionBar(chat:chat, quiet: composing || !chat.draft.isEmpty).id(chat.bot.selected)
+                }
                 ScrollViewReader { reader in
                     ScrollView {
                         if homeVisible {
@@ -703,6 +706,12 @@ struct LabView: View {
                  : "Offentlige søgeord kan deles med Brave. Brug kun offentlige oplysninger. Filer og gemt hukommelse holdes ude.")
         }
         .alert("FadedAI Test",isPresented:Binding(get:{ !chat.notice.isEmpty },set:{ if !$0 { chat.notice = "" } })) {
+            if chat.canRecoverOnPhone {
+                Button("Skift til iPhone og gendan kladde") {
+                    chat.notice = ""
+                    chat.recoverOnPhone()
+                }
+            }
             Button("OK") { chat.notice = "" }
         } message: { Text(chat.notice) }
     }
@@ -1090,8 +1099,12 @@ struct LabView: View {
             LabActionHistory(item:item, file:{ chat.file(item,$0) })
             HStack(spacing:18) {
                 if item.state == .completed {
-                    Button("Godt svar",systemImage:"hand.thumbsup") { LabPolicy.rate(item,positive:true); votes += 1 }
-                    Button("Dårligt svar",systemImage:"hand.thumbsdown") { LabPolicy.rate(item,positive:false); votes += 1 }
+                    if item.cloudProvider == nil && !item.model.hasPrefix("pc:") {
+                        Button("Godt svar",systemImage:"hand.thumbsup") { LabPolicy.rate(item,positive:true); votes += 1 }
+                            .disabled(!item.eligibleForModelFeedback)
+                        Button("Dårligt svar",systemImage:"hand.thumbsdown") { LabPolicy.rate(item,positive:false); votes += 1 }
+                            .disabled(!item.eligibleForModelFeedback)
+                    }
                     Button("Husk",systemImage:"bookmark") { fact = ""; memoryItem = item }
                     Button(speech.active == item.id ? "Stop oplæsning" : "Læs op",systemImage:speech.active == item.id ? "stop.fill" : "speaker.wave.2") {
                         speech.toggle(item,bot:chat.bot)
@@ -1378,7 +1391,7 @@ struct LabView: View {
                                 Label(model.name,systemImage:model.id == chat.selected ? "checkmark.circle.fill":"circle")
                             }.buttonStyle(.borderless)
                             if model.format == .swiftletHeretic35 { Text("Swiftlet · lokal ekspertindlæsning").font(.caption) } else {
-                            Text(LabPolicy.summary(model)).font(.caption).id(votes)
+                            Text(LabPolicy.summary(model,owner:chat.bot.id)).font(.caption).id(votes)
                             if let p = GGUFPhoneRuntime.lastProfile(for:model.id) {
                                 Text("Kontekst \(p.contextTokens) · RAM \(p.sampledPeakMiB.map { String($0) } ?? "–") MiB").font(.caption)
                             }
@@ -1465,6 +1478,56 @@ private struct LabScrollTarget {
     }
 }
 
+private struct LabAttentionBar: View {
+    @ObservedObject var chat: LabChat
+    let quiet: Bool
+    @State private var hidden = Set<String>()
+
+    private struct Entry {
+        let task: UUID
+        let key: String
+        let reason: LabAttention
+    }
+
+    private var next: Entry? {
+        var candidate: Entry?
+        for row in chat.rows.suffix(50).reversed() where !row.executing && row.owner == chat.bot.id &&
+            (row.conversationID ?? LabDirectory.originalThread) == chat.bot.selected {
+            guard let reason = LabAttention.classify(uncertain:row.hasUncertainChange,
+                approval:row.state == .awaitingApproval && row.pending != nil,
+                blocked:row.state == .needsHelp,
+                incomplete:row.state == .completed && row.deliveryGap != nil,
+                paused:row.state == .paused,
+                due:row.state == .completed && row.followUpText?.isEmpty == false &&
+                    (row.followUp.map { $0 <= Date() } ?? false)) else { continue }
+            let key = "\(row.id)-\(row.runID)-\(reason.rawValue)"
+            if hidden.contains(key) { continue }
+            if let current = candidate, current.reason.rawValue <= reason.rawValue { continue }
+            candidate = Entry(task:row.id,key:key,reason:reason)
+            if reason == .uncertain { break }
+        }
+        return candidate
+    }
+
+    var body: some View {
+        if !quiet, let entry = next {
+            HStack {
+                Button {
+                    guard next?.key == entry.key, !chat.busy else { return }
+                    chat.jump = entry.task
+                } label: {
+                    Label(entry.reason.title,systemImage:"arrow.up.message")
+                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                }.accessibilityHint("Viser opgaven uden at starte den igen.")
+                Button { _ = hidden.insert(entry.key) } label: {
+                    Image(systemName:"xmark").frame(width:44,height:44)
+                }.accessibilityLabel("Skjul påmindelsen")
+            }.font(.subheadline).padding(.horizontal).background(.thinMaterial)
+        }
+    }
+}
+
+@MainActor
 private struct LabSearchLinks: View {
     let item: AgentRecord
 
@@ -1475,12 +1538,23 @@ private struct LabSearchLinks: View {
     }
 
     var body: some View {
-        let sources = LabDeliverySource.sources(item.currentReceipts.filter { !item.deletedResults.contains($0.id) })
+        let sources = LabDeliverySource.sources(item.currentReceipts, excluding:item.deletedResults)
         if !sources.isEmpty {
             let shopping = item.goal.range(of:#"(?i)\b(pris\w*|koster|billigst\w*|tilbud|price\w*|cheapest)\b"#,options:.regularExpression) != nil
             let count = Set(sources.compactMap { $0.url.host?.lowercased() }).count
+            let report = FadedEvidence.assess(sources.map { .init(url:$0.url,text:$0.excerpt,read:$0.read) },query:item.goal)
+            let pairs = report.pricePairs + report.conflicts.map { ($0.0,$0.1) }
             VStack(alignment:.leading,spacing:6) {
-                Text(FadedEvidence.assess(sources.prefix(12).map { .init(url:$0.url,text:$0.excerpt,read:$0.read) },query:item.goal).summary).font(.caption)
+                Text(report.summary).font(.caption)
+                if let pair = pairs.first {
+                    DisclosureGroup("Sammenlign de to kilder") {
+                        ForEach([pair.0,pair.1],id: \.self) { index in
+                            let source = sources[index]
+                            Link(source.url.host ?? "Åbn kilde",destination:source.url)
+                            Text(verbatim:String(source.excerpt.prefix(350))).font(.footnote).textSelection(.enabled)
+                        }
+                    }
+                }
                 Text(count == 1 ? "Kun én hjemmeside fundet" : "\(count) hjemmesider fundet")
                     .font(.caption).foregroundStyle(.secondary)
                 ScrollView(.horizontal,showsIndicators:false) {

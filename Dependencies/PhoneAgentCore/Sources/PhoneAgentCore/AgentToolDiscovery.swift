@@ -37,7 +37,7 @@ public enum AgentToolDiscovery {
     public static func embeddingCandidates(_ scoped: [AgentToolSpec], query: String) -> [AgentToolSpec] {
         let reads = scoped.filter(eligible)
         guard reads.count > 16 else { return reads }
-        let preferred = ranked(windows(query), allowed: reads)
+        let preferred = ranked(windows(query), allowed: reads, fullTerms: words(query))
         let names = Set(preferred)
         let head = preferred.compactMap { name in reads.first { $0.name == name } }
         return Array((head + reads.filter { !names.contains($0.name) }).prefix(16))
@@ -57,7 +57,7 @@ public enum AgentToolDiscovery {
     private static func preferredRead(_ catalog: [AgentToolSpec], scores: [String: Float],
                                       query: String) -> (winner: Int, slots: [Int])? {
         guard scores.count >= 2 else { return nil }
-        let terms = Set(windows(query).flatMap(words).filter { $0.count >= 3 && !filler.contains($0) })
+        let terms = Set(words(query).filter { $0.count >= 3 && !filler.contains($0) })
         var ranked: [(index: Int, score: Float)] = []
         for (i, tool) in catalog.enumerated() where eligible(tool) {
             guard let similarity = scores[tool.name], similarity.isFinite, (-1...1).contains(similarity) else { continue }
@@ -154,8 +154,8 @@ public enum AgentToolDiscovery {
     /// without dropping the remaining authorized choices or supplying arguments.
     static func ordered(_ allowed: [AgentToolSpec], task: AgentRecord, required: Set<String>, semantic: [String:Float] = [:]) -> [AgentToolSpec] {
         let queries = windows(task.goal) + (task.clarifications.last.map(windows) ?? [])
-        let named = ranked(queries, allowed: allowed)
-        let terms = Set(queries.flatMap(words))
+        let terms = words(task.goal).union(words(task.clarifications.last ?? ""))
+        let named = ranked(queries, allowed: allowed, fullTerms: terms)
         let strong = named.filter { words($0).isSubset(of: terms) }
         let remaining = task.unattemptedReads
         let route = remaining.isEmpty ? [] : AgentWorkPlan.suggestedReads(task, tools: AgentWorkPlan.candidates(allowed, task: task))
@@ -202,7 +202,7 @@ public enum AgentToolDiscovery {
             x.dropFirst(i + 2).elementsEqual(y.dropFirst(i + 2))
     }
 
-    private static func ranked(_ input: [String], allowed: [AgentToolSpec]) -> [String] {
+    private static func ranked(_ input: [String], allowed: [AgentToolSpec], fullTerms: Set<String> = []) -> [String] {
         let queries = input.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         guard (1...6).contains(queries.count),
               queries.allSatisfy({ (1...200).contains($0.utf16.count) }) else { return [] }
@@ -210,7 +210,7 @@ public enum AgentToolDiscovery {
         // Keep this index request-local. A later lookup may have different
         // permissions, descriptions or a different owner. No cross-task cache.
         let queryTerms = queries.map(words)
-        let terms = queryTerms.reduce(into: Set<String>()) { $0.formUnion($1) }
+        let terms = queryTerms.reduce(into: fullTerms) { $0.formUnion($1) }
         let qualified = queries.map(qualifiedToolName)
         let entries = allowed.map { item in
             let name = words(item.name)

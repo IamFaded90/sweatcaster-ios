@@ -553,6 +553,7 @@ public final class AgentTaskStore: @unchecked Sendable {
             var child = AgentRecord(owner: parent.owner, goal: text, model: parent.model,
                 context: String((parent.goal + "\n" + parent.answer).prefix(1_200)), instructions: parent.instructions)
             child.cloudProvider = parent.cloudProvider
+            child.conversationID = parent.conversationID
             parent.followUp = nil; parent.followUpText = nil
             try db.execute(sql: "UPDATE task SET payload=? WHERE id=?", arguments: [try JSONEncoder().encode(parent), id.uuidString])
             try db.execute(sql: "INSERT INTO task VALUES (?,?,?)", arguments: [child.id.uuidString, child.updated.timeIntervalSince1970, try JSONEncoder().encode(child)])

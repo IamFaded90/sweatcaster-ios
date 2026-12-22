@@ -8,7 +8,7 @@ import FadedAILlamaRuntime
     @State private var partial = LabMoEPack.partial
     @State private var installed = LabMoEPack.installedFiles
     @State private var confirmDelete = false
-    @State private var completed: Int64?
+    @ObservedObject private var download = SwiftletTransfer.shared
     @State private var job: Task<Void, Never>?
     @State private var question = ""
     @State private var reply = ""
@@ -22,30 +22,41 @@ import FadedAILlamaRuntime
                 } else if installed {
                     Text("Pakken er ufuldstændig. Slet den, og hent den igen.")
                 } else {
-                    if let completed {
-                        ProgressView(value: Double(completed), total: Double(LabMoEPack.packageBytes))
-                        Button("Sæt på pause") { job?.cancel() }
-                    } else {
-                        Button(partial ? "Fortsæt hentning" : "Hent modelpakke", systemImage: "arrow.down.circle") {
-                            transfer(nil)
-                        }.disabled(job != nil)
+                    if download.running || partial {
+                        if download.running && !download.speed.isEmpty {
+                            Text("Senest målt · " + download.speed).font(.footnote.monospacedDigit())
+                        }
+                        ProgressView(value:Double(download.bytes), total:Double(LabMoEPack.packageBytes))
+                        Text(ByteCountFormatter.string(fromByteCount:download.bytes,countStyle:.file) + " af " +
+                             ByteCountFormatter.string(fromByteCount:LabMoEPack.packageBytes,countStyle:.file))
+                            .font(.footnote.monospacedDigit())
                     }
-                    Text(ByteCountFormatter.string(fromByteCount: LabMoEPack.packageBytes, countStyle: .file)
-                         + " i alt · Brug Wi-Fi. Hold siden åben. Hvis du går tilbage, gemmes færdige filer, og den aktuelle fil hentes forfra næste gang.")
+                    if download.running {
+                        Button("Sæt på pause") { download.pause(); syncFiles() }.disabled(download.busy)
+                    } else {
+                        Button(partial ? "Fortsæt hentning" : "Hent modelpakke", systemImage:"arrow.down.circle") {
+                            status = ""
+                            download.start()
+                            syncFiles()
+                        }.disabled(job != nil || download.busy)
+                    }
+                    Text("Kun Wi-Fi · " + ByteCountFormatter.string(fromByteCount:LabMoEPack.packageBytes,countStyle:.file) +
+                        " i alt. Du kan låse skærmen. Lad appen være åben i baggrunden.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    if !partial {
-                        Button("Vælg QPack-mappe i Filer") { picking = true }.disabled(job != nil)
+                    if !download.message.isEmpty { Text(download.message).font(.footnote) }
+                    if !partial && !download.running {
+                        Button("Vælg QPack-mappe i Filer") { picking = true }.disabled(job != nil || download.busy)
                     }
                     Link("Se modelkilden", destination: URL(string: "https://huggingface.co/jbenzaquen/Qwen3.6-35B-A3B-Uncensored-Heretic-QPack/tree/15d6c8355e798f312417b460eb116f623f3b81fe")!)
                 }
                 if installed || partial {
                     Button(installed ? "Slet modelpakke" : "Slet delvis hentning", role: .destructive) {
                         confirmDelete = true
-                    }.disabled(job != nil)
+                    }.disabled(job != nil || download.running || download.busy)
                     .confirmationDialog("Slet Swiftlet-pakken og dens delvise filer fra appen? Originalen i Filer og dine samtaler bevares.", isPresented: $confirmDelete, titleVisibility: .visible) {
                         Button("Slet fra iPhone", role: .destructive) {
                             do {
-                                try LabMoEPack.removeLocal()
+                                try download.remove()
                                 reply = ""
                                 status = ""
                             } catch { status = error.localizedDescription }
@@ -63,7 +74,7 @@ import FadedAILlamaRuntime
                 }
             }
             if !status.isEmpty { Text(status) }
-            if job != nil && completed == nil { Button("Stop") { job?.cancel() } }
+            if job != nil { Button("Stop") { job?.cancel() } }
         }
         .navigationTitle("Swiftlet MoE")
         .onDisappear { job?.cancel() }
@@ -86,32 +97,23 @@ import FadedAILlamaRuntime
         NotificationCenter.default.post(name: .labModelInstalled, object: nil)
     }
 
-    private func transfer(_ source: URL?) {
+    private func transfer(_ source: URL) {
         guard job == nil, !LabMoEPack.changing else { status = "En anden overførsel er i gang."; return }
         LabMoEPack.changing = true
         status = "Klargør pakken…"
-        if source == nil { completed = 0 }
         job = Task {
             defer {
                 LabMoEPack.changing = false
                 job = nil
-                completed = nil
                 refresh()
             }
             do {
-                if let source {
-                    try await LabMoEPack.install(source) { count in
-                        status = "Kontrolleret \(count) af \(LabMoEPack.fileCount) filer"
-                    }
-                } else {
-                    try await LabMoEPack.download { index, bytes in
-                        completed = bytes
-                        status = "Henter og kontrollerer · \(index) af \(LabMoEPack.fileCount) filer færdige"
-                    }
+                try await LabMoEPack.install(source) { count in
+                    status = "Kontrolleret \(count) af \(LabMoEPack.fileCount) filer"
                 }
                 status = ""
             } catch {
-                status = Task.isCancelled ? (source == nil ? "Hentning sat på pause" : "Import stoppet") : error.localizedDescription
+                status = Task.isCancelled ? "Import stoppet" : error.localizedDescription
             }
         }
     }

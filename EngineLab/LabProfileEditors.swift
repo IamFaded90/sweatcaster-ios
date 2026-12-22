@@ -176,10 +176,25 @@ struct LabMemory: View {
                 if editing != nil { Button("Annuller") { reset() } }
             }
             Section("Kun hos \(chat.bot.name)") {
+                let groups = Dictionary(grouping: chat.facts) {
+                    $0.text.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ").lowercased()
+                }
                 ForEach(chat.facts) { fact in
                     VStack(alignment:.leading,spacing:6) {
                         Text(fact.text)
                         Text((fact.scope ?? .owner).rawValue).font(.caption).foregroundStyle(.secondary)
+                        Text((fact.modified == nil ? "Gemt " : "Ændret ") +
+                             fact.version.formatted(date:.abbreviated,time:.shortened))
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let source = chat.rows.first(where: { $0.id == fact.taskID && $0.owner == chat.bot.id }) {
+                            DisclosureGroup("Hvor kommer det fra?") {
+                                Text(verbatim:String(source.goal.prefix(240))).font(.callout)
+                            }
+                        }
+                        if (groups[fact.text.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ").lowercased()]?.count ?? 0) > 1 {
+                            Label("Samme tekst er gemt flere gange. Tjek hvor den må bruges.",systemImage:"doc.on.doc")
+                                .font(.caption)
+                        }
                         HStack {
                             Button("Rediger") { editing = fact; text = fact.text; scope = fact.scope ?? .owner }
                             Spacer()

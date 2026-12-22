@@ -30,7 +30,7 @@ enum LabMoEPack {
     static let staging = URL.applicationSupportDirectory.appendingPathComponent("SwiftletHeretic35.partial")
     static var ready: Bool { complete(folder) }
     // jbenzaquen/Qwen3.6-35B-A3B-Uncensored-Heretic-QPack @ 15d6c8355e798f312417b460eb116f623f3b81fe
-    private static let files: [(String, Int64, String)] = [
+    fileprivate static let files: [(String, Int64, String)] = [
         ("chat_template.jinja", 11269, "94e944287ffaf8c3ed8b5840a0c92fd4ca3caefa721f4f5e31e92605e63f1ad4"),
         ("config.json", 23644, "05c928be0c5bc0871b0638c69a0458177bc70c7eb73b4e98b4b92c2583c48378"),
         ("generation_config.json", 226, "6416dfba22335cc3bf4925f9517a7701f4c3e286edacd3e5a9f6bda9ea5fed41"),
@@ -181,46 +181,219 @@ extension LabMoEPack {
         return hash.finalize().map { String(format: "%02x", $0) }.joined() == digest
     }
 
-    static func download(progress: @escaping @MainActor @Sendable (Int, Int64) -> Void) async throws {
-        let fm = FileManager.default
-        guard !installedFiles, !files.isEmpty else { throw PhoneModelError.invalidBundle }
-        var stage = staging
-        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
-        var flags = URLResourceValues()
-        flags.isExcludedFromBackup = true
-        try stage.setResourceValues(flags)
-        try fm.createDirectory(at: stage.appendingPathComponent("packed_experts"), withIntermediateDirectories: true)
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.invalidateAndCancel() }
-        var completed: Int64 = 0
-        var checkedSpace = false
-        for (index, entry) in files.enumerated() {
-            try Task.checkCancellation()
-            let (path, count, digest) = entry
-            let target = stage.appendingPathComponent(path)
-            await progress(index, completed)
-            if fm.fileExists(atPath: target.path) {
-                if try valid(target, bytes: count, digest: digest) {
-                    completed += count
-                    continue
-                }
-                try fm.removeItem(at: target)
+
+    static func verifyPackage() throws {
+        for (path, size, digest) in files {
+            let url = staging.appendingPathComponent(path)
+            guard try valid(url, bytes:size, digest:digest) else {
+                try FileManager.default.removeItem(at:url)
+                throw PhoneModelError.invalidBundle
             }
-            if !checkedSpace {
-                if let free = try stage.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-                   free < packageBytes - completed + 1_073_741_824 { throw CocoaError(.fileWriteOutOfSpace) }
-                checkedSpace = true
-            }
-            let (temp, response) = try await session.download(from: sourceURL.appendingPathComponent(path))
-            defer { try? fm.removeItem(at: temp) }
-            guard (response as? HTTPURLResponse)?.statusCode == 200,
-                  try valid(temp, bytes: count, digest: digest) else { throw PhoneModelError.invalidBundle }
-            try fm.moveItem(at: temp, to: target)
-            completed += count
         }
-        try Task.checkCancellation()
-        try Data().write(to: stage.appendingPathComponent(".verified-v1"))
-        try fm.moveItem(at: stage, to: folder)
-        await progress(files.count, completed)
+        try Data().write(to: staging.appendingPathComponent(".verified-v1"))
+        try FileManager.default.moveItem(at:staging,to:folder)
     }
 }
+
+#if os(iOS)
+import UIKit
+import Combine
+
+@MainActor final class SwiftletTransfer: NSObject, ObservableObject, @preconcurrency URLSessionDownloadDelegate {
+    static let shared = SwiftletTransfer()
+    static let identifier = "faded.swiftlet.15d6c835.v1"
+    private let key = "swiftlet.transfer.state.v1"
+    private let fm = FileManager.default
+    private var jobs = [Int:URLSessionDownloadTask]()
+    private var received = [Int:Int64]()
+    private var done = Set<Int>()
+    private var wake = [() -> Void]()
+    private var initialized = false
+    private var failed = false
+    private var sampleTime = 0.0
+    private var sampleBytes: Int64 = 0
+    @Published private(set) var speed = ""
+    @Published private(set) var busy = false
+    @Published private(set) var bytes: Int64 = 0
+    @Published private(set) var message = ""
+    @Published private(set) var running = false
+    private var entries: [(String,Int64,String)] { LabMoEPack.files }
+    private var mode: String {
+        get { UserDefaults.standard.string(forKey:key) ?? "" }
+        set { UserDefaults.standard.set(newValue,forKey:key) }
+    }
+    private lazy var session: URLSession = {
+        let c = URLSessionConfiguration.background(withIdentifier:Self.identifier)
+        c.isDiscretionary = false
+        c.sessionSendsLaunchEvents = true
+        c.httpMaximumConnectionsPerHost = 3
+        c.allowsCellularAccess = false
+        c.timeoutIntervalForResource = 7 * 86400
+        return URLSession(configuration:c,delegate:self,delegateQueue:.main)
+    }()
+    func restore(_ completion: (() -> Void)? = nil) {
+        if let completion { wake.append(completion) }
+        // iOS can deliver the session identifier after an ordinary launch
+        // with no saved mode, including a late callback after deletion.
+        guard !initialized, !mode.isEmpty || completion != nil else { return }
+        initialized = true
+        busy = true
+        Task {
+            let existing: [URLSessionTask] = await withCheckedContinuation { continuation in
+                session.getAllTasks { tasks in continuation.resume(returning: tasks) }
+            }
+            for case let task as URLSessionDownloadTask in existing {
+                guard let i = index(task), !mode.isEmpty, jobs[i] == nil,
+                      task.state == .running || task.state == .suspended else { task.cancel(); continue }
+                if mode == "pause", task.state == .running { task.suspend() }
+                jobs[i] = task
+                received[i] = max(0,task.countOfBytesReceived)
+            }
+            busy = false
+            if mode == "run" { start() }
+            else { scan(); message = mode == "pause" ? "Hentning sat på pause" : "" }
+        }
+    }
+    private func index(_ task: URLSessionTask) -> Int? {
+        guard let tag = task.taskDescription, let i = Int(tag), entries.indices.contains(i),
+              task.originalRequest?.url == LabMoEPack.sourceURL.appendingPathComponent(entries[i].0) else { return nil }
+        return i
+    }
+    private func scan() {
+        done = Set(entries.indices.filter { i in
+            let url = LabMoEPack.staging.appendingPathComponent(entries[i].0)
+            return (try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize) == Int(entries[i].1)
+        })
+        update()
+    }
+    private func update() {
+        bytes = entries.indices.reduce(Int64(0)) { sum, i in
+            sum + (done.contains(i) ? entries[i].1 : min(entries[i].1,received[i] ?? 0))
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = now - sampleTime
+        if running, elapsed >= 2 {
+            let rate = Double(max(0,bytes - sampleBytes)) / elapsed
+            speed = rate > 0 ? ByteCountFormatter.string(fromByteCount:Int64(rate),countStyle:.file) + "/s" : ""
+            sampleTime = now
+            sampleBytes = bytes
+        }
+        if running && !failed { message = "\(done.count) af \(entries.count) filer hentet · kun Wi-Fi" }
+    }
+    func start() {
+        guard !busy, !running, !LabMoEPack.changing, !LabMoEPack.installedFiles else { return }
+        do {
+            var dir = LabMoEPack.staging
+            try fm.createDirectory(at:dir.appendingPathComponent("packed_experts"),withIntermediateDirectories:true)
+            var flags = URLResourceValues()
+            flags.isExcludedFromBackup = true
+            try dir.setResourceValues(flags)
+            scan()
+            if let free = try dir.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+               free < LabMoEPack.packageBytes - bytes + 1_073_741_824 {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            mode = "run"
+            initialized = true
+            sampleTime = ProcessInfo.processInfo.systemUptime
+            sampleBytes = bytes
+            speed = ""
+            running = true
+            LabMoEPack.changing = true
+            failed = false
+            for i in entries.indices where !done.contains(i) {
+                let task = jobs[i] ?? session.downloadTask(with:LabMoEPack.sourceURL.appendingPathComponent(entries[i].0))
+                task.taskDescription = String(i)
+                jobs[i] = task
+                if task.state == .suspended { task.resume() }
+            }
+            update()
+            finishIfReady()
+        } catch {
+            pause()
+            message = "Hentning stoppet. " + error.localizedDescription
+        }
+    }
+    func pause() {
+        guard !busy else { return }
+        mode = "pause"
+        running = false
+        speed = ""
+        LabMoEPack.changing = false
+        for task in jobs.values where task.state == .running { task.suspend() }
+        message = "Hentning sat på pause"
+    }
+    func remove() throws {
+        guard !running, !busy, !LabMoEPack.changing, !LabVoiceGate.busy else { throw LabVoiceFailure.busy }
+        mode = ""
+        for task in jobs.values { task.cancel() }
+        jobs.removeAll()
+        received.removeAll()
+        try LabMoEPack.removeLocal()
+        done.removeAll()
+        bytes = 0
+        message = ""
+    }
+    func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask,
+                    didWriteData count: Int64, totalBytesWritten total: Int64, totalBytesExpectedToWrite expected: Int64) {
+        guard running, let i = index(task), jobs[i]?.taskIdentifier == task.taskIdentifier else { return }
+        if total - (received[i] ?? 0) >= 1_048_576 { received[i] = total; update() }
+    }
+    func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard !mode.isEmpty, let i = index(task), busy || jobs[i]?.taskIdentifier == task.taskIdentifier else { return }
+        let (path,size,_) = entries[i]
+        do {
+            guard let http = task.response as? HTTPURLResponse, [200,206].contains(http.statusCode),
+                  try location.resourceValues(forKeys:[.fileSizeKey]).fileSize == Int(size) else { throw PhoneModelError.invalidBundle }
+            let target = LabMoEPack.staging.appendingPathComponent(path)
+            if fm.fileExists(atPath:target.path) { try fm.removeItem(at:target) }
+            try fm.moveItem(at:location,to:target)
+            done.insert(i)
+        } catch {
+            failed = true
+            message = "En fil kunne ikke gemmes. " + error.localizedDescription
+        }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let i = index(task), jobs[i]?.taskIdentifier == task.taskIdentifier else { return }
+        jobs[i] = nil
+        received[i] = nil
+        if let error { failed = true; message = "Forbindelsen blev afbrudt. " + error.localizedDescription }
+        update()
+        finishIfReady()
+    }
+    private func finishIfReady() {
+        guard running, !busy, jobs.isEmpty else { return }
+        guard done.count == entries.count else {
+            pause()
+            message = "Nogle filer mangler. Tryk på Fortsæt hentning. Færdige filer bevares."
+            return
+        }
+        busy = true
+        speed = ""
+        message = "Kontrollerer de hentede filer. Åbn appen igen, hvis kontrollen afbrydes."
+        Task {
+            defer {
+                running = false
+                busy = false
+                LabMoEPack.changing = false
+                if mode.isEmpty { NotificationCenter.default.post(name:.labModelInstalled,object:nil) }
+            }
+            do {
+                try await Task.detached(priority:.utility) { try LabMoEPack.verifyPackage() }.value
+                mode = ""
+                message = ""
+            } catch {
+                mode = "pause"
+                scan()
+                message = "Kontrollen mislykkedes. Fortsæt for at prøve igen. " + error.localizedDescription
+            }
+        }
+    }
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        let callbacks = wake
+        wake.removeAll()
+        for callback in callbacks { callback() }
+    }
+}
+#endif
