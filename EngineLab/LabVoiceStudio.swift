@@ -308,11 +308,12 @@ import SwiftUI
 
     private func packSection<Rows: View>(_ title: String, _ language: String, ready: Bool,
                                         partial: Bool = false, busy: Bool, detail: String? = nil, @ViewBuilder rows: () -> Rows) -> some View {
-        Section {
+        let content = rows()
+        return Section {
             DisclosureGroup(isExpanded: Binding(get: { openPacks.contains(title) }, set: { expand in
                 if expand { openPacks.insert(title) } else { openPacks.remove(title) }
             })) {
-                rows().buttonStyle(.borderless)
+                content.buttonStyle(.borderless)
             } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
