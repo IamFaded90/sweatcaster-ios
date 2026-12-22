@@ -72,17 +72,25 @@ struct LabCloudroom: View {
     @State private var requestID = UUID().uuidString
 
     var body: some View {
+        BridgePanel(owner: owner, cloud: !localAI, text: prompt, useAnswer: useAnswer)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink { directPanel } label: {
+                        Image(systemName: "gearshape")
+                    }.accessibilityLabel("Avanceret direkte forbindelse")
+                }
+            }
+    }
+
+    private var directPanel: some View {
         Form {
-            Section("Kørested") {
+            Section("Direkte forbindelse med separat nøgle") {
                 Label(localAI ? "PC · LocalAI" : "PC · Cloudroom", systemImage: "desktopcomputer")
                 if localAI && connected {
                     Text(selected.isEmpty ? "Vælg først en model" : selected).font(.headline)
                 }
                 if busy { ProgressView("Kontakter serveren") }
                 Text("Når du lukker, bruges chattens tidligere valg igen.").font(.footnote)
-            }
-            NavigationLink("Via Tailscale · par med PC") {
-                BridgePanel(owner: owner, cloud: !localAI, text: prompt, useAnswer: useAnswer)
             }
             if connected {
                 Section(address) {
@@ -127,7 +135,7 @@ struct LabCloudroom: View {
                 Section(localAI ? "LocalAI" : "Cloudroom Core") {
                     Text(address).font(.footnote)
                     SecureField(localAI ? "LocalAI-klientnøgle" : "Cloudroom-token", text: $token)
-                    Button(localAI ? "Hent modeller" : "Forbind og hent sessioner") { run(send: false) }.disabled(token.isEmpty)
+                    Button(localAI ? "Hent modelliste direkte" : "Forbind og hent sessioner") { run(send: false) }.disabled(token.isEmpty)
                     Text("Nøglen gemmes i iPhones nøglering for denne bot. Kræver Tailscale og en tændt PC.").font(.footnote)
                 }
             }

@@ -33,7 +33,9 @@ struct GGUFPhoneModel: Identifiable, Sendable {
     var memoryEstimateMiB: UInt64 { requiredMemoryMiB(taskMode: false) }
 
     func requiredMemoryMiB(taskMode: Bool) -> UInt64 {
-        PhoneMemoryBudget.ggufRequiredMiB(bytes: bytes, filename: url.lastPathComponent, taskMode: taskMode)
+        // An expert pack streams from disk. Its full file size is not resident RAM.
+        if format == .swiftletHeretic35 { return FlashMoEPhone.minimumMiB }
+        return PhoneMemoryBudget.ggufRequiredMiB(bytes: bytes, filename: url.lastPathComponent, taskMode: taskMode)
     }
     var contextWindow: UInt32 {
         if isQwenHauhau { return Qwen35HauhauCS.contextTokens }

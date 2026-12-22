@@ -506,7 +506,34 @@ struct LabServiceAccount: Identifiable, Codable, Equatable {
     }
 }
 
+@MainActor final class LabMailSession {
+    let owner: UUID
+    let thread: UUID
+    let account: UUID
+    private var metadata = [String:[String:Any]]()
+    private var since = ProcessInfo.processInfo.systemUptime
+    private(set) var closed = false
+    init(owner:UUID,thread:UUID,account:UUID) {
+        self.owner = owner; self.thread = thread; self.account = account
+    }
+    func matches(_ bot:UUID,_ chat:UUID,_ id:UUID) -> Bool {
+        !closed && bot == owner && thread == chat && id == account
+    }
+    func close() { closed = true; metadata.removeAll() }
+    func cached(_ id:String) -> [String:Any]? {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - since >= 300 { metadata.removeAll(); since = now }
+        return closed ? nil : metadata[id]
+    }
+    func remember(_ id:String,_ data:[String:Any]) {
+        guard !closed else { return }
+        if metadata.count >= 24 { metadata.removeAll() }
+        metadata[id] = data
+    }
+}
+
 @MainActor final class LabServiceGrant {
+    var mailSession: LabMailSession?
     let owner: UUID
     let label: String
     let id: UUID

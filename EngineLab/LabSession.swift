@@ -281,7 +281,7 @@ import PhoneAgentCore
                 return try await LabWeb.perform(call, record:record, settings:current, braveKey:key)
             }
             return try self.perform(call,record:record)
-        }, useMemory: !allow && access == nil && plan == nil && item.cloudProvider == nil && item.isSharedExcerpt != true,
+        }, useMemory: !item.model.hasPrefix("pc:") && !allow && access == nil && plan == nil && item.cloudProvider == nil && item.isSharedExcerpt != true,
            requiredReads:searchExa != nil ? Set(["web_search"]) : (access?.requiredReads ?? Set(plan?.steps.map(\.alias) ?? [])),
            fixedReads:connection?.hasDynamicReads == true ? access?.specs.map(\.name) ?? [] : [],
            planning:true,compactProfile:true)

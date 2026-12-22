@@ -21,7 +21,11 @@ enum AgentChatIntent {
  static func selfServiceGuide(_ text:String)->Bool {false}
  static func writingFrame(_ text:String)->String? {nil}
 }
+enum LabDirectory { static let originalThread = UUID() }
+let testOwner = UUID()
 public struct AgentRecord {
+ let owner = testOwner
+ var conversationID:UUID? = nil
  struct FileEntry {let name:String}
  let filePassageIndex:[FileEntry]?=nil
  let goal:String
@@ -44,7 +48,10 @@ enum LabServiceRules {
  func confirmPair(in record:AgentRecord,headers:[(id:String,sender:String,subject:String)]){}
 
 }
+''' + part(Path("EngineLab/LabServices.swift").read_text(encoding="utf8"),"final class LabMailSession","@MainActor final class LabServiceGrant") + '''
 struct LabServiceAccount:Equatable {
+ var mailSession:LabMailSession? = nil
+ static func ==(a:Self,b:Self)->Bool { a.id==b.id && a.version==b.version }
  enum Service {case gmail}
  let service = Service.gmail
  let id=UUID()
@@ -103,6 +110,17 @@ let sent=URLComponents(url:LabServices.urls[0],resolvingAgainstBaseURL:false)!.q
 precondition(sent == #"in:inbox is:unread from:"liv" subject:"budget""#)
 precondition(LabServices.urls.map { $0.lastPathComponent } == ["messages","1"])
 precondition(LabServices.urls.allSatisfy { $0.scheme == "https" && $0.host == "gmail.googleapis.com" })
+let scope = LabMailSession(owner:testOwner,thread:LabDirectory.originalThread,account:LabServices.current.id)
+LabServices.current.mailSession = scope
+LabServices.urls=[]
+_ = try await run(query)
+_ = try await run(query)
+precondition(LabServices.urls.map { $0.lastPathComponent } == ["messages","1","messages"])
+precondition(!scope.matches(UUID(),scope.thread,scope.account) && !scope.matches(testOwner,UUID(),scope.account))
+scope.close()
+precondition(scope.cached("1")==nil && !scope.matches(testOwner,scope.thread,scope.account))
+LabServices.current.mailSession=nil
+print("PASS Gmail reuse with refreshed list, bot/thread isolation and revocation")
 for index in [0,1,2] {
  LabServices.urls=[]; LabServices.cancelOn=index
  let stopped = Task { @MainActor in

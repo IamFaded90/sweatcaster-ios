@@ -94,6 +94,109 @@ private struct LabDeliveryFile: FileDocument {
     }
 }
 
+#if canImport(MessageUI)
+import MessageUI
+
+private struct LabExternalDraft: Identifiable {
+    enum Route { case mail, message }
+    let id = UUID()
+    let route: Route
+    let body: String
+}
+
+private struct LabExternalComposer: UIViewControllerRepresentable {
+    let draft: LabExternalDraft
+    let finish: (String) -> Void
+
+    @MainActor final class Coordinator: NSObject, MFMailComposeViewControllerDelegate, MFMessageComposeViewControllerDelegate {
+        private var reply: ((String) -> Void)?
+        init(_ finish: @escaping (String) -> Void) { reply = finish }
+        private func resolve(_ text:String) {
+            let callback = reply
+            reply = nil
+            callback?(text)
+        }
+        func mailComposeController(_ controller: MFMailComposeViewController, didFinishWith result: MFMailComposeResult, error: Error?) {
+            guard error == nil else { resolve("Mail kunne ikke bekræfte afsendelsen. Tjek Sendt."); return }
+            switch result {
+            case .sent: resolve("Afleveret til Mail. Levering er ikke bekræftet.")
+            case .saved: resolve("Gemt som kladde i Mail.")
+            case .cancelled: resolve("Annulleret i Mail.")
+            case .failed: resolve("Mail kunne ikke sende. Tjek udbakken.")
+            @unknown default: resolve("Ukendt status. Kontrollér Mail.")
+            }
+        }
+        func messageComposeViewController(_ controller: MFMessageComposeViewController, didFinishWith result: MessageComposeResult) {
+            switch result {
+            case .sent: resolve("Afleveret til Beskeder. Levering er ikke bekræftet.")
+            case .cancelled: resolve("Annulleret i Beskeder.")
+            case .failed: resolve("Beskeder kunne ikke sende. Kontrollér samtalen.")
+            @unknown default: resolve("Ukendt status. Kontrollér Beskeder.")
+            }
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(finish) }
+    func makeUIViewController(context: Context) -> UIViewController {
+        switch draft.route {
+        case .mail:
+            let view = MFMailComposeViewController()
+            view.mailComposeDelegate = context.coordinator
+            view.setMessageBody(draft.body,isHTML:false)
+            return view
+        case .message:
+            let view = MFMessageComposeViewController()
+            view.messageComposeDelegate = context.coordinator
+            view.body = draft.body
+            return view
+        }
+    }
+    func updateUIViewController(_ controller: UIViewController, context: Context) {}
+}
+
+private struct LabExternalActions: View {
+    let answer: String
+    @State private var draft: LabExternalDraft?
+    @State private var status = ""
+    var body: some View {
+        VStack(alignment:.leading,spacing:6) {
+            Menu {
+                Button("Åbn i Mail",systemImage:"envelope") {
+                    guard MFMailComposeViewController.canSendMail() else {
+                        status = "Opsæt Mail på iPhone, eller vælg Del for at bruge Gmail."
+                        return
+                    }
+                    present(.mail)
+                }
+                Button("Åbn i Beskeder",systemImage:"message") {
+                    guard MFMessageComposeViewController.canSendText() else {
+                        status = "Beskeder er ikke tilgængelig på denne enhed."
+                        return
+                    }
+                    present(.message)
+                }
+                ShareLink(item:answer) { Label("Del via en anden app",systemImage:"square.and.arrow.up") }
+            } label: { Label("Send svar videre",systemImage:"paperplane") }
+            .disabled(draft != nil)
+            Text(status.isEmpty ? "Kun svarteksten deles. Du vælger modtager og godkender i appen." : status)
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .sheet(item:$draft) { item in
+            LabExternalComposer(draft:item) { result in
+                guard draft?.id == item.id else { return }
+                status = result
+                draft = nil
+            }.interactiveDismissDisabled()
+        }
+        .onChange(of:answer) { _,_ in status = "" }
+    }
+    private func present(_ route:LabExternalDraft.Route) {
+        guard draft == nil, !answer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
+        status = ""
+        draft = LabExternalDraft(route:route,body:answer)
+    }
+}
+#endif
+
 struct LabDeliveryView: View {
     let item: AgentRecord
     let file: (UUID) -> URL?
@@ -104,6 +207,11 @@ struct LabDeliveryView: View {
         if !item.answer.isEmpty || item.currentReceipts.contains(where: {
             $0.verified && ["document_create","web_read","web_search"].contains($0.tool)
         }) {
+            #if canImport(MessageUI)
+            if item.state == .completed && !item.answer.isEmpty && !item.hasUncertainChange {
+                LabExternalActions(answer:item.answer).id(item.id)
+            }
+            #endif
             Button("Dokumenter, kilder og eksport", systemImage: "doc.on.doc") { show = true }
                 .sheet(isPresented: $show) {
                     LabDeliverySheet(item: item, file: file, speak: speak)
@@ -362,3 +470,131 @@ struct LabActionHistory: View {
     }
 }
 #endif
+
+enum FadedEvidence {
+    struct Input {
+        let url: URL
+        let text: String
+        let read: Bool
+        var published: Date? = nil
+    }
+    struct Report {
+        var unique = 0
+        var copies = 0
+        var weakMatch = false
+        var timeSensitive = false
+        var recent = false
+        var hosts = Set<String>()
+        var repeatedClaim = false
+        var differentPrices = false
+        var conflicts = [(Int,Int,String)]()
+        var summary: String {
+            if unique == 0 { return "Kun søgeresultater eller manglende tekst. Ingen læst passage kan bekræfte svaret." }
+            var note = unique == 1 ? "Kun én særskilt læst tekst." : "\(unique) forskellige læste tekster. Enighed er ikke bekræftet."
+            if hosts.count == 1 && unique > 1 { note += " Kun ét værtsnavn." }
+            if repeatedClaim && conflicts.isEmpty { note += " Samme udsagn findes flere steder. Kilderne kan have fælles ophav." }
+            if copies > 0 { note += " Gentagne uddrag tæller kun én gang." }
+            if !conflicts.isEmpty { note = "Mulig uenighed mellem kilder. Sammenlign uddragene. " + note }
+            if differentPrices { note += " Forskellige priser for samme betegnelse. Tjek variant, dato og forhandler." }
+            if weakMatch { note += " Ingen direkte træffere på søgeordene i de læste uddrag." }
+            if timeSensitive && !recent { note += " Aktualitet er ikke bekræftet. Undlad at kalde oplysningerne aktuelle." }
+            return note
+        }
+    }
+    static func assess(_ sources: [Input], query:String = "", now:Date = Date()) -> Report {
+        var report = Report()
+        func words(_ value:String) -> Set<String> {
+            Set(value.lowercased().split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init))
+        }
+        let terms = words(String(query.prefix(700)))
+        let topics = terms.filter { $0.count >= 3 }.subtracting(["hvad","hvilke","hvor","hvordan","koster","prisen","find","pris","lige","aktuelle","nyeste","seneste","med","for","kan","jeg","den","det","til","der","som","vil","har","mig","dag","the","price","latest","today","current","what","and","for"])
+        var seen = Set<String>()
+        var match = false
+        report.timeSensitive = !terms.isDisjoint(with:["koster","pris","prisen","priser","seneste","nyeste","aktuel","aktuelle","now","today","latest","current","price"]) || query.lowercased().contains("i dag")
+        func related(_ a:String,_ b:String) -> Bool {
+            a == b || a.hasSuffix("." + b) || b.hasSuffix("." + a)
+        }
+        struct Evidence {
+            let index: Int
+            let host: String
+            let sentence: String
+            let positive: String
+            let negative: Bool
+        }
+        var rows: [Evidence] = []
+        var prices = [String:[(String,Int)]]()
+        let pricePattern = try? NSRegularExpression(pattern: #"^([\p{L}\d][\p{L}\d +_-]{3,88}) (koster|costs) ([1-9]\d{0,6}(?:[.,]\d{2})?|[1-9]\d{0,2}(?:\.\d{3}){1,2}(?:,\d{2})?) (kr|dkk|eur|usd|nok|sek)\.?$"#)
+        func cents(_ raw:String, danish:Bool) -> Int? {
+            let decimal: Character = danish ? "," : "."
+            if !danish && raw.contains(",") { return nil }
+            let pieces = raw.split(separator:decimal)
+            guard (1...2).contains(pieces.count), pieces.count == 1 || pieces[1].count == 2 else { return nil }
+            let groups = pieces[0].split(separator:".")
+            guard groups.dropFirst().allSatisfy({ $0.count == 3 }),
+                  let whole = Int(groups.joined()), whole <= 999999999 else { return nil }
+            return whole * 100 + (pieces.count == 2 ? Int(pieces[1]) ?? 0 : 0)
+        }
+        for (i, source) in sources.prefix(12).enumerated() where source.read {
+            guard var host = source.url.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".")),
+                  !host.isEmpty, source.url.user == nil, source.url.password == nil,
+                  ["https","http"].contains(source.url.scheme?.lowercased() ?? "") else { continue }
+            let excerpt = String(source.text.prefix(350))
+            let key = excerpt.lowercased().split(whereSeparator:\.isWhitespace).joined(separator:" ")
+            guard key.contains(where: \.isLetter) else { continue }
+            guard seen.insert(key).inserted else { report.copies += 1; continue }
+            report.unique += 1
+            if topics.isEmpty || !words(excerpt).isDisjoint(with:topics) {
+                match = true
+                if let date = source.published, (0...86400).contains(now.timeIntervalSince(date)) { report.recent = true }
+            }
+            if host.hasPrefix("www.") { host.removeFirst(4) }
+            report.hosts.insert(host)
+            guard !excerpt.contains("?"), !excerpt.contains("“"), !excerpt.contains("\"") else { continue }
+            for segment in excerpt.components(separatedBy:"\n") {
+                let text = segment.lowercased().split(whereSeparator:\.isWhitespace).joined(separator:" ")
+                let value = text as NSString
+                guard let match = pricePattern?.firstMatch(in:text,range:NSRange(location:0,length:value.length)),
+                      let amount = cents(value.substring(with:match.range(at:3)),danish:value.substring(with:match.range(at:2)) == "koster") else { continue }
+                let subject = value.substring(with:match.range(at:1))
+                guard subject.split(separator:" ").count >= 2 else { continue }
+                let currency = value.substring(with:match.range(at:4))
+                let key = subject + "|" + (currency == "kr" ? "dkk" : currency)
+                if prices[key]?.contains(where:{ !related($0.0,host) && $0.1 != amount }) == true {
+                    report.differentPrices = true
+                }
+                prices[key,default:[]].append((host,amount))
+            }
+            let lines = String(excerpt.prefix(350)).components(separatedBy: CharacterSet(charactersIn: ".!\n"))
+            for line in lines.dropLast() {
+                let sentence = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                let words = sentence.lowercased().split(whereSeparator:\.isWhitespace).map(String.init)
+                guard (4...22).contains(words.count), sentence.count < 240,
+                      !sentence.contains(where: { ",:;’\"“”".contains($0) }),
+                      words.allSatisfy({ $0.allSatisfy(\.isLetter) }),
+                      let verb = words.firstIndex(where: { ["er","is","are","har","has"].contains($0) }),
+                      verb > 0, verb + 1 < words.count,
+                      words.filter({ ["er","is","are","har","has"].contains($0) }).count == 1,
+                      Set(words).isDisjoint(with: ["hvis","if","måske","possibly","kun","only","but","men","eller","or","aldrig","never"]) else { continue }
+                let negative = ["ikke","not"].contains(words[verb+1])
+                guard words.filter({ $0 == "ikke" || $0 == "not" }).count == (negative ? 1 : 0) else { continue }
+                var canonical = words
+                if negative { canonical.remove(at:verb+1) }
+                guard canonical.count >= 4 else { continue }
+                rows.append(Evidence(index:i, host:host, sentence:sentence, positive:canonical.joined(separator:" "), negative:negative))
+            }
+        }
+        report.weakMatch = !match && !topics.isEmpty
+        report.repeatedClaim = rows.contains { left in
+            rows.contains { right in
+                left.positive == right.positive && left.negative == right.negative && !related(left.host,right.host)
+            }
+        }
+        for left in rows where !left.negative {
+            guard let right = rows.first(where: { $0.negative && !related($0.host,left.host) && $0.positive == left.positive }),
+                  !rows.contains(where: { $0.positive == left.positive && ((related($0.host,left.host) && $0.negative) || (related($0.host,right.host) && !$0.negative)) })
+            else { continue }
+            report.conflicts.append((left.index,right.index,left.sentence))
+        }
+        return report
+    }
+}

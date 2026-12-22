@@ -65,9 +65,9 @@ public enum PhoneAgentContextError: LocalizedError {
         """
 
     private struct Reply: Decodable { var tool: String?; var input: String?; var finish: String?; var evidence: [UUID]?; var question: String?; var options: [String]?; var plan: [String]? }
-    public func approve(_ id: UUID, callID: UUID) throws {
+    public func approve(_ id: UUID, callID: UUID, expected: AgentCall? = nil) throws {
         var task = try store.load(id)
-        guard task.state == .awaitingApproval, task.pending?.id == callID else { throw PhoneAgentError.invalid("Godkendelsen er ikke længere aktuel.") }
+        guard task.state == .awaitingApproval, task.pending?.id == callID, expected == nil || expected == task.pending else { throw PhoneAgentError.invalid("Godkendelsen er ikke længere aktuel.") }
         task.approved = callID; task.state = .paused; task.message = "Godkendt til næste trin"
         try commit(&task)
     }

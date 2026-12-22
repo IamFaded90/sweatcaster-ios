@@ -28,7 +28,7 @@ enum LabMoEPack {
         return models
     }
     static let staging = URL.applicationSupportDirectory.appendingPathComponent("SwiftletHeretic35.partial")
-    static var ready: Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(".verified-v1").path) }
+    static var ready: Bool { complete(folder) }
     // jbenzaquen/Qwen3.6-35B-A3B-Uncensored-Heretic-QPack @ 15d6c8355e798f312417b460eb116f623f3b81fe
     private static let files: [(String, Int64, String)] = [
         ("chat_template.jinja", 11269, "94e944287ffaf8c3ed8b5840a0c92fd4ca3caefa721f4f5e31e92605e63f1ad4"),
@@ -81,6 +81,19 @@ enum LabMoEPack {
         ("tokenizer.json", 19989510, "639e352c0f904c1875d448ebed6f6faac005fd3eb58393b7f1fb3ff044e5ca03"),
         ("tokenizer_config.json", 12853, "cdc595fd84791afcb73ff62058b3ecb12c2cc37a94ed06e1bc0aba9b0b3c2aeb"),
     ]
+    // Check metadata only at dispatch. SHA-256 verification stays in the installer.
+    static func complete(_ folder: URL, entries: [(String, Int64, String)] = files) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: folder.appendingPathComponent(".verified-v1").path),
+              !entries.isEmpty else { return false }
+        return entries.allSatisfy { name, bytes, _ in
+            guard let attrs = try? fm.attributesOfItem(atPath: folder.appendingPathComponent(name).path),
+                  (attrs[.type] as? FileAttributeType) == .typeRegular,
+                  let size = attrs[.size] as? NSNumber else { return false }
+            return size.int64Value == bytes
+        }
+    }
+
     static var fileCount: Int { files.count }
     static var packageBytes: Int64 { files.reduce(0) { $0 + $1.1 } }
 

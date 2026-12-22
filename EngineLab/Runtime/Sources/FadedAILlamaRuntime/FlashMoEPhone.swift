@@ -20,8 +20,9 @@ public enum FlashMoEPhone {
     // Swiftlet's pressure handler rebuilds the expert cache at 0.4 GiB.
     // Start there at the admission floor, spending only additional headroom
     // on cache slots up to the original 0.6 GiB ceiling.
+    public static let minimumMiB: UInt64 = 3072
     private static func expertCacheGiB(availableBytes: UInt64) throws -> Double {
-        let floor: UInt64 = 3 * 1_073_741_824
+        let floor = minimumMiB * 1_048_576
         guard availableBytes >= floor else { throw Failure.memory }
         return min(0.6, 0.4 + Double(availableBytes - floor) / 1_073_741_824)
     }

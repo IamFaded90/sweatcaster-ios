@@ -186,3 +186,31 @@ private struct LabAnswerCode: View {
     }
 }
 #endif
+
+// Muse round 2. Presentation only. No tool or send callbacks.
+struct LabReplyChoice: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var question: String
+    var options: [String]
+
+    var isValid: Bool {
+        options.count >= 2 && options.count <= 4 && options.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+}
+
+extension LabReplyChoice {
+    static func fromReply(_ text: String, id: UUID) -> Self? {
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard (3...5).contains(lines.count), let question = lines.first,
+              question.hasSuffix("?"), question.count <= 240 else { return nil }
+        var options: [String] = []
+        for line in lines.dropFirst() {
+            let prefix = "\(options.count + 1). "
+            guard line.hasPrefix(prefix) else { return nil }
+            let option = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            guard !option.isEmpty, option.count <= 100, !options.contains(option) else { return nil }
+            options.append(option)
+        }
+        return Self(id: id, question: question, options: options)
+    }
+}

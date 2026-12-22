@@ -10,6 +10,7 @@ import SwiftUI
     let allowCloud:Bool
     let filter:UUID?
     @Environment(\.dismiss) private var dismiss
+    @State private var blocked = Set<String>()
     @State private var choices = [LabCatalogEntry]()
     @State private var selected:LabCatalogEntry?
     @State private var suggested = Set<String>()
@@ -33,6 +34,11 @@ import SwiftUI
             let accounts = try LabServices.accounts(owner).filter { filter == nil || filter == $0.id }
             choices = LabCatalogStore.entries(accounts,goal:goal)
             if let initialID, choices.contains(where:{ $0.id == initialID }) { suggested = [initialID] }
+            blocked = Set(choices.filter { row in
+                guard let tool = row.tool else { return false }
+                return !LabToolChoice.allowed(owner, row.account, tool.name)
+            }.map(\.id))
+            suggested.subtract(blocked)
         } catch { notice = DirectError.storage.localizedDescription }
     }
 
@@ -49,7 +55,7 @@ import SwiftUI
             defer { work = nil }
             do {
                 suggested = []
-                let matches = try await LabCatalogRouter.choose(shown,goal:goal,generate:generate)
+                let matches = try await LabCatalogRouter.choose(shown.filter { !blocked.contains($0.id) },goal:goal,generate:generate)
                 suggested = Set((matches ?? []).map(\.id))
                 if matches == nil { notice = "Modellen kunne ikke vælge sikkert. Vælg selv i listen." }
                 else if suggested.isEmpty { notice = "Modellen foreslår at svare uden opslag." }
@@ -90,7 +96,14 @@ import SwiftUI
                                     Text(entry.subtitle).font(.subheadline)
                                     if !entry.detail.isEmpty { Text(entry.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                                 }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4).contentShape(Rectangle())
-                            }.buttonStyle(.plain).disabled(work != nil)
+                            }.buttonStyle(.plain).disabled(work != nil || blocked.contains(entry.id))
+                            if let tool = entry.tool {
+                                Toggle("Tillad for denne bot", isOn: Binding(get: { !blocked.contains(entry.id) }, set: { enabled in
+                                    LabToolChoice.set(enabled, owner, entry.account, tool.name)
+                                    if enabled { blocked.remove(entry.id) }
+                                    else { blocked.insert(entry.id); suggested.remove(entry.id) }
+                                })).font(.caption).disabled(work != nil)
+                            }
                         }
                     }
                 }
@@ -133,6 +146,7 @@ import SwiftUI
         guard let arguments else { return }
         do {
             let row = try LabServices.current(owner,entry.account)
+            if let tool = entry.tool, !LabToolChoice.allowed(owner,entry.account,tool.name) { throw LabToolChoice.Blocked() }
             if let tool = entry.tool, !row.tools.contains(tool) { throw DirectError.changed }
             confirm(.init(owner:owner,row:row,tool:entry.tool,arguments:arguments))
         } catch { note = "Forbindelsen er ændret. Luk og åbn listen igen." }

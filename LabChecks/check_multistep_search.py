@@ -7,6 +7,17 @@ src = (root/'Dependencies/PhoneAgentCore/Sources/PhoneAgentCore/AgentIntent.swif
 session = (root/'EngineLab/LabSession.swift').read_text(encoding="utf8")
 route = session[session.index("                if searchExa != nil, call.tool"):].split("#endif")[0]
 probe = "import Foundation\n"+src[src.index("public enum AgentPublicPrice"):]+r"""
+precondition(AgentTaskList.steps("1. Find en cykel til 3.000 kr. 2. Sammenlign 3. Gem som fil").count == 3)
+precondition(AgentTaskList.steps("1. Planlæg 3. Gem som fil").isEmpty)
+precondition(AgentTaskList.steps("1. Planlæg\n1. Gem som fil").isEmpty)
+precondition(AgentTaskList.steps("1. Planlæg til 2.500 kr.").isEmpty)
+precondition(AgentPublicPrice.query("Hvad med under 500 kr?",previous:"Hvad koster en cykel?") == "Hvad koster en cykel under 500 kr?")
+precondition(AgentPublicPrice.query("What about with 32 GB?",previous:"How much does a laptop cost?") != nil)
+precondition(AgentPublicPrice.query("Hvad med under 500 kr?",previous:"Hvad koster min medicin?") == nil)
+precondition(AgentPublicPrice.query("med 16 GB",previous:"Pris på "+String(repeating:"sko ",count:35)) == nil)
+precondition(AgentTaskList.steps("1. Find tog den 2. juni 2. Sammenlign priser").count == 2)
+precondition(AgentTaskList.steps("1. Find tog den 2. juni").isEmpty)
+precondition(AgentTaskList.steps("1. Find fejl 2. Marker dem").count == 2)
 let goal = "* »Planlæg en weekendtur til København for 3.000 kr.«\n* »Gør den billigere.«\n* »Lav en pakkeliste til turen.«\n* »Saml det hele i et dokument.«"
 precondition(AgentTaskList.steps("1) Lav en plan 2) Gør den kortere 3) Gem som fil").count == 3)
 precondition(AgentTaskList.steps("1) Lav en plan 3) Gem som fil").isEmpty)

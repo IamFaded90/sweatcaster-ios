@@ -1,7 +1,7 @@
 import Foundation
 import PhoneAgentCore
 
-/// The lab ranks already imported GGUF files only. Selection never grants
+/// Rank installed local models without changing the execution destination. Selection never grants
 /// tool access, transfers prior turns or changes a task's original model.
 @MainActor enum LabPolicy {
     private enum Role: String, Codable, CaseIterable {
@@ -39,9 +39,17 @@ import PhoneAgentCore
     }
 
     static func rate(_ item: AgentRecord, positive: Bool) {
-        guard item.state == .completed, !item.answer.isEmpty,
-              item.model.hasPrefix(GGUFPhoneModel.prefix),
-              let model = UUID(uuidString: String(item.model.dropFirst(GGUFPhoneModel.prefix.count))) else { return }
+        guard item.state == .completed, !item.answer.isEmpty, item.cloudProvider == nil else { return }
+        let model: UUID
+        #if canImport(UIKit)
+        if let installed = LabMoEPack.chatModels.first(where: { $0.id == item.model }) {
+            model = installed.uuid
+        } else { return }
+        #else
+        guard item.model.hasPrefix(GGUFPhoneModel.prefix),
+              let id = UUID(uuidString: String(item.model.dropFirst(GGUFPhoneModel.prefix.count))) else { return }
+        model = id
+        #endif
         var entries = votes().filter { $0.task != item.id }
         entries.append(Vote(task: item.id, model: model,
                             role: role(item.goal, source: item.hasSharedFile == true),
@@ -72,7 +80,18 @@ import PhoneAgentCore
         var winner: GGUFPhoneModel?
         var best = -Double.infinity
         for model in models where model.bytes > 0 {
-            let required = GGUFPhoneRuntime.routingMiB(for: model, taskMode: task) * 1_048_576
+            let required: UInt64
+            #if canImport(UIKit)
+            if model.format == .swiftletHeretic35 {
+                guard question.utf8.count <= 16384, LabMoEPack.complete(model.url),
+                      ProcessInfo.processInfo.thermalState == .nominal || ProcessInfo.processInfo.thermalState == .fair else { continue }
+                required = model.requiredMemoryMiB(taskMode: task) * 1_048_576
+            } else {
+                required = GGUFPhoneRuntime.routingMiB(for: model, taskMode: task) * 1_048_576
+            }
+            #else
+            required = GGUFPhoneRuntime.routingMiB(for: model, taskMode: task) * 1_048_576
+            #endif
             let fit = PhoneMemoryBudget.assess(required: required, physical: physical, available: available).fit
             guard fit != .unavailable else { continue }
             let data = entries.filter { $0.model == model.uuid }

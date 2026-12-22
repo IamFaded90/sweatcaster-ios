@@ -1,4 +1,5 @@
 import SwiftUI
+import PhoneAgentCore
 
 /// Adapted from Kilde/SwiftUI/ChatStyle and ChatMessageRow. Keep rich responses
 /// and voice actions in LabView; these modifiers only arrange the conversation.
@@ -32,7 +33,7 @@ struct LabChatRoute: View {
         HStack(spacing: 0) {
             action("iPhone", selected: !remote && !computerOpen, perform: phone)
             action("PC", selected: computerOpen, perform: pc)
-                .accessibilityHint("Åbn PC-modeller eller par en computer")
+                .accessibilityHint("Vælg en enkelt opgave på PC’en")
             action("Cloud", selected: remote && !computerOpen, perform: cloud)
         }.padding(4).labGlass(in: Capsule())
             .frame(maxWidth: 288)
@@ -134,7 +135,13 @@ struct LabGmailPrompt: View {
                     ProgressView("Venter på Google…")
                 } else if let grant = chat.quickMail {
                     if hasModel {
-                        primary("Læs én gang") { chat.confirmMail(grant, question: question) }
+                        if chat.pcModelID == nil && chat.cloudLabel == nil {
+                            primary("Brug Gmail i denne chat") { chat.confirmMail(grant, question:question,remember:true) }
+                            Text("Kun læsning ved mailspørgsmål på iPhone. Adgangen stopper, når du skifter samtale.").font(.footnote)
+                            Button("Læs kun denne gang") { chat.confirmMail(grant, question:question) }
+                        } else {
+                            primary("Læs én gang") { chat.confirmMail(grant, question: question) }
+                        }
                     } else { primary("Vælg en model") { chooseModel() } }
                     Button("Vælg en anden konto") { chat.showAccess(gmail: true) }
                 } else if accountCount == 0 {
@@ -161,5 +168,154 @@ struct LabGmailPrompt: View {
                 .frame(maxWidth: .infinity, minHeight: 50)
                 .background(LabPalette.apricot.gradient, in: RoundedRectangle(cornerRadius: 15))
         }.buttonStyle(.plain).disabled(!valid)
+    }
+}
+
+
+enum ChatDestination: String, Identifiable, CaseIterable {
+    case phone = "iPhone", pc = "PC", cloud = "Cloud"
+    var id: String { rawValue }
+}
+
+enum ChatDestinationAction {
+    case downloads, profile, cloud, pc(Bool)
+}
+
+struct ChatDestinationPicker: View {
+    @ObservedObject var chat: LabChat
+    @State var destination: ChatDestination
+    let finish: (ChatDestinationAction?) -> Void
+    @State private var problem = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Vælg sted", selection: $destination) {
+                        ForEach(ChatDestination.allCases) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                    Label("Chatten bruger " + (chat.engineLabel ?? (chat.current == nil ? "ingen model endnu" : chat.autoPick ? "iPhone · Auto" : chat.current?.name ?? "iPhone")), systemImage: chat.engineLabel == nil ? "iphone" : "cloud")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                switch destination {
+                case .phone: phoneOptions
+                case .pc: pcOptions
+                case .cloud: cloudOptions
+                }
+                if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
+            }
+            .disabled(checkingPC)
+            .onDisappear { checkingPC = false }
+            .navigationTitle("Hvor skal AI’en arbejde?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { checkingPC = false; finish(nil) } } }
+            .onChange(of: destination) { problem = "" }
+            .onChange(of: chat.bot.id) { finish(nil) }
+            .onChange(of: chat.bot.selected) { finish(nil) }
+        }
+    }
+
+    private func choose(_ model: GGUFPhoneModel?) {
+        guard !chat.busy, chat.mailRequest == nil else { return }
+        chat.useLocal()
+        guard chat.engineLabel == nil else { problem = "Kunne ikke skifte til iPhone."; return }
+        chat.autoPick = model == nil
+        if let model { chat.choose(model) }
+        else if chat.current == nil, let first = chat.models.first { chat.choose(first) }
+        chat.saveModel()
+        finish(nil)
+    }
+
+    private var phoneOptions: some View {
+        Section("Modellen kører på din iPhone") {
+            if chat.models.isEmpty {
+                Text("Hent en model for at komme i gang.")
+            } else {
+                Button("Vælg automatisk", systemImage: chat.engineLabel == nil && chat.autoPick ? "checkmark.circle.fill" : "wand.and.stars") { choose(nil) }
+                ForEach(chat.models) { model in
+                    Button(model.name, systemImage: chat.engineLabel == nil && !chat.autoPick && chat.selected == model.id ? "checkmark.circle.fill" : "iphone") { choose(model) }
+                }
+            }
+            Button("Hent modeller", systemImage: "arrow.down.circle") { finish(.downloads) }
+        }
+    }
+
+    private var pcOptions: some View {
+        Section("PC · LocalAI") {
+            if chat.bot.access.services && chat.bot.access.cloud {
+                Text("Som fast valg får PC’en nye beskeder, nyere PC-historik i tråden, bilag og værktøjsresultater for denne bot.").font(.footnote)
+                Button(chat.usesPC ? "Tjek PC igen" : "Brug PC som fast chatmotor", systemImage: "desktopcomputer") {
+                    confirmPC = true
+                }
+                .alert("Brug PC i alle denne bots tråde?", isPresented: $confirmPC) {
+                    Button("Brug PC") { checkPC() }
+                    Button("Annuller", role:.cancel) {}
+                } message: {
+                    Text("Oplysninger fra fx Gmail kan indgå i svar på din PC. Dine værktøjstilladelser gælder stadig.")
+                }
+                if checkingPC { ProgressView("Tjekker LocalAI…") }
+                Button("Par eller administrér PC", systemImage: "qrcode.viewfinder") { finish(.pc(true)) }
+                Button("Enkelt kodeopgave · Cloudroom", systemImage: "chevron.left.forwardslash.chevron.right") { finish(.pc(false)) }
+            } else {
+                Text("Giv botten adgang til tjenester og Cloud i profilen for at bruge PC’en.")
+                Button("Åbn botprofil") { finish(.profile) }
+            }
+        }
+    }
+
+    @State private var checkingPC = false
+    @State private var confirmPC = false
+    private func checkPC() {
+        let owner = chat.bot.id
+        guard !checkingPC else { return }
+        checkingPC = true
+        problem = ""
+        Task { @MainActor in
+            defer { checkingPC = false }
+            do {
+                guard let link = try LabComputerPairing.load(owner: owner, bridge: true) else {
+                    problem = "Vælg Par eller administrér PC, og scan koden først."
+                    return
+                }
+                let reply = try await LabComputerPairing.request(link, owner:owner, action:"agentStatus", bridge:true)
+                guard checkingPC, chat.bot.id == owner else { return }
+                guard reply["model"] as? String == "faded-xxs" else {
+                    problem = "Start LocalAI og modellen faded-xxs på PC’en."
+                    return
+                }
+                try chat.activatePC(link, owner:owner)
+                finish(nil)
+            } catch { problem = "PC’en svarer ikke. Tjek Tailscale, PC-parringen og PC-tjenesten." }
+        }
+    }
+
+    private var cloudOptions: some View {
+        Section("Via internet · uden PC") {
+            if chat.bot.access.cloud {
+                Text("Auto vælger model for denne bot og fjerner en eventuel reservemodel. Du godkender hver opgave før deling.").font(.footnote)
+                ForEach(LabCloudProvider.allCases, id: \.self) { provider in
+                    if LabCloud.hasKey(chat.bot.id, provider), LabCloud.catalog(chat.bot.id, provider)?.models.isEmpty == false {
+                        Button(provider.title + " · Auto", systemImage: "cloud") {
+                            guard !chat.busy, chat.mailRequest == nil else { return }
+                            var config = LabCloud.settings(owner: chat.bot.id)
+                            guard !config.freeOnly || provider == .openrouter else {
+                                problem = "Kun gratis modeller er slået til. Se dine valg under Cloud-indstillinger."
+                                return
+                            }
+                            config.select(provider)
+                            do {
+                                try LabCloud.configure(owner: chat.bot.id, settings: config)
+                                chat.clearPC()
+                                finish(nil)
+                            } catch { problem = "Tjek adgangen i Cloud-indstillinger." }
+                        }
+                    }
+                }
+                Button("Cloud-indstillinger og modeller", systemImage: "gearshape") { finish(.cloud) }
+            } else {
+                Text("Cloud er slået fra for denne bot.")
+                Button("Åbn botprofil") { finish(.profile) }
+            }
+        }
     }
 }

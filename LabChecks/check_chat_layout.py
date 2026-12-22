@@ -53,3 +53,15 @@ for parent, child in (("body","sheets"), ("sheets","workflowSheets"),
                       ("speakingChat","conversation")):
     assert "var "+parent+": some View {\n        LabViewLayer { AnyView(self."+child+") }" in view
 print("PASS seven deferred view boundaries in launch path")
+
+panel = gmail.split("struct ChatDestinationPicker: View",1)[1]
+route = view.split("LabChatRoute(remote:",1)[1].split(".disabled",1)[0]
+assert all("routeChoice = ." + name in route for name in ("phone","pc","cloud"))
+assert all(word not in route for word in ("settings =", "chat.useLocal()", "computer ="))
+assert "finish(nil)" in panel.split('Button("Luk")',1)[1].split("}",1)[0]
+assert "chat.saveModel()" in panel and "chat.engineLabel == nil" in panel
+assert "chat.bot.access.services && chat.bot.access.cloud" in panel
+assert "LabCloud.configure" in panel and "config.freeOnly" in panel
+assert all(x not in panel for x in ("chat.send(", "chat.draft =", "chat.draft +=", "chat.submit("))
+assert "routeChoice = chat.usesPC ? .pc" in view
+print("Chat destination source checks passed")

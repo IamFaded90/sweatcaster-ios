@@ -470,13 +470,14 @@ public enum AgentPublicPrice {
             value.count <= 150 && value.range(of:#"^[\p{L}\d .?+-]+$"#,options:.regularExpression) != nil &&
             value.range(of:#"(?i)\b(min|mit|mine|vores|my|konto|privat|egen|mail|gmail|adresse|password|token|key|kode|cpr|ikke|uden|offline|never|without|hemmelig|telefonnummer)\b|\d{7}|[\p{L}\d-]{32}|\.\p{L}"#,options:.regularExpression) == nil
         }
-        let price = #"(?i)^(?:hvad koster |hvad er prisen på |pris på |how much is |price of )\p{L}"#
+        let price = #"(?i)^(?:hvad koster |hvad er prisen på |pris på |how much is |how much does |price of )\p{L}"#
         guard safe(text) else { return nil }
         if text.range(of:price,options:.regularExpression) != nil { return text }
         guard let previous, safe(previous), previous.range(of:price,options:.regularExpression) != nil else { return nil }
-        let detail = text.replacingOccurrences(of:#"(?i)^(?:(?:kan du |vil du )?(?:finde?|vise?) (?:en|et|den|det) |(?:can you )?find one )"#,with:"",options:.regularExpression)
+        let detail = text.replacingOccurrences(of:#"(?i)^(?:(?:kan du |vil du )?(?:finde?|vise?) (?:en|et|den|det) |hvad med |(?:can you )?find one |what about )"#,with:"",options:.regularExpression)
         guard detail.range(of:#"(?i)^(med|under|til højst|with|below) .+"#,options:.regularExpression) != nil else { return nil }
-        return previous.trimmingCharacters(in:CharacterSet(charactersIn:"?.")) + " " + detail
+        let combined = previous.trimmingCharacters(in:CharacterSet(charactersIn:"?.")) + " " + detail
+        return safe(combined) ? combined : nil
     }
 }
 
@@ -485,9 +486,15 @@ enum AgentTaskList {
         guard text.utf8.count <= 8000 else { return [] }
         let source = text.trimmingCharacters(in:.whitespacesAndNewlines)
         var lines = source.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        if lines.count == 1, source.range(of:#"^1\)\s+"#,options:.regularExpression) != nil {
-            lines = source.replacingOccurrences(of:#"\s+(?=\d{1,2}\)\s+)"#,with:"\n",options:.regularExpression).components(separatedBy:"\n")
-            guard lines.enumerated().allSatisfy({ $0.element.hasPrefix("\($0.offset+1))") }) else { return [] }
+        if lines.count == 1, let marker = source.range(of:#"^1[.)]\s+"#,options:.regularExpression) {
+            let suffix = source[marker].dropFirst().prefix(1)
+            let separator = suffix == "." ? #"(?i)\s+(?=\d{1,2}\.\s+(?!(?:jan(?:uar|uary)?|feb(?:ruar|ruary)?|mar(?:ts|ch)?|apr(?:il)?|maj|may|jun[ie]?|jul[iy]?|aug(?:ust)?|sep(?:t(?:ember)?)?|okt(?:ober)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|kvartal|sal|plads|gang)\b))"# : #"\s+(?=\d{1,2}\)\s+)"#
+            lines = source.replacingOccurrences(of:separator,with:"\n",options:.regularExpression).components(separatedBy:"\n")
+            guard lines.enumerated().allSatisfy({ $0.element.hasPrefix("\($0.offset+1)\(suffix)") }) else { return [] }
+        }
+        // Reject ambiguous numbered lists before creating a document.
+        if lines.first?.range(of:#"^\d{1,2}[.)]\s+"#,options:.regularExpression) != nil {
+            guard lines.enumerated().allSatisfy({ $0.element.hasPrefix("\($0.offset+1).") || $0.element.hasPrefix("\($0.offset+1))") }) else { return [] }
         }
         guard (2...16).contains(lines.count) else { return [] }
         var result: [String] = []

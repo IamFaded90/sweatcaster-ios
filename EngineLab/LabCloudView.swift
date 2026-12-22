@@ -43,6 +43,7 @@ import SwiftUI
                     Button("Gem") {
                         do {
                             try LabCloud.configure(owner:owner,settings:choices)
+                            UserDefaults.standard.removeObject(forKey: "lab.pc.chat.v1." + owner.uuidString)
                             dismiss()
                         } catch { notice = error.localizedDescription }
                     }.disabled(checking != nil)

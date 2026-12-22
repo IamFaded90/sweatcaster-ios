@@ -187,6 +187,22 @@ struct LabView: View {
         let local: Bool
     }
     @State private var serverPanel: ServerPanel?
+    @State private var routeChoice: ChatDestination?
+    @State private var routeNext: ChatDestinationAction?
+
+    private func finishRouteChoice() {
+        defer { routeNext = nil }
+        guard !chat.busy, chat.mailRequest == nil, let next = routeNext else { return }
+        switch next {
+        case .downloads: downloads = true
+        case .profile: profile = true
+        case .cloud:
+            if chat.bot.access.cloud { cloud = true }
+        case .pc(let local):
+            guard chat.bot.access.services && chat.bot.access.cloud else { profile = true; return }
+            serverPanel = ServerPanel(owner: chat.bot.id, local: local)
+        }
+    }
     @State private var queue = false
     @State private var image = false
     @State private var camera = false
@@ -203,7 +219,7 @@ struct LabView: View {
     @State private var reviewedOwner: UUID?
     @State private var reviewedRoute = ""
     private var startRoute: String {
-        [chat.cloudLabel ?? chat.current?.name ?? "iPhone", chat.web ? "Web" : "", chat.connection == nil ? "" : "Valgt forbindelse", chat.attachment == nil ? "" : "Bilag"].filter { !$0.isEmpty }.joined(separator:" · ")
+        [chat.engineLabel ?? chat.current?.name ?? "iPhone", chat.web ? "Web" : "", chat.connection == nil ? "" : "Valgt forbindelse", chat.attachment == nil ? "" : "Bilag"].filter { !$0.isEmpty }.joined(separator:" · ")
     }
     @State private var pendingDelete: AgentRecord?
     @State private var pendingModel: GGUFPhoneModel?
@@ -343,6 +359,10 @@ struct LabView: View {
 
                 // Keep the composer outside the scrolling viewport and above the keyboard.
                 if !homeVisible && chat.mailRequest == nil {
+                    if chat.mailSession != nil {
+                        Button("Gmail aktiv · Stop adgang",systemImage:"envelope.badge") { chat.endMailSession() }
+                            .font(.footnote).frame(minHeight:44)
+                    }
                     textComposer
                         .layoutPriority(1)
                         .accessibilityIdentifier("chat.composer")
@@ -402,7 +422,7 @@ struct LabView: View {
     private var chatInFront: Bool {
         studio == nil && !profile && !work && !computer && !settings && !connections && !catalog && !cloud && !picker && !drawer &&
         !privateChat && !shore && !bots && !image && !downloads && !tests && !queue && resultSheet == nil && pendingDelete == nil &&
-        contextReview == nil && serverPanel == nil && roomContext == nil && textWorkflows == nil && speech.error == nil &&
+        contextReview == nil && routeChoice == nil && serverPanel == nil && roomContext == nil && textWorkflows == nil && speech.error == nil &&
         memoryItem == nil && chat.searchOffer == nil && !permission && chat.notice.isEmpty && speech.consent == nil &&
         chat.readReview == nil && chat.cloudRequest == nil && chat.mailRequest == nil && chat.assistant == nil
     }
@@ -549,7 +569,15 @@ struct LabView: View {
                 }
             }
         }
-        .sheet(item: $serverPanel) { panel in
+        .sheet(item: $routeChoice, onDismiss: finishRouteChoice) { initial in
+            ChatDestinationPicker(chat: chat, destination: initial) { next in
+                routeNext = next
+                routeChoice = nil
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $serverPanel, onDismiss: { chat.refreshCloud() }) { panel in
             NavigationStack {
                 LabCloudroom(owner: panel.owner, localAI: panel.local, draft: chat.draft) { answer in
                     guard panel.owner == chat.bot.id else { return }
@@ -612,7 +640,7 @@ struct LabView: View {
             LabCloudView(owner:chat.bot.id)
         }
         .sheet(isPresented:$catalog,onDismiss:{chat.toolChoice = nil}) {
-            LabCatalogPicker(owner:chat.bot.id,goal:chat.draft,generate:chat.current == nil ? nil : chat.proposeTool,
+            LabCatalogPicker(owner:chat.bot.id,goal:chat.draft,generate:chat.current == nil && !chat.usesPC ? nil : chat.proposeTool,
                              initialID:chat.toolChoice,allowCloud:chat.cloudLabel != nil && chat.bot.access.cloud) { chat.grant($0) }
         }
         .sheet(item:$resultSheet) { LabResultReview(chat:chat,source:$0) }
@@ -702,17 +730,9 @@ struct LabView: View {
                 }.accessibilityLabel("Ny tråd").disabled(chat.busy)
             }
             if !composing {
-                LabChatRoute(remote: chat.cloudLabel != nil, computerOpen: serverPanel != nil, phone: {
-                    if chat.cloudLabel != nil { chat.useLocal() }
-                    else { settings = true }
-                }, pc: {
-                    if chat.bot.access.services && chat.bot.access.cloud {
-                        serverPanel = ServerPanel(owner: chat.bot.id, local: true)
-                    } else { computer = true }
-                }, cloud: {
-                    if chat.bot.access.cloud { cloud = true }
-                    else { chat.notice = "Slå Cloud til i botprofilens tilladelser først." }
-                }).disabled(chat.busy || chat.mailRequest != nil)
+                LabChatRoute(remote: chat.cloudLabel != nil, computerOpen: serverPanel != nil || chat.usesPC, phone: {
+                    routeChoice = .phone
+                }, pc: { routeChoice = .pc }, cloud: { routeChoice = .cloud }).disabled(chat.busy || chat.mailRequest != nil)
             }
         }.foregroundStyle(.white).padding(.horizontal).padding(.vertical, 8)
             .background {
@@ -946,11 +966,11 @@ struct LabView: View {
 
     private var welcome: some View {
         VStack(alignment:.leading,spacing:16) {
-            Label(chat.cloudLabel ?? "PÅ DENNE IPHONE",systemImage:chat.cloudLabel == nil ? "iphone":"cloud").font(.caption.bold()).foregroundStyle(accent)
+            Label(chat.engineLabel ?? "PÅ DENNE IPHONE",systemImage:chat.usesPC ? "desktopcomputer" : (chat.cloudLabel == nil ? "iphone":"cloud")).font(.caption.bold()).foregroundStyle(accent)
             Button { profile = true } label: {
                 Label(chat.bot.name, systemImage: "person.crop.circle")
             }.accessibilityHint("Åbn bottens profil og aktivitet")
-            if chat.current == nil && chat.cloudLabel == nil {
+            if chat.current == nil && chat.engineLabel == nil {
                 Text("Hent en model direkte på telefonen. Dine modeller i FadedAI er adskilt fra testappen.")
                 Button("Hent model",systemImage:"arrow.down.circle") { downloads = true }.buttonStyle(.borderedProminent).foregroundStyle(.black)
                 Button("Importér GGUF",systemImage:"folder") { picker = true }
@@ -961,7 +981,7 @@ struct LabView: View {
             }
             Button("Forbindelser", systemImage:"puzzlepiece.extension") { connections = true }
             Button("Privat chat og billeder", systemImage:"photo.on.rectangle") { privateChat = true }
-            Text(chat.cloudLabel == nil ? "Chat, regning og lokale dokumenter · uden PC" : "Direkte fra iPhone over internet · du godkender før deling").font(.footnote).foregroundStyle(.secondary)
+            Text(chat.usesPC ? "PC · Din parrede computer skal være tændt" : chat.cloudLabel == nil ? "Chat, regning og lokale dokumenter · uden PC" : "Direkte fra iPhone over internet · du godkender før deling").font(.footnote).foregroundStyle(.secondary)
         }
     }
 
@@ -1009,9 +1029,22 @@ struct LabView: View {
             ForEach(Array(item.clarifications.enumerated()),id:\.offset) { entry in
                 Text(entry.element).font(.callout).foregroundStyle(accent).frame(maxWidth:.infinity,alignment:.trailing)
             }
-            Text(item.cloudProvider ?? chat.models.first(where:{ $0.id == item.model })?.name ?? "Tidligere model")
+            Text(item.model.hasPrefix("pc:") ? "PC · LocalAI" : item.cloudProvider ?? chat.models.first(where:{ $0.id == item.model })?.name ?? "Tidligere model")
                 .font(.caption.bold()).foregroundStyle(accent)
             if !item.answer.isEmpty { LabAnswer(text:item.answer).textSelection(.enabled).labBubble(own: false) }
+            if item.state == .completed, chat.rows.last?.id == item.id, !chat.busy, chat.draft.isEmpty,
+               item.owner == chat.bot.id, item.conversationID == chat.bot.selected,
+               let choice = LabReplyChoice.fromReply(item.answer, id: item.id) {
+                ForEach(choice.options, id: \.self) { option in
+                    Button {
+                        guard !chat.busy, chat.draft.isEmpty, chat.rows.last?.id == item.id,
+                              item.owner == chat.bot.id, item.conversationID == chat.bot.selected else { return }
+                        chat.draft = option
+                    } label: {
+                        Text(option).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }.buttonStyle(.bordered).accessibilityHint("Sætter svaret i kladden uden at sende.")
+                }
+            }
             if item.state == .completed, let previous = item.previousAnswer,
                !previous.isEmpty, !item.answer.isEmpty, previous != item.answer {
                 DisclosureGroup("Sammenlign svarversioner") {
@@ -1132,16 +1165,11 @@ struct LabView: View {
 
     private var chatOptions: some View {
             HStack {
-                Menu {
-                    Button("Lokale modeller",systemImage:"iphone") { settings = true }
-                    Button("Stemmestudie",systemImage:"waveform") { studio = StudioSheet() }.disabled(chat.busy)
-                    Button("Cloud · OpenRouter og NVIDIA",systemImage:"cloud") { cloud = true }
-                    if chat.cloudLabel != nil {
-                        Button("Skift til iPhone",systemImage:"iphone.gen3") { chat.useLocal() }
-                    }
+                Button {
+                    routeChoice = chat.usesPC ? .pc : (chat.cloudLabel == nil ? .phone : .cloud)
                 } label: {
-                    Label(chat.cloudLabel ?? (chat.autoPick ? "Auto · iPhone" : (chat.current?.name ?? "Vælg model")),systemImage:chat.cloudLabel == nil ? "iphone":"cloud").lineLimit(1)
-                }
+                    Label(chat.engineLabel ?? (chat.autoPick ? "Auto · iPhone" : (chat.current?.name ?? "Vælg model")),systemImage:chat.usesPC ? "desktopcomputer" : (chat.cloudLabel == nil ? "iphone":"cloud")).lineLimit(1)
+                }.disabled(chat.busy || chat.mailRequest != nil)
                 Spacer()
                 Menu {
                     ForEach(LabEffort.allCases,id:\.self) { effort in
@@ -1302,7 +1330,7 @@ struct LabView: View {
                 } else {
                     Button("Send",systemImage:"paperplane.circle.fill") {chat.sendFromComposer()}.labelStyle(.iconOnly)
                         .font(.title).frame(minWidth:44,minHeight:44).tint(LabPalette.apricot)
-                        .disabled((chat.current == nil && chat.cloudLabel == nil && !chat.localAccessPrompt) || chat.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        .disabled((chat.current == nil && chat.engineLabel == nil && !chat.localAccessPrompt) || chat.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
                 }
                 .background(.black.opacity(0.23), in: RoundedRectangle(cornerRadius: 22))
@@ -1329,8 +1357,8 @@ struct LabView: View {
                     Link("Vejr fra Open-Meteo · bruger din omtrentlige placering", destination: URL(string: "https://open-meteo.com/")!)
                 }
                 Section("Modelvalg") {
-                    if let label = chat.cloudLabel {
-                        Text("Cloud er valgt · " + label)
+                    if let label = chat.engineLabel {
+                        Text("Valgt · " + label)
                         Button("Skift til iPhone") { chat.useLocal() }
                     }
                     Toggle("Vælg automatisk på iPhone",isOn:$chat.autoPick)
@@ -1447,11 +1475,12 @@ private struct LabSearchLinks: View {
     }
 
     var body: some View {
-        let sources = LabDeliverySource.sources(item.currentReceipts)
+        let sources = LabDeliverySource.sources(item.currentReceipts.filter { !item.deletedResults.contains($0.id) })
         if !sources.isEmpty {
             let shopping = item.goal.range(of:#"(?i)\b(pris\w*|koster|billigst\w*|tilbud|price\w*|cheapest)\b"#,options:.regularExpression) != nil
             let count = Set(sources.compactMap { $0.url.host?.lowercased() }).count
             VStack(alignment:.leading,spacing:6) {
+                Text(FadedEvidence.assess(sources.prefix(12).map { .init(url:$0.url,text:$0.excerpt,read:$0.read) },query:item.goal).summary).font(.caption)
                 Text(count == 1 ? "Kun én hjemmeside fundet" : "\(count) hjemmesider fundet")
                     .font(.caption).foregroundStyle(.secondary)
                 ScrollView(.horizontal,showsIndicators:false) {

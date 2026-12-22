@@ -71,6 +71,9 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
 
     private func live(_ part:LabServiceGrant? = nil) throws -> LabServiceAccount {
         let selected = part ?? grant
+        if let tool = selected.tool, !LabToolChoice.allowed(selected.owner, selected.id, tool.name) {
+            throw LabToolChoice.Blocked()
+        }
         let row = try LabServices.current(selected.owner,selected.id)
         guard !row.dynamic || row.tools == selected.catalog else { throw DirectError.changed }
         return row
@@ -81,6 +84,9 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
         guard record.id == task, record.owner == grant.owner, record.conversationID == thread,
               specs.contains(where: { $0.name == call.tool }) else { throw DirectError.changed }
         if call.tool == "mail_find" || call.tool == "mail_read" {
+            if let scope = grant.mailSession {
+                guard scope.matches(record.owner,record.conversationID ?? LabDirectory.originalThread,grant.id) else { throw DirectError.changed }
+            }
             guard approvedMailRequest == record.userRequest, AgentMailEvidence.permitsMailboxAccess(record) else { throw DirectError.invalid }
             if let bound = try AgentMailEvidence.boundAccount(in:record), bound != grant.id.uuidString {
                 throw DirectError.changed
@@ -137,20 +143,21 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
             }
         }
         try Task.checkCancellation()
+        guard grant.mailSession?.closed != true else { throw DirectError.changed }
         _ = try live()
         return result
     }
 
     private func gmail(_ row:LabServiceAccount,_ path:String,_ params:[String:String]) async throws -> [String:Any] {
         try Task.checkCancellation()
-        guard try live() == row else { throw DirectError.changed }
+        guard grant.mailSession?.closed != true, try live() == row else { throw DirectError.changed }
         guard row.service == .gmail,
               path.range(of:#"^(messages|(?:messages|threads)/[a-zA-Z0-9_-]+)$"#,options:.regularExpression) != nil,
               let url = URL(string:"https://gmail.googleapis.com/gmail/v1/users/me/" + path + "?" + LabServiceRules.form(params))
         else { throw DirectError.invalid }
         let data = try await LabServices.get(url,row:row)
         try Task.checkCancellation()
-        guard try live() == row else { throw DirectError.changed }
+        guard grant.mailSession?.closed != true, try live() == row else { throw DirectError.changed }
         return data
     }
 
@@ -165,8 +172,17 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
         for item in items.prefix(8) {
             guard let id = item["id"] as? String, let threadID = item["threadId"] as? String,
                   threads[id] == nil else { throw DirectError.rejected }
-            let message = try await gmail(row,"messages/" + id,
-                ["format":"metadata","fields":"id,threadId,snippet,payload(headers)"])
+            try Task.checkCancellation()
+            guard try live() == row, grant.mailSession?.closed != true else { throw DirectError.changed }
+            let message: [String:Any]
+            if let cached = grant.mailSession?.cached(id), cached["threadId"] as? String == threadID {
+                message = cached
+            } else {
+                message = try await gmail(row,"messages/" + id,
+                    ["format":"metadata","fields":"id,threadId,snippet,payload(headers)"])
+                guard grant.mailSession?.closed != true else { throw DirectError.changed }
+                grant.mailSession?.remember(id,message)
+            }
             guard message["id"] as? String == id, message["threadId"] as? String == threadID,
                   let payload = message["payload"] as? [String:Any] else { throw DirectError.rejected }
             let sender = Self.header("from",payload), subject = Self.header("subject",payload)
@@ -226,5 +242,21 @@ struct LabMCPTool: Codable, Equatable, Identifiable {
         text += String(repeating:"=",count:(4-text.utf8.count%4)%4)
         guard let data = Data(base64Encoded:text) else { return "" }
         return String(data:data,encoding:.utf8) ?? ""
+    }
+}
+
+enum LabToolChoice {
+    struct Blocked: LocalizedError {
+        var errorDescription: String? { "Værktøjet er slået fra for denne bot. Du kan slå det til under Værktøjer." }
+    }
+    static func key(_ bot: UUID, _ account: UUID, _ name: String) -> String {
+        "FadedAI.disabledTool." + bot.uuidString + "." + account.uuidString + "." + name
+    }
+    static func allowed(_ bot: UUID, _ account: UUID, _ name: String, store: UserDefaults = .standard) -> Bool {
+        !store.bool(forKey: key(bot,account,name))
+    }
+    static func set(_ enabled: Bool, _ bot: UUID, _ account: UUID, _ name: String, store: UserDefaults = .standard) {
+        let k = key(bot,account,name)
+        if enabled { store.removeObject(forKey:k) } else { store.set(true,forKey:k) }
     }
 }
