@@ -5,7 +5,12 @@ view, private, gmail = [(src / name).read_text(encoding="utf-8") for name in
 assert view.index("ScrollViewReader { reader") < view.index(".safeAreaInset(edge: .bottom") < view.index('accessibilityIdentifier("chat.composer")')
 assert "old.nearBottom, old.height != current.height" in view
 assert "if !homeVisible && chat.mailRequest == nil" in view
-assert ".lineLimit(1...4).focused($composing)" in view
+assert ".lineLimit(1...6).focused($composing)" in view
+assert ".scrollDismissesKeyboard(.interactively)" in view
+assert "placement: .keyboard" not in view
+bar = view.split("private var textComposer:",1)[1]
+assert bar.index("TextField(") < bar.index("HStack(spacing: 4)") < bar.index('Button("Luk tastatur"') < bar.index("Spacer(minLength: 0)") < bar.index('Label("Send"')
+print("PASS separate input and action rows, inline keyboard dismissal")
 assert private.index("if unlocked && phase == .active") < private.index("ScrollViewReader") < private.index("privateComposer") < private.index("Lås privat chat op")
 assert private.index('private var privateComposer') < private.index('TextField("Privat besked"')
 assert ".lineLimit(1...4)" in private and "reader.scrollTo(count - 1" in private

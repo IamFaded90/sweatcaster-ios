@@ -194,7 +194,7 @@ struct ChatDestinationPicker: View {
                     Picker("Vælg sted", selection: $destination) {
                         ForEach(ChatDestination.allCases) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.segmented)
-                    Label("Chatten bruger " + (chat.engineLabel ?? (chat.current == nil ? "ingen model endnu" : chat.autoPick ? "iPhone · Auto" : chat.current?.name ?? "iPhone")), systemImage: chat.engineLabel == nil ? "iphone" : "cloud")
+                    Label("Chatten bruger " + (chat.engineLabel ?? (chat.current == nil ? "ingen model endnu" : chat.autoPick ? "iPhone · Auto" : chat.current?.chatName ?? "iPhone")), systemImage: chat.engineLabel == nil ? "iphone" : "cloud")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 switch destination {
@@ -231,9 +231,18 @@ struct ChatDestinationPicker: View {
             if chat.models.isEmpty {
                 Text("Hent en model for at komme i gang.")
             } else {
-                Button("Vælg automatisk", systemImage: chat.engineLabel == nil && chat.autoPick ? "checkmark.circle.fill" : "wand.and.stars") { choose(nil) }
+                Button("Automatisk", systemImage: chat.engineLabel == nil && chat.autoPick ? "checkmark.circle.fill" : "wand.and.stars") { choose(nil) }
                 ForEach(chat.models) { model in
-                    Button(model.name, systemImage: chat.engineLabel == nil && !chat.autoPick && chat.selected == model.id ? "checkmark.circle.fill" : "iphone") { choose(model) }
+                    Button { choose(model) } label: {
+                        Label {
+                            VStack(alignment:.leading) {
+                                Text(model.chatName)
+                                if model.chatName != model.name { Text(model.name).font(.caption).foregroundStyle(.secondary) }
+                            }
+                        } icon: {
+                            Image(systemName:chat.engineLabel == nil && !chat.autoPick && chat.selected == model.id ? "checkmark.circle.fill" : "iphone")
+                        }
+                    }
                 }
             }
             Button("Hent modeller", systemImage: "arrow.down.circle") { finish(.downloads) }
@@ -317,5 +326,15 @@ struct ChatDestinationPicker: View {
                 Button("Åbn botprofil") { finish(.profile) }
             }
         }
+    }
+}
+
+extension GGUFPhoneModel {
+    var chatName: String {
+        if format == .swiftletHeretic35 { return "Intelligent · MoE 35B" }
+        if name.range(of:#"(?i)qwen[^/]*?(?<!\d)9b(?![a-z0-9])"#,options:.regularExpression) != nil {
+            return "Hurtig · Qwen 9B"
+        }
+        return name
     }
 }

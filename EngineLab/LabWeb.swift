@@ -475,12 +475,24 @@ enum LabWeb {
 }
 
 
-// Only proposes a query. Network access still requires a user action.
+// Detection alone never authorizes a network request.
 enum LabSearchIntent {
+    static func automaticKey(_ owner: UUID) -> String { "lab.publicSearch.v1." + owner.uuidString }
+    // Only a standalone question. Never automatically include previous turns or generated text.
+    static func publicQuestion(_ text:String) -> Bool {
+        guard text.count <= 160, !text.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) else { return false }
+        let s = text.lowercased()
+        func matches(_ pattern:String) -> Bool { s.range(of:pattern,options:.regularExpression) != nil }
+        guard !matches(#"\b(min|mit|mine|vores|mig|jeg|din|hjem|hjemme|arbejde|adresse|konto|privat|personlig|password|kode|nøgle|token|cpr|mail|gmail|telefon|hemmelig|uden|aldrig|ikke|offline|my|me|secret|private|without|never|don't)\b|sk-|\d{5,}"#) else { return false }
+        return matches(#"^(?:hvor langt er der|hvad er afstanden|hvor lang tid tager det at køre|afstand|køreafstand) fra [\p{L} -]{2,45} til [\p{L} -]{2,45}\??$"#)
+            || matches(#"^(?:hvad koster|hvad er prisen på|pris på) [\p{L}\d -]{2,65}\??$"#)
+            || matches(#"^(?:hvordan er vejret i|vejret i) [\p{L} -]{2,45}\??$"#)
+    }
     static func query(_ text: String, previous: String?, currentTopic: Bool) -> String? {
         let lower = text.lowercased()
         func has(_ pattern: String) -> Bool { lower.range(of: pattern, options: .regularExpression) != nil }
         guard !has(#"\b(uden|ikke|aldrig|offline|privat|never|without|don't|do not)\b|[«»“”"]"#) else { return nil }
+        if publicQuestion(text) { return text }
         if let query = AgentPublicPrice.query(text,previous:previous) { return query }
         let price = #"(?i)^(?:hvad koster |hvad er prisen på |pris på |how much (?:is|does) |price of |(?:(?:kan du |vil du )?(?:finde?|sammenlign|sammenligne|tjek|tjekke) (?:prisen på|priser på|priserne på|et tilbud på|den billigste|det billigste|billigste|tilbud på)|find the cheapest|compare prices for) )"#
         if !text.contains("\n"), !has(#"@|://|\b(min|mit|mine|vores|my|konto|privat|egen)\b"#) {

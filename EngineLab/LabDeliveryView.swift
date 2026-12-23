@@ -221,28 +221,82 @@ private struct LabExternalActions: View {
 }
 #endif
 
+extension AgentRecord {
+    var reviewWarning: String? {
+        guard state == .completed else { return nil }
+        if let gap = deliveryGap { return gap }
+        let sources = LabDeliverySource.sources(currentReceipts, excluding:deletedResults)
+        let question = goal.replacingOccurrences(of:#"^Søg på nettet efter "#,with:"",options:.regularExpression)
+        if sources.isEmpty, LabSearchIntent.publicQuestion(question),
+           answer.range(of:#"\d"#,options:.regularExpression) != nil {
+            return "Jeg fandt ingen kilde til tallet. Tjek det med et opslag."
+        }
+        guard !sources.isEmpty else { return nil }
+        if sources.contains(where:{ $0.read && !$0.unmatchedFigures(in:answer).isEmpty }) {
+            return "Et tal eller en dato i svaret kunne ikke findes i den angivne kilde."
+        }
+        let report = FadedEvidence.assess(sources.map { .init(url:$0.url,text:$0.excerpt,read:$0.read) },query:goal)
+        if !report.conflicts.isEmpty { return "Kilderne er uenige. Tjek oplysningerne før du bruger dem." }
+        if report.unique == 0 { return "Jeg har kun søgeuddrag eller mangler tekst fra siderne." }
+        if report.weakMatch { return "Kilderne passer kun delvist til spørgsmålet." }
+        return nil
+    }
+}
+
+struct LabReviewedAnswer: View {
+    let item: AgentRecord
+    let canSearch: Bool
+    let investigate: () -> Void
+    var body: some View {
+        if let warning = item.reviewWarning {
+            Label(warning,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+            if !item.answer.isEmpty {
+                DisclosureGroup("Vis ubekræftet svar") {
+                    LabAnswer(text:item.answer).textSelection(.enabled).labBubble(own:false)
+                }
+            }
+            if canSearch && !item.hasUncertainChange && !item.goal.isEmpty && item.requiresArtifact != true &&
+                item.isSharedExcerpt != true && !item.currentReceipts.contains(where: { $0.tool.hasPrefix("mail_") }) {
+                Button("Undersøg nærmere",systemImage:"magnifyingglass",action:investigate)
+            }
+        } else if !item.answer.isEmpty {
+            LabAnswer(text:item.answer).textSelection(.enabled).labBubble(own:false)
+        }
+    }
+}
+
+struct LabDeveloperDeliveries: View {
+    @ObservedObject var chat: LabChat
+    @State private var selected: UUID?
+    var body: some View {
+        List {
+            let items = chat.rows.filter { $0.state == .completed }
+            if items.isEmpty { Text("Der er ingen afsluttede svar i denne samtale.") }
+            ForEach(items.reversed(),id:\.id) { item in
+                Button(String(item.goal.prefix(100))) { selected = item.id }
+            }
+        }
+        .navigationTitle("Aflevering")
+        .sheet(isPresented:Binding(get:{ selected != nil },set:{ if !$0 { selected = nil } })) {
+            if let item = chat.rows.first(where:{ $0.id == selected }) {
+                LabDeliverySheet(item:item,file:{ chat.file(item,$0) },speak:nil,developer:true).id(item.runID)
+            }
+        }
+    }
+}
+
 struct LabDeliveryView: View {
     let item: AgentRecord
     let file: (UUID) -> URL?
     let speak: () -> Void
     @State private var show = false
-
     var body: some View {
-        if !item.answer.isEmpty || item.currentReceipts.contains(where: {
-            $0.verified && ["document_create","web_read","web_search"].contains($0.tool)
+        if item.currentReceipts.contains(where: {
+            $0.verified && $0.tool == "document_create" && !item.deletedResults.contains($0.id) && file($0.id) != nil
         }) {
-            if item.state == .completed, let gap = item.deliveryGap {
-                Label(gap,systemImage:"exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
-            }
-            #if canImport(MessageUI)
-            if item.deliveryGap == nil && !item.answer.isEmpty {
-                LabExternalActions(answer:item.answer).id(item.id)
-            }
-            #endif
-            Button("Dokumenter, kilder og eksport", systemImage: "doc.on.doc") { show = true }
-                .sheet(isPresented: $show) {
-                    LabDeliverySheet(item: item, file: file, speak: speak)
-                        .id(item.runID)
+            Button("Åbn dokumenter", systemImage:"doc.on.doc") { show = true }
+                .sheet(isPresented:$show) {
+                    LabDeliverySheet(item:item,file:file,speak:speak,developer:false).id(item.runID)
                 }
         }
     }
@@ -251,7 +305,8 @@ struct LabDeliveryView: View {
 private struct LabDeliverySheet: View {
     let item: AgentRecord
     let file: (UUID) -> URL?
-    let speak: () -> Void
+    let speak: (() -> Void)?
+    let developer: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var docs = [LabDeliveryPackage.Document]()
     private var sources: [LabDeliverySource] {
@@ -287,7 +342,7 @@ private struct LabDeliverySheet: View {
                         Menu("Vælg leverance") {
                             Button("Tekstfil") { export(Data(item.answer.utf8), .plainText) }
                             Button("Billede af svaret") { renderCard() }
-                            Button("Lyd · læs svaret op") { dismiss(); speak() }
+                            if let speak { Button("Lyd · læs svaret op") { dismiss(); speak() } }
                         }
                     }
                 }
@@ -329,6 +384,7 @@ private struct LabDeliverySheet: View {
                 }
                 sourceSection(true)
                 sourceSection(false)
+                if developer {
                 Section("Samlet aflevering") {
                     Text("Test svar og arbejdskopier samlet. Én tekst pr. linje. Store og små bogstaver tæller. Testkrav og resultater følger med i eksporten.").font(.footnote)
                     TextField("Skal forekomme",text:$expected,axis:.vertical)
@@ -341,8 +397,9 @@ private struct LabDeliverySheet: View {
                         .font(.caption)
                     Button("Eksportér samlet som JSON") { deliver() }
                 }
+                }
             }
-            .navigationTitle("Aflevering")
+            .navigationTitle(developer ? "Aflevering" : "Dokumenter")
             .toolbar { Button("Luk") { dismiss() } }
             .onAppear {
                 guard !initialized else { return }

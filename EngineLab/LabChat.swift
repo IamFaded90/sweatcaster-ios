@@ -148,7 +148,7 @@ enum LabPCResponse {
     }
     @Published var searchOffer: SearchOffer?
 
-    func offerSearch(_ query: String) {
+    func offerSearch(_ query: String, automatic: Bool = false) {
         guard !busy, !web, connection == nil, attachment == nil, revise == nil else {
             notice = "Start et nyt opslag uden bilag eller anden forbindelse."; return
         }
@@ -159,7 +159,12 @@ enum LabPCResponse {
             notice = "Tryk på iPhone øverst i chatten, og vælg en model på telefonen. Så kan jeg søge på nettet."; return
         }
         let exa = LabWeb.Settings().exa || (try? LabWeb.braveCredential()) == nil
-        searchOffer = SearchOffer(owner: bot.id, thread: bot.selected, draft: draft, query: query, exa: exa)
+        let offer = SearchOffer(owner: bot.id, thread: bot.selected, draft: draft, query: query, exa: exa)
+        if automatic, query == draft.trimmingCharacters(in:.whitespacesAndNewlines),
+           UserDefaults.standard.bool(forKey:LabSearchIntent.automaticKey(bot.id)),
+           LabSearchIntent.publicQuestion(query), !LabSkill.containsSecret(query) {
+            confirmSearch(offer,terms:query)
+        } else { searchOffer = offer }
     }
 
     func confirmSearch(_ request: SearchOffer, terms: String) {
@@ -185,8 +190,10 @@ enum LabPCResponse {
     var engineLabel: String? { usesPC ? "PC · LocalAI" : cloudLabel }
     private func pcKey(_ owner: UUID) -> String { "lab.pc.chat.v1." + owner.uuidString }
     func refreshCloud() {
+        let wasLocal = engineLabel == nil
         pcLink = UserDefaults.standard.string(forKey: pcKey(bot.id))
         cloudLabel = !usesPC && bot.access.cloud ? LabCloud.label(owner:bot.id) : nil
+        if wasLocal && engineLabel != nil && !busy { GGUFPhoneRuntime.releaseIdleWeights() }
         if let scope = mailSession {
             let account = LabServices.quickGmail(owner:bot.id)?.id
             if usesPC || cloudLabel != nil || !bot.access.services || account != scope.account ||
@@ -339,6 +346,42 @@ enum LabPCResponse {
     @Published var second = false
     @Published var apple = false
     @Published var facts:[AgentFact] = []
+    #if canImport(UIKit)
+    @Published private(set) var media: [LabSavedMedia] = []
+    private var archive: LabMediaArchive? {
+        guard let session, session.owner == bot.id, session.thread == bot.selected else { return nil }
+        return LabMediaArchive(root:session.root,owner:bot.id,thread:bot.selected)
+    }
+    func mediaURL(_ item:LabSavedMedia) -> URL? { archive?.file(item) }
+    func saveMedia(_ request:LabMediaRequest, description:String, data:Data) async throws {
+        guard let archive, archive.owner == request.owner, archive.thread == request.thread,
+              bot.access.services else { throw LabComputerError("Samtalen eller adgangen er ændret.") }
+        let item = LabSavedMedia(id:request.id,owner:request.owner,thread:request.thread,
+            created:Date(),prompt:description,kind:request.kind)
+        do {
+            let staged = try await Task.detached(priority:.utility) { try archive.stage(item,data:data) }.value
+            defer { try? FileManager.default.removeItem(at:staged) }
+            try Task.checkCancellation()
+            try await item.validate(in:staged)
+            try Task.checkCancellation()
+            guard self.archive?.file(item) != nil, bot.access.services else { throw CancellationError() }
+            try archive.commit(item,staged:staged)
+            media.append(item)
+            if titles[item.thread] == nil { titles[item.thread] = String(description.prefix(64)) }
+            if draft == request.text { draft = "" }
+        } catch is CancellationError { throw CancellationError() }
+          catch let error as LabComputerError { throw error }
+          catch { throw LabComputerError("Filen kunne ikke gemmes i chatten. Tjek ledig plads på din iPhone.") }
+    }
+    func deleteMedia(_ item:LabSavedMedia) {
+        guard let archive, archive.file(item) != nil else { return }
+        do {
+            try archive.delete(item)
+            media.removeAll { $0.id == item.id }
+            if rows.isEmpty { titles[item.thread] = media.first.map { String($0.prompt.prefix(64)) } }
+        } catch { notice = "Filen kunne ikke slettes. Prøv igen." }
+    }
+    #endif
     @Published var rows: [AgentRecord] = []
     @Published var draft = ""
     @Published var attachment: String?
@@ -516,6 +559,12 @@ enum LabPCResponse {
         refreshCloud()
         if !bot.access.web { web = false }
         if !bot.access.services { endMailSession(); connection = nil; quickMail = nil; mailRequest = nil }
+        #if canImport(UIKit)
+        do {
+            media = try archive?.list() ?? []
+            if names[bot.selected] == nil, let first = media.first { names[bot.selected] = String(first.prompt.prefix(64)) }
+        } catch { media = []; notice = "Mediefilerne i denne samtale kunne ikke læses." }
+        #endif
         titles = names
         ownerRows = all
         rows = all.filter { session.belongs($0) }
@@ -603,6 +652,7 @@ enum LabPCResponse {
                 try LabCloud.purge(owner:owner)
                 UserDefaults.standard.removeObject(forKey: pcKey(owner))
                 UserDefaults.standard.removeObject(forKey: "lab.workflowVersions.\(owner.uuidString)")
+                UserDefaults.standard.removeObject(forKey:LabSearchIntent.automaticKey(owner))
                 LabReminders.remove(removed.plans ?? [], owner:owner)
                 if bot.id == owner { connection = nil }
             }
@@ -843,7 +893,7 @@ enum LabPCResponse {
             }
             if let query = LabSearchIntent.query(text, previous: previous,
                     currentTopic: AgentChatIntent.classify(text, hasSharedMaterial: false) == .publicLookup) {
-                offerSearch(query)
+                offerSearch(query, automatic:true)
                 return
             }
         }

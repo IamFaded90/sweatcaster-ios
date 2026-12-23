@@ -49,5 +49,41 @@ let cases = LabDeliveryPackage.verify(answer:"Hej",documents:[],expected:"Hej\nh
 precondition(cases.map { $0.hasPrefix("Bestået") } == [true,false,true,false])
 print("Delivery model OK")
 '''
+delivery = (root / "LabDeliveryView.swift").read_text(encoding="utf8")
+review = delivery[delivery.index("extension AgentRecord {"):delivery.index("struct LabReviewedAnswer")]
+evidence = delivery[delivery.index("enum FadedEvidence {"):]
+test += web[web.index("enum LabSearchIntent {"):web.index("    static func query(",web.index("enum LabSearchIntent {"))] + "}\n"
+test += r'''
+struct AgentRecord {
+    enum Phase { case completed, paused }
+    var state = Phase.completed
+    var deliveryGap: String?
+    var currentReceipts = [AgentReceipt]()
+    var deletedResults = Set<UUID>()
+    var goal = "Hej"
+    var answer = "Det koster 200 kr. https://example.org/a"
+}
+''' + evidence + '\n' + review + r'''
+var turn = AgentRecord()
+precondition(turn.reviewWarning == nil)
+turn.goal = "Hvor langt er der fra Farsø til Aalborg"
+turn.answer = "Der er ca. 100 km fra Farsø til Aalborg."
+precondition(turn.reviewWarning?.contains("ingen kilde") == true)
+turn.goal = "Hvad koster det?"
+turn.answer = "Det koster 200 kr. https://example.org/a"
+turn.deliveryGap = "Ikke bekræftet"
+precondition(turn.reviewWarning == turn.deliveryGap)
+turn.deliveryGap = nil
+turn.currentReceipts = [search]
+precondition(turn.reviewWarning != nil)
+turn.deletedResults = [search.id]
+precondition(turn.reviewWarning?.contains("ingen kilde") == true)
+turn.deletedResults = []
+turn.currentReceipts = [AgentReceipt(tool:"web_read",output:String(decoding:payload,as:UTF8.self),verified:true,sourceURLs:[url])]
+precondition(turn.reviewWarning?.contains("tal eller en dato") == true)
+turn.state = .paused
+precondition(turn.reviewWarning == nil)
+print("PASS review: plain chat, incomplete, snippet only, deleted, unsupported amount, paused")
+'''
 subprocess.run(["docker","run","--rm","--pull","never","--network","none","-i","swift:6.2.1","swift","-"],
                input=(model.replace("import PhoneAgentCore", stub)+test).encode(), check=True)

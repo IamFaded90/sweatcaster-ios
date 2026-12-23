@@ -155,11 +155,43 @@ struct LabView: View {
     @State private var catalog = false
     @State private var cloud = false
     @State private var resultSheet:LabResultSheet?
+    private enum ChatEntry: Identifiable {
+        case answer(AgentRecord), media(LabSavedMedia)
+        var id: UUID {
+            switch self { case .answer(let row): row.id; case .media(let file): file.id }
+        }
+        var date: Date {
+            switch self { case .answer(let row): row.created; case .media(let file): file.created }
+        }
+    }
+    private var timeline: [ChatEntry] {
+        let turns = chat.rows.map(ChatEntry.answer)
+        guard !chat.media.isEmpty else { return turns }
+        return (turns + chat.media.map(ChatEntry.media)).sorted { $0.date < $1.date }
+    }
+    @ViewBuilder private func entryView(_ entry: ChatEntry) -> some View {
+        switch entry {
+        case .answer(let item): row(item)
+        case .media(let saved):
+            if let url = chat.mediaURL(saved) {
+                LabMediaCard(item:saved,file:url) { chat.deleteMedia(saved) }
+            }
+        }
+    }
+    @State private var mediaRequest: LabMediaRequest?
     @State private var privateChat = false
+    private func openMedia(_ kind: LabMediaKind) {
+        guard chat.bot.access.services else { chat.notice = "Tillad tjenester for denne bot først."; return }
+        guard chat.attachment == nil, chat.revise == nil, chat.connection == nil, !chat.web else {
+            chat.notice = "Afslut det valgte værktøj eller fjern bilaget først."
+            return
+        }
+        composing = false
+        mediaRequest = LabMediaRequest(owner:chat.bot.id,thread:chat.bot.selected,kind:kind,text:chat.draft)
+    }
     @State private var shore = false
     @ScaledMetric(relativeTo: .largeTitle) private var greetingSize: CGFloat = 56
     @State private var downloads = false
-    @State private var tests = false
     private struct WorkflowSheet: Identifiable {
         let id = UUID()
         let owner: UUID
@@ -219,7 +251,7 @@ struct LabView: View {
     @State private var reviewedOwner: UUID?
     @State private var reviewedRoute = ""
     private var startRoute: String {
-        [chat.engineLabel ?? chat.current?.name ?? "iPhone", chat.web ? "Web" : "", chat.connection == nil ? "" : "Valgt forbindelse", chat.attachment == nil ? "" : "Bilag"].filter { !$0.isEmpty }.joined(separator:" · ")
+        [chat.engineLabel ?? chat.current?.chatName ?? "iPhone", chat.web ? "Web" : "", chat.connection == nil ? "" : "Valgt forbindelse", chat.attachment == nil ? "" : "Bilag"].filter { !$0.isEmpty }.joined(separator:" · ")
     }
     @State private var pendingDelete: AgentRecord?
     @State private var pendingModel: GGUFPhoneModel?
@@ -259,8 +291,8 @@ struct LabView: View {
                         } else {
                         LazyVStack(alignment:.leading,spacing:22) {
                             if let packet = chat.bot.thread.handoff { LabHandoffCard(chat:chat,packet:packet) }
-                            else if chat.rows.isEmpty && chat.mailRequest == nil { welcome }
-                            ForEach(chat.rows,id:\.id) { item in row(item) }
+                            else if chat.rows.isEmpty && chat.media.isEmpty && chat.mailRequest == nil { welcome }
+                            ForEach(timeline) { entry in entryView(entry) }
                             if let question = chat.mailRequest {
                                 LabGmailPrompt(chat: chat, question: question, edit: focusChat, setup: {
                                     chat.showAccess(gmail: true)
@@ -274,12 +306,11 @@ struct LabView: View {
                                 }
                                 if !chat.preview.isEmpty { Text(chat.preview) }
                             }
-                            if !chat.timing.isEmpty { Text(chat.timing).font(.caption).foregroundStyle(.secondary) }
                             Color.clear.frame(height:1).id("end")
                         }.padding()
                         }
                     }
-                    .scrollDismissesKeyboard(homeVisible ? .interactively : .never)
+                    .scrollDismissesKeyboard(.interactively)
                     .onScrollGeometryChange(for: Bool.self) { scroll in
                         scroll.contentOffset.y + scroll.contentInsets.top > 5
                     } action: { _, scrolled in chatScrolled = scrolled }
@@ -295,6 +326,9 @@ struct LabView: View {
                         reader.scrollTo("end", anchor: .bottom)
                     }
                     .disabled(talking)
+                    .onChange(of:chat.media.last?.id) { _,_ in
+                        if !homeVisible && chat.jump == nil { reader.scrollTo("end",anchor:.bottom) }
+                    }
                     .onChange(of:chat.rows.count) { _,_ in
                         if followReply && !scrollingManually && !homeVisible && chat.jump == nil { reader.scrollTo("end") }
                     }
@@ -369,14 +403,6 @@ struct LabView: View {
                     textComposer
                         .layoutPriority(1)
                         .accessibilityIdentifier("chat.composer")
-                        .toolbar {
-                            ToolbarItemGroup(placement: .keyboard) {
-                                Spacer()
-                                Button("Luk tastatur", systemImage: "keyboard.chevron.compact.down") {
-                                    composing = false
-                                }.labelStyle(.iconOnly)
-                            }
-                        }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -406,8 +432,7 @@ struct LabView: View {
                             work:{ speech.stop(); showMenu(false); work = true },
                             services:{ showMenu(false); connections = true },
                             privateChat:{ speech.stop(); showMenu(false); privateChat = true },
-                            downloads:{ showMenu(false); downloads = true },
-                            tests:{ speech.stop(); showMenu(false); tests = true })
+                            downloads:{ showMenu(false); downloads = true })
                             .frame(width:min(360,geo.size.width * 0.86))
                             .accessibilityAction(.escape) { showMenu(false) }
                     }
@@ -424,7 +449,7 @@ struct LabView: View {
 
     private var chatInFront: Bool {
         studio == nil && !profile && !work && !computer && !settings && !connections && !catalog && !cloud && !picker && !drawer &&
-        !privateChat && !shore && !bots && !image && !downloads && !tests && !queue && resultSheet == nil && pendingDelete == nil &&
+        mediaRequest == nil && !privateChat && !shore && !bots && !image && !downloads &&  !queue && resultSheet == nil && pendingDelete == nil &&
         contextReview == nil && routeChoice == nil && serverPanel == nil && roomContext == nil && textWorkflows == nil && speech.error == nil &&
         memoryItem == nil && chat.searchOffer == nil && !permission && chat.notice.isEmpty && speech.consent == nil &&
         chat.readReview == nil && chat.cloudRequest == nil && chat.mailRequest == nil && chat.assistant == nil
@@ -551,7 +576,6 @@ struct LabView: View {
             LabConnections(owner:chat.bot.id,servicesAllowed:chat.bot.access.services,cloudAllowed:chat.bot.access.cloud) { chat.grant($0) }
         }
         .sheet(isPresented:$queue) { LabQueueView(chat:chat) }
-        .sheet(isPresented:$tests) { LabTestCenter(chat:chat) }
     }
 
     private var workflowSheets: some View {
@@ -617,6 +641,18 @@ struct LabView: View {
                     chat.attachment = text; chat.revise = nil; chat.web = false; chat.connection = nil
                 case .failure(let error): chat.notice = error.localizedDescription
                 }
+            }
+        }
+        .sheet(item:$mediaRequest) { request in
+            if request.owner == chat.bot.id && request.thread == chat.bot.selected && chat.bot.access.services {
+                LabChatMedia(request:request,saveResult:{ description,data in
+                    guard mediaRequest?.id == request.id else { throw CancellationError() }
+                    try await chat.saveMedia(request,description:description,data:data)
+                    followReply = true
+                    mediaRequest = nil
+                },figure:LabImageFigure(chat.bot))
+            } else {
+                Button("Luk · samtalen er ændret") { mediaRequest = nil }
             }
         }
         .fullScreenCover(isPresented:$privateChat) { LabPrivateChat(figure: LabImageFigure(chat.bot)) }
@@ -1038,10 +1074,12 @@ struct LabView: View {
             ForEach(Array(item.clarifications.enumerated()),id:\.offset) { entry in
                 Text(entry.element).font(.callout).foregroundStyle(accent).frame(maxWidth:.infinity,alignment:.trailing)
             }
-            Text(item.model.hasPrefix("pc:") ? "PC · LocalAI" : item.cloudProvider ?? chat.models.first(where:{ $0.id == item.model })?.name ?? "Tidligere model")
+            Text(item.model.hasPrefix("pc:") ? "PC · LocalAI" : item.cloudProvider ?? chat.models.first(where:{ $0.id == item.model })?.chatName ?? "Tidligere model")
                 .font(.caption.bold()).foregroundStyle(accent)
-            if !item.answer.isEmpty { LabAnswer(text:item.answer).textSelection(.enabled).labBubble(own: false) }
-            if item.state == .completed, chat.rows.last?.id == item.id, !chat.busy, chat.draft.isEmpty,
+            LabReviewedAnswer(item:item, canSearch:chat.bot.access.web && !chat.busy && chat.draft.isEmpty) {
+                chat.offerSearch(String(item.goal.prefix(400)))
+            }
+            if item.state == .completed, item.reviewWarning == nil, chat.rows.last?.id == item.id, !chat.busy, chat.draft.isEmpty,
                item.owner == chat.bot.id, item.conversationID == chat.bot.selected,
                let choice = LabReplyChoice.fromReply(item.answer, id: item.id) {
                 ForEach(choice.options, id: \.self) { option in
@@ -1099,15 +1137,17 @@ struct LabView: View {
             LabActionHistory(item:item, file:{ chat.file(item,$0) })
             HStack(spacing:18) {
                 if item.state == .completed {
-                    if item.cloudProvider == nil && !item.model.hasPrefix("pc:") {
+                    if item.eligibleForModelFeedback && item.cloudProvider == nil && !item.model.hasPrefix("pc:") {
                         Button("Godt svar",systemImage:"hand.thumbsup") { LabPolicy.rate(item,positive:true); votes += 1 }
                             .disabled(!item.eligibleForModelFeedback)
                         Button("Dårligt svar",systemImage:"hand.thumbsdown") { LabPolicy.rate(item,positive:false); votes += 1 }
                             .disabled(!item.eligibleForModelFeedback)
                     }
+                    if !item.answer.isEmpty && item.reviewWarning == nil {
                     Button("Husk",systemImage:"bookmark") { fact = ""; memoryItem = item }
                     Button(speech.active == item.id ? "Stop oplæsning" : "Læs op",systemImage:speech.active == item.id ? "stop.fill" : "speaker.wave.2") {
                         speech.toggle(item,bot:chat.bot)
+                    }
                     }
                 }
                 if [.completed,.needsHelp].contains(item.state), item.isSharedExcerpt != true,
@@ -1116,7 +1156,8 @@ struct LabView: View {
                 }
                 Spacer()
                 Menu {
-                    if item.state == .completed, !item.answer.isEmpty {
+                    if item.state == .completed, !item.answer.isEmpty, item.reviewWarning == nil {
+                        ShareLink(item:item.answer) { Label("Del svar",systemImage:"square.and.arrow.up") }
                         Button("Åbn i Stemmestudiet",systemImage:"waveform") {
                             studio = StudioSheet(text:LabSpeechText.clean(item.answer))
                         }
@@ -1181,7 +1222,7 @@ struct LabView: View {
                 Button {
                     routeChoice = chat.usesPC ? .pc : (chat.cloudLabel == nil ? .phone : .cloud)
                 } label: {
-                    Label(chat.engineLabel ?? (chat.autoPick ? "Auto · iPhone" : (chat.current?.name ?? "Vælg model")),systemImage:chat.usesPC ? "desktopcomputer" : (chat.cloudLabel == nil ? "iphone":"cloud")).lineLimit(1)
+                    Label(chat.engineLabel ?? (chat.autoPick ? "Auto · iPhone" : (chat.current?.chatName ?? "Vælg model")),systemImage:chat.usesPC ? "desktopcomputer" : (chat.cloudLabel == nil ? "iphone":"cloud")).lineLimit(1)
                 }.disabled(chat.busy || chat.mailRequest != nil)
                 Spacer()
                 Menu {
@@ -1261,96 +1302,113 @@ struct LabView: View {
             if chat.attachment != nil || chat.revise != nil {
                 Button(chat.revise != nil ? "Ret samme opgave" : "Tekst vedhæftet · \(chat.attachment?.count ?? 0) tegn",systemImage:"xmark.circle") { chat.revise = nil; chat.attachment = nil }
             }
-            HStack(alignment:.bottom) {
-                Menu {
-                    Section("Værktøjer") { quickTools }
-                    Button("Vis samtalekontekst", systemImage: "text.bubble") { showContext(branch: nil) }
-                    Button("Stemmestudie", systemImage: "waveform") { studio = StudioSheet() }
-                    Button("Fra Filer",systemImage:"folder") { picker = true }
-                    Button("Brug arbejdsrum", systemImage: "folder.badge.plus") {
-                        composing = false
-                        roomContext = RoomContextSheet(owner: chat.bot.id, thread: chat.bot.selected,
-                                                       botThreads: Set(chat.bot.threads.map(\.id)))
-                    }
-                    .disabled(chat.attachment != nil || chat.revise != nil || chat.web || chat.connection != nil)
-                    Button("Tekstworkflows", systemImage: "text.badge.checkmark") {
-                        composing = false
-                        textWorkflows = WorkflowSheet(owner: chat.bot.id, thread: chat.bot.selected, draft: chat.draft)
-                    }
-                    Button("Læs tekst fra foto",systemImage:"photo") { camera = false; image = true }
-                    Button("Scan med kamera",systemImage:"camera") { camera = true; image = true }
-                    if chat.bot.access.services && chat.bot.access.cloud {
-                        Button("Spørg LocalAI på PC", systemImage: "desktopcomputer") {
-                            serverPanel = ServerPanel(owner: chat.bot.id, local: true)
-                        }
-                        Button("Opgave i Cloudroom", systemImage: "cloud") {
-                            serverPanel = ServerPanel(owner: chat.bot.id, local: false)
-                        }
-                    }
-                    Button("Brug web én gang",systemImage:"globe") {
-                        let settings = LabWeb.Settings()
-                        let brave = (try? LabWeb.braveCredential()) != nil
-                        if settings.enabledSpecs(brave: brave).isEmpty {
-                            chat.notice = "Åbn Indstillinger → Værktøjer, og slå Websøgning og Søg uden egen nøgle til."
-                        } else {
-                            permission = true
-                        }
-                    }
-                        .disabled(!chat.bot.access.web || chat.connection != nil || chat.attachment != nil || chat.revise != nil)
-                    Toggle("Vent før første værktøj i tekstchat", isOn: $chat.previewTools)
-                    Button("Vis plan før start", systemImage: "list.number") {
-                        reviewedDraft = chat.draft
-                        reviewedOwner = chat.bot.id
-                        reviewedThread = chat.bot.selected
-                        reviewedRoute = startRoute
-                        planReview = true
-                    }.disabled(chat.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                    Button("Svar uden at søge efter værktøjer",systemImage:"text.bubble") { chat.send() }
-                        .disabled(chat.draft.isEmpty || chat.connection != nil || chat.web)
-                    Button("Hent model",systemImage:"arrow.down.circle") { downloads = true }
-                    Button("Læg tekst i kø",systemImage:"text.badge.plus") { chat.queueDraft() }.disabled(chat.draft.isEmpty)
-                } label: { Image(systemName:"plus").frame(width: 44, height: 44) }.accessibilityLabel("Vedhæft og brug værktøjer").disabled(chat.busy)
-                .alert("Gennemse planen", isPresented: $planReview) {
-                    Button("Ret", role: .cancel) { reviewedDraft = ""; composing = true }
-                    Button("Fortsæt") {
-                        defer { reviewedDraft = "" }
-                        guard !chat.busy, reviewedOwner == chat.bot.id, reviewedThread == chat.bot.selected,
-                              reviewedDraft == chat.draft, reviewedRoute == startRoute else {
-                            chat.notice = "Opgaven er ændret. Gennemse planen igen."
-                            return
-                        }
-                        chat.sendFromComposer()
-                    }
-                } message: {
-                    Text("1. Behandl opgaven med \(reviewedRoute)\n\(reviewedDraft)\n\n2. Kontrollér valgte adgange og tilladelser før opslag.\n3. Vis resultat eller fejl i tråden.")
-                }
-                HStack(alignment: .bottom, spacing: 4) {
+            VStack(spacing: 0) {
                 TextField("Skriv en besked…",text:$chat.draft,axis:.vertical)
                     .font(.body).textFieldStyle(.plain)
-                    .lineLimit(1...4).focused($composing).accessibilityLabel("Besked").frame(minHeight: 44).padding(.leading, 14)
-                if chat.busy {
-                    if !chat.draft.isEmpty { Button("Læg i kø",systemImage:"text.badge.plus") { chat.queueDraft() }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44) }
-                    if !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Button("Stop og ret",systemImage:"pencil.and.outline") {
-                            chat.stopForRevision()
-                            composing = true
-                        }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
+                    .lineLimit(1...6).focused($composing).accessibilityLabel("Besked")
+                    .frame(minHeight: 44).padding(.horizontal, 12)
+                HStack(spacing: 4) {
+                    Menu {
+                        Section("Opret") {
+                            ForEach(LabMediaKind.allCases,id:\.self) { kind in
+                                Button(kind.rawValue) { openMedia(kind) }
+                            }
+                        }
+                        Section("Værktøjer") { quickTools }
+                        Button("Vis samtalekontekst", systemImage: "text.bubble") { showContext(branch: nil) }
+                        Button("Stemmestudie", systemImage: "waveform") { studio = StudioSheet() }
+                        Button("Fra Filer",systemImage:"folder") { picker = true }
+                        Button("Brug arbejdsrum", systemImage: "folder.badge.plus") {
+                            composing = false
+                            roomContext = RoomContextSheet(owner: chat.bot.id, thread: chat.bot.selected,
+                                                           botThreads: Set(chat.bot.threads.map(\.id)))
+                        }
+                        .disabled(chat.attachment != nil || chat.revise != nil || chat.web || chat.connection != nil)
+                        Button("Tekstworkflows", systemImage: "text.badge.checkmark") {
+                            composing = false
+                            textWorkflows = WorkflowSheet(owner: chat.bot.id, thread: chat.bot.selected, draft: chat.draft)
+                        }
+                        Button("Læs tekst fra foto",systemImage:"photo") { camera = false; image = true }
+                        Button("Scan med kamera",systemImage:"camera") { camera = true; image = true }
+                        if chat.bot.access.services && chat.bot.access.cloud {
+                            Button("Spørg LocalAI på PC", systemImage: "desktopcomputer") {
+                                serverPanel = ServerPanel(owner: chat.bot.id, local: true)
+                            }
+                            Button("Opgave i Cloudroom", systemImage: "cloud") {
+                                serverPanel = ServerPanel(owner: chat.bot.id, local: false)
+                            }
+                        }
+                        Button("Brug web én gang",systemImage:"globe") {
+                            let settings = LabWeb.Settings()
+                            let brave = (try? LabWeb.braveCredential()) != nil
+                            if settings.enabledSpecs(brave: brave).isEmpty {
+                                chat.notice = "Åbn Indstillinger → Værktøjer, og slå Websøgning og Søg uden egen nøgle til."
+                            } else {
+                                permission = true
+                            }
+                        }
+                            .disabled(!chat.bot.access.web || chat.connection != nil || chat.attachment != nil || chat.revise != nil)
+                        Toggle("Vent før første værktøj i tekstchat", isOn: $chat.previewTools)
+                        Button("Vis plan før start", systemImage: "list.number") {
+                            reviewedDraft = chat.draft
+                            reviewedOwner = chat.bot.id
+                            reviewedThread = chat.bot.selected
+                            reviewedRoute = startRoute
+                            planReview = true
+                        }.disabled(chat.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        Button("Svar uden at søge efter værktøjer",systemImage:"text.bubble") { chat.send() }
+                            .disabled(chat.draft.isEmpty || chat.connection != nil || chat.web)
+                        Button("Hent model",systemImage:"arrow.down.circle") { downloads = true }
+                        Button("Læg tekst i kø",systemImage:"text.badge.plus") { chat.queueDraft() }.disabled(chat.draft.isEmpty)
+                    } label: { Image(systemName:"plus").frame(width: 44, height: 44) }.accessibilityLabel("Vedhæft og brug værktøjer").disabled(chat.busy)
+                    .alert("Gennemse planen", isPresented: $planReview) {
+                        Button("Ret", role: .cancel) { reviewedDraft = ""; composing = true }
+                        Button("Fortsæt") {
+                            defer { reviewedDraft = "" }
+                            guard !chat.busy, reviewedOwner == chat.bot.id, reviewedThread == chat.bot.selected,
+                                  reviewedDraft == chat.draft, reviewedRoute == startRoute else {
+                                chat.notice = "Opgaven er ændret. Gennemse planen igen."
+                                return
+                            }
+                            chat.sendFromComposer()
+                        }
+                    } message: {
+                        Text("1. Behandl opgaven med \(reviewedRoute)\n\(reviewedDraft)\n\n2. Kontrollér valgte adgange og tilladelser før opslag.\n3. Vis resultat eller fejl i tråden.")
                     }
-                    Button("Stop",systemImage:"stop.circle.fill") {chat.stop()}.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                } else if chat.draft.isEmpty {
-                    Button("Stemmesamtale",systemImage:"waveform.circle.fill",action: openVoice)
-                        .labelStyle(.iconOnly).font(.title).frame(minWidth:44,minHeight:44)
-                } else {
-                    Button("Send",systemImage:"paperplane.circle.fill") {chat.sendFromComposer()}.labelStyle(.iconOnly)
-                        .font(.title).frame(minWidth:44,minHeight:44).tint(LabPalette.apricot)
-                        .disabled((chat.current == nil && chat.engineLabel == nil && !chat.localAccessPrompt) || chat.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                }
-                }
-                .background(.black.opacity(0.23), in: RoundedRectangle(cornerRadius: 22))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.2)).allowsHitTesting(false)
-                }
-            }.font(.title3).padding(.leading, 4).padding(.trailing, 10).padding(.vertical, 9)
+                    if composing {
+                        Button("Luk tastatur", systemImage: "keyboard.chevron.compact.down") {
+                            composing = false
+                        }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    }
+                    Spacer(minLength: 0)
+                    if chat.busy {
+                        if !chat.draft.isEmpty { Button("Læg i kø",systemImage:"text.badge.plus") { chat.queueDraft() }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44) }
+                        if !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("Stop og ret",systemImage:"pencil.and.outline") {
+                                chat.stopForRevision()
+                                composing = true
+                            }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
+                        }
+                        Button("Stop",systemImage:"stop.circle.fill") {chat.stop()}.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    } else if chat.draft.isEmpty {
+                        Button("Stemmesamtale",systemImage:"waveform.circle.fill",action: openVoice)
+                            .labelStyle(.iconOnly).font(.title).frame(minWidth:44,minHeight:44)
+                    } else {
+                        Button {
+                            if let kind = LabMediaKind.detect(chat.draft) {
+                                openMedia(kind)
+                            } else {
+                                chat.sendFromComposer()
+                            }
+                        } label: {
+                            Label("Send", systemImage: "arrow.up.circle.fill")
+                                .labelStyle(.iconOnly).font(.title)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.tint(LabPalette.apricot)
+                            .disabled((chat.current == nil && chat.engineLabel == nil && !chat.localAccessPrompt && LabMediaKind.detect(chat.draft) == nil) || chat.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }
+                }.font(.title3)
+            }.padding(.horizontal, 8).padding(.vertical, 4)
                 .labGlass(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
         }.padding(.horizontal, 12).padding(.vertical,9)
             .background(alignment: .bottom) {
@@ -1362,6 +1420,16 @@ struct LabView: View {
     private var preferences: some View {
         NavigationStack {
             List {
+                Section("Websøgning") {
+                    LabAutomaticSearch(owner:chat.bot.id,enabled:chat.bot.access.web && LabWeb.Settings().search).id(chat.bot.id)
+                }
+                Section("Udviklerværktøjer") {
+                    NavigationLink("Testcenter") { LabTestCenter(chat:chat) }
+                    if !chat.timing.isEmpty { Text(chat.timing).font(.caption).foregroundStyle(.secondary) }
+                    NavigationLink("Aflevering · test og eksport") {
+                        LabDeveloperDeliveries(chat:chat)
+                    }
+                }
                 Section("Udseende") {
                     LabWallpaperControls()
                         .listRowBackground(Color.white.opacity(0.06))
@@ -1388,7 +1456,7 @@ struct LabView: View {
                     ForEach(chat.models) { model in
                         VStack(alignment:.leading,spacing:6) {
                             Button { chat.useLocal(); chat.autoPick = false; chat.choose(model) } label: {
-                                Label(model.name,systemImage:model.id == chat.selected ? "checkmark.circle.fill":"circle")
+                                Label(model.chatName,systemImage:chat.engineLabel == nil && !chat.autoPick && model.id == chat.selected ? "checkmark.circle.fill":"circle")
                             }.buttonStyle(.borderless)
                             if model.format == .swiftletHeretic35 { Text("Swiftlet · lokal ekspertindlæsning").font(.caption) } else {
                             Text(LabPolicy.summary(model,owner:chat.bot.id)).font(.caption).id(votes)
@@ -1579,5 +1647,18 @@ private struct LabSearchLinks: View {
                 }
             }
         }
+    }
+}
+
+private struct LabAutomaticSearch: View {
+    @AppStorage private var automatic: Bool
+    let enabled: Bool
+    init(owner:UUID,enabled:Bool) {
+        self.enabled = enabled
+        _automatic = AppStorage(wrappedValue:false,LabSearchIntent.automaticKey(owner))
+    }
+    var body: some View {
+        Toggle("Slå priser, vejr og afstande op automatisk",isOn:$automatic).disabled(!enabled && !automatic)
+        Text("Gælder denne bot. Hele det korte spørgsmål kan sendes til din tilsluttede PC og eksterne søgetjenester. Undgå private oplysninger. Slå fra for at godkende hver søgning.").font(.footnote)
     }
 }

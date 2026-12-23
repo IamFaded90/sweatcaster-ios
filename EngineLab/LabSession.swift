@@ -62,6 +62,9 @@ import PhoneAgentCore
             target == nil || ($0.conversationID ?? LabDirectory.originalThread) == target
         }
         guard !items.contains(where: { $0.state == .running }) else { throw PhoneAgentError.active }
+        #if canImport(UIKit)
+        try LabMediaArchive(root:root,owner:id,thread:target ?? thread).purge(allThreads:target == nil)
+        #endif
         for item in items {
             try removeOwned(item.id)
             didDelete(item.id)

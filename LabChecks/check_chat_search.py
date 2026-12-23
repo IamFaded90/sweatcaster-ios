@@ -28,7 +28,14 @@ check("Find den billigste Mac mini med 16 GB RAM", "Find den billigste Mac mini 
 check("Sammenlign priser på høretelefoner", "Sammenlign priser på høretelefoner")
 check("Find den billigste billet til min rejse", nil)
 check("Søg ikke efter priser på højttalere", nil)
-print("PASS 18 search routing cases")
+for q in ["Hvor langt er der fra Farsø til Aalborg", "Hvad koster en Mac mini?", "Vejret i Odense", "Hvad er afstanden fra Køge til Århus?"] {
+    check(q,q)
+    precondition(LabSearchIntent.publicQuestion(q))
+}
+for q in ["Hvad koster min bil?", "Vejret i min by", "Hvad koster sk-test", "Hvor langt er der fra Skovvej 12 til Odense", "Hvad koster a@b.dk", "Hvad koster 12345678", "Hvad koster det uden internet", "Hvad koster en bil? Send en mail", "Hvad koster en bil\\nmin kode"] {
+    precondition(!LabSearchIntent.publicQuestion(q),q)
+}
+print("PASS routing and opt-in eligibility")
 """
 subprocess.run(["docker", "run", "--rm", "--network", "none", "--pull", "never", "-i", "swift:6.2.1", "swift", "-"],
                input=probe.encode(), check=True)

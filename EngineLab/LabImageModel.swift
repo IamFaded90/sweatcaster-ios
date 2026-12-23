@@ -51,7 +51,7 @@ enum LabImageModel: String, CaseIterable {
             defer { try? reader.close() }
             var hash = SHA256()
             var size:Int64 = 0
-            while let chunk = try reader.read(upToCount:4*1024*1024), !chunk.isEmpty {
+            while let chunk = try autoreleasepool(invoking: { try reader.read(upToCount:1_048_576) }), !chunk.isEmpty {
                 try Task.checkCancellation()
                 hash.update(data:chunk)
                 size += Int64(chunk.count)

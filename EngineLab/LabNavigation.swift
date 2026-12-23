@@ -14,7 +14,6 @@ struct LabDrawer: View {
     let services: () -> Void
     let privateChat: () -> Void
     let downloads: () -> Void
-    let tests: () -> Void
     @State private var search = ""
     @State private var archive = false
     @State private var project: String?
@@ -58,7 +57,6 @@ struct LabDrawer: View {
                 Button("Plugins og forbindelser",systemImage:"puzzlepiece.extension",action:services)
                 Button("Bibliotek · hent modeller",systemImage:"books.vertical",action:downloads)
                 Button("Indstillinger · udseende og modeller",systemImage:"slider.horizontal.3",action:models)
-                Button("Testcenter",systemImage:"stethoscope",action:tests)
                 Button("Ny tråd",systemImage:"square.and.pencil") {
                     if chat.navigate({ $0.addThread() }) { enterThread() }
                 }
