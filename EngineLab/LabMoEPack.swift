@@ -139,7 +139,7 @@ enum LabMoEPack {
             defer { try? output.close() }
             var hash = SHA256()
             var size: Int64 = 0
-            while let data = try input.read(upToCount: 4 * 1_048_576), !data.isEmpty {
+            while let data = try autoreleasepool(invoking: { try input.read(upToCount: 1_048_576) }), !data.isEmpty {
                 try Task.checkCancellation()
                 size += Int64(data.count)
                 guard size <= count else { throw PhoneModelError.invalidBundle }
@@ -174,7 +174,7 @@ extension LabMoEPack {
         let input = try FileHandle(forReadingFrom: url)
         defer { try? input.close() }
         var hash = SHA256()
-        while let chunk = try input.read(upToCount: 4 * 1_048_576), !chunk.isEmpty {
+        while let chunk = try autoreleasepool(invoking: { try input.read(upToCount: 1_048_576) }), !chunk.isEmpty {
             try Task.checkCancellation()
             hash.update(data: chunk)
         }
@@ -250,7 +250,21 @@ import Combine
                 received[i] = max(0,task.countOfBytesReceived)
             }
             busy = false
-            if mode == "run" { start() }
+            if mode == "verify" {
+                mode = "pause"
+                scan()
+                message = "Kontrollen blev afbrudt. Tryk på Fortsæt hentning for at kontrollere filerne igen."
+            }
+            else if mode == "run" {
+                // Older versions kept "run" during verification. Avoid a launch loop.
+                scan()
+                if jobs.isEmpty && done.count == entries.count && !LabMoEPack.installedFiles {
+                    mode = "pause"
+                    message = "Alle filer er hentet. Tryk på Fortsæt hentning for at kontrollere dem."
+                } else {
+                    start()
+                }
+            }
             else { scan(); message = mode == "pause" ? "Hentning sat på pause" : "" }
         }
     }
@@ -371,6 +385,7 @@ import Combine
         }
         busy = true
         speed = ""
+        mode = "verify"
         message = "Kontrollerer de hentede filer. Åbn appen igen, hvis kontrollen afbrydes."
         Task {
             defer {

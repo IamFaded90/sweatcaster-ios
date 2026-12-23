@@ -42,6 +42,23 @@ code+='''\n@MainActor func probe() async throws {
  transfer.urlSessionDidFinishEvents(forBackgroundURLSession:URLSession.shared)
  transfer.urlSessionDidFinishEvents(forBackgroundURLSession:URLSession.shared)
  precondition(completed == 2)
+ while transfer.busy { await Task.yield() }
+ UserDefaults.standard.set("verify",forKey:"swiftlet.transfer.state.v1")
+ let restored = SwiftletTransfer()
+ restored.restore()
+ while restored.busy { await Task.yield() }
+ precondition(!restored.running && restored.message.contains("afbrudt"))
+ precondition(UserDefaults.standard.string(forKey:"swiftlet.transfer.state.v1") == "pause")
+ try FileManager.default.createDirectory(at:LabMoEPack.staging,withIntermediateDirectories:true)
+ try Data([1,2,3,4]).write(to:LabMoEPack.staging.appendingPathComponent("test.bin"))
+ UserDefaults.standard.set("run",forKey:"swiftlet.transfer.state.v1")
+ let legacy = SwiftletTransfer()
+ legacy.restore()
+ while legacy.busy { await Task.yield() }
+ precondition(!legacy.running && legacy.bytes == 4 && legacy.message.contains("Alle filer"))
+ precondition(UserDefaults.standard.string(forKey:"swiftlet.transfer.state.v1") == "pause")
+ print("PASS legacy complete staging preserved and paused")
+ print("PASS interrupted verification does not auto-restart")
  print("PASS isolated lifecycle, late background wake after removal, callbacks exactly once")
 }
 try await probe()
