@@ -29,7 +29,7 @@ jobs:
   engine:
     if: github.ref == 'refs/heads/codex/engine-lab-163'
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,7 +78,7 @@ jobs:
       - name: Compile chat, agent and GGUF runtime
         run: |
           set -euo pipefail
-          xcodebuild -project FadedEngine.xcodeproj -scheme FadedEngine -configuration Release \
+          xcodebuild -jobs 2 -project FadedEngine.xcodeproj -scheme FadedEngine -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/Engine" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION="$(date +%s)" \
             ONLY_ACTIVE_ARCH=NO ARCHS=arm64 build
