@@ -506,9 +506,9 @@ private struct GmailRow: View {
                 Spacer()
                 Button("Fortryd arkivering") { undoArchive() }.font(.subheadline.bold())
             }.padding().fadedGlassSurface().padding(.horizontal)
-        } else if let archiveNotice {
+        } else if let message = archiveNotice {
             HStack(spacing: 12) {
-                Text(archiveNotice).font(.subheadline).lineLimit(2)
+                Text(message).font(.subheadline).lineLimit(2)
                 Spacer()
                 Button("Luk") { archiveNotice = nil }
             }.padding().fadedGlassSurface().padding(.horizontal)
