@@ -1840,25 +1840,29 @@ import UniformTypeIdentifiers
                 } else {
                     ForEach(grouped.keys.sorted(), id: \.self) { id in
                         Divider()
-                        DisclosureGroup(names[id] ?? "Model ikke længere tilgængelig") {
-                            VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                                ForEach(grouped[id] ?? [], id: \.id) { record in
-                                    Text(record.role.title).font(.subheadline.bold())
-                                    FadedDetailText([record.verified ? "Bekræftet" : "Ikke bekræftet", record.delivered ? "Leveret" : "Ikke leveret", record.failed ? "Fejlede" : "Ingen fejl"].joined(separator: " · "))
-                                    FadedDetailText("Gode svar \(record.helpful) · dårlige svar \(record.corrected) · værktøjsfejl \(record.toolFailure)")
-                                }
-                                Button("Slet læring for modellen", systemImage: "trash", role: .destructive) {
-                                    erase = .model(id)
-                                }.frame(minHeight: 44)
-                            }
-                            .padding(.top, FadedSpacing.s).frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                        modelLearning(id, records: grouped[id] ?? [])
                     }
                     FadedSecondaryButton("Nulstil al lokal læring", icon: "trash", role: .destructive) {
                         erase = .all
                     }
                 }
             }
+        }
+    }
+
+    private func modelLearning(_ id: String, records: [PhoneSpecialistStat]) -> some View {
+        DisclosureGroup(names[id] ?? "Model ikke længere tilgængelig") {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                ForEach(records) { record in
+                    Text(record.role.title).font(.subheadline.bold())
+                    FadedDetailText("Bekræftet \(record.verified) · leveret \(record.delivered) · fejl \(record.failed)")
+                    FadedDetailText("Gode svar \(record.helpful) · dårlige svar \(record.corrected) · værktøjsfejl \(record.toolFailure)")
+                }
+                Button("Slet læring for modellen", systemImage: "trash", role: .destructive) {
+                    erase = .model(id)
+                }.frame(minHeight: 44)
+            }
+            .padding(.top, FadedSpacing.s).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

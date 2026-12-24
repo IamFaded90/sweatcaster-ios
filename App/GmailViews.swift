@@ -377,80 +377,7 @@ private struct GmailRow: View {
         // DisclosureGroup pr. tråd, så rækkerne har ægte swipeActions.
         // Alle tidligere rækker/handlinger er bevaret (se mailRow:
         // åbn + kopiér afsender i kontekstmenuen, åbn-knap på trådlabel).
-        List {
-            Section {
-                MuseIllustratedHeader("Indbakke", pose: .mail)
-                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                header
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
-            if !messages.isEmpty {
-                Section {
-                    Button { overview = true } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "sparkles").font(.title2).foregroundStyle(palette.iris)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Mailoverblik").font(.headline)
-                                Text("\(messages.count) hentet · \(api == nil ? "Via iPhone" : "Via PC")").font(.subheadline)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                        }.padding(16).background(palette.iris.opacity(0.16), in: RoundedRectangle(cornerRadius: 18))
-                            .fadedGlassSurface(radius: 18)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                }
-            }
-            Section {
-                ForEach(GmailReaderData.grouped(messages)) { group in
-                    if let first = group.entries.first {
-                        if group.entries.count > 1 {
-                            DisclosureGroup(isExpanded: Binding(get: { expanded.contains(group.id) }, set: { value in
-                                if value { _ = expanded.insert(group.id) } else { _ = expanded.remove(group.id) }
-                            })) {
-                                ForEach(group.entries) { item in
-                                    mailRow(item)
-                                }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 8) {
-                                    GmailRow(item: first, count: group.entries.count)
-                                    // One tap opens the thread's first mail directly,
-                                    // without having to expand the thread first.
-                                    Button { selected = first } label: {
-                                        Image(systemName: "envelope.open").font(.subheadline).foregroundStyle(.secondary)
-                                            .frame(width: 36, height: 36)
-                                    }.accessibilityLabel("Åbn mailen")
-                                }
-                                // QoL 17.3: first er nu trådens seneste mail (se grouped()).
-                                Text("Senest: " + GmailReaderData.name(first.sender))
-                                    .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        } else {
-                            mailRow(first)
-                        }
-                    }
-                }
-            }
-            Section {
-                if loading { ProgressView("Læser Gmail…").padding() }
-                else if let notice {
-                    FadedDetailText(notice).padding(.vertical)
-                    Button("Prøv igen", systemImage: "arrow.clockwise") { Task { await search(cursor: nextPage) } }
-                } else if let nextPage {
-                    Button("Hent flere mails", systemImage: "arrow.down.circle") { Task { await search(cursor: nextPage) } }.padding(.vertical)
-                } else if messages.isEmpty {
-                    FadedEmptyState(icon: "tray", title: "Ingen mails", detail: "Prøv en anden søgning eller postkasse.")
-                }
-            }
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-        }
+        inboxList
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background { FadedBackground() }.scrollDismissesKeyboard(.interactively)
@@ -466,20 +393,7 @@ private struct GmailRow: View {
         }
         .privacySensitive()
         .safeAreaInset(edge: .bottom) {
-            if let pendingArchive {
-                HStack(spacing: 12) {
-                    Text(pendingArchive.subject.isEmpty ? "Mailen arkiveres om få sekunder" : "”\(pendingArchive.subject)” arkiveres om få sekunder")
-                        .font(.subheadline).lineLimit(2)
-                    Spacer()
-                    Button("Fortryd arkivering") { undoArchive() }.font(.subheadline.bold())
-                }.padding().fadedGlassSurface().padding(.horizontal)
-            } else if let archiveNotice {
-                HStack(spacing: 12) {
-                    Text(archiveNotice).font(.subheadline).lineLimit(2)
-                    Spacer()
-                    Button("Luk") { archiveNotice = nil }
-                }.padding().fadedGlassSurface().padding(.horizontal)
-            }
+            archiveBanner
         }
         .onChange(of: folder) { _, _ in submit() }
         .task(id: refreshID) { await search() }
@@ -492,6 +406,112 @@ private struct GmailRow: View {
         }
         .sheet(item: $selected) { item in
             NavigationStack { GmailReader(item: item, api: api, phone: phone, onUse: onUse) }
+        }
+    }
+
+    private var inboxList: some View {
+        List {
+            Section {
+                MuseIllustratedHeader("Indbakke", pose: .mail)
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                header
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            overviewSection
+            Section {
+                ForEach(GmailReaderData.grouped(messages)) { group in
+                    threadRow(group)
+                }
+            }
+            pagingSection
+        }
+    }
+
+    @ViewBuilder private var overviewSection: some View {
+        if !messages.isEmpty {
+            Section {
+                Button { overview = true } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "sparkles").font(.title2).foregroundStyle(palette.iris)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Mailoverblik").font(.headline)
+                            Text("\(messages.count) hentet · \(api == nil ? "Via iPhone" : "Via PC")").font(.subheadline)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                    }.padding(16).background(palette.iris.opacity(0.16), in: RoundedRectangle(cornerRadius: 18))
+                        .fadedGlassSurface(radius: 18)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+        }
+    }
+
+    @ViewBuilder private func threadRow(_ group: GmailReaderData.Thread) -> some View {
+        if let first = group.entries.first {
+            if group.entries.count > 1 {
+                DisclosureGroup(isExpanded: Binding(get: { expanded.contains(group.id) }, set: { value in
+                    if value { _ = expanded.insert(group.id) } else { _ = expanded.remove(group.id) }
+                })) {
+                    ForEach(group.entries) { item in
+                        mailRow(item)
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        GmailRow(item: first, count: group.entries.count)
+                        // One tap opens the thread's first mail directly,
+                        // without having to expand the thread first.
+                        Button { selected = first } label: {
+                            Image(systemName: "envelope.open").font(.subheadline).foregroundStyle(.secondary)
+                                .frame(width: 36, height: 36)
+                        }.accessibilityLabel("Åbn mailen")
+                    }
+                    // QoL 17.3: first er nu trådens seneste mail (se grouped()).
+                    Text("Senest: " + GmailReaderData.name(first.sender))
+                        .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                mailRow(first)
+            }
+        }
+    }
+
+    private var pagingSection: some View {
+        Section {
+            if loading { ProgressView("Læser Gmail…").padding() }
+            else if let notice {
+                FadedDetailText(notice).padding(.vertical)
+                Button("Prøv igen", systemImage: "arrow.clockwise") { Task { await search(cursor: nextPage) } }
+            } else if let nextPage {
+                Button("Hent flere mails", systemImage: "arrow.down.circle") { Task { await search(cursor: nextPage) } }.padding(.vertical)
+            } else if messages.isEmpty {
+                FadedEmptyState(icon: "tray", title: "Ingen mails", detail: "Prøv en anden søgning eller postkasse.")
+            }
+        }
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder private var archiveBanner: some View {
+        if let pendingArchive {
+            HStack(spacing: 12) {
+                Text(pendingArchive.subject.isEmpty ? "Mailen arkiveres om få sekunder" : "”\(pendingArchive.subject)” arkiveres om få sekunder")
+                    .font(.subheadline).lineLimit(2)
+                Spacer()
+                Button("Fortryd arkivering") { undoArchive() }.font(.subheadline.bold())
+            }.padding().fadedGlassSurface().padding(.horizontal)
+        } else if let archiveNotice {
+            HStack(spacing: 12) {
+                Text(archiveNotice).font(.subheadline).lineLimit(2)
+                Spacer()
+                Button("Luk") { archiveNotice = nil }
+            }.padding().fadedGlassSurface().padding(.horizontal)
         }
     }
 

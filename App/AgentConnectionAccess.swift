@@ -147,8 +147,14 @@ extension EnvironmentValues {
             $0.id != VillageBot.lumiID && $0.id != ChatView.mainPreferenceOwnerID
         }
         let missing = Set(access.grants.map(\.owner)).subtracting(rows.map(\.id)).subtracting([ChatView.mainPreferenceOwnerID])
-        return [(ChatView.mainPreferenceOwnerID,"FadedAI")] + rows.map { ($0.id, $0.name + " · " + String($0.id.uuidString.prefix(6))) }
-            + missing.map { ($0, "Arkiveret · " + String($0.uuidString.prefix(6))) }
+        var result: [(UUID, String)] = [(ChatView.mainPreferenceOwnerID, "FadedAI")]
+        for row in rows {
+            result.append((row.id, "\(row.name) · \(row.id.uuidString.prefix(6))"))
+        }
+        for id in missing {
+            result.append((id, "Arkiveret · \(id.uuidString.prefix(6))"))
+        }
+        return result
     }
     private var services: [String] {
         let ids = AgentConnectionAccess.names.keys.sorted()

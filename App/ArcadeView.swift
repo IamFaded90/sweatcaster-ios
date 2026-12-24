@@ -518,7 +518,7 @@ struct ArcadeView: View {
             }
             return
         }
-        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, let size, lacksSpace(bytes: size) {
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, lacksSpace(bytes: size) {
             library.notice = "Der er ikke plads nok på iPhone til denne spilfil. Frigør plads, og prøv igen."
             return
         }

@@ -45,7 +45,7 @@ enum LocalBackgroundRemoval {
             guard let result = request.results?.first else { throw Failure.noForeground }
             let instances = result.allInstances
             guard !instances.isEmpty else { throw Failure.noForeground }
-            let buffer = try result.generateMaskedImage(forInstances: instances, from: handler, croppedToInstancesExtent: false)
+            let buffer = try result.generateMaskedImage(ofInstances: instances, from: handler, croppedToInstancesExtent: false)
             let image = CIImage(cvPixelBuffer: buffer)
             let context = CIContext()
             guard let png = context.pngRepresentation(of: image, format: .RGBA8,
