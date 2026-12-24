@@ -73,6 +73,12 @@ extension ChatView {
         let instagram = task == nil && !demo && ChatInstagramPolicy.request(draft) != nil
         return VStack(alignment: .leading, spacing: 6) {
             if !compact { composerNotices }
+            if !demo, effectiveReplySource == .pc, let live = api as? LiveAPI, task == nil,
+               stagedPhoto == nil, imageRevision == nil, attachedNote == nil, attachedQuote == nil,
+               attachedDocument == nil, let kind = ChatMediaKind.detect(draft) {
+                PCMediaProfiles(kind: kind == .picture ? .image : kind == .video ? .video : .song,
+                    api: live, scope: PCBotToolScope(owner: preferenceOwnerID, target: live.queueTargetID), initialPrompt: draft)
+            }
             ChatComposer {
                 // The same chooser presents from Settings or here. It must have
                 // a single presentation anchor, including the first Cloud tap.

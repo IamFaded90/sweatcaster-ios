@@ -1,4 +1,280 @@
 import Foundation
+import SwiftUI
+import AVKit
+import AVFoundation
+import UIKit
+
+struct MuseStudioBackground: View {
+    @Environment(\.fadedPalette) private var palette
+    var body: some View {
+        if palette.theme == .faded {
+            ZStack {
+                Color(red: 0.015, green: 0.035, blue: 0.105)
+                FadedBoardTheme.screenGradient.opacity(0.42)
+                RadialGradient(colors: [.cyan.opacity(0.12), .clear], center: .topLeading, startRadius: 0, endRadius: 390)
+            }.ignoresSafeArea().allowsHitTesting(false)
+        } else {
+            FadedBackground()
+        }
+    }
+}
+
+struct MuseStudioDevice: View {
+    @Binding var onPC: Bool
+    @Environment(\.fadedPalette) private var palette
+    var body: some View {
+        HStack(spacing: 5) {
+            option(false, "iPhone", "iphone")
+            option(true, "PC", "desktopcomputer")
+        }
+        .padding(4).background(palette.raised, in: Capsule())
+    }
+    private func option(_ pc: Bool, _ title: String, _ symbol: String) -> some View {
+        Button { onPC = pc } label: {
+            Label(title, systemImage: symbol).font(.subheadline.bold())
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(onPC == pc ? Color.black : palette.text)
+                .background(onPC == pc ? Color.cyan : Color.clear, in: Capsule())
+        }.buttonStyle(.plain)
+            .accessibilityAddTraits(onPC == pc ? .isSelected : [])
+    }
+}
+
+struct MuseStudioButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.headline).multilineTextAlignment(.center)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .foregroundStyle(Color.white)
+            .background(LinearGradient(colors: [Color(red: 0, green: 0.44, blue: 0.62), .indigo],
+                                       startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 15))
+            .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.45)
+    }
+}
+
+struct MuseStudioWave: View {
+    let url: URL
+    @State private var values: [Float] = []
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(values.indices, id: \.self) { i in
+                Capsule().fill(Color.cyan).frame(height: max(2, CGFloat(values[i]) * 48))
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: url) {
+            values = []
+            let read = await LocalAudioPeaks.peaks(file: url)
+            if !Task.isCancelled { values = read }
+        }
+    }
+}
+
+@MainActor struct PCMediaProfiles: View {
+    enum Kind: String {
+        case image = "Billeder", video = "Video", song = "Sang"
+        var choices: [(String, String)] {
+            switch self {
+            case .image: [("flux2_klein_4b", "FLUX.2 Klein 4B"), ("flux3_klein", "FLUX.3 Klein"),
+                          ("qwen_image_21_turbo_7B", "Qwen Image 2.1 Turbo 7B")]
+            case .video: [("t2v_1.3B", "Wan 2.1 · 1.3B fra tekst"),
+                          ("ti2v_2_2_fastwan", "FastWan 2.2 · 5B"),
+                          ("ti2v_2_2", "Wan 2.2 · 5B · forsøg")]
+            case .song: [("ace_step_v1_5_turbo_lm_1_7b", "ACE-Step 1.5 Turbo 2B · 1.7B LM"),
+                         ("ace_music_v1_flash", "ACE Music V1 Flash")]
+            }
+        }
+    }
+    let kind: Kind
+    let api: LiveAPI
+    let scope: PCBotToolScope?
+    let initialPrompt: String
+    var initialLyrics = ""
+    @State private var show = false
+    var body: some View {
+        Button("Flere modeller på PC", systemImage: "desktopcomputer") { show = true }
+            .buttonStyle(MuseStudioButtonStyle())
+            .sheet(isPresented: $show) {
+                PCProfileEditor(source: self, prompt: initialPrompt, lyrics: initialLyrics)
+            }
+    }
+}
+
+@MainActor private struct PCProfileEditor: View {
+    struct Inventory: Decodable { let models: [String] }
+    struct Output: Decodable { let ext: String; let data: Data }
+    let source: PCMediaProfiles
+    @State var prompt: String
+    @State var lyrics: String
+    @State private var available = [String]()
+    @State private var selected = ""
+    @State private var status = "Tjekker den parrede PC…"
+    @State private var busy = false
+    @State private var result: URL?
+    @State private var player: AVPlayer?
+    @Environment(\.dismiss) private var dismiss
+    private func authorize() throws {
+        if source.kind == .video {
+            try source.scope?.require("studio_video_models", on: source.api.queueTargetID)
+            try source.scope?.require("create_video", on: source.api.queueTargetID)
+            try source.scope?.require("studio_video_status", on: source.api.queueTargetID)
+        } else if source.kind == .image {
+            try source.scope?.require("generate_image", on: source.api.queueTargetID)
+        }
+    }
+    @State private var frames = "33"
+    @State private var genre = ""
+    @Environment(\.fadedPalette) private var palette
+    private var descriptionText: String {
+        genre.isEmpty || prompt.isEmpty ? genre + prompt : genre + ", " + prompt
+    }
+    private var details: String {
+        switch selected {
+        case "flux2_klein_4b": return "512 × 512 · 4 trin"
+        case "flux3_klein": return "512 × 512 · 16 trin"
+        case "qwen_image_21_turbo_7B": return "512 × 512 · 8 trin"
+        case "ti2v_2_2": return "512 × 320 · 8 trin · Forsøg"
+        case "ti2v_2_2_fastwan": return "768 × 448 · 3 trin"
+        case "t2v_1.3B": return "768 × 448 · 24 trin"
+        case "ace_music_v1_flash": return "30 sek. · Q4 · Lavt hukommelsesforbrug"
+        case "ace_step_v1_5_turbo_lm_1_7b": return "30 sek. · 8 trin · 1,7B sprogmodel"
+        default: return ""
+        }
+    }
+    private var modelCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Model på PC", systemImage: "desktopcomputer").font(.caption.bold())
+            if !available.isEmpty && !selected.isEmpty {
+                Picker("Model", selection: $selected) {
+                    ForEach(source.kind.choices, id: \.0) { choice in
+                        Text(choice.1).tag(choice.0).disabled(!available.contains(choice.0))
+                    }
+                }.pickerStyle(.menu).labelsHidden().disabled(busy || result != nil)
+                Text(details).font(.subheadline).foregroundStyle(palette.secondary)
+                if source.kind == .video {
+                    Picker("Længde", selection: $frames) {
+                        Text("17 billeder").tag("17")
+                        Text("33 billeder").tag("33")
+                    }.pickerStyle(.segmented).disabled(busy || result != nil)
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .padding().fadedGlassSurface(radius: 18, tint: palette.raised)
+    }
+    private var inputs: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if source.kind == .song {
+                Picker("Genre", selection: $genre) {
+                    Text("Egen stil").tag("")
+                    ForEach(["Pop", "Indie", "Lo-fi", "Elektronisk", "Rock"], id: \.self) { Text($0).tag($0) }
+                }
+            }
+            Text(source.kind == .song ? "Musikstil" : "Beskrivelse").font(.headline)
+            TextField("Beskriv det, du ønsker", text: $prompt, axis: .vertical)
+                .lineLimit(2...6).padding().background(palette.inputFill, in: RoundedRectangle(cornerRadius: 14))
+            if source.kind == .song {
+                Text("Sangtekst").font(.headline)
+                TextField("Din egen sangtekst", text: $lyrics, axis: .vertical)
+                    .lineLimit(3...8).padding().background(palette.inputFill, in: RoundedRectangle(cornerRadius: 14))
+            }
+            Button("Start på PC", systemImage: "play.fill") {
+                guard !busy else { return }
+                busy = true
+                Task { await run() }
+            }.buttonStyle(MuseStudioButtonStyle())
+                .disabled(selected.isEmpty || !valid(descriptionText, 1500) || (source.kind == .song && !valid(lyrics, 2000)))
+        }.disabled(busy)
+    }
+    @ViewBuilder private func preview(_ url: URL) -> some View {
+        if source.kind == .image, let image = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: image).resizable().scaledToFit().clipShape(.rect(cornerRadius: 16))
+        } else {
+            if source.kind == .song { MuseStudioWave(url: url) }
+            VideoPlayer(player: player).frame(height: source.kind == .song ? 130 : 215)
+                .clipShape(.rect(cornerRadius: 16))
+        }
+        ShareLink(item: url) { Label("Gem eller del", systemImage: "square.and.arrow.up") }
+            .buttonStyle(MuseStudioButtonStyle())
+        Button("Slet midlertidig fil", role: .destructive) { clear() }
+        Text("Gem en kopi inden du lukker. Den midlertidige fil slettes, når du går tilbage.").font(.caption)
+    }
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    modelCard
+                    if busy { FadedStatusBubble(status: "PC’en arbejder", tone: .working) }
+                    if let result { preview(result) } else { inputs }
+                    Text(status).font(.subheadline).foregroundStyle(palette.secondary)
+                }.padding().frame(maxWidth: 560)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background { MuseStudioBackground() }
+            .foregroundStyle(palette.text).tint(palette.cyan)
+            .navigationTitle(source.kind == .image ? "Billedstudie" : source.kind == .video ? "Videostudie" : "Sangstudie")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Luk") { dismiss() }.disabled(busy) }
+            .interactiveDismissDisabled(busy)
+            .onDisappear { clear() }
+            .task {
+                do {
+                    try authorize()
+                    let reply: Inventory = try await source.api.moduleJSON("song-studio/pc-models", timeout: 10)
+                    available = reply.models
+                    selected = source.kind.choices.first { available.contains($0.0) }?.0 ?? ""
+                    status = selected.isEmpty ? "Ingen af disse modeller er sat op på PC’en." : "Kun teksten sendes til din PC. Hold siden åben i op til fem minutter."
+                } catch { status = "Tjek forbindelsen, tilladelserne og versionen af PC-broen." }
+            }
+        }
+    }
+    private func valid(_ text: String, _ limit: Int) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.unicodeScalars.count <= limit
+    }
+    private func clear() {
+        player?.pause()
+        player = nil
+        if let result {
+            do { try FileManager.default.removeItem(at: result) }
+            catch { status = "Kunne ikke slette den midlertidige fil."; return }
+            self.result = nil
+            status = "Filen er slettet her. Gemte kopier er bevaret."
+        }
+    }
+    private func run() async {
+        defer { busy = false }
+        status = "PC’en arbejder…"
+        do {
+            try authorize()
+            let id = UUID().uuidString
+            let body = try JSONEncoder().encode(["model": selected, "prompt": descriptionText, "frames": source.kind == .video ? frames : "", "lyrics": source.kind == .song ? lyrics : ""])
+            let reply: Output = try await source.api.moduleJSON("song-studio/pc-models/" + id, upload: body, timeout: 320, maximumBytes: 44_000_000)
+            try authorize()
+            guard !reply.data.isEmpty else { throw APIError.malformed }
+            switch source.kind {
+            case .image:
+                guard ["png","jpg","jpeg","webp"].contains(reply.ext), UIImage(data: reply.data) != nil else { throw APIError.malformed }
+            case .video, .song:
+                guard reply.ext == (source.kind == .video ? "mp4" : "wav") else { throw APIError.malformed }
+            }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(id + "." + reply.ext)
+            try reply.data.write(to: url, options: [.atomic, .completeFileProtection])
+            if source.kind != .image {
+                do { try await AssistantMediaCheck.media(at: url, video: source.kind == .video) }
+                catch { try? FileManager.default.removeItem(at: url); throw error }
+                player = AVPlayer(url: url)
+            }
+            result = url
+            status = "Klar til at gemme."
+        } catch APIError.http(504, _) {
+            status = "PC’en nåede tidsgrænsen. Prøv en kortere video eller en anden model."
+        } catch APIError.http(409, _) {
+            status = "PC’en har allerede en opgave. Vent til den er færdig."
+        } catch APIError.http(502, let problem) {
+            status = problem?.message ?? "PC’en kunne ikke levere en brugbar fil."
+        } catch { status = "Ingen fil modtaget. Kontrollér PC’en før du prøver igen." }
+    }
+}
 
 struct SongRemoval: Decodable {
     let removed: Bool

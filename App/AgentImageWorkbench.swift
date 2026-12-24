@@ -87,7 +87,10 @@ import UIKit
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Billeder med \(bot.name)").font(.title2.bold())
-                            Toggle("Brug PC", isOn: $onPC).disabled(api == nil || task != nil)
+                            MuseStudioDevice(onPC: $onPC).disabled(api == nil || task != nil)
+                            if onPC, let api, first == nil, second == nil, !firstLoading, !secondLoading {
+                                PCMediaProfiles(kind: .image, api: api, scope: PCBotToolScope(owner: bot.id, target: api.queueTargetID), initialPrompt: prompt).disabled(task != nil)
+                            }
                             if !onPC {
                                 Picker("Telefonmodel", selection: $model) {
                                     ForEach(StudioImageModel.allCases) { model in Text(model.title).tag(model) }
@@ -95,6 +98,8 @@ import UIKit
                                 if !model.isInstalled { Button("Hent billedmodel", systemImage: "arrow.down.circle") { downloads = true } }
                             }
                             TextField("Beskriv billedet eller ændringen", text: $prompt, axis: .vertical).lineLimit(3...8)
+                                .padding(14)
+                                .background(FadedBrand.raised.opacity(0.75), in: .rect(cornerRadius: 16))
                             ChatPhotoPicker(photo: $first, loading: $firstLoading, onError: { notice = $0 }, addTitle: "Reference 1", replaceTitle: "Skift reference 1")
                             if first != nil {
                                 ChatPhotoPicker(photo: $second, loading: $secondLoading, onError: { notice = $0 }, addTitle: "Reference 2", replaceTitle: "Skift reference 2")
@@ -106,7 +111,7 @@ import UIKit
                                 Text("To referencefotos kræver FLUX.2 Klein.").font(.subheadline)
                             }
                             HStack {
-                                FadedPrimaryButton("Lav billede", icon: "photo.badge.plus") { generate(1) }
+                                Button("Lav billede", systemImage: "photo.badge.plus") { generate(1) }.buttonStyle(MuseStudioButtonStyle())
                                 Button("4 forslag", systemImage: "square.grid.2x2") { generate(4) }.buttonStyle(.bordered)
                             }.disabled(!ready)
                             if task != nil { ProgressView(progress); Button("Stop", systemImage: "stop.circle") { task?.cancel() } }
@@ -182,7 +187,10 @@ import UIKit
                     }
                 }.padding()
             }
-            .background { FadedBackground() }
+            .background { MuseStudioBackground() }
+            .environment(\.fadedPalette, FadedPalette())
+            .preferredColorScheme(.dark)
+            .tint(FadedBrand.sky)
             .navigationTitle("Billeder i chat")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Tilbage til chat") { dismiss() } } }
             .sheet(isPresented: $downloads) { PhoneModelsView(initialImages: true) }

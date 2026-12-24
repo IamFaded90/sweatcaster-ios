@@ -871,9 +871,10 @@ private enum PhoneVideoExport {
                 if !privateSession {
                     StudioVideoPromptCoach(prompt: $prompt, photoCount: 0, rendering: studio.busy)
                 }
-                Picker("Længde", selection: $studio.length) {
+                Picker("Kliplængde", selection: $studio.length) {
                     ForEach(PhoneVideoLength.allCases) { Text($0.title).tag($0) }
                 }
+                .pickerStyle(.segmented)
                 .frame(minHeight: 44, alignment: .leading)
                 .disabled(studio.busy)
                 if studio.busy {
@@ -891,7 +892,8 @@ private enum PhoneVideoExport {
                     .padding(FadedSpacing.m)
                     .fadedGlassSurface(radius: FadedRadius.medium, tint: palette.raised)
                 } else if studio.ready {
-                    FadedPrimaryButton("Lav video på iPhone", icon: "film") { studio.generate(prompt: prompt, length: studio.length) }
+                    Button("Lav video på iPhone", systemImage: "play.fill") { studio.generate(prompt: prompt, length: studio.length) }
+                        .buttonStyle(MuseStudioButtonStyle())
                         .disabled(promptProblem != nil)
                     if let promptProblem { FadedDetailText(promptProblem) }
                 }
@@ -902,8 +904,10 @@ private enum PhoneVideoExport {
                 }
                 if let result = studio.result {
                     FadedSectionLabel("Din video")
-                    if let player { VideoPlayer(player: player).aspectRatio(previewRatio, contentMode: .fit) }
-                    else if let previewIssue { FadedDetailText(previewIssue) }
+                    if let player {
+                        VideoPlayer(player: player).aspectRatio(previewRatio, contentMode: .fit).frame(maxHeight: 420)
+                            .clipShape(RoundedRectangle(cornerRadius: FadedRadius.medium))
+                    } else if let previewIssue { FadedDetailText(previewIssue) }
                     else { ProgressView("Åbner videoen…") }
                     ShareLink(item: result) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }
                         .frame(minHeight: 44)
@@ -955,7 +959,8 @@ private enum PhoneVideoExport {
                 FadedDetailText(studio.engine == .fastWan
                     ? "Ca. 9,7 GB at hente. Første klargøring bruger op til ca. 21 GB ledig lagerplads."
                     : "Modelfilerne fylder flere GB på iPhone. Bliv i appen under hentning.")
-                FadedPrimaryButton("Hent videomodel", icon: "arrow.down.circle", action: studio.download)
+                Button("Hent videomodel", systemImage: "arrow.down.circle", action: studio.download)
+                    .buttonStyle(MuseStudioButtonStyle())
             }
             DisclosureGroup("Om videomodellen") {
                 VStack(alignment: .leading, spacing: FadedSpacing.s) {
@@ -1072,7 +1077,7 @@ private enum PhoneReferencePhoto {
                 }
                 .padding(FadedSpacing.m)
             }
-            .background { FadedBackground() }
+            .background { MuseStudioBackground() }
             .foregroundStyle(palette.text)
             .navigationTitle("Referencevideo · prøve")
             .navigationBarTitleDisplayMode(.inline)
@@ -1142,10 +1147,11 @@ private enum PhoneReferencePhoto {
             }
             FadedSecondaryButton("Stop prøve", icon: "stop.circle", action: studio.stop).disabled(studio.stopping)
         } else {
-            FadedPrimaryButton("Lav videoprøve", icon: "film") {
+            Button("Lav videoprøve", systemImage: "film") {
                 player?.pause()
                 studio.runReferenceProbe(prompt: prompt, photos: references, length: length)
             }
+            .buttonStyle(MuseStudioButtonStyle())
             .disabled(busy || startProblem != nil)
             if !busy, issue == nil, loaded == photos, let startProblem {
                 FadedDetailText(startProblem)

@@ -131,6 +131,9 @@ import UIKit
                                         ? "Åbn Forbindelser, og par din iPhone med FadedAI på PC’en."
                                         : "Åbn Forbindelser, og par din iPhone med FadedAI på PC’en. Din beskrivelse er stadig her.")
                 } else if videoSource == "PC" {
+                    if let api, requestedPhotos == nil {
+                        PCMediaProfiles(kind: .video, api: api, scope: pcBotTools, initialPrompt: prompt).disabled(locked)
+                    }
                     if loading { LoadingSkeleton(label: "Tjekker videomodeller på PC’en…") }
                     if let notice { FadedToast(notice, tone: .info) }
                     if let pendingReceipt { pendingCard(pendingReceipt) }
@@ -160,10 +163,10 @@ import UIKit
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
         }
-        .background { FadedBackground() }
+        .background { MuseStudioBackground() }
         .foregroundStyle(palette.text)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("Generér video")
+        .navigationTitle("Videostudie")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button("Opdatér modeller og status", systemImage: "arrow.clockwise") { refresh += 1 }
@@ -198,33 +201,10 @@ import UIKit
     }
 
     private var sourcePicker: some View {
-        let isPC = videoSource == "PC"
-        return Menu {
-            Picker("Videomotor", selection: $videoSource) {
-                Label("iPhone · lokal video", systemImage: "iphone").tag("iPhone")
-                Label("PC · din videomotor", systemImage: "desktopcomputer").tag("PC")
-            }
-        } label: {
-            HStack(spacing: FadedSpacing.m) {
-                Image(systemName: isPC ? "desktopcomputer" : "iphone")
-                    .frame(width: 44, height: 44)
-                    .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
-                    .background(palette.cyan.opacity(0.15), in: .rect(cornerRadius: 13))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: FadedSpacing.xs) {
-                    Text(isPC ? "Video på PC" : "Video på iPhone").font(.headline)
-                    FadedDetailText(isPC ? "Bruger din parrede PC" : "Fra tekst · uden PC efter modelhentning")
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true)
-            }
-            .padding(FadedSpacing.m)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .foregroundStyle(palette.text)
-            .fadedGlassSurface(radius: FadedRadius.card, tint: palette.raised, border: palette.cyan.opacity(0.28))
-        }
-        .accessibilityLabel("Vælg, hvor videoen laves")
-        .accessibilityValue(isPC ? "PC" : "iPhone")
+        MuseStudioDevice(onPC: Binding(
+            get: { videoSource == "PC" },
+            set: { videoSource = $0 ? "PC" : "iPhone" }
+        ))
         .disabled(locked)
     }
 
@@ -329,9 +309,15 @@ import UIKit
                     }
                 }
                 if mode?.ready == true, mode?.quickPreview == true {
-                    Toggle("Kort prøve · ca. 2 sek.", isOn: $quickPreview).disabled(locked)
+                    Picker("Kliplængde", selection: $quickPreview) {
+                        Text("Kort prøve · 2 sek.").tag(true)
+                        Text("Fuld længde").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(locked)
                 }
-                FadedPrimaryButton(usesQuickPreview ? "Lav kort prøve på PC" : "Lav video på PC", icon: "play.fill", action: submit)
+                Button(usesQuickPreview ? "Lav kort prøve på PC" : "Lav video på PC", systemImage: "play.fill", action: submit)
+                    .buttonStyle(MuseStudioButtonStyle())
                     .disabled(!canSubmit)
                 if submitting != nil, !loadingPreview { ProgressView("Sender til PC’en…") }
                 else if let submitBlocker { FadedDetailText(submitBlocker) }
@@ -384,6 +370,7 @@ import UIKit
                         }
                         if let player, let file {
                             VideoPlayer(player: player).aspectRatio(previewRatio, contentMode: .fit).frame(maxHeight: 420)
+                                .clipShape(RoundedRectangle(cornerRadius: FadedRadius.medium))
                             if let target = catalog?.modes.first(where: { $0.ready && $0.photos == 1 }) {
                                 Button("Brug dette øjeblik til næste scene", systemImage: "photo.on.rectangle") {
                                     player.pause()
@@ -410,6 +397,7 @@ import UIKit
                             ProgressView("Henter video til forhåndsvisning…")
                         } else {
                             Button("Hent og forhåndsvis", systemImage: "play.rectangle") { loadVideo(job.id) }
+                                .buttonStyle(MuseStudioButtonStyle())
                                 .disabled(submitting != nil)
                         }
                         if let original = submittedReceipt(job), original.preview == true, mode?.quickPreview == true {

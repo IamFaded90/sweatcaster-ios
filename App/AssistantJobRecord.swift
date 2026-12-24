@@ -87,26 +87,27 @@ enum ChatMediaKind: String, CaseIterable, Codable, Sendable {
     case picture = "Billede", video = "Video", song = "Sang"
     static func detect(_ input: String) -> Self? {
         let s = input.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        let request = s.replacingOccurrences(of: #"\b(?:afspil ikke|ikke afspil|spil ikke|ikke spil)\b"#, with: "", options: .regularExpression)
+        let request = s.replacingOccurrences(of: AssistantSongRequest.noPlayback, with: "", options: .regularExpression)
         guard request.range(of: #"\b(ikke|aldrig|don’t|don't|never)\b"#, options: .regularExpression) == nil else { return nil }
         if s.range(of:#"^(?:(?:kan|vil) du )?(?:tegn|tegne|draw) (?!ikke |mig ikke )"#,options:.regularExpression) != nil { return .picture }
-        let prefix = #"^(?:(?:kan|vil|kunne) du\s+)?(?:(?:venligst|lige)\s+)?(?:lav[e]?|skab[e]?|generer[e]?|generér|tegn[e]?|komponer[e]?|komponér|create|generate|make|draw)\s+(?:mig\s+)?(?:(?:en|et|den|det|a|an)\s+)?(?:(?:kort|lille|flot|house|pop|rock|realistisk|ny|nyt|dansk|short|new|animated|animeret)\s+){0,3}"#
+        let prefix = #"^(?:(?:kan|vil|kunne) du\s+)?(?:(?:venligst|lige)\s+)?(?:lav[e]?|skab[e]?|generer[e]?|generér|tegn[e]?|komponer[e]?|komponér|create|generate|make|draw)\s+(?:mig\s+)?(?:(?:en|et|den|det|a|an)\s+)?(?:(?:kort|lille|flot|house|pop|rock|realistisk|ny|nyt|dansk|short|new|animated|animeret|sjov|sjovt|glad|festlig|sød|rolig|hyggelig|personlig|instrumental)\s+){0,4}"#
         guard let r = s.range(of:prefix,options:.regularExpression) else { return nil }
         let word = s[r.upperBound...].prefix(while: { $0.isLetter })
         switch word {
         case "billede","billeder","foto","illustration","tegning","image","picture","photo": return .picture
         case "video","videoklip","film","clip": return .video
-        case "sang","musik","nummer","song","music","rap","remix": return .song
+        case "sang","julesang","børnesang","fødselsdagssang","vuggevise","popsang","festsang","musik","nummer","song","music","rap","remix": return .song
         default: return nil
         }
     }
 }
 
 enum AssistantSongRequest {
+    static let noPlayback = #"\b(?:(?:afspil|spil)\s+(?:(?:den|det|sangen|nummeret)\s+)?ikke|ikke\s+(?:afspil|spil))\b"#
     static func accepts(_ text: String) -> Bool { ChatMediaKind.detect(text) == .song }
     static func autoplay(_ text: String) -> Bool {
         let value = text.lowercased()
-        guard !["ikke afspil", "afspil ikke", "ikke spil", "spil ikke"].contains(where: value.contains) else { return false }
-        return ["afspil", "spil den", "play it"].contains(where: value.contains)
+        guard value.range(of: noPlayback, options: .regularExpression) == nil else { return false }
+        return value.range(of: #"\b(?:afspil|spil den|play it)\b"#, options: .regularExpression) != nil
     }
 }

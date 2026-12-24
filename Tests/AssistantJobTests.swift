@@ -2,6 +2,29 @@ import XCTest
 @testable import SweatCaster
 
 final class AssistantJobTests: XCTestCase {
+    func testDanishSongRequestsAndDiscussion() {
+        for request in ["Lav en sjov sang om en kat", "Kan du lige lave en kort julesang?",
+                        "Lav en glad dansk børnesang", "Lav en fødselsdagssang",
+                        "Lav en instrumental sang", "Lav en rolig vuggevise"] {
+            XCTAssertTrue(AssistantSongRequest.accepts(request), request)
+        }
+        for discussion in ["Lav en sangtekst", "Hvordan laver jeg en julesang?",
+                           "Lav ikke en sjov sang", "Lav en liste med sange",
+                           "Lav et dokument om en sang", "Jeg vil ikke lave en julesang"] {
+            XCTAssertFalse(AssistantSongRequest.accepts(discussion), discussion)
+        }
+    }
+
+    func testPlaybackRefusalDoesNotCancelSongCreation() {
+        for suffix in ["afspil den ikke", "spil den ikke", "afspil ikke", "spil ikke sangen"] {
+            let request = "Lav en sjov sang, men " + suffix
+            XCTAssertTrue(AssistantSongRequest.accepts(request), suffix)
+            XCTAssertFalse(AssistantSongRequest.autoplay(request), suffix)
+        }
+        XCTAssertTrue(AssistantSongRequest.autoplay("Lav en sang og spil den"))
+        XCTAssertFalse(AssistantSongRequest.autoplay("Lav en sang om en afspiller"))
+    }
+
     func testUnifiedTasksDeduplicateSongReceiptsWithoutMixingOwners() {
         let owner = UUID(), other = UUID(), key = UUID(), now = Date()
         let running = UnifiedTaskItem(id: "song:\(key)", source: .song, key: key, owner: owner, title: "Min sang", detail: "Arbejder", phone: true, state: .working, created: now)

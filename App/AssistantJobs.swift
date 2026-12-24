@@ -75,10 +75,12 @@ import SwiftUI
                 if job.phone {
                     let engine = PhoneSongStudio.shared
                     guard engine.installed else { throw AssistantJobError.message("Hent ACE-Step i Sangstudiet først.") }
+                    draft.lyrics = try await SongTextAssistant.lyrics(for: draft) { update(job.id, state: .running, $0) }
                     await engine.refreshReferenceModel()
+                    try Task.checkCancellation()
                     engine.create(draft, musicReference: reference)
-                    guard engine.busy else { throw AssistantJobError.message(engine.notice ?? "Sangmotoren startede ikke.") }
-                    while engine.busy {
+                    guard engine.generatingSongID == job.id else { throw AssistantJobError.message(engine.notice ?? "Sangmotoren startede ikke.") }
+                    while engine.generatingSongID == job.id {
                         try Task.checkCancellation()
                         update(job.id, state: .running, engine.progress.isEmpty ? "Arbejder på iPhone…" : engine.progress)
                         try await Task.sleep(for: .seconds(2))
@@ -92,6 +94,7 @@ import SwiftUI
                     if let problem = draft.problem { throw AssistantJobError.message(problem) }
                     let status = try await api.songStudio()
                     guard status.ready else { throw AssistantJobError.message("PC’ens sangmotor er ikke klar.") }
+                    draft.lyrics = try await SongTextAssistant.lyrics(for: draft) { update(job.id, state: .running, $0) }
                     try Task.checkCancellation()
                     update(job.id, state: .running, "Sender sangjobbet til PC’en…")
                     submitted = true
@@ -104,8 +107,8 @@ import SwiftUI
                     try await followPC(job, api: api)
                 }
             } catch is CancellationError {
-                if job.phone { PhoneSongStudio.shared.cancel() }
-                update(job.id, state: job.phone ? .stopped : .waiting, job.phone ? "Stoppet. Færdige sange er bevaret." : "Statusvisning stoppet. PC-jobbet kan stadig køre; brug Hent status.")
+                if job.phone, PhoneSongStudio.shared.generatingSongID == job.id { PhoneSongStudio.shared.cancel() }
+                update(job.id, state: submitted ? .waiting : .stopped, submitted ? "Statusvisning stoppet. PC-jobbet kan stadig køre. Brug Hent status." : "Stoppet. Færdige sange er bevaret.")
             } catch {
                 update(job.id, state: submitted ? .waiting : .failed, error.localizedDescription)
             }

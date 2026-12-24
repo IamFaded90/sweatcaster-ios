@@ -318,6 +318,12 @@ extension AgentPhoneChat {
                 AssistantContextBadge(context: chatWorkingContext(source: source))
             }
             if running == nil { routeChip }
+            if source == .pc, let api, running == nil, keepHistory, !web, !answerAsCard,
+               nextDocument == nil, attachedPhoto == nil, imageRevision == nil,
+               let kind = ChatMediaKind.detect(draft) {
+                PCMediaProfiles(kind: kind == .picture ? .image : kind == .video ? .video : .song,
+                    api: api, scope: PCBotToolScope(owner: bot.id, target: api.queueTargetID), initialPrompt: draft)
+            }
             if needsPhoneAlternative && running == nil && !checkingPCModels && !composerFocused && canUsePhoneOnce {
                 Button("Brug iPhone denne gang", systemImage: "iphone") { choosePhoneOnce() }
                     .font(.subheadline).frame(minHeight: 44)

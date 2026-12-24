@@ -193,13 +193,14 @@ import UniformTypeIdentifiers
     private var studioContents: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                studioHeader
                 engineControls
+                DisclosureGroup("Projekt og lydværktøjer") { studioHeader }
                 songEditor
                 songHistory
             }.padding()
         }
-        .background { MusicBackdrop() }
+        .background { MuseStudioBackground() }
+        .tint(palette.cyan)
         .navigationTitle("Sangstudie")
         .safeAreaInset(edge: .top, spacing: 0) { if focusedField == nil { songStatus } }
     }
@@ -218,12 +219,12 @@ import UniformTypeIdentifiers
     }
 
     @ViewBuilder private var engineControls: some View {
-        Picker("Skab sangen på", selection: $session.onPhone) {
-            Label("iPhone", systemImage: "iphone").tag(true)
-            Label("PC", systemImage: "desktopcomputer").tag(false)
-        }.pickerStyle(.segmented).disabled(busy || phone.busy || phone.referenceBusy)
+        MuseStudioDevice(onPC: Binding(get: { !onPhone }, set: { onPhone = !$0 })).disabled(busy || phone.busy || phone.referenceBusy)
         if onPhone { DisclosureGroup("RAM og andre lokale AI-opgaver") { PhoneResourceStatusView() } }
         if !onPhone { activePCSongs }
+        if !onPhone, let api, draft.mode == .new, !draft.instrumental {
+            PCMediaProfiles(kind: .song, api: api, scope: nil, initialPrompt: draft.prompt, initialLyrics: draft.lyrics).disabled(busy)
+        }
         if onPhone {
             phoneControls
         } else if api == nil {
@@ -303,7 +304,7 @@ import UniformTypeIdentifiers
                 if onPhone && needsPhoneReferences && !phone.referenceReady {
                     Text("Hent først modeldelene til lydreference ovenfor.").font(.caption).foregroundStyle(.secondary)
                 }
-                FadedPrimaryButton(createTitle, icon: "music.note") { create() }
+                Button(createTitle, systemImage: "music.note") { create() }.buttonStyle(MuseStudioButtonStyle())
                     .disabled(busy || phone.busy || phone.referenceBusy)
             }
         }
@@ -584,6 +585,7 @@ import UniformTypeIdentifiers
             if draft.mode == .remix {
                 Text("Vælg en lydfil, der varer mindst så længe som dit remix. De første tre minutter kan bruges.")
                     .font(.caption).foregroundStyle(.secondary)
+                if let url = phoneMusicURL { MuseStudioWave(url: url) }
                 remixControls
             }
             if phoneMusicURL != nil || draft.source != nil {
@@ -961,15 +963,12 @@ import UniformTypeIdentifiers
             do {
                 if !toPhone { try await session.preparePCReferences() }
                 if draft.shouldWriteLyrics {
-                    notice = "Skriver en ny sangtekst på telefonen…"
-                    let question = "Skriv en ny kort sangtekst på " + (draft.language == "en" ? "engelsk" : "dansk") + " til: " + draft.prompt
-                    let text = try await SongTextAssistant.respond(question: question,
-                        rules: "Skriv en original sangtekst med [Verse] og [Chorus]. Kun teksten, højst 2.000 tegn. Ingen kendte sangtekster.") { notice = $0 }
-                    try Task.checkCancellation()
-                    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        notice = "Tekstforslaget var tomt. Skriv selv en tekst eller vælg Instrumental."; return
+                    let original = draft
+                    let text = try await SongTextAssistant.lyrics(for: original) { notice = $0 }
+                    guard draft == original else {
+                        notice = "Du har ændret kladden. Tryk igen for at bruge den nye version."; return
                     }
-                    draft.lyrics = String(text.prefix(6_000))
+                    draft.lyrics = text
                 }
                 if toPhone {
                     if session.hasPendingPCJob(draft.id) || catalog?.jobs.contains(where: { $0.id == draft.id }) == true {

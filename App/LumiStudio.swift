@@ -14,7 +14,7 @@ import UIKit
     let videoOnly: Bool
     let onVideoActivity: () -> Void
     @Environment(\.dismiss) var dismiss
-    @Environment(\.fadedPalette) var palette
+    let palette = FadedPalette()
     @AppStorage(AppStorageKeys.lumiPendingVideoJob) private var savedVideoJobID = ""
     @State private var privateVideoJobID = ""
     @State var mode = 0
@@ -106,6 +106,9 @@ import UIKit
 
     var body: some View {
         NavigationStack { lifecycleContent }
+            .environment(\.fadedPalette, FadedPalette())
+            .preferredColorScheme(.dark)
+            .tint(FadedBrand.sky)
     }
 
     private var studioLayout: some View {
@@ -155,7 +158,7 @@ import UIKit
     private var navigationContent: some View {
         studioLayout
             .padding(16)
-            .background { FadedBackground() }
+            .background { MuseStudioBackground() }
             .foregroundStyle(palette.text)
             .navigationTitle(videoOnly ? "Privat video" : "Lumi")
             .navigationBarTitleDisplayMode(.inline)
@@ -328,12 +331,21 @@ import UIKit
                     Text("Hurtig · LTX 0.9.8").tag("fast")
                     Text("Detaljer · Wan 2.2 5B · langsommere").tag("quality")
                 }.disabled(busy)
+                if !videoOnly, let api, videoReference == nil, videoInputToPrepare == nil,
+                   !loadingVideoReference, pendingVideoJobID.isEmpty {
+                    // The private iPhone editor shares videoDraft. Start this separate PC editor empty.
+                    PCMediaProfiles(kind: .video, api: api,
+                                    scope: PCBotToolScope(owner: VillageBot.lumiID, target: api.queueTargetID),
+                                    initialPrompt: "")
+                        .disabled(busy)
+                }
                 Button("Lav AI-video på iPhone · uden PC", systemImage: "iphone") { showPhoneVideoStudio = true }
+                    .buttonStyle(MuseStudioButtonStyle())
                     .frame(minHeight: 44)
                     .sheet(isPresented: $showPhoneVideoStudio) {
                         NavigationStack {
                             ScrollView { PhoneVideoPanel(prompt: $videoDraft, privateSession: true).padding(20) }
-                                .background { FadedBackground() }
+                                .background { MuseStudioBackground() }
                                 .navigationTitle("Video på iPhone").navigationBarTitleDisplayMode(.inline)
                                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { showPhoneVideoStudio = false } } }
                         }
@@ -457,6 +469,12 @@ import UIKit
                     pcImageRefresh += 1
                 }
                 .disabled(busy)
+                if !videoOnly, imageReference == nil, secondImageReference == nil, !loadingReference, !loadingSecondImage {
+                    PCMediaProfiles(kind: .image, api: api,
+                                    scope: PCBotToolScope(owner: VillageBot.lumiID, target: api.queueTargetID),
+                                    initialPrompt: imageDraft)
+                        .disabled(busy)
+                }
                 PCImageEngineStatusRow(api: api, refreshCount: pcImageRefresh)
                 if let blocker = pcImageCatalog.blocker(for: pcImageModel) {
                     FadedDetailText(blocker)
@@ -473,10 +491,11 @@ import UIKit
                     Toggle("Brug min billedstil · " + style.title, isOn: $useImageTaste).disabled(busy)
                 }
             }
-            FadedSecondaryButton("Lav billeder på iPhone", icon: "iphone") {
+            Button("Lav billeder på iPhone", systemImage: "iphone") {
                 composerFocused = false
                 showPhoneImageStudio = true
             }
+            .buttonStyle(MuseStudioButtonStyle())
             .disabled(busy)
         }
     }

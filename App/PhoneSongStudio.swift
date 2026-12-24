@@ -5,6 +5,21 @@ import SwiftUI
 import MusicWorkbenchRuntime
 
 @MainActor enum SongTextAssistant {
+    static func lyrics(for draft: SongDraft, progress: (String) -> Void) async throws -> String {
+        guard draft.shouldWriteLyrics else { return draft.lyrics }
+        try Task.checkCancellation()
+        progress("Skriver en ny sangtekst på telefonen…")
+        let question = "Skriv en ny kort sangtekst på " + (draft.language == "en" ? "engelsk" : "dansk") + " til: " + draft.prompt
+        let text = try await respond(question: question,
+            rules: "Skriv en original sangtekst med [Verse] og [Chorus]. Kun teksten, højst 2.000 tegn. Ingen kendte sangtekster.",
+            progress: progress)
+        try Task.checkCancellation()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AssistantJobError.message("Tekstforslaget var tomt. Skriv selv en tekst i Sangstudiet eller vælg Instrumental.")
+        }
+        return String(text.prefix(6_000))
+    }
+
     static var readyModels: [SongTextPreparation.Model] {
         FadedModelRegistry.installedText
             .map { .init(id: $0.id, minimumMiB: PhoneModels.minimumMemory(for: $0.id)) }
@@ -48,6 +63,7 @@ import MusicWorkbenchRuntime
     private var referenceOperation: Task<Void, Never>?
     private var referenceDownloadID: UUID?
     private var generationID: UUID?
+    private(set) var generatingSongID: UUID?
     private let journal = URL.applicationSupportDirectory.appending(path: "FadedAI/Songs/local-jobs.json")
     private init() {
         PhoneSongEngine.cleanupReferenceScratch()
@@ -199,9 +215,9 @@ import MusicWorkbenchRuntime
             notice = "Hent først modeldelene til lydreference på iPhone."; return
         }
         busy = true; notice = nil; progress = "Gør klar på iPhone…"
-        let attempt = UUID(); generationID = attempt
+        let attempt = UUID(); generationID = attempt; generatingSongID = draft.id
         operation = Task {
-            defer { generationID = nil; progress = ""; busy = false; operation = nil }
+            defer { generationID = nil; generatingSongID = nil; progress = ""; busy = false; operation = nil }
             do {
                 MusicPlayer.shared.pause()
                 await AgentVoiceDownload.releaseSynthesisResources()
