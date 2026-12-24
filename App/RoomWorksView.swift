@@ -121,19 +121,19 @@ import UIKit
                     let songs = music.saved.downloads.filter { $0.id.hasPrefix("faded-song-") && SongLibrary().localURL($0.id) != nil }
                     if songs.isEmpty { Text("Gem først en sang fra Musikstudiet.") }
                     ForEach(songs) { song in candidate(.init(kind: .song, key: song.id), title: song.title) }
-                }
+                }.museRowSurface()
                 Section("Gemte billeder · væg") {
                     if images.isEmpty { Text("Gem først et billede fra billedstudiet.") }
                     ForEach(images, id: \.self) { name in
                         let date = Double(name.split(separator: "-").first ?? "").map { Date(timeIntervalSince1970: $0 / 1_000) }
                         candidate(.init(kind: .image, key: name), title: "Billede · " + (date?.formatted(date: .abbreviated, time: .shortened) ?? "Gemt"))
                     }
-                }
+                }.museRowSurface()
                 Section("Projekter · arbejdsbord") {
                     if projects.isEmpty { Text("Gem først et kreativt projekt.") }
                     ForEach(projects) { project in candidate(.init(kind: .project, key: project.id.uuidString), title: project.title.isEmpty ? project.kind.rawValue : project.title) }
-                }
-            }.navigationTitle("Vælg et gemt værk").toolbar { Button("Luk") { adding = false } }
+                }.museRowSurface()
+            }.musePageSurface().navigationTitle("Vælg et gemt værk").toolbar { Button("Luk") { adding = false } }
         }
     }
     private func candidate(_ source: RoomWorks.Source, title: String) -> some View {

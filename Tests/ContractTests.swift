@@ -209,6 +209,15 @@ extension ContractTests {
         XCTAssertEqual(FadedAppearance.system.resolve(theme: .oled, system: .dark), .oled)
         XCTAssertEqual(FadedAppearance.dark.resolve(theme: .day, system: .light), .faded)
         XCTAssertEqual(FadedAppearance.light.resolve(theme: .oled, system: .dark), .day)
+        for scheme in [ColorScheme.light, .dark] {
+            for savedTheme in FadedTheme.allCases {
+                let selected = FadedAppearance.normal.resolve(theme: savedTheme, system: scheme)
+                XCTAssertEqual(selected, .normal)
+                XCTAssertEqual(selected.colorScheme, .light)
+                XCTAssertTrue(FadedPalette(theme: selected).isNormal)
+                XCTAssertFalse(FadedPalette(theme: selected).isDark)
+            }
+        }
         let suite = UUID().uuidString
         guard let defaults = UserDefaults(suiteName: suite) else { return XCTFail("Mangler testlager") }
         defer { defaults.removePersistentDomain(forName: suite) }

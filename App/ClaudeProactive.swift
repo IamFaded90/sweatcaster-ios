@@ -64,7 +64,7 @@ struct ClaudeProactivitySettingsView: View {
                     .disabled(!settings.unsolicitedEnabled)
                 Text("Ting, der ikke findes noget nyt om, meldes aldrig. Tavshed er standard.")
                     .font(.caption).foregroundStyle(.secondary)
-            }
+            }.museRowSurface()
             Section("Stille timer") {
                 Picker("Stille fra kl.", selection: $settings.quietFromHour) {
                     ForEach(0..<24, id: \.self) { hour in Text("\(hour):00").tag(hour) }
@@ -74,15 +74,15 @@ struct ClaudeProactivitySettingsView: View {
                 }
                 Text("I de stille timer samles meldinger sammen og vises først bagefter.")
                     .font(.caption).foregroundStyle(.secondary)
-            }
+            }.museRowSurface()
             Section("Kræv altid mit ja først") {
                 Toggle("Før noget sendes på mine vegne", isOn: $settings.alwaysAskBeforeSending)
                 Toggle("Før noget slettes", isOn: $settings.alwaysAskBeforeDeleting)
                 Toggle("Før noget betales eller bestilles", isOn: $settings.alwaysAskBeforePaying)
                 Text("Disse tre kan ikke omgås af vagter eller baggrundsarbejde.")
                     .font(.caption).foregroundStyle(.secondary)
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Proaktivitet")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: settings) { _, newValue in ClaudeProactivityStore.save(newValue) }
@@ -477,7 +477,7 @@ struct ClaudePreparedResultsView: View {
                     Text(decisionNote)
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            }
+            }.museRowSurface()
             Section("Venter på dig") {
                 if visibleResults.isEmpty {
                     Text(chatSession == nil ? "Find dine opgaver under Forberedt til dig i den enkelte chat." : "Der er ingen gemte opgaver i denne samtale.")
@@ -486,8 +486,8 @@ struct ClaudePreparedResultsView: View {
                 ForEach(visibleResults) { result in
                     resultRow(result)
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Forberedt til dig")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

@@ -155,7 +155,7 @@ struct GamingSoundtrackView: View {
                             showSongs = false
                         }
                     }
-                }.navigationTitle("Musik på din iPhone")
+                }.musePageSurface().navigationTitle("Musik på din iPhone")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { showSongs = false } } }
             }
         }

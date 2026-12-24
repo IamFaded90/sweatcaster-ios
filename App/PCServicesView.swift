@@ -57,7 +57,7 @@ struct PCServicesView: View {
                     Label("PC-status og målinger", systemImage: "gauge.with.dots.needle.50percent")
                 }
             }
-        }
+        }.musePageSurface()
         .navigationTitle("Tjenester på PC’en")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -111,7 +111,7 @@ struct PCServiceLookupView: View {
             }
             if busy { ProgressView(service == .youtube ? "Henter kanaler…" : "Søger via PC’en…") }
             if let notice { FadedDetailText(notice) }
-        }
+        }.musePageSurface()
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(service == .youtube ? "YouTube" : "Websøgning")
         .privacySensitive()

@@ -6,45 +6,133 @@ import Observation
     var text = ""
 }
 
-// One static wash behind the navigation bar. No animation, timers or model work.
+/// A shared sunset for the welcome screen and the signed-in home.
 struct HomeSky: View {
+    var subdued = false
     @Environment(\.fadedPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    @State private var entered = false
 
     var body: some View {
-        ZStack(alignment: .top) {
-            palette.background
-            if !solid {
-                let dark = palette.isDark
-                RadialGradient(colors: [Color.indigo.opacity(dark ? 0.46 : 0.17), .clear],
-                               center: UnitPoint(x: 0.76, y: 0.1), startRadius: 0, endRadius: 380)
-                RadialGradient(colors: [Color.teal.opacity(dark ? 0.20 : 0.12), .clear],
-                               center: UnitPoint(x: 0, y: 0.4), startRadius: 0, endRadius: 300)
+        ZStack {
+            palette.card
+            if palette.isNormal, !solid, contrast == .standard {
+                LinearGradient(colors: [Color(red: 0.68, green: 0.69, blue: 0.75),
+                                        Color(red: 1, green: 0.80, blue: 0.62), palette.sunset],
+                               startPoint: .top, endPoint: .bottom)
+                GeometryReader { proxy in
+                    let side = min(proxy.size.width * 0.30, proxy.size.height * 0.53)
+                    let still = reduceMotion || calmMotion
+                    Circle().fill(palette.sunset.opacity(0.35))
+                        .frame(width: side * 1.42, height: side * 1.42)
+                        .position(x: proxy.size.width * 0.78, y: proxy.size.height * 0.52)
+                    Circle().fill(palette.card.opacity(0.82))
+                        .frame(width: side, height: side)
+                        .shadow(color: palette.sunset, radius: 22)
+                        .position(x: proxy.size.width * 0.78, y: proxy.size.height * 0.52)
+                        .offset(y: entered || still ? 0 : 7)
+                        .animation(FadedMotion.navigationAnimation(reduceMotion: still), value: entered)
+                        .onAppear { entered = true }
+                    Ridge().fill(palette.lime.opacity(0.32))
+                    Ridge(foreground: true).fill(palette.text.opacity(0.86))
+                    birdsAndPines
+                    LinearGradient(colors: [palette.background.opacity(0.87), palette.background.opacity(subdued ? 0.72 : 0)],
+                                   startPoint: UnitPoint(x: 0.24, y: 0.5), endPoint: UnitPoint(x: 0.75, y: 0.5))
+                }
             }
         }.accessibilityHidden(true).allowsHitTesting(false)
     }
+
+    private var birdsAndPines: some View {
+        Canvas { context, size in
+            let w = size.width, h = size.height
+            var birds = Path()
+            for (x, y, span) in [(0.56, 0.35, 7.0), (0.63, 0.29, 5.0), (0.59, 0.44, 4.0)] as [(CGFloat, CGFloat, CGFloat)] {
+                birds.move(to: CGPoint(x: x * w - span, y: y * h - 2))
+                birds.addQuadCurve(to: CGPoint(x: x * w, y: y * h + 1), control: CGPoint(x: x * w - 2, y: y * h - 3))
+                birds.addQuadCurve(to: CGPoint(x: x * w + span, y: y * h - 3), control: CGPoint(x: x * w + 2, y: y * h - 3))
+            }
+            context.stroke(birds, with: .color(palette.text), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            var pines = Path()
+            for (x, scale) in [(0.73, 0.14), (0.80, 0.19), (0.89, 0.30), (0.95, 0.39), (1.0, 0.30)] as [(CGFloat, CGFloat)] {
+                let height = min(80, h * scale)
+                for n in 0..<3 {
+                    let top = h * 0.81 - height * (1 - CGFloat(n) * 0.26)
+                    let width = height * (0.13 + CGFloat(n) * 0.045)
+                    pines.move(to: CGPoint(x: x * w, y: top))
+                    pines.addLine(to: CGPoint(x: x * w + width, y: top + height * 0.5))
+                    pines.addLine(to: CGPoint(x: x * w - width, y: top + height * 0.5))
+                    pines.closeSubpath()
+                }
+            }
+            context.fill(pines, with: .color(palette.text.opacity(0.92)))
+        }
+    }
+
+    private struct Ridge: Shape {
+        var foreground = false
+        func path(in rect: CGRect) -> Path {
+            let w = rect.width, h = rect.height
+            var p = Path()
+            p.move(to: CGPoint(x: 0, y: h))
+            p.addLine(to: CGPoint(x: 0, y: h * (foreground ? 0.93 : 0.70)))
+            p.addCurve(to: CGPoint(x: 0.56 * w, y: h * (foreground ? 0.92 : 0.80)),
+                       control1: CGPoint(x: 0.20 * w, y: h * (foreground ? 0.74 : 0.60)),
+                       control2: CGPoint(x: 0.42 * w, y: h * (foreground ? 0.98 : 0.88)))
+            p.addQuadCurve(to: CGPoint(x: w, y: h * (foreground ? 0.68 : 0.53)),
+                           control: CGPoint(x: 0.84 * w, y: 0.69 * h))
+            p.addLine(to: CGPoint(x: w, y: h))
+            p.closeSubpath()
+            return p
+        }
+    }
 }
 
-// A folded ribbon drawn in the corner, behind the greeting. Moves with the scroll content.
-private struct HomeRibbon: View {
+struct NotebookHills: View {
     @Environment(\.fadedPalette) private var palette
     var body: some View {
         Canvas { context, size in
-            let w = size.width, h = size.height
-            let colors: [Color] = [palette.iris.opacity(0), palette.iris, palette.cyan, palette.iris]
-            let ink = GraphicsContext.Shading.linearGradient(Gradient(colors: colors),
-                startPoint: .init(x: 0, y: h), endPoint: .init(x: w, y: 0))
-            for line in 0..<32 {
-                let t = CGFloat(line) / 31
-                var path = Path()
-                path.move(to: .init(x: 0, y: h * (0.62 + 0.26 * t)))
-                path.addCurve(to: .init(x: w, y: h * (0.06 + 0.58 * t)),
-                              control1: .init(x: w * 0.45, y: h * (1.22 - t)),
-                              control2: .init(x: w * 0.62, y: h * (-0.65 + 2 * t)))
-                context.opacity = (0.14 + 0.66 * pow(Double(t), 4)) * (palette.isDark ? 1 : 0.65)
-                context.stroke(path, with: ink, lineWidth: line == 31 ? 1.8 : 0.85)
+            let point: (CGFloat, CGFloat) -> CGPoint = { CGPoint(x: $0 * size.width, y: $1 * size.height) }
+            let center = point(0.65, 0.60)
+            let radius = min(size.width * 0.22, size.height * 0.29)
+            var sun = Path()
+            sun.addArc(center: center, radius: radius, startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
+            sun.closeSubpath()
+            context.fill(sun, with: .color(palette.sunset.opacity(0.6)))
+            context.stroke(sun, with: .color(palette.notebookAction), lineWidth: 1.5)
+            var rays = Path()
+            for index in 1...8 {
+                let angle = CGFloat(index) * .pi / 9
+                func radial(_ factor: CGFloat) -> CGPoint {
+                    CGPoint(x: center.x + cos(angle) * radius * factor, y: center.y - sin(angle) * radius * factor)
+                }
+                rays.move(to: radial(1.14))
+                rays.addLine(to: radial(index.isMultiple(of: 2) ? 1.45 : 1.31))
             }
-        }.allowsHitTesting(false).accessibilityHidden(true)
+            context.stroke(rays, with: .color(palette.notebookAction), lineWidth: 1.2)
+            var hills = Path()
+            hills.move(to: point(0.01, 0.67))
+            hills.addCurve(to: point(0.99, 0.59), control1: point(0.34, 0.38), control2: point(0.44, 0.81))
+            hills.move(to: point(0.05, 0.79))
+            hills.addCurve(to: point(0.97, 0.80), control1: point(0.5, 0.91), control2: point(0.63, 0.40))
+            context.stroke(hills, with: .color(palette.iris), lineWidth: 1.7)
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Short, hand-drawn stroke under the greeting on the illustrated board.
+struct HomeMarker: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: 0, y: rect.maxY))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.midY),
+                       control: CGPoint(x: rect.midX, y: -rect.midY))
+        return p
     }
 }
 
@@ -60,12 +148,13 @@ private struct HomeRibbon: View {
     @FocusState private var writing: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 4) {
                 TextField("Skriv til FadedAI", text: $entry.text,
-                          prompt: Text("Hvad kan jeg hjælpe med?").foregroundColor(palette.secondary), axis: .vertical)
-                    .textFieldStyle(.plain).lineLimit(2...6).focused($writing)
-                    .font(.title3.weight(.medium)).accessibilityLabel("Skriv til FadedAI")
+                          prompt: Text(palette.isNormal ? "Hvad skal vi lave i dag?" : "Hvad kan jeg hjælpe med?")
+                            .foregroundColor(palette.isNormal ? palette.card : palette.secondary), axis: .vertical)
+                    .textFieldStyle(.plain).lineLimit(1...6).focused($writing)
+                    .font(.body).frame(minHeight: 40).accessibilityLabel("Skriv til FadedAI")
                     .padding(.horizontal, 4)
                 if !entry.text.isEmpty {
                     Button { entry.text = "" } label: {
@@ -101,7 +190,7 @@ private struct HomeRibbon: View {
                             Text("Forslag").font(.subheadline.weight(.medium))
                         }.frame(minHeight: 44).padding(.horizontal, 6)
                     }.accessibilityHint("Indsætter et forslag, du selv kan rette")
-                }.foregroundStyle(palette.cyan)
+                }.foregroundStyle(palette.isNormal ? palette.card : palette.cyan)
                 if !size.isAccessibilitySize { Spacer(minLength: 0) }
                 Button {
                     writing = false
@@ -110,25 +199,26 @@ private struct HomeRibbon: View {
                     HStack(spacing: 7) {
                         Text("Åbn chat")
                         Image(systemName: "arrow.right")
-                    }.font(.subheadline.bold()).padding(.horizontal, 16).frame(minHeight: 46)
-                        .foregroundStyle(palette.onIris).background(palette.iris, in: Capsule())
+                    }.font(.subheadline.bold()).padding(.horizontal, 14).frame(minHeight: 44)
+                        .foregroundStyle(palette.isNormal ? palette.text : palette.onIris)
+                        .background(palette.isNormal ? palette.actionFill : palette.iris, in: Capsule())
                 }
                 .accessibilityHint("Åbner teksten som kladde. Du sender selv i chatten.")
             }
         }
-        .buttonStyle(.plain).foregroundStyle(palette.text).tint(palette.iris)
-        .padding(16).background {
-            let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-            shape.fill(palette.card)
+        .buttonStyle(.plain).foregroundStyle(palette.isNormal ? palette.card : palette.text)
+        .tint(palette.isNormal ? palette.sunset : palette.iris)
+        .padding(.horizontal, 12).padding(.vertical, 8).background {
+            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            shape.fill(palette.isNormal ? palette.text : palette.card)
                 .overlay {
-                    if !solid {
+                    if palette.isDark, !solid, contrast == .standard {
                         shape.fill(LinearGradient(colors: [palette.iris.opacity(0.12), .clear, palette.cyan.opacity(0.09)],
                                                   startPoint: .topLeading, endPoint: .bottomTrailing))
                     }
                 }
                 .overlay {
-                    shape.strokeBorder(LinearGradient(colors: [palette.iris, palette.cyan.opacity(0.46), palette.iris.opacity(0.45)],
-                                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                    shape.strokeBorder(writing ? (palette.isNormal ? palette.sunset : palette.iris) : contrast == .increased ? palette.secondary : palette.border,
                                        lineWidth: writing || contrast == .increased ? 2 : 1)
                 }
         }
@@ -152,10 +242,13 @@ private struct HomeRibbon: View {
     let openGuide: () -> Void
     let unread: Bool
     let planSummary: String?
+    let pcOnline: Bool?
     let now: Date
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @AppStorage("fadedai.home.nickname") private var nickname = ""
     @State private var draft = ""
     @State private var editing = false
@@ -170,49 +263,71 @@ private struct HomeRibbon: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 10) {
             welcome
             HomeComposer(entry: entry, demo: demo, openChat: openChat, openCamera: openCamera)
-            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) :
-                AnyLayout(HStackLayout(spacing: 12))
+            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) :
+                AnyLayout(HStackLayout(spacing: 10))
             layout {
-                gateway("Min dag", symbol: "calendar", tint: palette.cyan,
+                gateway(palette.isNormal ? "Dagens fokus" : "Dagsplan", symbol: "calendar", tint: palette.iris,
                         detail: planSummary ?? "Planlæg dagen", action: openPlan)
-                gateway("Landsbyen", symbol: "house.lodge", tint: palette.iris,
+                gateway("Landsbyen", symbol: "house.lodge", tint: palette.green,
                         detail: "Besøg dine AI’er", village: true, action: openVillage)
             }
         }
     }
 
+    private var salutation: String {
+        if palette.isNormal { return "Hej igen,\n" + (nickname.isEmpty ? "ven." : nickname) }
+        return nickname.isEmpty ? greeting : "\(greeting), \(nickname)"
+    }
+
+    private var dateLabel: some View {
+        Text(now.formatted(.dateTime.locale(Locale(identifier: "da_DK")).weekday(.wide).day().month(.wide)))
+            .font(.subheadline).foregroundStyle(palette.isNormal ? palette.text : palette.secondary)
+    }
+
+    private var guide: some View {
+        Button(action: openGuide) {
+            Label(unread ? "Nyt" : "Guide", systemImage: "sparkles")
+                .font(.footnote.bold()).padding(.horizontal, 10).padding(.vertical, 7)
+                .background(palette.isNormal ? palette.actionFill : palette.card, in: Capsule())
+                .overlay { Capsule().strokeBorder(palette.border) }
+                .frame(minHeight: 44)
+        }.buttonStyle(.plain).foregroundStyle(palette.iris)
+            .accessibilityLabel(unread ? "Nyt i FadedAI" : "Åbn guiden igen")
+    }
+
+    private var nameButton: some View {
+        Button { draft = nickname; editing = true } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(salutation)
+                    .font(.system(palette.isNormal ? .largeTitle : palette.isDark ? .title : .title2,
+                                  design: palette.theme == .day ? .serif : .rounded, weight: palette.isNormal ? .heavy : .bold))
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(palette.secondary)
+            }.frame(minHeight: 44)
+        }.buttonStyle(.plain)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityHint("Tilpas dit navn på Hjem")
+    }
+
     private var welcome: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(now.formatted(.dateTime.locale(Locale(identifier: "da_DK")).weekday(.wide).day().month(.wide)))
-                    .font(.subheadline.weight(.medium)).foregroundStyle(palette.secondary)
-                Spacer(minLength: 4)
-                Button(action: openGuide) {
-                    Label(unread ? "Nyt" : "Guide", systemImage: "sparkles")
-                        .font(.subheadline.bold()).padding(.horizontal, 12).padding(.vertical, 7)
-                        .background(palette.card, in: Capsule())
-                        .overlay { Capsule().strokeBorder(palette.iris.opacity(0.35)) }
-                        .frame(minHeight: 44)
-                }.buttonStyle(.plain).foregroundStyle(palette.iris)
-                    .accessibilityLabel(unread ? "Nyt i FadedAI" : "Åbn guiden igen")
-            }
-            Button { draft = nickname; editing = true } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(nickname.isEmpty ? greeting : "\(greeting), \(nickname)")
-                        .font(.system(.largeTitle, design: .rounded).bold()).multilineTextAlignment(.leading)
-                    Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(palette.secondary)
-                }.frame(minHeight: 44)
-            }.buttonStyle(.plain)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityHint("Tilpas dit navn på Hjem")
-        }
-        .background(alignment: .trailing) {
-            if !size.isAccessibilitySize && !solid {
-                HomeRibbon().frame(width: 174, height: 100).offset(x: 24, y: 8)
-                    .opacity(nickname.isEmpty ? 1 : 0.32)
+        VStack(alignment: .leading, spacing: 6) {
+            if palette.isNormal {
+                illustratedGreeting
+            } else {
+                HStack {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if palette.isDark { nameButton }
+                        else { Text("Min dag").font(.title.bold()).accessibilityAddTraits(.isHeader) }
+                        dateLabel
+                    }
+                    Spacer(minLength: 4)
+                    guide
+                }
+                if palette.isDark { clockCard }
+                else { illustratedGreeting }
             }
         }
         .foregroundStyle(palette.text)
@@ -224,41 +339,113 @@ private struct HomeRibbon: View {
         } message: { Text("Bruges kun i din hilsen på denne enhed.") }
     }
 
+    private var illustratedGreeting: some View {
+        let normal = palette.isNormal
+        let showHills = !normal && size <= .xLarge && nickname.count < 17
+        return VStack(alignment: .leading, spacing: 0) {
+            if normal {
+                HStack(spacing: 6) {
+                    dateLabel
+                    Spacer(minLength: 0)
+                    guide.rotationEffect(.degrees(-4))
+                }
+                .padding(.horizontal, 14).padding(.top, 5)
+            }
+            HStack(alignment: .bottom, spacing: 0) {
+                VStack(alignment: .leading, spacing: 8) {
+                    nameButton
+                        .overlay(alignment: .bottomLeading) {
+                            if normal {
+                                HomeMarker().stroke(palette.lime, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                    .frame(width: 72, height: 5).offset(y: 2)
+                                    .accessibilityHidden(true).allowsHitTesting(false)
+                            }
+                        }
+                    if !normal {
+                        Text(planSummary ?? "Hvad vil du nå i dag?").font(.subheadline).privacySensitive()
+                            .foregroundStyle(palette.secondary)
+                    }
+                    if let pcOnline { connection(pcOnline) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 16).padding(.vertical, normal ? 20 : 14)
+                if showHills {
+                    NotebookHills().frame(width: 112, height: 100).padding(.trailing, 10)
+                } else {
+                    Spacer(minLength: normal && size <= .large && nickname.count < 12 ? 96 : 14)
+                }
+            }
+        }
+        .background { HomeSky(subdued: size > .large || nickname.count >= 12) }
+        .clipShape(.rect(cornerRadius: 19))
+        .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(palette.border).allowsHitTesting(false) }
+    }
+
+    private func connection(_ online: Bool) -> some View {
+        Label(online ? "PC tilsluttet" : "PC offline", systemImage: "desktopcomputer")
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 9).padding(.vertical, 6)
+            .background(palette.card, in: Capsule())
+            .overlay { Capsule().strokeBorder(palette.border) }
+    }
+
+    private var clockCard: some View {
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle().stroke(palette.cyan.opacity(0.20), lineWidth: 3)
+                    Circle().trim(from: 0, to: CGFloat(hour * 60 + Calendar.current.component(.minute, from: now)) / 1440)
+                        .stroke(palette.cyan, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: (6..<18).contains(hour) ? "sun.max.fill" : "moon.stars.fill")
+                        .font(.title3).foregroundStyle(palette.actionFill)
+                }
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(now, style: .time).font(.title.bold()).monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(FadedMotion.navigationAnimation(reduceMotion: reduceMotion || calmMotion),
+                                   value: Calendar.current.component(.minute, from: now))
+                    Text("Lokal tid").font(.caption).foregroundStyle(palette.secondary)
+                }
+            }
+            if !size.isAccessibilitySize { Spacer(minLength: 0) }
+            if let pcOnline { connection(pcOnline) }
+            else if let planSummary {
+                Text(planSummary).font(.subheadline.bold()).privacySensitive()
+            }
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background { ChatGlassSurface(radius: 18, colors: [palette.cyan, palette.purple]) }
+    }
+
     private func gateway(_ title: String, symbol: String, tint: Color, detail: String,
                          village: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Image(systemName: symbol).font(.title2).foregroundStyle(tint)
-                    Spacer()
-                    Image(systemName: "arrow.up.right").font(.footnote.bold())
-                }.padding(.bottom, 6).accessibilityHidden(true)
-                Text(title).font(.headline)
-                Text(detail).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(palette.secondary)
+                Label(title, systemImage: symbol)
+                    .font(.subheadline.bold()).foregroundStyle(palette.isNormal ? palette.text : tint)
+                Text(detail).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(palette.isNormal ? palette.text : palette.secondary)
             }
-            .foregroundStyle(palette.text).multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, minHeight: 80, maxHeight: .infinity, alignment: .topLeading)
-            .padding(15)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity, alignment: .leading)
+            .padding(12)
             .background {
-                let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+                let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
                 shape.fill(palette.card)
-                    .overlay(alignment: .topTrailing) {
-                        if !solid, village, let art = VillageAssets.image(named: hour >= 18 || hour < 6
-                            ? "preview_village_night" : "preview_village_day", subdirectory: "previews") {
-                            Image(uiImage: art).resizable().interpolation(.none).scaledToFill()
-                                .frame(width: 128, height: 68).clipped()
-                                .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom))
-                                .mask(LinearGradient(colors: [.clear, .white, .clear], startPoint: .leading, endPoint: .trailing))
-                                .opacity(0.85).accessibilityHidden(true)
+                    .overlay {
+                        if !solid, palette.theme != .oled {
+                            let wash = palette.isNormal && !village ? palette.actionFill : tint
+                            shape.fill(wash.opacity(palette.isNormal ? (village ? 0.17 : 0.42) : palette.isDark ? 0.11 : 0.04))
                         }
                     }
-                    .overlay { shape.fill(LinearGradient(colors: [tint.opacity(0.18), .clear],
-                                                          startPoint: .topLeading, endPoint: .bottomTrailing)) }
-                    .clipShape(shape)
-                    .overlay { shape.strokeBorder(tint.opacity(0.24)) }
+                    .overlay { shape.strokeBorder(palette.border) }
             }
-        }.buttonStyle(.plain)
+        }.buttonStyle(FadedPressStyle())
     }
 }
 

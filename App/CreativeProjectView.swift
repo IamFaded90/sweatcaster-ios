@@ -185,7 +185,7 @@ import AVFAudio
                                     Button("Se hele versionen", systemImage: "doc.text.magnifyingglass") { restoring = version }
                                 }.padding(.vertical, 4)
                             }
-                        }.navigationTitle("Tidligere versioner")
+                        }.musePageSurface().navigationTitle("Tidligere versioner")
                             .toolbar { Button("Luk") { showVersions = false } }
                             .sheet(item: $restoring) { version in
                                 let item = CreativeReview(original: project, action: .proposal(version.project, restoring: true))
@@ -228,7 +228,7 @@ import AVFAudio
                     NavigationStack {
                         List(projects) { item in Button(item.title.isEmpty ? item.kind.rawValue : item.title) {
                             guard save() else { return }; project = item; showLibrary = false
-                        } }
+                        } }.musePageSurface()
                             .navigationTitle("Mine kreative forløb").toolbar { Button("Luk") { showLibrary = false } }
                     }
                 }

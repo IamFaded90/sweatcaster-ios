@@ -136,7 +136,7 @@ extension OfflineStudio {
                 .onScrollPhaseChange { _, phase in if phase == .interacting { resetIdleTimer() } }
             } else { Color.clear }
         }
-        .background { FadedBackground(variant: privateSession ? .privateChat : .standard) }
+        .background { FadedBackground(variant: privateSession ? .privateChat : .studio) }
         .navigationTitle("Indstillinger").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(false)
         .privacySensitive()
@@ -519,7 +519,7 @@ extension OfflineStudio {
                         imageDetailsSheet = nil
                     }
                 }
-            }.navigationTitle("Billedinfo").navigationBarTitleDisplayMode(.inline)
+            }.musePageSurface().navigationTitle("Billedinfo").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Luk") { imageDetailsSheet = nil } }
         }
     }

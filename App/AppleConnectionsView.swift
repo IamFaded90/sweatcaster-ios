@@ -39,7 +39,7 @@ struct AppleConnectionsView: View {
                 Button("Åbn Genveje", systemImage: "square.on.square") {
                     if let url = URL(string: "shortcuts://") { openURL(url) }
                 }
-            }
+            }.museRowSurface()
             Section {
                 NavigationLink {
                     AppleContactView(onChooseNote: onChooseNote)
@@ -58,8 +58,8 @@ struct AppleConnectionsView: View {
                 if !MFMessageComposeViewController.canSendText() {
                     Text("Skriv besked kræver en iPhone, der kan sende SMS eller iMessage.")
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Apple og iPhone")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $composer) { AppleComposer(mode: $0) }
@@ -515,7 +515,7 @@ private struct FadedAlarmView: View {
                 Button("Sæt alarm", systemImage: "alarm") { Task { await schedule() } }
                     .disabled(busy)
                 if let status { Text(status).foregroundStyle(.secondary) }
-            }
+            }.museRowSurface()
             Section("FadedAI-alarmer") {
                 ForEach(alarms, id: \.id) { alarm in
                     if case .fixed(let time)? = alarm.schedule {
@@ -530,8 +530,8 @@ private struct FadedAlarmView: View {
                         }
                     }
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Alarmer")
         .task {
             reload()

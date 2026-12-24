@@ -52,6 +52,8 @@ struct RenderActivityAttributes: ActivityAttributes {
         var playing: Bool? = nil
         var detail: String? = nil
         var filmTitle: String? = nil
+        // Kun et lille stillbillede fra appens egne ressourcer.
+        var portraitJPEG: Data? = nil
     }
 
     let jobKey: String

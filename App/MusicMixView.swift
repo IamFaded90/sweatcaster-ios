@@ -53,6 +53,7 @@ import SwiftUI
                 .sheet(isPresented: $showLicense) {
                     NavigationStack {
                         ScrollView { Text(license).font(.footnote).textSelection(.enabled).padding() }
+                            .musePageSurface()
                             .navigationTitle("Mixtape").toolbar { Button("Luk") { showLicense = false } }
                     }
                 }

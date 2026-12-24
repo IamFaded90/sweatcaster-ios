@@ -64,7 +64,6 @@ struct ChatView: View {
     private let onComposerFocusChange: ((Bool) -> Void)?
     @Environment(\.horizontalSizeClass) private var chatSizeClass
     @Environment(\.scenePhase) var chatScenePhase
-    @State private var chatPortraitIndex = 0
     @State var showHistory = false
     @State private var confirmsClearChat = false
     @State var agentMode = false
@@ -224,13 +223,6 @@ struct ChatView: View {
     @AppStorage(AppStorageKeys.qolReduceMotion) var calmMotion = false
     @AppStorage(AppStorageKeys.qolHaptics) private var haptics = true
 
-    private static let chatPortraits = [
-        "FadedChatPortraitPixel",
-        "FadedChatPortraitSculpture",
-        "FadedChatPortraitPuppet",
-        "FadedChatPortraitIllustrated"
-    ]
-    var chatPortraitName: String { Self.chatPortraits[chatPortraitIndex] }
     /// Én delt aktivitetskilde for chatten: sidemenuens `isBusy` og
     /// statusboblen i overskriften læser præcis dette udtryk, så de aldrig
     /// kan vise hver sin sandhed. Alle veje, der sætter `task`, nulstiller
@@ -242,12 +234,7 @@ struct ChatView: View {
     /// brugeraktivitet, ikke svararbejde — boblen skelner derfor på
     /// `task` alene for teksten "Arbejder…", se `chatStatusBubble`.
     var chatIsBusy: Bool { task != nil || dictation.active }
-    /// Den faktisk valgte bot til statusboblen. Hovedbotten (FadedAI)
-    /// bruger chattens eget portræt ovenfor — samme figur som
-    /// brandmærket og sidemenuens maskot — så her returneres kun en
-    /// anden valgt bot, hvis figur boblen viser med VillageBotAvatar.
-    /// Er ejeren ikke afklaret (ownerNeedsSelection), er der ingen
-    /// valgt bot at vise, og der kan heller ikke køre en opgave.
+    /// Andre bots beholder egen figur. Hovedbotten følger brugerens statusvalg.
     var statusBubbleBot: VillageBot? {
         guard !ownerNeedsSelection,
               let bot = chatOwners.first(where: { $0.id == preferenceOwnerID }),
@@ -262,20 +249,19 @@ struct ChatView: View {
     @ViewBuilder var chatStatusBubble: some View {
         Group {
             if task != nil {
-                FadedStatusBubble(status: status ?? "Arbejder…", tone: .working,
-                                  portraitName: chatPortraitName, bot: statusBubbleBot)
-            } else if readyPulse != 0, readyPulse == completedReplies {
-                // Slutgennemgang punkt 4 (R-1): et netop afsluttet, verificeret
-                // svar vises kort som "Færdig". `completedReplies` øges kun på
-                // succesvejene i ChatTransport/ChatUtilitySheets og er i forvejen
-                // sandhedskilden for succes-haptikken (samme fil, linje ~745).
-                FadedStatusBubble(status: "Færdig", tone: .ready,
-                                  portraitName: chatPortraitName, bot: statusBubbleBot)
+                FadedStatusBubble(status: status ?? "Arbejder…", tone: .working, bot: statusBubbleBot)
             } else if dictation.active {
-                FadedStatusBubble(status: "Dikterer…", tone: .waiting,
-                                  portraitName: chatPortraitName, bot: statusBubbleBot)
+                FadedStatusBubble(status: "Dikterer…", tone: .waiting, bot: statusBubbleBot)
+            } else if readyPulse != 0, readyPulse == completedReplies {
+                // Kun et bekræftet svar fra samme samtale giver en kort kvittering.
+                FadedStatusBubble(status: "Færdig", tone: .ready, bot: statusBubbleBot)
+            } else if !composerFocused && !showHistory {
+                FadedStatusBubble(status: "Klar", tone: .waiting, bot: statusBubbleBot)
             }
         }
+        .onChange(of: sessionID) { _, _ in readyPulse = 0 }
+        .onChange(of: preferenceOwnerID) { _, _ in readyPulse = 0 }
+        .onChange(of: chatIsBusy) { _, busy in if busy { readyPulse = 0 } }
         .onChange(of: completedReplies) { _, newValue in
             guard newValue > 0 else { return }
             readyPulse = newValue
@@ -285,11 +271,6 @@ struct ChatView: View {
             }
         }
     }
-    private var rotatesChatPortrait: Bool {
-        chatVisible && showHistory && chatSearch.isEmpty && !composerFocused && task == nil &&
-        chatScenePhase == .active && !reduceMotion && !calmMotion
-    }
-
     init(api: (any ChatAPI)?, demo: Bool, initialDraft: String, connection: String, storageKey: String,
          onBack: (() -> Void)? = nil, openHome: @escaping () -> Void, openImageStudio: ((String) -> Void)? = nil,
          pcTargetAddress: String? = nil, pcQueueTargetID: String? = nil,
@@ -479,7 +460,7 @@ struct ChatView: View {
             .padding(.horizontal, FadedSpacing.m)
             .disabled(task != nil || dictation.active)
             .onChange(of: agentMode) { showHistory = false }
-            ChatSidebarView(query: $chatSearch, mascot: chatPortraitName, sessions: historySessions, selectedID: sessionID,
+            ChatSidebarView(query: $chatSearch, sessions: historySessions, selectedID: sessionID,
                             isBusy: chatIsBusy, owner: preferenceOwnerID,
                             marks: chatShelf, changeMark: changeShelfMark, activeTurns: agentScopedTurns) {
                 let previous = sessionID
@@ -551,7 +532,7 @@ struct ChatView: View {
                 if !ownerNeedsSelection { chatSetupNotices }
                 Color.clear.frame(height: 1).id("chat-bottom")
             }
-            .padding(FadedSpacing.edge)
+            .padding(.horizontal, FadedSpacing.edge).padding(.vertical, FadedSpacing.s)
         }
         .scrollDismissesKeyboard(.interactively)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -580,7 +561,7 @@ struct ChatView: View {
                 // er åbent. Composerfeltet forbliver nederst i kolonnen.
                 chatStatusBubble
                     .accessibilitySortPriority(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, FadedSpacing.edge)
                     .padding(.top, FadedSpacing.xs)
             }
@@ -611,18 +592,6 @@ struct ChatView: View {
             }
         }
         return column
-            .task(id: rotatesChatPortrait) {
-                guard rotatesChatPortrait else { return }
-                while !Task.isCancelled {
-                    do {
-                        try await Task.sleep(for: .seconds(3))
-                    } catch {
-                        return
-                    }
-                    guard !Task.isCancelled else { return }
-                    chatPortraitIndex = (chatPortraitIndex + 1) % Self.chatPortraits.count
-                }
-            }
             .onChange(of: composerFocused) { _, focused in
                 onComposerFocusChange?(focused)
             }
@@ -851,6 +820,7 @@ struct ChatView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: FadedSpacing.xs))
             : AnyLayout(HStackLayout(spacing: 0))
         return VStack(alignment: .leading, spacing: 4) {
+            chatStatusBubble.frame(maxWidth: .infinity).accessibilitySortPriority(2)
             headingLayout {
                 HStack(spacing: 4) {
                     if !wide {
@@ -879,15 +849,6 @@ struct ChatView: View {
                 .fadedGlassSurface(radius: 22, border: palette.border)
                 .frame(width: 92, alignment: .trailing)
             }
-            // Statusboblen (PRIORITET 3): delt aktivitetskilde med
-            // sidemenuen via chatIsBusy/chatStatusBubble og den faktisk
-            // valgte bots figur. Den står uden for !composerFocused-
-            // porten herunder, så den ikke skjules, når tastaturet
-            // åbnes, mens et svar kører; composerfeltet ligger fast
-            // nederst i kolonnen og berøres ikke af boblen.
-            // UX S19: VoiceOver møder aktuel status før handlingerne.
-            chatStatusBubble
-                .accessibilitySortPriority(2)
             // QoL 02.1: diskret kvittering for, at kladden er gemt under
             // den aktive bot+tråd-nøgle (sættes kun af debounce-
             // gemningen, når skrivningen er sket).

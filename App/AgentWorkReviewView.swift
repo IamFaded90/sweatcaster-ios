@@ -28,7 +28,7 @@ import SwiftUI
                     LabeledContent("Status", value: job.state.title)
                     Text(assessment.title).font(.subheadline.bold()); Text(assessment.detail).font(.caption).foregroundStyle(.secondary)
                     if !job.result.isEmpty { Text(job.result).textSelection(.enabled) }
-                }
+                }.museRowSurface()
                 Section("De gemte kilder") {
                     if let source = job.inputSnapshot, !source.isEmpty { Text(source).textSelection(.enabled) }
                     else if job.inputFileID != nil { Text("Denne ældre opgave har ingen gemt kopi af den anvendte filversion. Den aktuelle fil er ikke bevis for det oprindelige input.").foregroundStyle(.secondary) }
@@ -39,7 +39,7 @@ import SwiftUI
                     }
                     if let code = job.localCode { DisclosureGroup("Koden der blev kørt") { Text(code).font(.system(.footnote, design: .monospaced)).textSelection(.enabled) } }
                     if let id = job.inputFileID, let current = snapshot.files.first(where: { $0.id == id }) { Text("Valgt fil-ID: \(id.uuidString) · aktuelt navn: \(current.name)").font(.caption) }
-                }
+                }.museRowSurface()
                 Section("Hvad er dokumenteret?") {
                     Label("Opgaven er gemt i arbejdsrummet", systemImage: "checkmark.circle")
                     if job.submitted { Label("PC-afsendelse blev journalført før kaldet", systemImage: "desktopcomputer"); Text("Journalføringen alene beviser ikke, at PC’en udførte opgaven.").font(.caption).foregroundStyle(.secondary) }
@@ -49,7 +49,7 @@ import SwiftUI
                         Text("\(artifact.name) · \(artifact.text.utf8.count) byte · \(artifact.updated.formatted(date: .abbreviated, time: .shortened))").font(.caption)
                     }
                     if job.state == .checking { Text("Afventer kontrol af den eksisterende opgave. Den sendes ikke igen herfra.").foregroundStyle(.secondary) }
-                }
+                }.museRowSurface()
                 if let artifact {
                     Section("Resultatet") {
                         Text(artifact.text).textSelection(.enabled)
@@ -59,7 +59,7 @@ import SwiftUI
                             Button("Lad \(bot.name) kontrollere indholdet", systemImage: "checkmark.bubble") { check() }.frame(minHeight: 44).disabled(working || !PhoneModels.isReady(model))
                             Text("En særskilt lokal modelvurdering sammenholder opgaven og de viste input-/resultatuddrag. Den er ikke en garanti for faktuel korrekthed.").font(.caption).foregroundStyle(.secondary)
                         }
-                    }
+                    }.museRowSurface()
                     if let report = job.review {
                         Section(report.automatic == true ? "Automatisk filkontrol" : "Modelvurdering") {
                             if AgentWorkReview.isCurrent(report, job: job, file: artifact) {
@@ -76,7 +76,7 @@ import SwiftUI
                                 }
                                 Text(report.created.formatted(date: .abbreviated, time: .shortened)).font(.caption)
                             } else { Text("Input eller resultat er ændret siden kontrollen. Kør en ny kontrol.").foregroundStyle(.secondary) }
-                        }
+                        }.museRowSurface()
                     }
                 }
                 if let reminders = job.reminders, !reminders.isEmpty {
@@ -89,12 +89,12 @@ import SwiftUI
                                 }.frame(minHeight: 44, alignment: .leading)
                             }
                         }
-                    }
+                    }.museRowSurface()
                 }
                 if job.kind == .browser, job.state != .completed, job.state != .cancelled {
                     Section {
                         NavigationLink("Åbn browseropgaven") { AgentBrowserView(bot: bot, model: model, initialJobID: job.id) }
-                    }
+                    }.museRowSurface()
                 } else if job.state == .running {
                     Section {
                         Button(job.kind == .localCode ? "Stop og gem input" : "Sæt opgaven på pause", systemImage: "pause.circle") {
@@ -102,7 +102,7 @@ import SwiftUI
                             if job.kind == .localCode { runner.stopLocalJob(job.id) }
                             else if runner.active == job.id { runner.pause() }
                         }.frame(minHeight: 44)
-                    }
+                    }.museRowSurface()
                 } else if job.state != .completed && job.state != .cancelled {
                     Section("Fortsæt arbejdet") {
                         if job.kind == .localCode, let code = job.localCode {
@@ -110,12 +110,12 @@ import SwiftUI
                         } else if job.kind != .shortcut, let resume {
                             Button(job.submitted ? "Kontrollér den eksisterende PC-opgave" : job.kind == .computer ? "Send til tilsluttet PC" : "Fortsæt den gemte opgave", systemImage: "arrow.clockwise") { resume(job.id); dismiss() }.frame(minHeight: 44).disabled(working)
                         } else { Text("Genveje genstartes fra arbejdsrummet efter gennemgang af deres kvittering.").font(.caption) }
-                    }
+                    }.museRowSurface()
                 }
-            } else { ContentUnavailableView("Opgaven findes ikke længere", systemImage: "tray") }
-            if working { ProgressView("Kontrollerer lokalt…"); Button("Stop kontrollen") { operation?.cancel() }.frame(minHeight: 44) }
-            if let notice { Text(notice).foregroundStyle(.secondary) }
-        }.scrollContentBackground(.hidden).background { FadedBackground() }
+            } else { ContentUnavailableView("Opgaven findes ikke længere", systemImage: "tray").museRowSurface() }
+            if working { ProgressView("Kontrollerer lokalt…").museRowSurface(); Button("Stop kontrollen") { operation?.cancel() }.frame(minHeight: 44).museRowSurface() }
+            if let notice { Text(notice).foregroundStyle(.secondary).museRowSurface() }
+        }.musePageSurface()
             .navigationTitle("Kilder og resultat").navigationBarTitleDisplayMode(.inline)
             .onAppear { refresh() }.onDisappear { operation?.cancel() }
             .onReceive(NotificationCenter.default.publisher(for: AgentWorkspaceRunner.changed)) { event in

@@ -65,6 +65,7 @@ import UIKit
     // QoL 08-4 (Plan 5): skyderens position huskes mellem sammenligninger.
     @AppStorage("fadedai.workbench.compareFraction") private var compareFraction = 0.5
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
     @Environment(\.scenePhase) private var phase
 
     init(bot: VillageBot, api: LiveAPI?, prompt: String = "", reference: Data? = nil,
@@ -86,7 +87,11 @@ import UIKit
                 LazyVStack(alignment: .leading, spacing: 18) {
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Billeder med \(bot.name)").font(.title2.bold())
+                            if palette.isNormal {
+                                MuseIllustratedHeader("Billeder med \(bot.name)", pose: .studio)
+                            } else {
+                                Text("Billeder med \(bot.name)").font(.title2.bold())
+                            }
                             MuseStudioDevice(onPC: $onPC).disabled(api == nil || task != nil)
                             if onPC, let api, first == nil, second == nil, !firstLoading, !secondLoading {
                                 PCMediaProfiles(kind: .image, api: api, scope: PCBotToolScope(owner: bot.id, target: api.queueTargetID), initialPrompt: prompt).disabled(task != nil)
@@ -99,7 +104,7 @@ import UIKit
                             }
                             TextField("Beskriv billedet eller ændringen", text: $prompt, axis: .vertical).lineLimit(3...8)
                                 .padding(14)
-                                .background(FadedBrand.raised.opacity(0.75), in: .rect(cornerRadius: 16))
+                                .background(palette.inputFill, in: .rect(cornerRadius: 16))
                             ChatPhotoPicker(photo: $first, loading: $firstLoading, onError: { notice = $0 }, addTitle: "Reference 1", replaceTitle: "Skift reference 1")
                             if first != nil {
                                 ChatPhotoPicker(photo: $second, loading: $secondLoading, onError: { notice = $0 }, addTitle: "Reference 2", replaceTitle: "Skift reference 2")
@@ -187,10 +192,8 @@ import UIKit
                     }
                 }.padding()
             }
-            .background { MuseStudioBackground() }
-            .environment(\.fadedPalette, FadedPalette())
-            .preferredColorScheme(.dark)
-            .tint(FadedBrand.sky)
+            .background { FadedBackground(variant: .studio) }
+            .tint(palette.cyan)
             .navigationTitle("Billeder i chat")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Tilbage til chat") { dismiss() } } }
             .sheet(isPresented: $downloads) { PhoneModelsView(initialImages: true) }

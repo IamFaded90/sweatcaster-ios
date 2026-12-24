@@ -53,7 +53,7 @@ struct GrokTemplateReceipt: Decodable, Sendable {
                             .foregroundStyle(palette.coralText)
                     }
                     if let notice { Text(notice).foregroundStyle(palette.coralText) }
-                }
+                }.museRowSurface()
                 if let result = currentResult {
                     Section("Din botkladde") {
                         Text(result.name).font(.headline)
@@ -63,11 +63,10 @@ struct GrokTemplateReceipt: Decodable, Sendable {
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                         Link("Se kilden hos Grok", destination: result.source)
-                    }
+                    }.museRowSurface()
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background { FadedBackground() }
+            .musePageSurface()
             .foregroundStyle(palette.text)
             .navigationTitle("Fra Grok Bot")
             .navigationBarTitleDisplayMode(.inline)

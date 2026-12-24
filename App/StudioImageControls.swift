@@ -583,6 +583,7 @@ extension OfflineStudio {
                 .buttonStyle(.bordered)
             }
             .padding(FadedSpacing.edge)
+            .musePageSurface()
             .navigationTitle("Markér området")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

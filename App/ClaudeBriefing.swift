@@ -84,7 +84,7 @@ struct ClaudeBriefingView: View {
                     Text("Listen over viste indlæg kunne ikke gemmes på enheden. De viste indlæg kan derfor blive vist igen ved næste åbning.")
                         .font(.caption).foregroundStyle(.orange)
                 }
-            }
+            }.museRowSurface()
             Section("Din briefing") {
                 if items.isEmpty {
                     Text("Intet nyt lige nu. Når vagter finder noget, eller der forberedes et resultat til dig, står det her.")
@@ -103,8 +103,8 @@ struct ClaudeBriefingView: View {
                     }
                     .padding(.vertical, 2)
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Din briefing")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { reload() }

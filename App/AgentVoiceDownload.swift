@@ -566,7 +566,7 @@ extension AgentVoiceDownload {
                 }
                 Text("Prøver læses kun op på telefonen. Stemmen ændres først, når du trykker på Vælg.")
                     .font(.footnote).foregroundStyle(.secondary)
-            }
+            }.museRowSurface()
             if !ready.isEmpty {
                 Section("Sammenlign samme tekst") {
                     TextField("Din egen testtekst (valgfri)", text: $sample, axis: .vertical)
@@ -588,13 +588,13 @@ extension AgentVoiceDownload {
                 }
                 Text("På dansk prioriterer Hurtigst Supertonic og Mest naturlig Plapre. På engelsk kræver alle tre automatiske valg Phonon (USA). Egne optagelser kræver et fast valg.")
                     .font(.footnote).foregroundStyle(.secondary)
-            }
+            }.museRowSurface()
             if let message = catalog.nativeNotice { Text(message).font(.callout) }
             let packs: [NativeVoicePack] = language == "en-US" ? [.phonon, .pocket, .supertonic, .plapre] : NativeVoicePack.allCases
             ForEach(packs) { pack in
                 packRow(pack)
             }
-        }
+        }.musePageSurface()
         .navigationTitle("Stemmecenter")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: ready.map(\.id), initial: true) { _, ids in

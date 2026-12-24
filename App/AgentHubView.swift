@@ -314,6 +314,7 @@ import PhoneAgentCore
             ?? (basicRemoteAgentID == nil && basicBotID == nil && bots.isEmpty ? remoteAgents.first : nil)
         return ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.edge) {
+                MuseIllustratedHeader("Agenter og hold", pose: .network)
                 if !bots.isEmpty || !remoteAgents.isEmpty {
                     HStack {
                         Image(systemName: "magnifyingglass")
@@ -358,7 +359,7 @@ import PhoneAgentCore
     private func localAgentActions(_ bot: VillageBot) -> some View {
         VStack(alignment: .leading, spacing: FadedSpacing.edge) {
             HStack(alignment: .center, spacing: FadedSpacing.edge) {
-                VillageBotAvatar(bot: bot, size: 94, radius: 22).accessibilityHidden(true)
+                Image(systemName: "person.crop.circle").font(.title).foregroundStyle(palette.iris).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(VillageDeskIdentity.title(for: bot, in: renderedBots)).font(.title.bold()).accessibilityAddTraits(.isHeader)
                     if !demoVillage, let job = AgentWorkProjection.ordered(phoneAgent.records.filter { $0.owner == bot.id }).first {
@@ -606,11 +607,6 @@ import PhoneAgentCore
                                                     openProfile: { localBot = $0 }, openWork: onExperimentalAction)
                         }
                         if offline {
-                            // Færdiggørelsesrunde (22.12.2026): statusboblen
-                            // forbundet til hubbens eksisterende offline-tilstand
-                            // — samme `offline`-bool som teksten herunder og
-                            // agentkortenes .offline-status. Ingen ny måling.
-                            FadedStatusBubble(status: "Offline", tone: .offline)
                             Label("Forbindelsen til PC’en er afbrudt.", systemImage: "cloud.rain")
                                 .font(.subheadline).foregroundStyle(palette.secondary)
                         }
@@ -817,7 +813,7 @@ import PhoneAgentCore
                     if bot.pcJobQueued {
                         LabeledContent("Årsag", value: "En PC-opgave venter i køen")
                     }
-                }
+                }.museRowSurface()
                 Section("Overdragelse") {
                     // 10D: forhåndsvisningen viser præcis, hvad der deles
                     // (aktuel opgave, rum og evt. medbragt fil/klip), og
@@ -856,8 +852,8 @@ import PhoneAgentCore
                         Text("Vælg en modtager for at se forhåndsvisningen. Intet deles, før du selv gennemfører det på bottens computer.")
                             .font(.footnote).foregroundStyle(palette.secondary)
                     }
-                }
-            }
+                }.museRowSurface()
+            }.musePageSurface()
             .navigationTitle(bot.displayName)
             .toolbar { Button("Luk") { inspectedLifeBot = nil } }
         }
@@ -1175,7 +1171,7 @@ import PhoneAgentCore
                 if detailAgentID == agent.id, let detailError {
                     RetryNotice(message: detailError) { Task { await loadDetails(agent.id) } }
                 }
-                Section("Status") { Text("\(status(agent.status)) · \(agent.xp) XP") }
+                Section("Status") { Text("\(status(agent.status)) · \(agent.xp) XP") }.museRowSurface()
                 Section("Historik") {
                     if history.isEmpty && !loading { Text("Ingen historik at vise.") }
                     ForEach(history) { item in
@@ -1185,12 +1181,12 @@ import PhoneAgentCore
                             if let summary = item.summary { Text(summary) }
                         }
                     }
-                }
+                }.museRowSurface()
                 Section("Værktøjskald") {
                     let tools = history.filter { $0.kind == "tool_call" }
                     if tools.isEmpty && !loading { Text("Ingen værktøjskald at vise.") }
                     ForEach(tools) { item in Text(item.tool_name ?? item.title) }
-                }
+                }.museRowSurface()
                 Section("Hukommelse") {
                     if memory.isEmpty && !loading { Text("Ingen hukommelse at vise.") }
                     ForEach(memory) { item in
@@ -1199,8 +1195,8 @@ import PhoneAgentCore
                             Text(item.summary)
                         }
                     }
-                }
-            }.navigationTitle(agent.name)
+                }.museRowSurface()
+            }.musePageSurface().navigationTitle(agent.name)
                 .toolbar { Button("Luk") { details = nil } }
                 .task(id: agent.id) { await loadDetails(agent.id) }
         }
@@ -1225,7 +1221,7 @@ import PhoneAgentCore
                             .foregroundStyle(item.earned_at == nil ? Color.secondary : Color.orange)
                     }.frame(minHeight: 56)
                 }
-            }.navigationTitle("Achievements")
+            }.musePageSurface().navigationTitle("Achievements")
                 .toolbar { Button("Luk") { achievements = false } }
                 .task { await loadBadges() }
         }

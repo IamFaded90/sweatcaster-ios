@@ -143,7 +143,7 @@ struct ClaudeCapabilityRegistryView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 Text("Et nyt evnetjek kan ikke startes herfra: Tjekket skal bruge den aktive chats PC-forbindelse og samtalens værktøjer, som denne side ikke har. En telefon-kun-kørsel herfra ville fejlagtigt melde PC'en som ”manglende” i registeret, så knappen findes bevidst ikke. Kør tjekket fra en chat i stedet — resultaterne lander her af sig selv.")
                     .font(.callout).foregroundStyle(.secondary)
-            }
+            }.museRowSurface()
             Section("Evner") {
                 if book.records.isEmpty {
                     Text("Ingen evner registreret endnu. Registeret fyldes, når evnetjekket køres fra en chat, og når handlinger lykkes eller fejler. En evne vises først som klar, når en kontrol faktisk er lykkedes.")
@@ -177,8 +177,8 @@ struct ClaudeCapabilityRegistryView: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(record.name). Tilstand: \(status.title).")
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Evne-register")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { book = ClaudeCapabilityStore.load() }

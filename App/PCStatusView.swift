@@ -42,7 +42,42 @@ struct PCStatusView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.section) {
-                FadedSignature()
+                MuseIllustratedHeader("Din PC.\nUnder kontrol.", pose: .pc)
+                if let api {
+                    selectedPCHeader(api)
+                    PCLiveMetrics(api: api, refreshCount: refreshCount)
+                    PCSetupOverview(api: api, refreshCount: refreshCount, status: $setupResult)
+                    if let snapshot, snapshot.request == request {
+                        ForEach(snapshot.rows) { row in featureRow(row) }
+                        Text("Tjekket \(snapshot.checkedAt.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption).foregroundStyle(palette.secondary)
+                    } else {
+                        LoadingSkeleton(label: "Tjekker øvrige funktioner på PC’en…")
+                    }
+                } else {
+                    FadedEmptyState(icon: "desktopcomputer", title: "Ingen parret PC",
+                                    detail: "Forbind til din PC under Indstillinger → Forbindelse. Demo har ingen PC-status.")
+                }
+                reportActions
+            }
+            .padding(FadedSpacing.edge)
+            .frame(maxWidth: 640).frame(maxWidth: .infinity)
+        }
+        .background { FadedBackground() }
+        .foregroundStyle(palette.text)
+        .navigationTitle("PC-status")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Button("Tjek PC'en igen", systemImage: "arrow.clockwise") { refreshCount += 1 }
+                .disabled(api == nil)
+        }
+        .task(id: request) { await refresh() }
+    }
+
+    private var reportActions: some View {
+        FadedCard(size: .compact) {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                FadedSectionLabel("Fejlrapport")
                 // S19: delevejen bruger den samme rensede rapport som kopiér-knappen.
                 ShareLink(item: sanitizedErrorReport) {
                     Label("Del fejlstatus", systemImage: "square.and.arrow.up").frame(minHeight: 44)
@@ -58,35 +93,8 @@ struct PCStatusView: View {
                 .frame(minHeight: 44)
                 Text("Rapporten indeholder kun versioner og status — ingen nøgler eller adgangskoder.")
                     .font(.caption).foregroundStyle(palette.secondary)
-                if let api {
-                    selectedPCHeader(api)
-                    PCLiveMetrics(api: api, refreshCount: refreshCount)
-                    PCSetupOverview(api: api, refreshCount: refreshCount, status: $setupResult)
-                    if let snapshot, snapshot.request == request {
-                        if let latest = samples.first { connectionRow(latest) }
-                        ForEach(snapshot.rows) { row in featureRow(row) }
-                        Text("Tjekket \(snapshot.checkedAt.formatted(date: .omitted, time: .shortened))")
-                            .font(.caption).foregroundStyle(palette.secondary)
-                    } else {
-                        LoadingSkeleton(label: "Tjekker øvrige funktioner på PC’en…")
-                    }
-                } else {
-                    FadedEmptyState(icon: "desktopcomputer", title: "Ingen parret PC",
-                                    detail: "Forbind til din PC under Indstillinger → Forbindelse. Demo har ingen PC-status.")
-                }
             }
-            .padding(FadedSpacing.edge)
-            .frame(maxWidth: 640).frame(maxWidth: .infinity)
         }
-        .background { FadedBackground() }
-        .foregroundStyle(palette.text)
-        .navigationTitle("PC-status")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            Button("Tjek PC'en igen", systemImage: "arrow.clockwise") { refreshCount += 1 }
-                .disabled(api == nil)
-        }
-        .task(id: request) { await refresh() }
     }
 
     private var statusReport: String {
@@ -129,39 +137,39 @@ struct PCStatusView: View {
     // route and the latest measurement. The status badge only turns green from an
     // actual successful measurement, so a powered-off PC never looks live.
     private func selectedPCHeader(_ api: LiveAPI) -> some View {
-        let latest = samples.first
-        return FadedCard(size: .standard, accent: palette.cyan) {
+        let latest = snapshot?.request.targetID == api.queueTargetID ? samples.first : nil
+        return FadedCard(size: .compact, accent: palette.iris) {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                Label("Valgt PC", systemImage: "desktopcomputer").font(FadedTypography.action)
-                Text("Parret PC via \(api.server.profile.route)")
-                    .font(.footnote).foregroundStyle(palette.secondary)
-                if let latest {
-                    FadedBadge(latest.milliseconds == nil ? "Intet svar" : "Forbundet",
-                               tone: latest.milliseconds == nil ? .warning : .success)
-                    Text("Sidste måling \(latest.checkedAt.formatted(date: .omitted, time: .shortened)) · \(latest.status)")
-                        .font(.caption).foregroundStyle(palette.secondary)
-                } else {
-                    FadedBadge("Ikke målt endnu", tone: .info)
-                    Text("Forbindelsen til den valgte PC måles, når siden åbnes.")
-                        .font(.caption).foregroundStyle(palette.secondary)
+                HStack(spacing: 10) {
+                    Image(systemName: "desktopcomputer").font(.title2)
+                        .foregroundStyle(palette.iris).frame(width: 42, height: 42)
+                        .background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Parret PC").font(.headline)
+                        Text(api.server.profile.route).font(.subheadline).foregroundStyle(palette.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if let latest {
+                        FadedBadge(latest.milliseconds == nil ? "Intet svar" : "Forbundet",
+                                   tone: latest.milliseconds == nil ? .warning : .success)
+                    } else {
+                        FadedBadge("Ikke målt endnu", tone: .info)
+                    }
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func connectionRow(_ latest: ConnectionSample) -> some View {
-        FadedCard(size: .compact, accent: latest.milliseconds == nil ? palette.coral : palette.cyan) {
-            VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                Label("Forbindelse · \(latest.profile.route)", systemImage: "network").font(FadedTypography.action)
-                FadedBadge(latest.status, tone: latest.milliseconds == nil ? .warning : .success)
-                if samples.count > 1 {
-                    DisclosureGroup("Seneste målinger") {
-                        ForEach(samples) { sample in
-                            Text("\(sample.checkedAt.formatted(date: .omitted, time: .shortened)) · \(sample.status)")
-                                .font(.footnote).foregroundStyle(palette.secondary)
-                        }
-                    }.frame(minHeight: 44, alignment: .leading)
+                if let latest {
+                    Text("Sidste måling \(latest.checkedAt.formatted(date: .omitted, time: .shortened)) · \(latest.status)")
+                        .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                    if samples.count > 1 {
+                        DisclosureGroup("Seneste målinger") {
+                            ForEach(samples) { sample in
+                                Text("\(sample.checkedAt.formatted(date: .omitted, time: .shortened)) · \(sample.status)")
+                                    .font(.footnote.monospacedDigit()).foregroundStyle(palette.secondary)
+                            }
+                        }.frame(minHeight: 44, alignment: .leading)
+                    }
+                } else {
+                    Text("Forbindelsen måles, når siden åbnes.").font(.caption).foregroundStyle(palette.secondary)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }

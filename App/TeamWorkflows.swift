@@ -244,7 +244,7 @@ private struct TeamWorkflowTurn: Identifiable {
             }
             VStack(spacing: 0) {
                 Text("Flere hoveder.").foregroundStyle(palette.text)
-                Text("Én samtale.").foregroundStyle(FadedBrand.gradient)
+                Text("Én samtale.").foregroundStyle(palette.cyan)
             }
             .font(.largeTitle.weight(.semibold))
             .accessibilityElement(children: .combine)

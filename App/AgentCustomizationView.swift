@@ -231,7 +231,7 @@ import PhoneAgentCore
                     .disabled(runID != nil || fields.isEmpty || request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if runID != nil { ProgressView("Skriver profilforslag…") }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
-                }
+                }.museRowSurface()
                 ForEach(AgentProfileDraft.Field.allCases.filter { changes[$0] != nil }, id: \.self) { field in
                     Section(field.title) {
                         if let previous = base[field], !previous.isEmpty {
@@ -250,7 +250,7 @@ import PhoneAgentCore
                             .foregroundStyle(.secondary)
                     }
                 }
-            }
+            }.musePageSurface()
             .navigationTitle("Profilforslag på iPhone")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } } }

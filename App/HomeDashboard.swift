@@ -100,6 +100,7 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
     let unreadGuide: Bool
     let demo: Bool
     let activeTab: Bool
+    let pcOnline: Bool?
     let openWork: () -> Void
     let openChat: () -> Void
     let openVillage: () -> Void
@@ -107,7 +108,7 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
     let openCamera: () -> Void
     @ObservedObject private var journal = PhoneAgentCoordinator.shared
     @State private var showPlan = false
-    @State private var planSummary: String?
+    @State private var plan: DayPlan.Draft?
     @AppStorage("fadedai.home.nextEvent") private var includeCalendar = false
     @AppStorage("fadedai.home.reminders") private var includeReminders = false
     @State private var reminder: String?
@@ -116,27 +117,28 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
     @AppStorage(PhoneResultPin.key) private var pinnedResults = "{}"
     @Environment(\.scenePhase) private var phase
     @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         let pin = PhoneResultPin.id(for: ChatView.mainPreferenceOwnerID, in: pinnedResults)
         let spotlight = activeTab && !demo && phase == .active
             ? HomeWork.focus(journal.records, owner: ChatView.mainPreferenceOwnerID, pin: pin, now: clock) : nil
+        let today = activeTab && !demo && phase == .active && !showPlan
+            ? Calendar.current.startOfDay(for: clock) : nil
+        let tasks = today.flatMap { date in
+            plan.flatMap { Calendar.current.isDate($0.day, inSameDayAs: date) ? $0.tasks : nil }
+        }?.filter { !$0.skip && $0.receipt == nil } ?? []
         FadedDashboardHero(entry: entry, demo: demo, openChat: openChat, openCamera: openCamera,
                            openPlan: { if demo { openPlan() } else { showPlan = true } },
                            openVillage: openVillage, openGuide: openGuide, unread: unreadGuide,
-                           planSummary: demo || phase != .active ? nil : planSummary, now: clock)
-            .task(id: activeTab && !showPlan && !demo && phase == .active) {
-                guard activeTab, !showPlan, !demo, phase == .active else { planSummary = nil; return }
+                           planSummary: summary(tasks), pcOnline: pcOnline, now: clock)
+            .task(id: today) {
+                guard let today else { plan = nil; return }
                 let owner = ChatView.mainPreferenceOwnerID
-                let summary = await Task.detached(priority: .utility) { () -> String? in
-                    guard let saved = try? DayPlan.Store(botID: owner).load(),
-                          let day = saved.first(where: { Calendar.current.isDateInToday($0.day) }) else { return nil }
-                    let open = day.tasks.filter { !$0.skip && $0.receipt == nil }
-                    let minutes = open.reduce(0) { $0 + min(240, max(0, $1.minutes)) }
-                    guard minutes > 0 else { return "Du har en gemt dagsplan." }
-                    let count = open.count == 1 ? "1 opgave" : "\(open.count) opgaver"
-                    return "\(count) i din kladde · \(minutes) min. uden pauser"
+                let draft = await Task.detached(priority: .utility) { () -> DayPlan.Draft? in
+                    let saved = try? DayPlan.Store(botID: owner).load()
+                    return saved?.first { Calendar.current.isDate($0.day, inSameDayAs: today) }
                 }.value
-                if !Task.isCancelled { planSummary = summary }
+                if !Task.isCancelled { plan = draft }
             }
             .sheet(isPresented: $showPlan) { DayPlanDestination(owner: ChatView.mainPreferenceOwnerID) }
             .task(id: activeTab && !showPlan && !demo && phase == .active) {
@@ -146,32 +148,13 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
                     do { try await Task.sleep(for: .seconds(60)) } catch { return }
                 }
             }
-        if activeTab && !demo && includeReminders && phase == .active {
-            NavigationLink {
-                AppleScheduleView(kind: .reminders, onChooseNote: nil)
-            } label: {
-                label("Påmindelser", reminder ?? "Åbn Påmindelser", "checklist")
-                    .padding(.horizontal, 14).fadedGlassSurface(radius: 18)
-            }.buttonStyle(.plain).privacySensitive()
-                .task(id: Calendar.current.dateInterval(of: .hour, for: clock)?.start) {
-                    await refreshReminders()
-                }
-                .onDisappear { reminder = nil }
-        }
-        if activeTab && !demo && includeCalendar && phase == .active {
-            NavigationLink {
-                AppleScheduleView(kind: .calendar, onChooseNote: nil)
-            } label: {
-                label("Næste aftale", appointment ?? "Åbn Kalender", "clock")
-                    .padding(.horizontal, 14).fadedGlassSurface(radius: 18)
-            }.buttonStyle(.plain).privacySensitive()
-                .task(id: Calendar.current.dateInterval(of: .minute, for: clock)?.start) { await refreshNextEvent() }
-                .onDisappear { appointment = nil }
+        if activeTab && !demo && phase == .active && (!tasks.isEmpty || includeCalendar || includeReminders) {
+            agenda(tasks)
         }
         if let item = spotlight {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text("Dit arbejde").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    Text("Dit arbejde").font(.headline).accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button("Vis alle", action: openWork).foregroundStyle(palette.iris).frame(minHeight: 44)
                 }
@@ -195,6 +178,89 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
             }.foregroundStyle(palette.text)
         }
         if !demo { PinnedPhoneResult(owner: ChatView.mainPreferenceOwnerID) }
+    }
+
+    private func summary(_ tasks: [DayPlan.Task]) -> String? {
+        guard !tasks.isEmpty else { return nil }
+        let minutes = tasks.reduce(0) { $0 + min(240, max(0, $1.minutes)) }
+        let count = tasks.count == 1 ? "1 opgave" : "\(tasks.count) opgaver"
+        return "\(count) · \(minutes) min."
+    }
+
+    private func agenda(_ tasks: [DayPlan.Task]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("I dag")
+                    .font(palette.theme == .day ? .system(.title3, design: .serif, weight: .semibold) : .headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Se planen") { showPlan = true }
+                    .font(.subheadline.bold()).foregroundStyle(palette.iris).frame(minHeight: 44)
+            }
+            ForEach(tasks.prefix(3)) { task in
+                Button { showPlan = true } label: {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            Rectangle().fill(palette.border).frame(width: 1)
+                            Circle().fill(palette.theme == .day ? palette.notebookAction : palette.isDark ? palette.iris : palette.actionFill)
+                                .frame(width: 10, height: 10)
+                                .overlay { Circle().strokeBorder(palette.text.opacity(0.35)) }
+                        }
+                        .frame(width: 12).accessibilityHidden(true)
+                        let layout = typeSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                            : AnyLayout(HStackLayout(spacing: 8))
+                        layout {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(task.title).font(.subheadline.weight(.semibold))
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                                if let earliest = task.notBefore {
+                                    Text("Kladde · tidligst \(earliest, style: .time)")
+                                        .font(.caption).foregroundStyle(palette.secondary)
+                                } else {
+                                    Text("Kladde").font(.caption).foregroundStyle(palette.secondary)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                            Text("\(task.minutes) min.").font(.caption.monospacedDigit())
+                                .foregroundStyle(palette.secondary)
+                        }
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(palette.iris)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 50).contentShape(Rectangle())
+                }.buttonStyle(FadedPressStyle())
+                if palette.theme == .day && task.id != tasks.prefix(3).last?.id {
+                    Divider().overlay(palette.border).padding(.leading, 22)
+                }
+            }
+            scheduleLinks
+        }
+        .multilineTextAlignment(.leading).foregroundStyle(palette.text).privacySensitive()
+        .padding(.horizontal, 14).padding(.bottom, 8)
+        .fadedGlassSurface(radius: 17, tint: palette.card, border: palette.border)
+    }
+
+    @ViewBuilder private var scheduleLinks: some View {
+        if activeTab && !demo && includeReminders && phase == .active {
+            NavigationLink {
+                AppleScheduleView(kind: .reminders, onChooseNote: nil)
+            } label: {
+                label("Påmindelser", reminder ?? "Åbn Påmindelser", "checklist")
+            }.buttonStyle(.plain).privacySensitive()
+                .task(id: Calendar.current.dateInterval(of: .hour, for: clock)?.start) {
+                    await refreshReminders()
+                }
+                .onDisappear { reminder = nil }
+        }
+        if activeTab && !demo && includeCalendar && phase == .active {
+            NavigationLink {
+                AppleScheduleView(kind: .calendar, onChooseNote: nil)
+            } label: {
+                label("Næste aftale", appointment ?? "Åbn Kalender", "clock")
+            }.buttonStyle(.plain).privacySensitive()
+                .task(id: Calendar.current.dateInterval(of: .minute, for: clock)?.start) { await refreshNextEvent() }
+                .onDisappear { appointment = nil }
+        }
     }
 
     private func refreshReminders() async {
@@ -261,8 +327,8 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
     }
 
     private func label(_ title: String, _ detail: String, _ icon: String) -> some View {
-        HStack(spacing: 13) {
-            Image(systemName: icon).foregroundStyle(palette.iris).frame(width: 42, height: 42)
+        HStack(spacing: 10) {
+            Image(systemName: icon).foregroundStyle(palette.iris).frame(width: 30, height: 30)
                 .background(palette.iris.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline).lineLimit(2)
@@ -270,7 +336,7 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(palette.secondary)
-        }.multilineTextAlignment(.leading).padding(.vertical, 14).contentShape(Rectangle())
+        }.multilineTextAlignment(.leading).padding(.vertical, 5).frame(minHeight: 48).contentShape(Rectangle())
     }
 
     private func status(_ item: AgentRecord) -> String {
@@ -332,12 +398,12 @@ private struct HeadquartersCounts {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Hovedkvarter").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Text("Genveje").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
                 Button { panel = .edit } label: {
                     Label("Tilpas", systemImage: "slider.horizontal.3")
                         .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
-                }.accessibilityLabel("Tilpas dit hovedkvarter")
+                }.accessibilityLabel("Tilpas genveje på Hjem")
             }
             if cards.isEmpty {
                 Button("Vælg genveje") { panel = .edit }.frame(minHeight: 44)
@@ -374,9 +440,14 @@ private struct HeadquartersCounts {
             else { open(card) }
         } label: {
             FadedCard(size: .compact) {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack {
-                        Image(systemName: card.icon).font(.title3).foregroundStyle(palette.cyan)
+                        Image(systemName: card.icon).font(.body.weight(.medium))
+                            .foregroundStyle(palette.iris)
+                            .frame(width: 31, height: 31)
+                            .background(palette.isNormal ? palette.actionFill.opacity(0.40) : palette.iris.opacity(0.10),
+                                        in: .rect(cornerRadius: 9))
+                            .rotationEffect(.degrees(palette.isNormal ? -5 : 0))
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(palette.secondary)
                     }.accessibilityHidden(true)
@@ -387,10 +458,10 @@ private struct HeadquartersCounts {
                             .fixedSize(horizontal: false, vertical: true)
                             .privacySensitive()
                     }
-                }.frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
+                }.frame(maxWidth: .infinity, minHeight: 48, alignment: .topLeading)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FadedPressStyle())
         .accessibilityElement(children: .combine)
     }
 
@@ -415,18 +486,18 @@ private struct HeadquartersCounts {
                 }
             } header: { Text("Synlige kort") } footer: {
                 Text("Træk for at flytte et kort. Fjerner du det her, bevarer du funktionen og alle dine data.")
-            }
+            }.museRowSurface()
             Section("Tilføj et kort") {
                 ForEach(HeadquartersCard.allCases.filter { !cards.contains($0) }) { card in
                     Button { save(cards + [card]) } label: {
                         Label(card.title, systemImage: "plus.circle").frame(minHeight: 44)
                     }
                 }
-            }
+            }.museRowSurface()
             Button("Gendan standardkort") { order = HeadquartersCard.initial }
-        }
+        }.musePageSurface()
         .environment(\.editMode, .constant(.active))
-        .navigationTitle("Tilpas hovedkvarter")
+        .navigationTitle("Tilpas genveje")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -436,7 +507,8 @@ extension Home {
     @ViewBuilder var header: some View {
         FadedTodayPanel(entry: model.isDemo ? demoEntry : homeEntry,
                         openGuide: { showHomeGuide = true }, unreadGuide: !model.isDemo && !hasSeenHomeGuide,
-                        demo: model.isDemo, activeTab: selectedHomeTab == Space.brain.rawValue, openWork: { selectSpace(.resume) },
+                        demo: model.isDemo, activeTab: selectedHomeTab == Space.brain.rawValue,
+                        pcOnline: model.isDemo || !showConnectionBanner ? nil : model.connected, openWork: { selectSpace(.resume) },
                         openChat: { homeChatFocus = true; selectSpace(.notes) }, openVillage: openDashboardVillage,
                         openPlan: { showMorningOverview = true }, openCamera: { showFadedCamera = true })
         if !model.isDemo && !privateStudioPresented {

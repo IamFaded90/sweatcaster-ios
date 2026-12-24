@@ -141,23 +141,18 @@ enum LocalAudioPeaks {
     }
 
     @ViewBuilder private func artwork(_ track: MusicTrack) -> some View {
-        // Færdiggørelsesrunde (22.12.2026): statusboblen fra
-        // board 02 forbundet til MusicPlayer.shared's reelle
-        // tilstand — samme kilde som resten af skærmen.
-        // Vises kun ved indlæsning eller aktiv afspilning.
         if player.loading {
-            FadedStatusBubble(status: player.loadingStatus, tone: .working)
-        } else if player.playing {
-            FadedStatusBubble(status: "Spiller nu", tone: .music)
+            Label(player.loadingStatus, systemImage: "hourglass")
+                .font(.subheadline.weight(.medium)).foregroundStyle(palette.secondary)
         }
         Group {
-            MusicCover(url: track.artwork)
+            MusicCover(url: track.artwork, vinylPlaceholder: true)
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: 360)
                 .clipShape(.rect(cornerRadius: 18))
                 .padding(6)
                 .background(MusicEdition.surface(palette), in: .rect(cornerRadius: 24))
-                .shadow(color: MusicEdition.ink.opacity(0.24), radius: 12, y: 6)
+                .shadow(color: MusicEdition.coverShadow(palette), radius: 12, y: 6)
                 .id("artwork-" + String(describing: track.id))
                 .transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion))
         }
@@ -298,7 +293,7 @@ enum LocalAudioPeaks {
     @ViewBuilder private var playerNotices: some View {
         if player.loading { ProgressView(player.loadingStatus) }
         if let notice = player.notice {
-            Text(notice).foregroundStyle(.secondary)
+            Text(notice).foregroundStyle(palette.secondary)
             Button("Prøv sangen igen", systemImage: "arrow.clockwise") { player.retry() }
         }
         Button("Lav eller ændr mit mix", systemImage: "slider.horizontal.3") { showMix = true }.frame(minHeight: 44)

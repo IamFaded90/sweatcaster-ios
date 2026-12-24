@@ -14,7 +14,7 @@ import UIKit
     let videoOnly: Bool
     let onVideoActivity: () -> Void
     @Environment(\.dismiss) var dismiss
-    let palette = FadedPalette()
+    @Environment(\.fadedPalette) var palette
     @AppStorage(AppStorageKeys.lumiPendingVideoJob) private var savedVideoJobID = ""
     @State private var privateVideoJobID = ""
     @State var mode = 0
@@ -106,9 +106,7 @@ import UIKit
 
     var body: some View {
         NavigationStack { lifecycleContent }
-            .environment(\.fadedPalette, FadedPalette())
-            .preferredColorScheme(.dark)
-            .tint(FadedBrand.sky)
+            .tint(palette.cyan)
     }
 
     private var studioLayout: some View {
@@ -147,7 +145,7 @@ import UIKit
                     if mode == 0, !chatReadState.followsLatest {
                         Button(chatReadState.hasUnread ? "Nyt svar" : "Seneste besked", systemImage: "arrow.down") {
                             chatReadState.jumpToLatest(); scroll.scrollTo("latest-lumi-message", anchor: .bottom)
-                        }.buttonStyle(.borderedProminent).tint(FadedBrand.blue).clipShape(Capsule()).padding(12)
+                        }.buttonStyle(.borderedProminent).tint(palette.iris).foregroundStyle(palette.onIris).clipShape(Capsule()).padding(12)
                     }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { promptComposer }
@@ -158,7 +156,7 @@ import UIKit
     private var navigationContent: some View {
         studioLayout
             .padding(16)
-            .background { MuseStudioBackground() }
+            .background { FadedBackground(variant: videoOnly ? .privateChat : .studio) }
             .foregroundStyle(palette.text)
             .navigationTitle(videoOnly ? "Privat video" : "Lumi")
             .navigationBarTitleDisplayMode(.inline)
@@ -345,7 +343,7 @@ import UIKit
                     .sheet(isPresented: $showPhoneVideoStudio) {
                         NavigationStack {
                             ScrollView { PhoneVideoPanel(prompt: $videoDraft, privateSession: true).padding(20) }
-                                .background { MuseStudioBackground() }
+                                .background { FadedBackground(variant: .privateChat) }
                                 .navigationTitle("Video på iPhone").navigationBarTitleDisplayMode(.inline)
                                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { showPhoneVideoStudio = false } } }
                         }
@@ -446,7 +444,7 @@ import UIKit
             }
         }
         .padding(14)
-        .background { ChatGlassSurface(radius: 22, colors: [FadedBrand.pc, FadedBrand.blue]) }
+        .background { ChatGlassSurface(radius: 22, colors: [palette.cyan, palette.iris]) }
         .fadedWorkingBeam(active: busy, pc: true)
         .padding(.vertical, 6)
     }

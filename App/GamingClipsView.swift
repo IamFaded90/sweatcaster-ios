@@ -527,7 +527,7 @@ private struct GamingMontageView: View {
                             }
                         }.disabled(montage.working)
                     }
-                }
+                }.museRowSurface()
                 Section("Brug i agentchatten") {
                     Button("Giv agenten de valgte klip", systemImage: "bubble.left.and.bubble.right") {
                         guard ordered.map(\.id) == selected, publishAgentClipSelection(selected) else { return }
@@ -535,7 +535,7 @@ private struct GamingMontageView: View {
                         dismiss()
                     }.disabled(!(1...3).contains(selected.count) || montage.working || ordered.count != selected.count)
                     Text("Skriv fx: Lav et kort klip med danske undertekster fra mine valgte klip. Din markering er tilgængelig i 15 minutter.").font(.footnote)
-                }
+                }.museRowSurface()
                 Section("2. Vælg format") {
                     Picker("Format", selection: $format) { ForEach(GamingMontageFormat.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                         .disabled(montage.working)
@@ -555,7 +555,7 @@ private struct GamingMontageView: View {
                         }
                     }
                     Text("Klippene samles med deres lyd. Hele billedet bevares, også når klippene har forskellige formater. Montagen gemmes i 1080p ved 30 billeder i sekundet.").font(.footnote)
-                }
+                }.museRowSurface()
                 Section("3. Musik og speak") {
                     GamingSoundtrackView(audio: soundtrack).disabled(montage.working)
                     if soundtrack.mix.music != nil, soundtrack.mix.voice == nil {
@@ -565,7 +565,7 @@ private struct GamingMontageView: View {
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                }
+                }.museRowSurface()
                 Section {
                     if montage.working {
                         ProgressView(value: montage.fraction)
@@ -583,8 +583,8 @@ private struct GamingMontageView: View {
                     if !montage.status.isEmpty { Text(montage.status).font(.callout) }
                     if let result = montage.result { ShareLink(item: result) { Label("Del montage", systemImage: "square.and.arrow.up") } }
                     Text("Montagen gemmes som et nyt klip. Dine originale klip og redigeringer bliver bevaret.").font(.footnote).foregroundStyle(.secondary)
-                }
-            }.navigationTitle("Din montage").navigationBarTitleDisplayMode(.inline)
+                }.museRowSurface()
+            }.musePageSurface().navigationTitle("Din montage").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Færdig") { dismiss() }.disabled(montage.working) } }
                 .interactiveDismissDisabled(montage.working)
         }.onChange(of: scenePhase) { _, phase in if phase == .background { montage.enteredBackground() } }

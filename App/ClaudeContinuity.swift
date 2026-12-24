@@ -82,7 +82,7 @@ struct ClaudeCompactionListView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 Text("Resuméerne oprettes af chatmotoren, når en samtale passerer længdegrænsen. Den tilkobling er Codex' del og er ikke aktiv endnu — derfor kan listen være tom, selv efter lange samtaler.")
                     .font(.callout).foregroundStyle(.secondary)
-            }
+            }.museRowSurface()
             Section("Gemte resumeer") {
                 if book.summaries.isEmpty {
                     Text("Ingen resuméer endnu. De opstår, når en samtale bliver lang nok til at blive samlet.")
@@ -95,8 +95,8 @@ struct ClaudeCompactionListView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Samtaleresuméer")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { book = ClaudeCompactionStore.load() }
@@ -179,7 +179,7 @@ enum ClaudeCheckpointStore {
                     Text("Den sidste ændring kunne ikke gemmes på enheden. Listen kan derfor vise den igen, næste gang du åbner den.")
                         .font(.caption).foregroundStyle(.orange)
                 }
-            }
+            }.museRowSurface()
             Section("Afbrudte opgaver") {
                 ForEach(waiting) { job in
                     VStack(alignment: .leading, spacing: 8) {
@@ -218,8 +218,8 @@ enum ClaudeCheckpointStore {
                         .font(.caption)
                     }
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Fortsæt hvor du slap")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { book = ClaudeCheckpointStore.load() }

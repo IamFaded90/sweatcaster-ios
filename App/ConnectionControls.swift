@@ -35,7 +35,7 @@ import UIKit
                         .font(.headline)
                     FadedDetailText("Seneste tjek her · \(finished.formatted(date: .abbreviated, time: .shortened)). Kør igen efter ændringer.")
                 } else if !progress.isEmpty { FadedDetailText(progress) }
-            } header: { Text("Selvdiagnose og forbindelser") }
+            } header: { Text("Selvdiagnose og forbindelser") }.museRowSurface()
             if !report.isEmpty {
                 group(.attention, "Kræver opmærksomhed")
                 group(.verified, "Kontrolleret")
@@ -45,7 +45,7 @@ import UIKit
         }
         .navigationTitle("Forbindelsestjek")
         .navigationBarTitleDisplayMode(.inline)
-        .scrollContentBackground(.hidden).background { FadedBackground() }
+        .musePageSurface()
         .sheet(isPresented: $showModels) { PhoneModelsView(pcAPI: api) }
         .sheet(isPresented: $showStorage) { PhoneStorageView() }
         .task(id: ticket) { if let ticket { await run(ticket) } }
@@ -93,7 +93,7 @@ import UIKit
                             .font(.subheadline).disabled(ticket != nil)
                     }.padding(.vertical, 4)
                 }
-            }
+            }.museRowSurface()
         }
     }
 

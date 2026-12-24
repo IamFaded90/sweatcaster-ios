@@ -420,7 +420,7 @@ import UIKit
                     Section("Læs Gmail") {
                         disclosure
                         if let pending = task.pending { Text(pending.input).font(.footnote) }
-                    }
+                    }.museRowSurface()
                     Section {
                         ForEach(choices, id: \.self) { id in
                             Button {
@@ -441,7 +441,7 @@ import UIKit
                         Text("Konto")
                     } footer: {
                         Text("Midlertidig adgang udløber ved afslutning, en ny revision eller genstart. Fjern fast adgang i Forbindelser → Adgang og aktivitet.")
-                    }
+                    }.museRowSurface()
                     Section("Forbindelser") {
                         if task.pending?.tool != "parcel_status" {
                             NavigationLink("Forbind eller skift Google-konto") {
@@ -452,6 +452,7 @@ import UIKit
                             ScrollView {
                                 CatalogAccounts(toolkit: "gmail", title: "Gmail", api: nil, session: session).padding()
                             }
+                            .musePageSurface()
                             .navigationTitle("Gmail via Composio")
                             .onDisappear {
                                 if showOptions && phase == .active && connection.enabled && !approving {
@@ -463,7 +464,7 @@ import UIKit
                             Button("Kontrollér Composio-konto igen") { checkComposio() }.disabled(checking)
                         }
                     }.disabled(approving)
-                }
+                }.musePageSurface()
                 .privacySensitive()
                 .navigationTitle("Gmail")
                 .navigationBarTitleDisplayMode(.inline)

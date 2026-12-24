@@ -107,7 +107,7 @@ private struct AgentPrivateKnowledgeStore {
                 Text("Skriv nøgleord eller hele udtryk adskilt med komma. En note kommer kun med, når et af dem står i din besked.")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let error { FadedDetailText(error) }
-            }
+            }.museRowSurface()
             if let book {
                 Section("Noter") {
                     ForEach(book.entries) { entry in
@@ -127,7 +127,7 @@ private struct AgentPrivateKnowledgeStore {
             } else {
                 Button("Indlæs igen") { load() }
             }
-        }
+        }.musePageSurface()
         .navigationTitle("\(bot.name)s viden")
         .task { if book == nil { load() } }
         .sheet(item: $draft) { item in
@@ -179,7 +179,7 @@ private struct AgentPrivateKnowledgeStore {
                 Toggle("Brug noten i chat", isOn: $entry.enabled)
                 if !entry.valid { FadedDetailText("Skriv titel, 1–8 nøgleord og en kort note.") }
                 if let error { FadedDetailText(error) }
-            }
+            }.musePageSurface()
             .navigationTitle("Privat note til agenten")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }

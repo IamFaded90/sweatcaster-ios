@@ -49,7 +49,7 @@ import SwiftUI
                     if busy || capture.processing { ProgressView("Arbejder på iPhone…") }
                     if busy || capture.active || capture.processing { Button("Stop", role: .cancel) { operation?.cancel(); capture.cancel() }.frame(minHeight: 44) }
                     if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently) }
-                }
+                }.museRowSurface()
                 if !proposals.isEmpty {
                     Section("Vælg det, du vil bruge") {
                         ForEach($proposals) { $proposal in
@@ -75,7 +75,7 @@ import SwiftUI
                                 }
                             }.padding(.vertical, 6)
                         }
-                    }
+                    }.museRowSurface()
                 }
                 let otherPending = pending.filter { item in !proposals.contains(where: { $0.id == item.id }) }
                 if !otherPending.isEmpty {
@@ -89,7 +89,7 @@ import SwiftUI
                                 pendingControls(item)
                             }.padding(.vertical, 6)
                         }
-                    }
+                    }.museRowSurface()
                 }
                 if !stored.isEmpty {
                     Section {
@@ -101,9 +101,9 @@ import SwiftUI
                                 if let receipt = entry.receipt { Text(receipt).font(.caption) }
                             }.swipeActions { Button("Fjern uddrag", role: .destructive) { do { try store.remove(entry.id); stored = try store.load() } catch { notice = error.localizedDescription } } }
                         }
-                    } header: { Text("Gemte kilder") } footer: { Text("Fjern uddrag sletter denne kildekopi. Gemte noter fjernes i agentens hukommelse; kalenderaftaler og påmindelser i deres egne apps.") }
+                    } header: { Text("Gemte kilder") } footer: { Text("Fjern uddrag sletter denne kildekopi. Gemte noter fjernes i agentens hukommelse; kalenderaftaler og påmindelser i deres egne apps.") }.museRowSurface()
                 }
-            }.scrollContentBackground(.hidden).background { FadedBackground() }
+            }.musePageSurface()
                 .navigationTitle("Fang og følg op").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Luk") { dismiss() } }
                 .onAppear {

@@ -46,26 +46,26 @@ struct ClaudeFunctionsHubView: View {
                     link("Forberedt til dig", icon: "tray.full", detail: "Færdige resultater, der venter på dit ja") { ClaudePreparedResultsView() }
                     link("Mål og forpligtelser", icon: "target", detail: "Mål med fremdrift og bevis") { ClaudeGoalListView() }
                     link("Fortsæt hvor du slap", icon: "arrow.counterclockwise.circle", detail: "Afbrudte opgaver med delresultater") { ClaudeCheckpointListView(api: api) }
-                }
+                }.museRowSurface()
                 Section("Tillid og kontrol") {
                     link("Kontrol af færdigt arbejde", icon: "checkmark.seal", detail: "Intet er færdigt, før det er kontrolleret") { ClaudeVerificationView() }
                     link("Evne-register", icon: "list.bullet.clipboard", detail: "Hvornår evner sidst lykkedes i virkeligheden") { ClaudeCapabilityRegistryView() }
                     link("Samtaleresumeer", icon: "doc.text.magnifyingglass", detail: "Hvad der er bevaret fra lange samtaler") { ClaudeCompactionListView() }
                     link("Delingsregler", icon: "person.badge.key", detail: "Hvad der må deles med hvem — og hvad der aldrig må") { ClaudeSharingRulesView() }
                     link("Personer og relationer", icon: "person.2", detail: "Dine egne noter om personer, med kilde") { ClaudeRelationsView() }
-                }
+                }.museRowSurface()
                 Section("Systemet selv") {
                     link("Proaktivitet", icon: "bell.badge", detail: "Hvad der må meldes uopfordret — og hvornår") { ClaudeProactivitySettingsView() }
                     link("Forbedringsforslag", icon: "lightbulb", detail: "Forslag fra virkelige hændelser, klar til dit ja/nej") { ClaudeImprovementInboxView() }
                     link("Vedligeholdelse", icon: "wrench.and.screwdriver", detail: "Log over systemets egne gennemgange") { ClaudeMaintenanceLogView() }
                     link("Overdragelser", icon: "arrow.left.arrow.right", detail: "Resultater mellem bots, med beviser") { ClaudeHandoffInboxView() }
                     link("Peg på målet", icon: "scope", detail: "Markører på skærmbilleder til fjernstyring") { ClaudeGroundingDemoView() }
-                }
+                }.museRowSurface()
                 Section("Om lagene") {
                     Text("Disse funktioner er bygget som nye lag oven på det, appen allerede kan. De ændrer ikke eksisterende data. Hvor en del kræver arbejde på PC’en eller i baggrunden, står det ærligt i funktionsbeskrivelsen — det, du ser her, er delen på telefonen.")
                         .font(.caption).foregroundStyle(.secondary)
-                }
-            }
+                }.museRowSurface()
+            }.musePageSurface()
             .navigationTitle("Muse-funktioner")
             .onAppear { checkStorage() }
             .navigationBarTitleDisplayMode(.inline)

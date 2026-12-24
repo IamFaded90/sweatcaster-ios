@@ -71,11 +71,12 @@ struct PCModelsView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: FadedSpacing.action) {
-                FadedSignature()
-                FadedDetailText("Vælg en model til PC-chat. PC’en indlæser den, når du sender en besked.")
+            LazyVStack(alignment: .leading, spacing: FadedSpacing.m) {
+                if onChoose == nil {
+                    MuseIllustratedHeader("Modeller\npå din PC", pose: .models)
+                }
                 if api != nil {
-                    FadedDetailText("RTX 3070 har 8 GB grafikhukommelse. Modelstørrelsen er pladsen på disken. Samtalens længde og andre programmer påvirker pladsen på grafikkortet.")
+                    FadedDetailText("Vælg en model til PC-chat. PC’en indlæser den, når du sender en besked.")
                 }
                 modelContent
             }
@@ -115,6 +116,10 @@ struct PCModelsView: View {
             let ready = models.filter(PCModelSelection.usable)
             let other = models.filter { $0.available && !PCModelSelection.usable($0) }
             let missing = models.filter { !$0.available }
+            if onChoose == nil {
+                catalogSummary(total: models.count, installed: models.count - missing.count,
+                               loaded: models.filter { $0.available && $0.loaded }.count)
+            }
             if !selected.isEmpty && !catalog.models.contains(where: { $0.id == selected && PCModelSelection.usable($0) }) {
                 Text("Den tidligere valgte model er utilgængelig. Vælg en installeret chatmodel, hvis der er en klar.")
                     .font(.footnote).foregroundStyle(palette.secondary)
@@ -145,6 +150,20 @@ struct PCModelsView: View {
         }
     }
 
+    private func catalogSummary(total: Int, installed: Int, loaded: Int) -> some View {
+        FadedCard(size: .compact) {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                Label("Installeret på PC’en", systemImage: "desktopcomputer").font(.headline)
+                Text("\(installed) af \(total) modeller · \(loaded) indlæst")
+                    .font(.subheadline.monospacedDigit())
+                ProgressView(value: Double(installed), total: Double(total))
+                    .tint(palette.isNormal ? palette.actionFill : palette.iris)
+                    .accessibilityLabel("Installerede modeller")
+                FadedDetailText("Størrelsen viser plads på disken. Behovet for grafikhukommelse afhænger også af samtalens længde og andre åbne programmer.")
+            }
+        }
+    }
+
     private var catalogLoading: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.s) {
             FadedDetailText("Henter modeller fra PC’en…")
@@ -165,9 +184,13 @@ struct PCModelsView: View {
         let usable = PCModelSelection.usable(model)
         let chosen = usable && selected == model.id
         let profile = modelProfile(model.id)
-        return FadedCard(accent: chosen ? palette.lime : model.loaded ? palette.cyan : nil) {
+        return FadedCard(size: .compact, accent: chosen ? palette.iris : model.loaded && model.available ? palette.green : nil) {
             VStack(alignment: .leading, spacing: 8) {
-                Label(model.label, systemImage: "cpu").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
+                Label {
+                    Text(model.label).font(.headline)
+                } icon: {
+                    Image(systemName: chosen ? "checkmark.circle.fill" : "cpu").foregroundStyle(palette.iris)
+                }.accessibilityAddTraits(.isHeader)
                 if PCModelSelection.isAdultRoleplayModel(model.id) {
                     FadedBadge(PCModelSelection.adultRoleplayLabel, tone: .info)
                 }

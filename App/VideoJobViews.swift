@@ -594,7 +594,7 @@ extension Home {
                         Button("Slet fra telefonen", role: .destructive) { pendingLocalDeletion = file }
                     }
                 }
-            }.navigationTitle("Gemte videoer")
+            }.musePageSurface().navigationTitle("Gemte videoer")
                 .navigationDestination(for: URL.self) { file in
                     if let folder = savedVideoFolder(for: file) {
                         Preview(media: Media(url: file, demo: false), savedFolder: folder, onDelete: reloadSavedVideos)

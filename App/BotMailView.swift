@@ -166,7 +166,7 @@ private struct AgentEmailContent: View {
                             messagesView
                             if let notice { Text(notice) }
                             Button("Tjek igen") { revision += 1 }.disabled(loading)
-                        }
+                        }.musePageSurface()
                         .navigationTitle("Post til " + bot.name)
                         .toolbar { Button("Luk") { signupInbox = false } }
                     }
@@ -340,7 +340,7 @@ struct MailAppointmentState: Decodable, Sendable {
                 }
                 if busy { ProgressView() }
                 if let notice { Text(notice).foregroundStyle(.secondary) }
-            }
+            }.museRowSurface()
             if let state, state.enabled {
                 Section("Forslag") {
                     let selected = showingAll ? nil : appointmentID
@@ -357,7 +357,7 @@ struct MailAppointmentState: Decodable, Sendable {
                     }
                 }
             }
-        }
+        }.musePageSurface()
         .navigationTitle("Gmail-aftaler")
         .privacySensitive()
         .refreshable { await refresh() }
@@ -543,6 +543,8 @@ struct MailAppointmentState: Decodable, Sendable {
             GmailReadView(api: api, onUse: onUse)
         } else {
             List {
+                MuseIllustratedHeader("Post", pose: .mail)
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 if let api {
                     NavigationLink {
                         MailAppointmentsView(api: api, bot: bot)
@@ -557,7 +559,7 @@ struct MailAppointmentState: Decodable, Sendable {
                 } else {
                     NavigationLink("Gmail på iPhone") { GmailReadView(api: nil, onUse: nil) }
                 }
-            }
+            }.musePageSurface()
             .navigationTitle("Gmail · \(bot.name)")
             .navigationBarTitleDisplayMode(.inline)
             .privacySensitive()

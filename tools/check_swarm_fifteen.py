@@ -37,7 +37,9 @@ def main():
         check(not re.search(r"\b(?:fileprivate|private)\s+var\s+selectedHomeTab\b", home),
               "embedded chat can read Home's selected tab across files")
     check('NavigationWheelLoop.fixedRoutes' in picker and 'Faste faner' in picker
-          and '.allTabs' in nav and 'media("Film"' in nav and 'media("Musik"' in nav,
+          and re.search(r'row\("Alle faner",[^\n]*\.allTabs\)', nav)
+          and re.search(r'tile\("Film",[^\n]*open\(\.entertainment\)', nav)
+          and re.search(r'tile\("Musik",[^\n]*open\(\.music\)', nav),
           "media and wheel remain reachable")
     check('DayPlan.request(message)' in read(app, "ChatTransport")
           and 'DayPlan.request(message)' in read(app, "AgentChatSending")
@@ -54,10 +56,11 @@ def main():
     check("FadedOptics" not in read(app, "Components") + read(cast, "FilmDesign")
           and "FilmArtwork()" not in film and 'FadedArtwork(.music)' not in music,
           "removed decorative media artwork")
-    check('videoConfirmed(by: id)' in film and 'if let url = posterURL' in film
+    check('videoConfirmed(by: id)' in film and 'if let url = video.verifiedPosterURL' in film
           and 'compactControls' in film and 'hasDuration' in film, "film artwork is conditional")
     check("MusicOverviewPlayer(" in music and "if section != .home { MusicPlaybackBar" in music
-          and 'space != .music && space != .notes' in nav, "single music controls and clear chat")
+          and re.search(r'if !privateStudioPresented && space != \.notes\s*\{\s*HStack[^\n]*\n\s*if space != \.music \{ MusicMiniPlayer', nav),
+          "single music controls and clear chat")
     check("Hent pakken først" not in chat + read(app, "AgentChatContent") + read(app, "OfflineStudioChat") + plan,
           "example adjustment is not fixed UI text")
 

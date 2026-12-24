@@ -521,7 +521,7 @@ import SwiftUI
                             .disabled(selected.isEmpty)
                     }
                 }
-            }
+            }.musePageSurface()
             .navigationTitle("Glem punkter")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -573,7 +573,7 @@ import SwiftUI
                         Spacer()
                         Button("Fravælg alle") { selected = []; exportURL = nil }.frame(minHeight: 44)
                     }
-                }
+                }.museRowSurface()
                 Section("Punkter hos \(botName) · \(selected.count) valgt") {
                     ForEach(items) { item in
                         Toggle(isOn: Binding(
@@ -591,7 +591,7 @@ import SwiftUI
                         }
                         .accessibilityLabel("Eksportér punkt: \(item.quote)")
                     }
-                }
+                }.museRowSurface()
                 Section {
                     if let exportURL {
                         ShareLink(item: exportURL) {
@@ -605,8 +605,8 @@ import SwiftUI
                             .disabled(selected.isEmpty)
                     }
                     if let failure { Text(failure).font(.caption).foregroundStyle(.orange) }
-                }
-            }
+                }.museRowSurface()
+            }.musePageSurface()
             .navigationTitle("Eksportér hukommelse")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Luk") { dismiss() } }
@@ -763,7 +763,7 @@ import SwiftUI
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-            }
+            }.musePageSurface()
             .navigationTitle("Hvad bygger svaret på?")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Luk") { dismiss() } }

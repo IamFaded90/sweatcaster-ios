@@ -353,14 +353,14 @@ private struct ConnectorPhoto: Transferable {
                 if UIImage(named: "Composio-" + slug) != nil {
                     ComposioLogo(slug: slug, size: 42, fallback: symbol)
                 } else {
-                    Image(systemName: symbol).font(.title2).foregroundStyle(palette.cyan)
-                        .frame(width: 42, height: 42).background(palette.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
+                    Image(systemName: symbol).font(.title2).foregroundStyle(palette.iris)
+                        .frame(width: 42, height: 42).background(palette.iris.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name).font(.headline)
                     HStack(spacing: 5) {
                         Image(systemName: ready ? "checkmark.circle.fill" : "info.circle")
-                            .foregroundStyle(ready ? Color.green : palette.secondary)
+                            .foregroundStyle(ready ? palette.green : palette.secondary)
                         Text(detail).foregroundStyle(palette.secondary)
                     }.font(.subheadline)
                 }
@@ -443,23 +443,22 @@ private struct ConnectorPhoto: Transferable {
     }
 
     private var connectionCenter: some View {
-        VStack(alignment: .leading, spacing: FadedSpacing.action) {
-            Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-            centerLink("Tilføj API-nøgle", detail: "Gem eller udskift en nøgle på denne iPhone", symbol: "key") {
-                PhoneAPIKeyView()
-            }
-            centerLink("Selvdiagnose og forbindelsestjek", detail: "Tjek telefonen, cloudtjenester og PC", symbol: "stethoscope") {
-                PhoneConnectionDiagnosticsView(api: pcAPI, openPairing: pairingDisabled ? nil : openPairing)
+        VStack(alignment: .leading, spacing: FadedSpacing.m) {
+            if palette.isNormal {
+                MuseIllustratedHeader(title, pose: .network)
+            } else {
+                Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
             }
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary)
                 TextField("Find en tjeneste", text: $connectionQuery).autocorrectionDisabled()
                 if !connectionQuery.isEmpty {
-                    Button("Ryd", systemImage: "xmark.circle.fill") { connectionQuery = "" }.labelStyle(.iconOnly)
+                    Button("Ryd", systemImage: "xmark.circle.fill") { connectionQuery = "" }
+                        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                 }
-            }.frame(minHeight: 46).padding(.horizontal).fadedGlassSurface(radius: 16)
+            }.frame(minHeight: 46).padding(.horizontal).fadedGlassSurface(radius: 16, tint: palette.card, border: palette.border)
             FadedCard(accent: palette.iris) {
-                centerLink(connectionQuery.isEmpty ? "Find en tjeneste" : "Søg i hele kataloget",
+                centerLink(connectionQuery.isEmpty ? "Alle tjenester" : "Søg i hele kataloget",
                            detail: "Forbind konti, test adgang og vælg, hvad dine AI’er må læse",
                            symbol: "square.grid.2x2") {
                     FadedServiceCatalogView(initialQuery: connectionQuery, pcAPI: pcAPI,
@@ -469,9 +468,20 @@ private struct ConnectorPhoto: Transferable {
             Picker("Adgang", selection: $statusFilter) {
                 Text("Alle").tag(0); Text("Tilsluttet").tag(1); Text("Ledige").tag(2)
             }.pickerStyle(.segmented)
-            Text("På iPhone").font(FadedTypography.section)
+            FadedCard(size: .compact) {
+                VStack(alignment: .leading, spacing: 0) {
+                    centerLink("Tilføj API-nøgle", detail: "Gem eller udskift en nøgle på denne iPhone", symbol: "key") {
+                        PhoneAPIKeyView()
+                    }
+                    Divider()
+                    centerLink("Selvdiagnose og forbindelsestjek", detail: "Tjek telefonen, cloudtjenester og PC", symbol: "stethoscope") {
+                        PhoneConnectionDiagnosticsView(api: pcAPI, openPairing: pairingDisabled ? nil : openPairing)
+                    }
+                }
+            }
+            Text("På iPhone").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
             FadedCard { directServices }
-            Text("Via PC").font(FadedTypography.section)
+            Text("Via PC").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
             FadedCard { pcServices }
             FadedCard(accent: palette.iris) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -643,7 +653,7 @@ struct PCDriveFiles: Decodable, Sendable {
             }
             if let notice { Text(notice).foregroundStyle(.secondary) }
             if loading { ProgressView("Henter filer…") }
-        }
+        }.musePageSurface()
         .navigationTitle("Google Drive")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

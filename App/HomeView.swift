@@ -2,6 +2,9 @@
 
 import SwiftUI
 import UIKit
+import Combine
+import CastBrowserFeature
+import PhoneAgentCore
 
 struct Home: View {
     enum InitialScreen: Hashable { case landing, dashboard, dashboardActivity, videoClips, videoFolders, videoFolderClips }
@@ -44,7 +47,7 @@ struct Home: View {
             switch self {
             case .connection: "netværk forbindelse IP QR Hjem Tailscale Composio Gmail konti mobildata"
             case .models: "model download hentning lagerplads offline Core ML Apple Foundation Ollama Grok automatisk"
-            case .appearance: "tema mørk lys OLED skrifttype tekststørrelse animation haptik stemmer tale lyd"
+            case .appearance: "tema Muse mørk lys OLED skrifttype tekststørrelse animation haptik stemmer tale lyd"
             case .diagnostics: "ping fejllog eksport ressourcer notifikationer Live Activity ryd"
             }
         }
@@ -289,6 +292,15 @@ struct Home: View {
         // An outer safeAreaInset can leave their bottom composers under the dock.
         // Intrinsic dock height also accounts for the player and larger text.
         VStack(spacing: 0) {
+            if !privateStudioPresented && !model.isDemo && !showChat && space != .notes && space != .privateChat {
+                MuseActivityStrip(connected: model.connected,
+                                  hasPC: !model.needsPairing && !model.address.isEmpty,
+                                  videoStamp: model.connected && model.jobs.contains { $0.status.active && $0.status != .queued }
+                                      ? LiveObservation.stamp(model.jobsObservationWindow) : nil,
+                                  codeStamp: model.connected && model.observedCodeJobs.contains { $0.status == "running" }
+                                      ? LiveObservation.stamp(model.codeJobsObservationWindow) : nil,
+                                  showPC: space == .library || space == .tasks)
+            }
             EntertainmentView(isSelected: selectedHomeTab == Space.entertainment.rawValue,
                               background: AnyView(homeBackground),
                               showsPlaybackControls: !privateStudioPresented,
@@ -497,7 +509,7 @@ struct Home: View {
                 header
             }
             .scrollDismissesKeyboard(.interactively)
-            .background { HomeSky().ignoresSafeArea(edges: .top) }
+            .background { FadedBackground() }
             .onAppear {
                 guard selectedHomeTab == Space.brain.rawValue else { return }
                 onDashboardAppeared?(openDashboardActivity)
@@ -723,10 +735,94 @@ struct Home: View {
             .sheet(isPresented: $showClaudeFunctions) { ClaudeFunctionsHubView(api: model.isDemo ? nil : model.api as? LiveAPI) }
             .fontDesign(font == "Afrundet" ? .rounded : font == "Monospace" ? .monospaced : .default)
             .environment(\.fadedPalette, palette)
-            .environment(\.fadedLookPreset, v0LookPreset)
+            .environment(\.fadedLookPreset, palette.theme == .faded ? v0LookPreset : nil)
+            .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.22), value: palette.theme)
             .preferredColorScheme(appearanceMode.preferredScheme(for: theme))
-            .tint(palette.lime)
+            .tint(palette.theme == .faded ? FadedBoardTheme.accent : palette.lime)
             .foregroundStyle(palette.text)
     }
 
+}
+
+/// A single compact pill above the navigation hosts. Keep playback updates out of
+/// Home.body, so player time ticks never invalidate all the tabs.
+private struct MuseActivityStrip: View {
+    let connected: Bool
+    let hasPC: Bool
+    let videoStamp: Date?
+    let codeStamp: Date?
+    @State private var lastExpiryCheck: Date = .now
+
+    private var pcWork: Bool {
+        let now = max(Date.now, lastExpiryCheck)
+        return LiveObservation.fresh(videoStamp, at: now) || LiveObservation.fresh(codeStamp, at: now)
+    }
+    let showPC: Bool
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    @ObservedObject private var song = PhoneSongStudio.shared
+    @ObservedObject private var songSession = SongStudioSession.shared
+    @ObservedObject private var video = PhoneVideoStudio.shared
+    @State private var music = MusicPlayer.shared.playing
+    @State private var film = CastLibraryBridge.nowPlaying?.playing == true
+    @State private var activeID: UUID?
+    @State private var awaiting = false
+    @State private var readyID: UUID?
+    private var status: (String, FadedStatusBubble.Tone) {
+        if PublicImageWork.shared.active { return ("Skaber billede", .working) }
+        if video.busy { return (video.stopping ? "Stopper video" : "Skaber video", .working) }
+        if (song.busy && song.showingSongStatus) || songSession.busy { return ("Skaber sang", .working) }
+        if activeID != nil { return ("Arbejder…", .working) }
+        if readyID != nil { return ("Færdig", .ready) }
+        if pcWork && connected { return ("PC’en arbejder", .pc) }
+        if film { return ("Film afspilles", .film) }
+        if music { return ("Spiller musik", .music) }
+        if awaiting { return ("Venter på dig", .waiting) }
+        if showPC && connected { return ("PC forbundet", .pc) }
+        if hasPC && !connected { return ("PC offline", .offline) }
+        return ("Klar", .waiting)
+    }
+
+    var body: some View {
+        let current = status
+        let expiry = phase == .active ? LiveObservation.nextExpiry([videoStamp, codeStamp], cast: nil, at: .now) : nil
+        FadedStatusBubble(status: current.0, tone: current.1)
+            .task(id: expiry) {
+                guard let expiry else { return }
+                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
+                catch { return }
+                lastExpiryCheck = .now
+            }
+            .padding(.vertical, 3)
+            .frame(maxWidth: .infinity)
+            .animation(reduceMotion || calm ? nil : .easeInOut(duration: 0.18), value: current.0)
+            .onReceive(MusicPlayer.shared.$playing.removeDuplicates()) { music = $0 }
+            .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playbackChanged)) { _ in
+                film = CastLibraryBridge.nowPlaying?.playing == true
+            }
+            .onReceive(PhoneAgentCoordinator.shared.$records) { records in
+                let main = records.filter { $0.owner == ChatView.mainPreferenceOwnerID }
+                let next = main.first { $0.state == .running }?.id
+                if next != activeID {
+                    if phase == .active, next == nil, let previous = activeID,
+                       main.contains(where: { $0.id == previous && $0.resultsChecked }) {
+                        readyID = previous
+                    } else { readyID = nil }
+                    activeID = next
+                }
+                awaiting = main.contains { $0.state == .awaitingApproval }
+            }
+            .onChange(of: phase) { _, value in
+                if value != .active { readyID = nil }
+                else { lastExpiryCheck = .now }
+                film = CastLibraryBridge.nowPlaying?.playing == true
+                music = MusicPlayer.shared.playing
+            }
+            .task(id: readyID) {
+                guard let id = readyID else { return }
+                do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                if readyID == id { readyID = nil }
+            }
+    }
 }

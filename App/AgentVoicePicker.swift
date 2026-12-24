@@ -255,7 +255,7 @@ struct AgentVoicePicker: View {
                         Text("Dansk").tag("da-DK")
                         Text("Engelsk (USA)").tag("en-US")
                     }
-                }
+                }.museRowSurface()
                 AgentVoicePackSection(selected: selectedID, previewing: pcSpeech.playing || pcSpeech.loading ? previewID : nil,
                                       choose: choose, preview: previewLocal, stop: stopPreview,
                                       createVoice: { showVoiceCreation = true }, language: language)
@@ -275,11 +275,11 @@ struct AgentVoicePicker: View {
                     Text("Apple styrer hentningen af telefonstemmer. Når du vender tilbage hertil, opdateres listen automatisk. Standard og Premium med samme navn er kvaliteter af samme stemme.")
                         .font(.footnote).foregroundStyle(.secondary)
                     NavigationLink("Din personlige Apple-stemme") {
-                        Form { PersonalVoiceSettings() }.navigationTitle("Personlig stemme")
+                        Form { PersonalVoiceSettings() }.musePageSurface().navigationTitle("Personlig stemme")
                     }
                     Button("Opdatér stemmelisten", systemImage: "arrow.clockwise") { refresh(); refreshPC += 1 }
-                }
-            }
+                }.museRowSurface()
+            }.musePageSurface()
             .navigationTitle("Vælg og hør stemme")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Færdig") { dismiss() } } }
             .onAppear { refresh() }

@@ -29,7 +29,7 @@ import UniformTypeIdentifiers
                 }
                 .disabled(creatingBackup)
                 if creatingBackup { ProgressView("Pakker dine lokale data…") }
-            }
+            }.museRowSurface()
             Section("Gendan") {
                 FadedDetailText("Vælg en ZIP-fil fra FadedAI, og beslut, om den skal flettes ind eller erstatte de valgte data på telefonen.")
                 FadedSecondaryButton("Vælg backupfil", icon: "folder") {
@@ -37,13 +37,12 @@ import UniformTypeIdentifiers
                     choosingFile = true
                 }
                 .disabled(creatingBackup)
-            }
+            }.museRowSurface()
             if let failure {
-                Section { FadedToast(failure, tone: .error) }
+                Section { FadedToast(failure, tone: .error) }.museRowSurface()
             }
         }
-        .scrollContentBackground(.hidden)
-        .background { FadedBackground() }
+        .musePageSurface()
         .navigationTitle("Backup og gendan")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: creatingBackup) { createBackupIfRequested() }
@@ -135,11 +134,11 @@ private struct ArchiveSelection: Identifiable {
                     FadedToast("Backupen er gendannet.", tone: .success)
                     FadedDetailText("Gennemgå dine gendannede videojob. Opret et nyt job, hvis det skal køres igen.")
                     FadedPrimaryButton("Fortsæt", icon: "checkmark") { dismiss() }
-                }
+                }.museRowSurface()
             } else {
                 Section("Valgt backup") {
                     Text(verbatim: String(archive.url.lastPathComponent.prefix(160))).textSelection(.enabled)
-                }
+                }.museRowSurface()
                 Section("Vælg gendannelse") {
                     Picker("Metode", selection: $choice) {
                         ForEach(Choice.allCases, id: \.self) { option in
@@ -152,7 +151,7 @@ private struct ArchiveSelection: Identifiable {
                         FadedDetailText("Gem en kopi af telefonens nuværende data først, hvis du vil kunne vende tilbage.")
                     }
                 }
-                .disabled(authentication != nil)
+                .disabled(authentication != nil).museRowSurface()
                 Section {
                     if let failure { FadedToast(failure, tone: .error) }
                     if authentication != nil { ProgressView("Venter på godkendelse…") }
@@ -162,11 +161,10 @@ private struct ArchiveSelection: Identifiable {
                     }
                     .disabled(authentication != nil)
                     FadedDetailText("Gendannelse kræver Face ID eller Touch ID.")
-                }
+                }.museRowSurface()
             }
         }
-        .scrollContentBackground(.hidden)
-        .background { FadedBackground() }
+        .musePageSurface()
         .navigationTitle("Gendan backup")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

@@ -821,6 +821,7 @@ private struct CodeBotTabPresentation: Identifiable {
                     Text(comparison.summary).font(.headline)
                     NavigationLink {
                         CodeBotTabBrowser(html: comparison.original.html, onReadyChanged: { _ in })
+                            .musePageSurface()
                             .navigationTitle("Nuværende fane")
                     } label: {
                         Label("Prøv den nuværende fane", systemImage: "play.rectangle")

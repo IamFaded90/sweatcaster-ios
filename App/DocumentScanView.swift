@@ -30,7 +30,7 @@ import VisionKit
                     Text("Scanner, tekstanalyse og PDF foregår lokalt. Kontrollér især beløb, navne og datoer i den genkendte tekst.").font(.caption).foregroundStyle(.secondary)
                     if busy { ProgressView("Læser sider og bygger PDF…"); Button("Stop") { operation?.cancel() }.frame(minHeight: 44) }
                     if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-                }
+                }.museRowSurface()
                 if let result {
                     Section("Gennemgå dokumentet") {
                         VStack(alignment: .leading, spacing: 6) {
@@ -63,7 +63,7 @@ import VisionKit
                         if let savedID { ShareLink(item: store.file(savedID)) { Label("Del PDF", systemImage: "square.and.arrow.up") }.frame(minHeight: 44) }
                         Button("Noter og opfølgning fra teksten", systemImage: "square.and.pencil") { followUp = true }.frame(minHeight: 44).disabled(busy || result.text.count > 6_000)
                         if result.text.count > 6_000 { Text("Vælg og del et kortere tekstuddrag til opfølgning.").font(.caption) }
-                    }
+                    }.museRowSurface()
                 }
                 Section("Gemte scanninger") {
                     ForEach(records) { record in
@@ -77,8 +77,8 @@ import VisionKit
                             }.frame(minHeight: 44)
                         }.swipeActions { Button("Slet PDF og tekst", role: .destructive) { do { try store.remove(record.id); if savedID == record.id { savedID = nil }; records = try store.load() } catch { notice = error.localizedDescription } }.disabled(busy) }
                     }
-                }
-            }.scrollContentBackground(.hidden).background { FadedBackground() }
+                }.museRowSurface()
+            }.musePageSurface()
                 .navigationTitle("Scan og gem").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Luk") { dismiss() } }
                 .onAppear { do { records = try store.load() } catch { notice = error.localizedDescription } }

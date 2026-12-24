@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import GoogleCast
 import WebKit
 
@@ -8,6 +9,7 @@ struct HomeScreen: View {
     var openFilmAdvisor: (() -> Void)? = nil
     var openFilmLibrary: (() -> Void)? = nil
     var filmShelf: (@MainActor () -> AnyView)? = nil
+    var look = FilmLook()
     @State private var showAddFavorite = false
     @State private var showVidora = false
     @State private var filmQuery = ""
@@ -23,6 +25,7 @@ struct HomeScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Style.space) {
                     playback
+                    filmSearch
                     Button { model.selectedTab = .remote } label: {
                         HStack {
                             Label("Baggrund på TV", systemImage: "moon.fill")
@@ -47,7 +50,6 @@ struct HomeScreen: View {
                             if let filmShelf { filmShelf() }
                         }
                     }
-                    filmSearch
                     filmShortcuts
                     ConnectionCard(model: model, compact: true)
 
@@ -160,6 +162,8 @@ struct HomeScreen: View {
                     context.presentCastDialog()
                 }
             }
+        } else if look.normal && !model.canRetryCast && model.castFeedback == nil {
+            FilmEvening()
         }
     }
 
@@ -293,6 +297,61 @@ private extension VideoCandidate {
                       && origin.host?.lowercased() == host && (origin.port ?? 443) == (url.port ?? 443)
               }) else { return nil }
         return url
+    }
+}
+
+/// Local illustration for the empty stage. Verified posters take precedence.
+private struct FilmEvening: View {
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
+    // The host's scene sheet is optional when CastBrowser runs independently.
+    private static let cinema: UIImage? = {
+        guard let url = Bundle.main.url(forResource: "muse-scenes", withExtension: "png", subdirectory: "Mascots"),
+              let source = UIImage(contentsOfFile: url.path)?.cgImage,
+              source.width == 1536, source.height == 1024,
+              let tile = source.cropping(to: CGRect(x: 1027, y: 3, width: 506, height: 250)) else { return nil }
+        return UIImage(cgImage: tile, scale: 2, orientation: .up)
+    }()
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text("Så er det\nhygge.")
+                .font(.system(.title, design: .rounded, weight: .heavy))
+                .foregroundStyle(Color(red: 1, green: 0.94, blue: 0.83))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .padding(18)
+            Spacer(minLength: 0)
+            if !type.isAccessibilitySize {
+                Color.clear.frame(width: 92, height: 150)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 135)
+        .background {
+            Style.midnight
+            if contrast == .standard && !opaque && !type.isAccessibilitySize, let cinema = Self.cinema {
+                GeometryReader { geo in
+                    Image(uiImage: cinema).resizable().scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .trailing)
+                        .clipped()
+                        .overlay {
+                            LinearGradient(stops: [
+                                .init(color: Style.midnight.opacity(0.94), location: 0),
+                                .init(color: Style.midnight.opacity(0.71), location: 0.43),
+                                .init(color: .clear, location: 0.78)
+                            ], startPoint: .leading, endPoint: .trailing)
+                        }
+                }
+                .accessibilityHidden(true)
+            } else if !type.isAccessibilitySize {
+                Image(systemName: "film").font(.largeTitle).foregroundStyle(Style.sunset)
+                    .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 22)
+                    .accessibilityHidden(true)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
 

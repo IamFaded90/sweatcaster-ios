@@ -330,6 +330,7 @@ struct EverydayToolsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                MuseIllustratedHeader("Hverdag", pose: .mail)
                 if let onDraft { promptTools(onDraft) }
                 localTools
                 if let onPhoneDraft { phoneTools(onPhoneDraft) }

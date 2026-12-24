@@ -1,30 +1,59 @@
 import SwiftUI
 import UIKit
 
-/// The host dock and the film screens share this exact canvas and theme choice.
-public struct FilmBackground: View {
+/// Only the Film area uses a navy cinema surface in Normal mode.
+/// Explicit Film settings keep their saved light and OLED behavior.
+struct FilmLook: DynamicProperty {
     @AppStorage(FilmAppearance.storageKey) private var appearance = FilmAppearance.followApp.rawValue
     @AppStorage(FilmAppearance.hostThemeKey) private var appTheme = "Faded"
+    @AppStorage("appearance.mode") private var appMode = ""
+
+    var selection: FilmAppearance { FilmAppearance(storedValue: appearance) }
+    var hostNormal: Bool { appMode == "Normal" }
+    var normal: Bool { selection == .followApp && hostNormal }
+    func palette(for scheme: ColorScheme) -> FilmAppearance.Palette {
+        normal ? .blue : selection.palette(appIsDark: scheme == .dark, hostTheme: appTheme)
+    }
+    func tint(for palette: FilmAppearance.Palette) -> Color {
+        normal ? Style.sunset : Style.accent.color(in: palette.colorScheme)
+    }
+}
+
+/// The host dock and the film screens share this exact canvas and theme choice.
+public struct FilmBackground: View {
+    private var look = FilmLook()
     @Environment(\.colorScheme) private var appScheme
     @Environment(\.filmPalette) private var palette
 
     public init() { }
 
     public var body: some View {
-        FilmCanvas(palette: palette ?? FilmAppearance(storedValue: appearance)
-            .palette(appIsDark: appScheme == .dark, hostTheme: appTheme))
+        FilmCanvas(palette: palette ?? look.palette(for: appScheme), normal: look.normal)
     }
 }
 
 private struct FilmCanvas: View {
     let palette: FilmAppearance.Palette
+    let normal: Bool
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         ZStack {
             if palette == .oled { Color.black }
-            else {
+            else if normal {
+                Style.midnight
+                if !opaque && contrast == .standard {
+                    RadialGradient(colors: [Style.sunset.opacity(0.20), .clear],
+                                   center: .topTrailing, startRadius: 0, endRadius: 320)
+                }
+            } else {
                 Rectangle().fill(Style.canvas)
-                BlueGlassSmoke().opacity(palette == .cream ? 0.65 : 1)
+                if palette == .blue && !opaque && contrast == .standard {
+                    LinearGradient(colors: [Style.midnight, Color.indigo.opacity(0.55), Style.midnight],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    BlueGlassSmoke().opacity(0.52)
+                }
             }
         }
         .environment(\.colorScheme, palette.colorScheme)
@@ -99,21 +128,19 @@ extension EnvironmentValues {
 /// Scope the preference to the sheet so SwiftUI and UIKit chrome agree with
 /// Film without changing the app's appearance outside of the presentation.
 private struct FilmPresentation: ViewModifier {
-    @AppStorage(FilmAppearance.storageKey) private var appearance = FilmAppearance.followApp.rawValue
-    @AppStorage(FilmAppearance.hostThemeKey) private var appTheme = "Faded"
+    private var look = FilmLook()
     @Environment(\.filmHostScheme) private var hostScheme
     @Environment(\.colorScheme) private var inheritedScheme
 
     func body(content: Content) -> some View {
-        let selection = FilmAppearance(storedValue: appearance)
-        let palette = selection.palette(appIsDark: (hostScheme ?? inheritedScheme) == .dark, hostTheme: appTheme)
+        let palette = look.palette(for: hostScheme ?? inheritedScheme)
         content
             .foregroundStyle(Style.ink)
-            .tint(Style.accent.color(in: palette.colorScheme))
-            .presentationBackground { FilmCanvas(palette: palette) }
+            .tint(look.tint(for: palette))
+            .presentationBackground { FilmCanvas(palette: palette, normal: look.normal) }
             .environment(\.colorScheme, palette.colorScheme)
             .environment(\.filmPalette, palette)
-            .preferredColorScheme(hostScheme == nil && selection == .followApp ? nil : palette.colorScheme)
+            .preferredColorScheme(hostScheme == nil && look.selection == .followApp && !look.normal ? nil : palette.colorScheme)
     }
 }
 
@@ -128,7 +155,7 @@ struct FilmSurface: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         Group {
-            if reduceTransparency || contrast == .increased || palette == .oled {
+            if reduceTransparency || contrast == .increased || palette == .oled || palette == .cream {
                 shape.fill(glass ? Style.raised : Style.card)
             } else if #available(iOS 26, *), glass {
                 Color.clear.glassEffect(.regular.tint(Style.card.color(in: scheme).opacity(0.20)), in: shape)
@@ -183,6 +210,10 @@ struct FilmShortcut: View {
 public struct FadedMediaPicker<Value: Hashable>: View {
     let label: String
     @Binding var selection: Value
+    @Environment(\.filmPalette) private var filmPalette
+    @Environment(\.colorScheme) private var scheme
+    private var filmLook = FilmLook()
+    private var normal: Bool { filmPalette == nil ? filmLook.hostNormal : filmLook.normal }
     let values: [Value]
     let title: (Value) -> String
     @Environment(\.dynamicTypeSize) private var size
@@ -213,7 +244,8 @@ public struct FadedMediaPicker<Value: Hashable>: View {
                                     .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                                     .overlay(alignment: .bottom) {
                                         if selected {
-                                            Capsule().fill(Style.accent).frame(height: 3)
+                                            Capsule().fill(normal ? Style.sunset : Style.accent.color(in: scheme))
+                                                .frame(height: 3)
                                                 .padding(.horizontal, 7)
                                                 .accessibilityHidden(true)
                                         }
@@ -245,11 +277,12 @@ public struct FadedMediaPicker<Value: Hashable>: View {
 public struct FadedMediaActionFill: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    private var look = FilmLook()
     public init() {}
 
     public var body: some View {
-        let tone = Style.accent.color(in: scheme)
-        let colors = scheme == .dark && contrast == .standard
+        let tone = look.normal ? Style.sunset : Style.accent.color(in: scheme)
+        let colors = !look.normal && scheme == .dark && contrast == .standard
             ? [tone, Color(red: 0.30, green: 0.76, blue: 0.94)]
             : [tone, tone]
         Capsule().fill(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))

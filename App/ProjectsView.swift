@@ -209,7 +209,7 @@ private struct FadedProjectEditor: View {
                 } header: { Text("Titel") } footer: {
                     if title.isEmpty { Text("Giv projektet en titel for at beholde kladden. Du kan skrive indholdet senere.") }
                     else { Text("\(project.title.count) af 120 tegn") }
-                }
+                }.museRowSurface()
                 Section("Indhold · valgfrit") {
                     TextEditor(text: $project.content)
                         .frame(minHeight: 180)
@@ -228,9 +228,9 @@ private struct FadedProjectEditor: View {
                         }
                     Text("\(project.content.count) / \(maximumContentLength) tegn")
                         .font(.caption).foregroundStyle(.secondary)
-                }
+                }.museRowSurface()
                 if failed { FadedDetailText("Kladden kunne ikke gemmes. Prøv igen.") }
-            }
+            }.musePageSurface()
             .navigationTitle(isNew ? "Nyt projekt" : "Redigér projekt")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

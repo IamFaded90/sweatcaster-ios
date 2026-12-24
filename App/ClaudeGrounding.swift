@@ -242,19 +242,19 @@ struct ClaudeGroundingDemoView: View {
             Section("Sådan virker det") {
                 Text("Ved fjernstyring skal du godkende det, du kan se — ikke et koordinattal. Her kan du prøve markørvisningen på et hvilket som helst skærmbillede: Beskriv målet, og sæt markører ved tryk. Når grounding-modellen er koblet på (Codex), kommer kandidaterne automatisk, og manuelle markører bruges kun ved tvivl.")
                     .font(.callout).foregroundStyle(.secondary)
-            }
+            }.museRowSurface()
             Section("Skærmbillede og mål") {
                 PhotosPicker(selection: $pickerItem, matching: .images) {
                     Label(image == nil ? "Vælg et skærmbillede" : "Vælg et andet skærmbillede", systemImage: "photo")
                 }
                 TextField("Hvad skal der peges på? (fx Send-knappen)", text: $target.targetDescription)
-            }
+            }.museRowSurface()
             if let image {
                 Section {
                     ClaudeGroundingOverlayView(image: image, imageSize: imageSize, target: $target)
                 }
             }
-        }
+        }.musePageSurface()
         .navigationTitle("Peg på målet")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

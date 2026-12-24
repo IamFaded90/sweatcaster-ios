@@ -594,6 +594,7 @@ struct AgentInstagramPhoto: Transferable, Sendable {
                     }.buttonStyle(.borderedProminent).disabled(!ready || item != currentReview)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
+            .musePageSurface()
             .navigationTitle("Gennemgå opslag")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Tilbage") { confirming = false } } }

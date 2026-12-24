@@ -1,6 +1,169 @@
 import SwiftUI
 import UIKit
 
+
+/// A single transparent illustration sheet. Keep only the nine decoded tiles in memory.
+/// Each grid square includes its own gutter, so no neighbouring motif is visible.
+enum MusePose: Int, CaseIterable {
+    case wave, phone, checklist, celebrate, music, cinema, arcade, code, models
+
+    private static let tiles: [Int: UIImage] = {
+        guard let path = Bundle.main.path(forResource: "muse-poses", ofType: "png", inDirectory: "Mascots/youngYN"),
+              let source = UIImage(contentsOfFile: path)?.cgImage,
+              source.width == source.height, source.width.isMultiple(of: 3) else { return [:] }
+        let edge = CGFloat(source.width / 3)
+        var tiles = [Int: UIImage]()
+        for pose in Self.allCases {
+            let frame = CGRect(x: CGFloat(pose.rawValue % 3) * edge, y: CGFloat(pose.rawValue / 3) * edge,
+                               width: edge, height: edge)
+            if let cg = source.cropping(to: frame) {
+                tiles[pose.rawValue] = UIImage(cgImage: cg, scale: 2, orientation: .up)
+            }
+        }
+        return tiles
+    }()
+
+    var image: Image {
+        if let tile = Self.tiles[rawValue] { return Image(uiImage: tile) }
+        return FadedYNStill.idle.image
+    }
+}
+
+/// Artwork is independent of the status avatar. Locations in the 3 × 4 scene sheet.
+enum MusePlace: Int, CaseIterable {
+    case terrace, music, cinema, arcade, pc, code, models, studio, video, shop, mail, network
+
+    private static let tiles: [Int: UIImage] = {
+        guard let url = Bundle.main.url(forResource: "muse-scenes", withExtension: "png", subdirectory: "Mascots"),
+              let source = UIImage(contentsOfFile: url.path)?.cgImage,
+              source.width == 1536, source.height == 1024 else { return [:] }
+        var result: [Int: UIImage] = [:]
+        for place in MusePlace.allCases {
+            let frame = CGRect(x: place.rawValue % 3 * 512 + 3, y: place.rawValue / 3 * 256 + 3,
+                               width: 506, height: 250)
+            if let tile = source.cropping(to: frame) {
+                result[place.rawValue] = UIImage(cgImage: tile, scale: 2, orientation: .up)
+            }
+        }
+        return result
+    }()
+
+    var artwork: Image? { Self.tiles[rawValue].map { Image(uiImage: $0) } }
+}
+
+struct MuseScene: View {
+    let pose: MusePlace
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    private var shade: Color { palette.isDark ? Color(red: 0.045, green: 0.09, blue: 0.24) : FadedBrand.canvas }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                shade
+                if let picture = pose.artwork {
+                    picture.resizable().scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .trailing)
+                        .saturation(palette.isDark ? 0.8 : 1)
+                }
+                if opaque || contrast == .increased {
+                    HStack(spacing: 0) { shade.frame(width: geo.size.width * 0.67); Spacer() }
+                } else {
+                    LinearGradient(stops: [
+                        .init(color: shade.opacity(0.94), location: 0),
+                        .init(color: shade.opacity(0.72), location: 0.44),
+                        .init(color: shade.opacity(0.06), location: 0.83)
+                    ], startPoint: .leading, endPoint: .trailing)
+                }
+            }.frame(width: geo.size.width, height: geo.size.height).clipped()
+        }.accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
+struct MuseIllustratedHeader: View {
+    private let title: String
+    private let pose: MusePlace
+    private let night: Bool
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    @State private var appeared = false
+
+    init(_ title: String, pose: MusePlace, night: Bool = false) {
+        self.title = title
+        self.pose = pose
+        self.night = night
+    }
+
+    @ViewBuilder private var sky: some View {
+        if pose == .terrace && night {
+            LinearGradient(colors: [Color(red: 0.04, green: 0.07, blue: 0.24).opacity(0.73),
+                                    Color.indigo.opacity(0.12), .clear],
+                           startPoint: .top, endPoint: .bottom)
+                .overlay(alignment: .topTrailing) {
+                    Image(systemName: "moon.stars.fill")
+                        .foregroundStyle(Color(red: 1, green: 0.94, blue: 0.76))
+                        .font(.title3).padding(14)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    var body: some View {
+        let notebook = palette.theme == .day
+        let separate = type.isAccessibilitySize || contrast == .increased
+        let full = pose == .terrace
+        let height: CGFloat = full ? 174 : palette.isNormal ? 146 : 110
+        let shape = RoundedRectangle(cornerRadius: full ? 20 : 16, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            if separate || (notebook && full) {
+                Color.clear.frame(height: height)
+                    .overlay { pose.artwork?.resizable().scaledToFill() }
+                    .overlay { sky }
+                    .clipped().accessibilityHidden(true)
+            }
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 7) {
+                    if !separate && !notebook {
+                        Capsule().fill(palette.isNormal ? palette.sunset : palette.cyan)
+                            .frame(width: 33, height: 3)
+                            .accessibilityHidden(true)
+                    }
+                    Text(title)
+                        .font(.system(palette.isNormal ? .title : .title2,
+                                      design: notebook ? .serif : .default, weight: .bold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                        .foregroundStyle(separate || notebook ? palette.text : Color.white)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !separate && notebook && !full {
+                    pose.artwork?.resizable().scaledToFill().frame(width: 104, height: 80)
+                        .clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
+                } else if !separate && !notebook {
+                    Color.clear.frame(width: 95, height: 1)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, notebook || separate ? 10 : 15)
+            .frame(minHeight: separate || notebook ? 58 : height, alignment: full ? .bottomLeading : .leading)
+        }
+        .background {
+            if separate || notebook { palette.card }
+            else { MuseScene(pose: pose).overlay { sky } }
+        }
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(palette.border).allowsHitTesting(false) }
+        .animation(reduced || calm ? nil : .easeInOut(duration: 0.36), value: night)
+        .offset(y: reduced || calm || appeared ? 0 : 5)
+        .onAppear { withAnimation(reduced || calm ? nil : .easeOut(duration: 0.23)) { appeared = true } }
+    }
+}
+
 /// FadedAI's existing app-icon silhouette, drawn at the size of the label.
 struct FadedArtwork: View {
     enum Glyph { case mark }
@@ -58,7 +221,14 @@ private struct FadedGlassSurface: ViewModifier {
     }
 
     @ViewBuilder private func surface(_ content: Content, shape: RoundedRectangle) -> some View {
-        if reduceTransparency || contrast == .increased || palette.theme == .oled {
+        if !palette.isDark {
+            content.background {
+                shape.fill(palette.card)
+                    .overlay { if let tint { shape.fill(tint.opacity(0.10)) } }
+                    .shadow(color: palette.text.opacity(reduceTransparency || contrast == .increased ? 0 : 0.07), radius: 5, y: 2)
+            }
+            .overlay { shape.strokeBorder(border ?? (contrast == .increased ? palette.secondary : palette.border)).allowsHitTesting(false) }
+        } else if reduceTransparency || contrast == .increased || palette.theme == .oled {
             content.background {
                 shape.fill(palette.raised)
                     .overlay { if let tint { shape.fill(tint) } }
@@ -96,7 +266,10 @@ struct FadedContentMaterial: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         Group {
-            if reduceTransparency || contrast == .increased || palette.theme == .oled {
+            if !palette.isDark {
+                shape.fill(palette.card)
+                    .overlay { shape.fill(tint.opacity(contrast == .increased || reduceTransparency ? 0 : 0.12)) }
+            } else if reduceTransparency || contrast == .increased || palette.theme == .oled {
                 shape.fill(palette.card)
                     .overlay { shape.fill(tint) }
             } else {
@@ -237,9 +410,9 @@ struct FadedSignature: View {
     @Environment(\.fadedPalette) private var palette
 
     var body: some View {
-        let colors = palette.theme == .faded
-            ? [FadedBrand.mint, FadedBrand.blue, FadedColors.purple]
-            : [FadedColors.lime, FadedColors.cyan, FadedColors.purple]
+        let colors = palette.isDark
+            ? [palette.cyan, FadedBrand.blue, FadedColors.purple]
+            : [palette.iris, palette.sunset, palette.purple]
         LinearGradient(colors: colors,
                        startPoint: .leading, endPoint: .trailing)
             .frame(height: 2)
@@ -255,7 +428,7 @@ struct FadedSectionLabel: View {
     init(_ title: String) { self.title = title }
 
     var body: some View {
-        Text(title).font(FadedTypography.section)
+        Text(title).font(palette.isNormal ? .system(.title3, design: .rounded, weight: .bold) : FadedTypography.section)
             .foregroundStyle(palette.text).accessibilityAddTraits(.isHeader)
     }
 }
@@ -368,8 +541,8 @@ struct FadedButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: primary ? 25 : FadedRadius.small, style: .continuous)
-        let fill = enabled && primary ? palette.actionFill : palette.raised
-        let text = !enabled ? palette.secondary : primary ? FadedBrand.actionText : destructive ? palette.coralText : palette.text
+        let fill = enabled && primary ? (palette.theme == .day ? palette.notebookAction : palette.actionFill) : palette.raised
+        let text = !enabled ? palette.secondary : primary ? (palette.theme == .day ? Color.white : FadedBrand.actionText) : destructive ? palette.coralText : palette.text
         let label = configuration.label
             .font(FadedTypography.action)
             .multilineTextAlignment(.center)
@@ -404,6 +577,38 @@ struct FadedButtonStyle: ButtonStyle {
                 .overlay { shape.strokeBorder(destructive && enabled ? palette.coral : palette.border).allowsHitTesting(false) }
         }
     }
+}
+
+// Keep native list interactions (swipe, search, edit and Dynamic Type).
+private struct MusePageSurface: ViewModifier {
+    @Environment(\.fadedPalette) private var palette
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(.hidden)
+            .background { FadedBackground(variant: .pages) }
+            .tint(palette.cyan)
+    }
+}
+
+private struct MuseRowSurface: View {
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    var body: some View {
+        if opaque || contrast == .increased || palette.theme == .oled {
+            palette.card
+        } else if palette.isDark {
+            palette.raised.opacity(0.65)
+                .overlay { Color.white.opacity(0.035) }
+        } else {
+            palette.card.opacity(palette.isNormal ? 0.94 : 0.86)
+        }
+    }
+}
+
+extension View {
+    func musePageSurface() -> some View { modifier(MusePageSurface()) }
+    func museRowSurface() -> some View { listRowBackground(MuseRowSurface()) }
 }
 
 struct FadedPrimaryButton: View {
@@ -485,8 +690,9 @@ struct FadedCard<Content: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size.radius, style: .continuous)
         let increased = contrast == .increased
-        let tint = increased ? palette.card : (lookPreset?.cardColor(in: palette) ?? palette.card)
-        let border = increased ? palette.secondary : (lookPreset?.borderColor(in: palette) ?? palette.border)
+        let preset = palette.theme == .faded ? lookPreset : nil
+        let tint = increased ? palette.card : (preset?.cardColor(in: palette) ?? palette.card)
+        let border = increased ? palette.secondary : (preset?.borderColor(in: palette) ?? palette.border)
         content
             .padding(size.inset)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -692,7 +898,14 @@ struct FadedEmptyState: View {
     var body: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 8) {
-                Image(systemName: icon).font(.system(size: iconSize)).foregroundStyle(palette.secondary)
+                Image(systemName: icon)
+                    .font(.system(size: min(iconSize * 0.60, 42), weight: .medium))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(palette.iris)
+                    .padding(12)
+                    .background(palette.actionFill.opacity(palette.isDark ? 0.14 : 0.18),
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .rotationEffect(.degrees(palette.isNormal ? -5 : 0))
                     .accessibilityHidden(true)
                 Text(title).font(FadedTypography.title).tracking(-0.5).accessibilityAddTraits(.isHeader)
                 Text(detail).font(FadedTypography.body).foregroundStyle(palette.secondary)

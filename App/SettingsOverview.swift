@@ -4,27 +4,59 @@ import CastBrowserFeature
 private struct HomeThemeChooser: View {
     @AppStorage(AppStorageKeys.appearanceTheme) private var theme = FadedTheme.faded
     @AppStorage(AppStorageKeys.appearanceMode) private var mode = FadedAppearance.system
+    @AppStorage("fadedai.mascot.status.v1") private var figure = "youngYN"
+    @State private var tryBubble = false
     @Environment(\.fadedPalette) private var palette
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: FadedSpacing.m) {
             FadedSectionLabel("Udseende")
-            HStack(spacing: 10) {
-                sample(.faded, "Blå røg", [.indigo, .blue, Color(red: 0.04, green: 0.10, blue: 0.20)])
-                sample(.day, "Lys", [Color(red: 1, green: 0.97, blue: 0.91), Color(red: 0.92, green: 0.88, blue: 0.81)])
-                sample(.oled, "Mørk", [.black, .black])
+            Picker("Udseende", selection: $mode) {
+                Text("Normal").tag(FadedAppearance.normal)
+                Text("System").tag(FadedAppearance.system)
+                Text("Light").tag(FadedAppearance.light)
+                Text("Dark").tag(FadedAppearance.dark)
             }
-            Toggle("Følg systemets udseende", isOn: Binding(get: { mode == .system }, set: {
-                mode = $0 ? .system : (palette.isDark ? .dark : .light)
-            })).tint(palette.iris).frame(minHeight: 44)
+            .pickerStyle(.segmented)
+            .frame(minHeight: 44)
+            .accessibilityHint("System følger din iPhones udseende.")
+            HStack {
+                Label("Figur i statusboblen", systemImage: "person.crop.circle")
+                    .font(.subheadline.weight(.medium))
+                Spacer(minLength: 4)
+                Picker("Figur i statusboblen", selection: $figure) {
+                    statusFigureOptions
+                }
+                .labelsHidden().pickerStyle(.menu)
+            }
+            .frame(minHeight: 44)
+            .accessibilityElement(children: .contain)
+            Button { tryBubble = true } label: {
+                Label("Prøv statusboblen", systemImage: "play.circle")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .sheet(isPresented: $tryBubble) { StatusBubblePreview(saved: $figure) }
+            if mode == .dark || mode == .system {
+                Text("Tema i mørk tilstand").font(.subheadline.weight(.semibold))
+                HStack(spacing: FadedSpacing.m) {
+                    sample(.faded, "Muse")
+                    sample(.oled, "OLED Sort")
+                }
+            }
         }
     }
 
-    private func sample(_ choice: FadedTheme, _ name: String, _ colors: [Color]) -> some View {
-        let active = palette.theme == choice
-        let ink = choice == .day ? Color.black : Color.white
+    private func sample(_ choice: FadedTheme, _ name: String) -> some View {
+        let active = (theme == .day ? .faded : theme) == choice
+        let preview = FadedPalette(theme: choice)
+        let board = choice == .faded && !opaque && contrast != .increased
+        let ink = preview.text
+        let shape = RoundedRectangle(cornerRadius: FadedRadius.medium)
         return Button {
-            if choice != .day { theme = choice }
-            mode = choice == .day ? .light : .dark
+            theme = choice
         } label: {
             VStack(spacing: 7) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -32,17 +64,25 @@ private struct HomeThemeChooser: View {
                     ForEach(0..<2, id: \.self) { _ in
                         RoundedRectangle(cornerRadius: 7).fill(ink.opacity(0.15)).frame(height: 17)
                     }
-                    Capsule().fill(Color(red: 0.78, green: 0.70, blue: 1)).frame(width: 32, height: 9)
+                    Capsule().fill(board ? FadedBoardTheme.accent : preview.lime).frame(width: 32, height: 9)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }.padding(12)
-                    .background(LinearGradient(colors: colors, startPoint: .topTrailing, endPoint: .bottomLeading), in: RoundedRectangle(cornerRadius: 18))
-                    .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(active ? palette.cyan : palette.border, lineWidth: active ? 2 : 1) }
+                    .background {
+                        if board {
+                            shape.fill(FadedBoardTheme.screenGradient)
+                        } else {
+                            shape.fill(preview.background)
+                        }
+                    }
+                    .overlay { shape.strokeBorder(active ? palette.lime : palette.border, lineWidth: active ? 2 : 1) }
                     .overlay(alignment: .topTrailing) {
-                        if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink).padding(6) }
+                        if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink).padding(6).accessibilityHidden(true) }
                     }
                 Text(name).font(.subheadline.weight(.medium))
             }
-        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+        }.buttonStyle(.plain)
+            .accessibilityLabel("Mørkt tema, \(name)")
+            .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
@@ -99,11 +139,15 @@ struct SettingsOverview<Destination: View>: View {
         let matchingCategories = Home.SettingsCategory.allCases.filter(matches)
         let navigationMatch = matchesText("Navigation hjul faner fastgør bundmenu genveje skjul vis bundbjælke hjem")
         let resultCount = matchingShortcuts.count + matchingCategories.count + (navigationMatch ? 1 : 0)
+            + (matchesText("Figur i statusboblen prøv animationer maskot Young YN Twists-manden Hestehale Space buns udseende tema") ? 1 : 0)
         let searching = !searchWords.isEmpty
 
         VStack(alignment: .leading, spacing: FadedSpacing.section) {
+            if !searching && !searchFocused {
+                MuseIllustratedHeader("System", pose: .network)
+            }
             searchField
-            if !searching {
+            if !searching || matchesText("Figur i statusboblen prøv animationer maskot Young YN Twists-manden Hestehale Space buns udseende tema") {
                 HomeThemeChooser()
             }
             if resultCount == 0 {
@@ -279,6 +323,124 @@ struct SettingsDownloadedVoices: View {
             }
             .onChange(of: mix) { _, value in if !value { FadedBackgroundWork.disable(.mix) } }
             .onChange(of: title) { _, _ in CastLibraryBridge.refreshVisibility() }
+        }
+    }
+}
+
+private struct StatusBubblePreview: View {
+    @Binding var saved: String
+    @State private var figure: String
+    @State private var tone = FadedStatusBubble.Tone.working
+    @State private var replay = 0
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+
+    init(saved: Binding<String>) {
+        self._saved = saved
+        self._figure = State(initialValue: saved.wrappedValue)
+    }
+
+    private var note: String {
+        if reduceMotion || calm { return "Bevægelse er slået fra. Du ser et stillbillede." }
+        if figure == "youngYN" {
+            switch tone {
+            case .working, .ready, .waiting: return "Young YNs originale animation."
+            default: return "Young YN med et statussymbol."
+            }
+        }
+        guard let state = tone.mascotState else { return "Figuren venter i ro." }
+        if FadedMascotFigure.clipURL(figure, state: state) == nil {
+            return "Her bruges figurens portræt og et statussymbol, da klippet mangler."
+        }
+        return "Figurens originale animation."
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                    Text(note).font(.footnote).foregroundStyle(palette.secondary)
+                    Picker("Figur", selection: $figure) {
+                        statusFigureOptions
+                    }
+                    .pickerStyle(.menu)
+                    .frame(minHeight: 44)
+                    FadedSectionLabel("Vælg en tilstand")
+                    VStack(spacing: 0) {
+                        ForEach(FadedStatusBubble.Tone.allCases, id: \.self) { state in
+                            Button {
+                                tone = state
+                                replay += 1
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: state.icon)
+                                        .frame(width: 26).foregroundStyle(state.tint(in: palette))
+                                        .accessibilityHidden(true)
+                                    Text(state.previewTitle).foregroundStyle(palette.text)
+                                    Spacer()
+                                    if state == tone {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(palette.iris).accessibilityHidden(true)
+                                    }
+                                }
+                                .padding(.horizontal, 12).frame(minHeight: 48)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(state == tone ? .isSelected : [])
+                            .accessibilityHint("Afprøv i boblen uden at starte en opgave.")
+                            if state != .offline { Divider().padding(.leading, 50) }
+                        }
+                    }
+                    .fadedGlassSurface(radius: 18)
+                    Text("Tryk igen for at afspille forfra. Prøven starter ingen opgaver og ændrer ikke dine bots.")
+                        .font(.footnote).foregroundStyle(palette.secondary)
+                }
+                .padding(FadedSpacing.edge)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                FadedStatusBubble(status: tone.previewTitle, tone: tone, previewFigure: figure)
+                    .id(replay)
+                    .frame(maxWidth: .infinity, minHeight: 64)
+                    .background(palette.card)
+            }
+            .musePageSurface()
+            .navigationTitle("Prøv statusboblen")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Brug figur") {
+                        saved = figure
+                        dismiss()
+                    }
+                    .disabled(saved == figure)
+                }
+            }
+        }
+    }
+}
+
+@MainActor @ViewBuilder private var statusFigureOptions: some View {
+    Text("Young YN").tag("youngYN")
+    Text("Twists-manden").tag("twists-mand")
+    Text("Hestehale-damen").tag("hestehale-dame")
+    Text("Space buns-damen").tag("space-buns-dame")
+}
+
+private extension FadedStatusBubble.Tone {
+    var previewTitle: String {
+        switch self {
+        case .working: "Arbejder…"
+        case .ready: "Færdig"
+        case .waiting: "Venter"
+        case .offline: "PC offline"
+        case .music: "Spiller musik"
+        case .film: "Film afspilles"
+        case .arcade: "Arkade"
+        case .pc: "PC’en arbejder"
         }
     }
 }

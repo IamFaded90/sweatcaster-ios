@@ -19,7 +19,7 @@ struct MusicMiniPlayer: View {
                         MusicLinkedCover(url: track.artwork, side: 34)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                            Text(player.loading ? player.loadingStatus : track.artist + timeSuffix).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(player.loading ? player.loadingStatus : track.artist + timeSuffix).font(.caption).foregroundStyle(palette.secondary).lineLimit(1)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(minHeight: 48)
                 }.buttonStyle(.plain).accessibilityLabel("Åbn musikafspilleren · " + track.title)
@@ -42,7 +42,9 @@ struct MusicMiniPlayer: View {
                     }
                 }.frame(minHeight: 28)
             }
-            }.padding(.horizontal, 12).fadedGlassSurface(radius: 18)
+            }.padding(.horizontal, 12)
+                .foregroundStyle(palette.text).tint(MusicEdition.accent(palette))
+                .fadedGlassSurface(radius: 18, tint: MusicEdition.surface(palette))
                 .modifier(MusicMiniPlayerDismissal { player.dismissMiniPlayer() })
         }
     }

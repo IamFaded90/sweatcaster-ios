@@ -72,7 +72,7 @@ struct BotPhoneActionReview: View {
                         TextField("Sted (valgfrit)", text: $location)
                         if !validEnd { Text("Sluttid skal være efter start.").foregroundStyle(.secondary) }
                     }
-                }
+                }.museRowSurface()
                 if action.kind == .reminder, let reminderNotes, !reminderNotes.isEmpty {
                     Section("Noter i påmindelsen") { Text(verbatim: reminderNotes).textSelection(.enabled) }
                 }
@@ -80,7 +80,7 @@ struct BotPhoneActionReview: View {
                     .disabled(busy || wroteAction || cleanTitle.isEmpty || cleanTitle.count > 120 || !validEnd || (dated && date <= .now))
                 if busy { ProgressView() }
                 if let issue { Text(issue).foregroundStyle(.secondary) }
-            }
+            }.musePageSurface()
             .navigationTitle(action.kind.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

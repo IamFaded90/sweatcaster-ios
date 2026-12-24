@@ -180,6 +180,9 @@ import UniformTypeIdentifiers
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FadedSpacing.section) {
                 if onSelection == nil && privateSessionModel == nil && allowsImageDownloads {
+                    if page == .models && !textDownloadBusy {
+                        MuseIllustratedHeader("Modeller\nog plads", pose: .models)
+                    }
                     HStack(spacing: 8) {
                         Button { page = .models } label: { destinationChip("iPhone", "iphone", active: true) }
                         NavigationLink { PCModelsView(api: pcAPI) } label: { destinationChip("PC", "desktopcomputer") }
@@ -192,7 +195,7 @@ import UniformTypeIdentifiers
                             Image(systemName: "arrow.down.circle")
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Modeller og downloads").font(.headline)
-                                Text("Tekst, billeder, video, sang og stemmer").font(.caption).foregroundStyle(.secondary)
+                                Text("Tekst, billeder, video, sang og stemmer").font(.caption).foregroundStyle(palette.secondary)
                             }
                             Spacer()
                             Image(systemName: "chevron.right").accessibilityHidden(true)
@@ -213,7 +216,7 @@ import UniformTypeIdentifiers
         }
         .background { FadedBackground() }
         .foregroundStyle(palette.text)
-        .tint(palette.isDark ? palette.cyan : palette.text)
+        .tint(palette.isNormal ? palette.lime : palette.iris)
         .navigationTitle(privateSessionModel == nil ? "Modelcenter" : "Modeller på iPhone")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { Button("Luk") { dismiss() }.disabled(working) }
@@ -360,8 +363,9 @@ import UniformTypeIdentifiers
     private func destinationChip(_ title: String, _ symbol: String, active: Bool = false) -> some View {
         Label(title, systemImage: symbol).font(.subheadline.bold()).minimumScaleFactor(0.78)
             .frame(maxWidth: .infinity, minHeight: 46)
-            .foregroundStyle(active && palette.isDark ? Color.black : active ? Color.white : palette.text)
-            .background(active ? palette.iris : palette.raised, in: RoundedRectangle(cornerRadius: 16))
+            .foregroundStyle(active && !palette.isNormal ? palette.onIris : palette.text)
+            .background(active ? (palette.isNormal ? palette.actionFill : palette.iris) : palette.raised, in: Capsule())
+            .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var phoneAIHero: some View {
@@ -372,22 +376,18 @@ import UniformTypeIdentifiers
             let required = PhoneModels.minimumMemory(for: effective)
             VStack(alignment: .leading, spacing: 14) {
                 if let storage, let used = storage.used, let capacity = storage.capacity, capacity > 0 {
-                    Label("Lager på iPhone", systemImage: "internaldrive").font(.headline)
-                    ProgressView(value: min(1, Double(used) / Double(capacity))).tint(palette.cyan)
-                    Text("\(ModelDiskStorage.gigabytes(used)) af \(ModelDiskStorage.gigabytes(capacity)) · \(ModelDiskStorage.gigabytes(storage.total)) modeller")
-                        .font(.caption).foregroundStyle(palette.secondary)
+                    phoneStorage(used: used, capacity: capacity, models: storage.total)
                 } else { diskMetric }
                 Divider()
                 ramMetric(available: available, required: installed ? required : nil)
-                Text(privateSessionModel == nil && onSelection == nil ? "Mine modeller" : selectionLabel)
-                    .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                HStack {
-                    Image(systemName: "cpu").font(.title).foregroundStyle(palette.iris)
+                let modelLayout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                modelLayout {
+                    Image(systemName: "cpu").font(.title).foregroundStyle(palette.iris).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(PhoneModels.textModelName(selectedID)).font(.headline)
+                        Text(PhoneModels.textModelName(selectedID)).font(.headline).accessibilityAddTraits(.isHeader)
                         Text(selectionLabel).font(.caption).foregroundStyle(palette.secondary)
                     }
-                    Spacer()
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                     readinessBadge(id: selectedID, installed: PhoneModels.isReady(selectedID))
                 }
                 if effective != selectedID {
@@ -419,17 +419,37 @@ import UniformTypeIdentifiers
                     }
                 }
             }
-            .padding(18).frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: FadedRadius.hero).fill(palette.card)
-                RoundedRectangle(cornerRadius: FadedRadius.hero)
-                    .fill(LinearGradient(colors: [palette.cyan.opacity(0.16), palette.card.opacity(0.3), FadedBrand.blue.opacity(0.08)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: FadedRadius.hero).strokeBorder(palette.cyan.opacity(0.28))
-            }
+            .padding(FadedSpacing.m).frame(maxWidth: .infinity, alignment: .leading)
+            .fadedGlassSurface(radius: FadedRadius.card, tint: palette.card, border: palette.border)
         }
+    }
+
+    private func phoneStorage(used: Int64, capacity: Int64, models: Int64) -> some View {
+        let fraction = max(0, min(1, Double(used) / Double(capacity)))
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 14))
+        return layout {
+            if palette.isDark {
+                ZStack {
+                    Circle().stroke(palette.text.opacity(0.16), lineWidth: 7)
+                    Circle().trim(from: 0, to: CGFloat(fraction))
+                        .stroke(palette.iris, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text(fraction, format: .percent.precision(.fractionLength(0)))
+                        .font(.subheadline.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                }.frame(width: 64, height: 64).padding(4).accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Lager på iPhone", systemImage: "internaldrive").font(.headline)
+                Text("\(ModelDiskStorage.gigabytes(used)) af \(ModelDiskStorage.gigabytes(capacity)) brugt")
+                    .font(.subheadline.monospacedDigit())
+                if !palette.isDark {
+                    ProgressView(value: fraction).tint(palette.isNormal ? palette.actionFill : palette.iris)
+                        .accessibilityHidden(true)
+                }
+                Text("Modeller · \(ModelDiskStorage.gigabytes(models))")
+                    .font(.caption).foregroundStyle(palette.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.accessibilityElement(children: .combine)
     }
 
     private func ramMetric(available: UInt64, required: UInt64?) -> some View {
@@ -439,7 +459,7 @@ import UniformTypeIdentifiers
             if let required {
                 if required > 0 {
                     ProgressView(value: min(1, Double(available) / Double(required)))
-                        .tint(available >= required ? palette.cyan : palette.warning)
+                        .tint(available >= required ? palette.iris : palette.warning)
                 }
                 Text("Modellen kræver ca. \(required) MiB").font(.caption2).foregroundStyle(palette.secondary)
             }

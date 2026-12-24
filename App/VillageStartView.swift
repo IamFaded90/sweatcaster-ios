@@ -63,6 +63,11 @@ struct VillageStartView: View {
     let onOpenBot: (VillageBot) -> Void
 
     @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var boardStyle: Bool { palette.theme == .faded && !opaque && contrast != .increased }
+    private var accent: Color { boardStyle ? FadedBoardTheme.accent : palette.lime }
+
     @AppStorage(AppStorageKeys.villageLightMode) private var villageLightMode = "auto"
     // QoL 10.1: de samme gemte kortindstillinger som hubben bruger
     // (AppStorageKeys.villageMapNames / villageMapZoom), så de kan
@@ -114,19 +119,21 @@ struct VillageStartView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: isNight ? "moon.fill" : "sun.max.fill")
-                    .foregroundStyle(FadedBoardTheme.accent)
+                    .foregroundStyle(accent)
                     .accessibilityHidden(true)
                 Text(isNight ? "Nat i landsbyen" : "Dag i landsbyen")
                     .font(.footnote.weight(.semibold))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .fadedGlassSurface(radius: 20, tint: FadedBoardTheme.glassTint)
+            .fadedGlassSurface(radius: 20, tint: boardStyle ? FadedBoardTheme.glassTint : nil)
 
-            Text("Besøg dine AI'er")
-                .font(.title2.weight(.bold))
-                .accessibilityAddTraits(.isHeader)
-            Text("Se hvem der bor i landsbyen, gå ind på kortet, besøg rummene eller kontoret.")
+            Button(action: onEnterVillage) {
+                MuseIllustratedHeader("Terrassen", pose: .terrace, night: isNight)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Terrassen, åbn landsbykortet")
+            Text("Besøg dine AI’er, rummene eller kontoret.")
                 .font(.subheadline)
                 .foregroundStyle(palette.secondary)
 
@@ -141,12 +148,17 @@ struct VillageStartView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            RoundedRectangle(cornerRadius: FadedRadius.medium)
-                .fill(FadedBoardTheme.screenGradient)
+            let shape = RoundedRectangle(cornerRadius: FadedRadius.medium)
+            if boardStyle {
+                shape.fill(FadedBoardTheme.screenGradient)
+            } else {
+                shape.fill(palette.card)
+            }
         }
         .overlay {
             RoundedRectangle(cornerRadius: FadedRadius.medium)
-                .strokeBorder(FadedBoardTheme.accent.opacity(0.35), lineWidth: 1)
+                .strokeBorder(contrast == .increased ? palette.text : accent.opacity(0.35), lineWidth: 1)
+                .allowsHitTesting(false)
         }
     }
 
@@ -185,7 +197,7 @@ struct VillageStartView: View {
     private var mapSettingsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             FadedSectionHeader("Kortindstillinger",
-                               detail: "Gælder med det samme inde i landsbyen.")
+                               detail: "Lyset på kortet kan vælges uafhængigt af appens tema.")
             Picker("Lys i landsbyen", selection: $villageLightMode) {
                 Text("Følg tiden").tag("auto")
                 Text("Daglys").tag("day")
@@ -288,7 +300,7 @@ struct VillageStartView: View {
         } else {
             Image(systemName: fallbackSymbol(zone))
                 .font(.system(size: 30))
-                .foregroundStyle(FadedBoardTheme.accent)
+                .foregroundStyle(accent)
                 .frame(maxWidth: .infinity)
                 .accessibilityHidden(true)
         }

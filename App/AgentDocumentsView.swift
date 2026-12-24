@@ -110,7 +110,7 @@ extension AgentPhoneChat {
                     }
                     if importTask != nil { ProgressView("Læser dokumentet…") }
                     if let failure { FadedDetailText(failure) }
-                }
+                }.museRowSurface()
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section("Søg i agentens filer") {
                         Button("Find relevante uddrag", systemImage: "magnifyingglass", action: search)
@@ -129,7 +129,7 @@ extension AgentPhoneChat {
                                 }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             }.buttonStyle(.plain)
                         }
-                    }
+                    }.museRowSurface()
                 }
                 Section("Dokumenter") {
                     if documents.isEmpty { FadedDetailText("Du har endnu ikke tilføjet nogen filer til agenten.") }
@@ -150,10 +150,9 @@ extension AgentPhoneChat {
                         }
                         .accessibilityAction(named: Text("Fjern dokument")) { deleteCandidate = document }
                     }
-                }
+                }.museRowSurface()
             }
-            .scrollContentBackground(.hidden)
-            .background { FadedBackground() }
+            .musePageSurface()
             .navigationTitle("Dokumenter · \(bot.name)")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "Navn, indhold eller JSON-sti")

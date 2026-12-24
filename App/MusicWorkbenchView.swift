@@ -34,19 +34,19 @@ import UniformTypeIdentifiers
                 VStack(alignment: .leading, spacing: 20) {
                     Text("Fra YouTube til dit eget mix").font(.title2.bold())
                     Text("Hent lyden fra YouTube, eller vælg en lydfil fra Filer. Lydmix og Demucs kører på iPhone.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(palette.secondary)
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             Label("YouTube-link", systemImage: "link").font(.headline)
                             TextField("https://youtu.be/…", text: $bench.link)
                                 .focused($linkFocused)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                                .textFieldStyle(.plain).padding(14).background(palette.raised, in: .rect(cornerRadius: 14))
+                                .textFieldStyle(.plain).padding(14).fadedInputSurface(focused: linkFocused)
                             Button("Hent lyden", systemImage: "arrow.down.circle") { linkFocused = false; bench.downloadLink() }
                                 .buttonStyle(.borderedProminent).frame(minHeight: 44)
                                 .disabled((try? YouTubeSongLink(bench.link)) == nil)
                             Text("Én video · højst 15 minutter. Du arbejder med op til tre minutter ad gangen.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(palette.secondary)
                         }.disabled(bench.busy)
                     }
                     Button("Vælg lydfil fra Filer", systemImage: "folder") {
@@ -60,9 +60,9 @@ import UniformTypeIdentifiers
                                 Text(bench.status).font(.subheadline)
                                 if bench.mixContinues {
                                     Label("Ekstra baggrundstid er aktiv. iOS kan afbryde den.", systemImage: "lock.iphone")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.caption).foregroundStyle(palette.secondary)
                                 } else {
-                                    Text("Du kan skifte side i FadedAI. Hold appen åben, mens lyden behandles.").font(.caption).foregroundStyle(.secondary)
+                                    Text("Du kan skifte side i FadedAI. Hold appen åben, mens lyden behandles.").font(.caption).foregroundStyle(palette.secondary)
                                 }
                                 Button("Stop", systemImage: "stop.circle") { bench.cancel() }.frame(minHeight: 44)
                             }
@@ -88,7 +88,7 @@ import UniformTypeIdentifiers
                                         }
                                     }.buttonStyle(.bordered).controlSize(.large)
                                     Text("Skift mellem A og B samme sted i uddraget. Positionen tilpasses mixets tempo.")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.caption).foregroundStyle(palette.secondary)
                                 } else {
                                     Button(bench.playing == result ? "Stop mix" : "Hør mix", systemImage: bench.playing == result ? "stop.fill" : "play.fill") { preview(result) }
                                 }
@@ -105,16 +105,17 @@ import UniformTypeIdentifiers
                         }
                     }
                     Text("Lydmotor: AudioKit · spor: Demucs. Kvaliteten af de adskilte spor afhænger af indspilningen.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(palette.secondary)
                     if bench.modelReady {
                         Button("Slet modellen · " + bench.quality.title, systemImage: "trash", role: .destructive) { deletion = .model(bench.quality.modelName) }.disabled(bench.busy)
                     }
                     Button("Ryd hentet lyd, spor og mix", systemImage: "trash", role: .destructive) { deletion = .workspace }
                         .frame(minHeight: 44).disabled(bench.busy)
                     Text("Rydder også ældre arbejdsfiler. Modeller og kopier gemt i Mit bibliotek bevares.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(palette.secondary)
                 }.padding()
-            }.background { MusicBackdrop() }.navigationTitle("Lydværksted").navigationBarTitleDisplayMode(.inline)
+            }.foregroundStyle(palette.text).tint(MusicEdition.accent(palette))
+                .background { MusicBackdrop() }.navigationTitle("Lydværksted").navigationBarTitleDisplayMode(.inline)
                 .scrollDismissesKeyboard(.interactively)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
@@ -172,7 +173,7 @@ import UniformTypeIdentifiers
                                 let height = max(2, CGFloat(peak) * 48)
                                 path.addRoundedRect(in: CGRect(x: CGFloat(index) * width, y: (52-height)/2, width: max(1, width-1), height: height), cornerSize: CGSize(width: 1, height: 1))
                             }
-                        }.fill(palette.cyan)
+                        }.fill(MusicEdition.accent(palette))
                             .contentShape(Rectangle())
                             .gesture(DragGesture(minimumDistance: 0).onEnded { drag in
                                 guard proxy.size.width > 0, source.seconds > 11 else { return }
@@ -183,7 +184,7 @@ import UniformTypeIdentifiers
                         .accessibilityLabel("Bølgeform for den hentede lyd. Tryk for at vælge start på uddraget.")
                         .accessibilityValue("Start ved \(Int(bench.start)) sekunder")
                     Text("Tryk på bølgeformen for at vælge, hvor uddraget starter.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(palette.secondary)
                 }
                 Text("Uddrag · \(Int(bench.start))–\(Int(bench.start + bench.clipSeconds)) sek.").font(.subheadline.monospacedDigit())
                 if source.seconds > 11 {
@@ -209,7 +210,7 @@ import UniformTypeIdentifiers
                 Text(bench.quality == .high
                     ? "Finjusteret adskillelse. Bruger mere tid på hvert spor og gemmer resultatet til næste gang."
                     : "Hurtigere adskillelse med den mindre model.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(palette.secondary)
                 if !StemSeparator.supported {
                     Text("Demucs kræver en rigtig iPhone eller en understøttet simulator.").font(.subheadline)
                 } else if !bench.stemsMatch && !bench.modelReady {
@@ -218,7 +219,7 @@ import UniformTypeIdentifiers
                 } else if !bench.stemsMatch {
                     Button("Del uddraget i fire spor", systemImage: "waveform.path") { bench.separate() }
                         .frame(minHeight: 44)
-                    Text("Vokal, trommer, bas og øvrige instrumenter. Start gerne med 30 sekunder.").font(.caption).foregroundStyle(.secondary)
+                    Text("Vokal, trommer, bas og øvrige instrumenter. Start gerne med 30 sekunder.").font(.caption).foregroundStyle(palette.secondary)
                 } else {
                     stem("Vokal", key: "vocals", value: $bench.mix.vocals)
                     stem("Trommer", key: "drums", value: $bench.mix.drums)
@@ -232,7 +233,7 @@ import UniformTypeIdentifiers
                         Label("Vælg spor til mixet", systemImage: "music.note.list").frame(minHeight: 44)
                     }
                     Text("Afspil ét spor ad gangen med ▶. Lydstyrken og valget af spor bruges, når du laver mixet.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(palette.secondary)
                 }
             }
         }
@@ -252,7 +253,7 @@ import UniformTypeIdentifiers
                 VStack(alignment: .leading) {
                     Text(name)
                     Text(value.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
                 }
                 Spacer()
                 if let file = bench.stems[key] {
@@ -268,7 +269,7 @@ import UniformTypeIdentifiers
         FadedCard {
             VStack(alignment: .leading, spacing: 14) {
                 Label("Finpuds lyden", systemImage: "waveform").font(.headline)
-                Text("Bevar stemmens naturlige klang. Der tilføjes ingen rumklang.").font(.subheadline).foregroundStyle(.secondary)
+                Text("Bevar stemmens naturlige klang. Der tilføjes ingen rumklang.").font(.subheadline).foregroundStyle(palette.secondary)
                 ViewThatFits(in: .horizontal) {
                     HStack { toneButtons }
                     VStack(alignment: .leading) { toneButtons }
@@ -282,7 +283,7 @@ import UniformTypeIdentifiers
                         Toggle("Jævnere lydstyrke", isOn: $bench.mix.compression)
                         Text("Tempo · \(Int((bench.mix.effectiveTempo * 100).rounded())) %").font(.subheadline)
                         Slider(value: Binding(get: { bench.mix.effectiveTempo }, set: { bench.mix.tempoRate = $0 }), in: 0.8...1.4, step: 0.05) { Text("Tempo") }
-                        Text("100 % bevarer timingen. Andre hastigheder ændrer hele mixet samlet med bevaret tonehøjde.").font(.caption).foregroundStyle(.secondary)
+                        Text("100 % bevarer timingen. Andre hastigheder ændrer hele mixet samlet med bevaret tonehøjde.").font(.caption).foregroundStyle(palette.secondary)
                         Button("Nulstil justeringer") { bench.mix = SongMixSettings() }.frame(minHeight: 44)
                     }.padding(.top, 12)
                 }
@@ -291,7 +292,7 @@ import UniformTypeIdentifiers
                 if bench.stemsMatch && bench.mix.gains.values.allSatisfy({ $0 == 0 }) {
                     Text("Alle spor er dæmpet. Skru op for mindst ét spor.").font(.footnote)
                 }
-                Text("Tryk Lav mit mix for at høre justeringerne. Din original ændres aldrig.").font(.caption).foregroundStyle(.secondary)
+                Text("Tryk Lav mit mix for at høre justeringerne. Din original ændres aldrig.").font(.caption).foregroundStyle(palette.secondary)
             }
         }
     }

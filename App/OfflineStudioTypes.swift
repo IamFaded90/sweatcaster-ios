@@ -594,6 +594,7 @@ struct StudioImageViewer: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: files.count > 1 ? .automatic : .never))
+            .musePageSurface()
             .navigationTitle("Billedfremviser").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Luk") { dismiss() } }
         }
@@ -659,11 +660,13 @@ struct StudioImageComparisonCanvas: View {
                         .background(palette.background)
                         .mask(alignment: .leading) { Rectangle().frame(width: edge) }
                     if reveal > 0, reveal < 1 {
-                        Rectangle().fill(Color.white).frame(width: 2)
+                        Rectangle().fill(palette.text).frame(width: 2)
+                            .padding(.horizontal, 1).background(palette.background)
                             .position(x: edge, y: geometry.size.height / 2)
                         Image(systemName: "arrow.left.and.right")
-                            .font(.subheadline.bold()).foregroundStyle(Color.black)
-                            .frame(width: 36, height: 36).background(Color.white, in: Circle())
+                            .font(.subheadline.bold()).foregroundStyle(palette.onIris)
+                            .frame(width: 36, height: 36).background(palette.iris, in: Circle())
+                            .overlay { Circle().strokeBorder(palette.onIris, lineWidth: 1) }
                             .frame(width: 52, height: 52).contentShape(Rectangle())
                             .position(x: edge, y: geometry.size.height / 2)
                             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("comparison"))

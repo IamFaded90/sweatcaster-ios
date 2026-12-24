@@ -510,13 +510,13 @@ extension Home {
         // dermed uden rækker), så længe intet er ændret.
         AppearanceChangeUndo().listRowBackground(palette.card)
         Section("Tema og tekst") {
-            Picker("Lys og mørke", selection: $appearanceMode) {
-                ForEach(FadedAppearance.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+            Picker("Udseende", selection: $appearanceMode) {
+                ForEach(FadedAppearance.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
             }
-            Picker("Tema", selection: Binding(get: { theme == .day ? .faded : theme }, set: { theme = $0 })) {
+            Picker("Mørk stil", selection: Binding(get: { theme == .day ? .faded : theme }, set: { theme = $0 })) {
                 ForEach([FadedTheme.faded, .oled]) { choice in Text(choice.rawValue).tag(choice) }
             }
-            FadedDetailText("Lys og mørke bestemmer udseendet. OLED Sort giver en helt sort baggrund i mørkt udseende.")
+            FadedDetailText("Normal bruger varme farver og figurer. Dark har blåviolet glas. Light er en lys notesbog. OLED Sort gælder kun i mørk tilstand.")
             textSizeSetting
             Picker("Skrift", selection: $font) {
                 ForEach(["Standard", "Afrundet", "Monospace"], id: \.self) { Text($0) }

@@ -1927,7 +1927,7 @@ import UIKit
             List {
                 Section(plan.mode.rawValue) {
                     Text("Version \((plan.source.revision ?? 0) + 1) · \(plan.targets.count) \(plan.targets.count == 1 ? "modtager" : "modtagere")")
-                }
+                }.museRowSurface()
                 Section("Gem en kopi hos hver AI") {
                     ForEach(plan.targets.indices, id: \.self) { i in
                         let target = plan.targets[i]
@@ -1952,8 +1952,8 @@ import UIKit
                         } catch { errorText = error.localizedDescription }
                         approval = nil
                     }
-                }
-            }.navigationTitle("Tjek delingen").navigationBarTitleDisplayMode(.inline)
+                }.museRowSurface()
+            }.musePageSurface().navigationTitle("Tjek delingen").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuller") { approval = nil } } }
         }
     }
@@ -1978,8 +1978,8 @@ import UIKit
                     Text("Senere trin bevares og får det nye resultat. Hvis køen allerede er rykket videre, gemmes ændringen ikke.")
                         .font(.caption).foregroundStyle(.secondary)
                     if let problem { Text(problem).foregroundStyle(.secondary) }
-                }
-            }
+                }.museRowSurface()
+            }.musePageSurface()
             .navigationTitle("Ret besked")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } }
@@ -2619,7 +2619,7 @@ import UIKit
                             Text(verbatim: row.name).bold()
                             Text(row.calculation)
                             Text(verbatim: row.file).font(.footnote)
-                        }
+                        }.museRowSurface()
                         Section("Ny fragt i danske kroner") {
                             TextField("Fx 49,95", text: $amount).keyboardType(.decimalPad)
                             if let original = editing,
@@ -2649,8 +2649,8 @@ import UIKit
                             }
                             if busy { ProgressView("Opdaterer opgaven") }
                             if let issue { Text(issue).foregroundStyle(.red) }
-                        }
-                    }
+                        }.museRowSurface()
+                    }.musePageSurface()
                     .disabled(busy)
                     .navigationTitle("Ret fragt")
                     .navigationBarTitleDisplayMode(.inline)

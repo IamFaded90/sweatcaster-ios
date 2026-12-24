@@ -48,7 +48,15 @@ struct FadedToast: View {
 
     var body: some View {
         FadedCard(size: .compact, accent: tone.color(in: palette)) {
-            Label(message, systemImage: tone.icon)
+            Label {
+                Text(message).fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: tone.icon)
+                    .foregroundStyle(tone.color(in: palette))
+                    .padding(6)
+                    .background(tone.color(in: palette).opacity(0.13), in: Circle())
+                    .accessibilityHidden(true)
+            }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(palette.text)
                 .padding(.leading, FadedSpacing.xs)

@@ -22,6 +22,7 @@ import UIKit
 private struct SurfaceWork: Equatable {
     var state: RenderActivityAttributes.ContentState
     var observedAt: Date?
+    var figure: String?
     var paired = false
     var foregroundOnly = true
 
@@ -52,9 +53,11 @@ private struct SurfaceWork: Equatable {
     @ObservedObject private var video = PhoneVideoStudio.shared
     @State private var cast: CastLibraryBridge.ActivityStatus?
     @State private var sampleRevision = false
+    @AppStorage("fadedai.mascot.status.v1") private var selectedFigure = "youngYN"
 
     private struct Revision: Equatable {
         let sampleRevision: Bool
+        let figure: String
         let pc: String
         let enabled: Bool
         let phase: ScenePhase
@@ -64,7 +67,7 @@ private struct SurfaceWork: Equatable {
     var body: some View {
         let work = enabled ? currentWork : nil
         // Progress from an unrelated PC job must not renew a stale phone or Cast sample.
-        let revision = Revision(sampleRevision: sampleRevision,
+        let revision = Revision(sampleRevision: sampleRevision, figure: work?.figure ?? selectedFigure,
                                 pc: work == nil ? pcRevision : (work?.paired == true ? pairing ?? "" : ""),
                                 enabled: enabled, phase: phase, work: work)
         let expiry = enabled && phase == .active ? LiveObservation.nextExpiry(
@@ -88,7 +91,7 @@ private struct SurfaceWork: Equatable {
                     await RenderLiveActivity.shared.sync(jobs: model.jobs, codeJobs: model.observedCodeJobs,
                         videoWindow: model.jobsObservationWindow, codeWindow: model.codeJobsObservationWindow,
                         pairing: pairing, connected: model.connected, enabled: enabled, work: work,
-                        background: phase == .background)
+                        background: phase == .background, figure: revision.figure)
                     // Long local operations can be indeterminate. Recheck only their in-memory
                     // state while visible. Remote status always requires a fresh observation.
                     guard phase == .active, let work, work.observedAt == nil else { return }
@@ -126,21 +129,35 @@ private struct SurfaceWork: Equatable {
 
         // Never put task text, names, tool inputs or model identifiers in the activity.
         var waiting = 0, queued = 0, running = 0
+        var owners = Set<UUID>()
         for task in agent.records where FadedWorkDockEntry.current(task) {
+            owners.insert(task.owner)
             if task.state == .running { running += 1 }
             if task.state == .queued { queued += 1 }
             if task.state == .awaitingApproval { waiting += 1 }
+        }
+        // Fælles opgaver bruger den valgte statusfigur. Ved én anden ejer
+        // bruges den bots kendte figur. Ingen identifikator sendes til widgetten.
+        func assistant(_ phase: String, detail: String?, running: Bool, foregroundOnly: Bool = true) -> SurfaceWork {
+            var value = SurfaceWork(.assistant, phase, detail: detail, running: running, foregroundOnly: foregroundOnly)
+            // Læs den observerede profilkilde, så et figurskift opdaterer
+            // aktiviteten uden at afkode profilbilleder eller vente på et jobskift.
+            if owners.count == 1, let owner = owners.first, owner != ChatView.mainPreferenceOwnerID,
+               !MigratedAppData.shared.villageBots.isEmpty {
+                value.figure = VillageCharacterCatalog.indexedFigure(for: owner)
+            }
+            return value
         }
         let counts = [running > 0 ? "\(running) aktive" : nil, queued > 0 ? "\(queued) i kø" : nil,
                       waiting > 0 ? "\(waiting) afventer dig" : nil].compactMap { $0 }
         let detail = running + queued + waiting > 1 ? counts.joined(separator: " · ") : nil
         if waiting > 0 {
-            var work = SurfaceWork(.assistant, "Afventer din godkendelse", detail: detail, running: false, foregroundOnly: false)
+            var work = assistant("Afventer din godkendelse", detail: detail, running: false, foregroundOnly: false)
             work.state.approvalsPending = waiting
             return work
         }
         if running > 0 {
-            return SurfaceWork(.assistant, running == 1 ? "Arbejder på din opgave" : "Arbejder på dine opgaver", detail: detail)
+            return assistant(running == 1 ? "Arbejder på din opgave" : "Arbejder på dine opgaver", detail: detail, running: true)
         }
         if let download { return download }
         if model.connected, pairing != nil {
@@ -151,7 +168,7 @@ private struct SurfaceWork: Equatable {
                model.observedCodeJobs.contains(where: { $0.status == "running" }) { return nil }
         }
         if queued > 0 {
-            return SurfaceWork(.assistant, queued == 1 ? "Opgaven står i kø" : "Opgaver i kø", detail: detail, running: false)
+            return assistant(queued == 1 ? "Opgaven står i kø" : "Opgaver i kø", detail: detail, running: false)
         }
         return nil
     }
@@ -199,6 +216,7 @@ private struct SurfaceWork: Equatable {
         let enabled: Bool
         let work: SurfaceWork?
         let background: Bool
+        let figure: String
 
         var jobs: [RenderWork] { videoJobs.map(RenderWork.init(video:)) + codeJobs.map(RenderWork.init(code:)) }
 
@@ -219,12 +237,13 @@ private struct SurfaceWork: Equatable {
     private var updating = false
 
     fileprivate func sync(jobs: [Job], codeJobs: [CodeBatchList.Job], videoWindow: Int, codeWindow: Int,
-                          pairing: String?, connected: Bool, enabled: Bool, work: SurfaceWork?, background: Bool) async {
+                          pairing: String?, connected: Bool, enabled: Bool, work: SurfaceWork?, background: Bool,
+                          figure: String) async {
         guard !Task.isCancelled else { return }
         if !enabled || work?.state.surface != .cast { controlsEnabled = false }
         pending = Snapshot(videoJobs: jobs, codeJobs: codeJobs, videoWindow: videoWindow, codeWindow: codeWindow,
                            pairingKey: pairing.map { digest("render-activity\n" + $0) },
-                           connected: connected, enabled: enabled, work: work, background: background)
+                           connected: connected, enabled: enabled, work: work, background: background, figure: figure)
         guard !updating else { return }
         updating = true
         defer { updating = false }
@@ -270,7 +289,7 @@ private struct SurfaceWork: Equatable {
             let previous = pairingKey.flatMap { pairing in
                 jobs.first { jobKey(pairing: pairing, job: $0) == activity.attributes.jobKey }
             }
-            let finished = previous.flatMap { $0.active ? nil : snapshot.state(for: $0) }
+            let finished = previous.flatMap { $0.active ? nil : withPortrait(snapshot.state(for: $0), figure: snapshot.figure) }
             let dismissal: ActivityUIDismissalPolicy = finished == nil || key != nil ? .immediate : .after(.now.addingTimeInterval(90))
             await activity.end(finished.map { ActivityContent(state: $0, staleDate: nil) }, dismissalPolicy: dismissal)
         }
@@ -283,9 +302,10 @@ private struct SurfaceWork: Equatable {
             state.lastUpdatedAt = stamp
             let lifetime: TimeInterval = state.surface == .cast ? 45 : 50
             let expires = surface.foregroundOnly && snapshot.background ? Date.now : stamp.addingTimeInterval(lifetime)
-            content = ActivityContent(state: state, staleDate: expires)
+            content = ActivityContent(state: withPortrait(state, figure: snapshot.figure), staleDate: expires)
         } else if let job, let stamp = snapshot.observedAt(job.kind) {
-            content = ActivityContent(state: snapshot.state(for: job), staleDate: stamp.addingTimeInterval(50))
+            content = ActivityContent(state: withPortrait(snapshot.state(for: job), figure: snapshot.figure),
+                                      staleDate: stamp.addingTimeInterval(50))
         } else { return }
         if let current {
             if current.content.state != content.state || current.content.staleDate != content.staleDate {
@@ -304,6 +324,51 @@ private struct SurfaceWork: Equatable {
            let expiry = content.staleDate, expiry > .now {
             controlsEnabled = true
         }
+    }
+
+    // Widgetten har ikke appens ressourcekatalog. Medsend kun et lille,
+    // genbrugt stillbillede fra de kendte lokale figurer. Bevar plads til
+    // aktivitetens faste felter og behold status uden billede ved pladsmangel.
+    private var portraits: [String: Data] = [:]
+
+    private func withPortrait(_ state: RenderActivityAttributes.ContentState,
+                              figure: String) -> RenderActivityAttributes.ContentState {
+        guard let jpeg = portrait(for: figure) else { return state }
+        var result = state
+        result.portraitJPEG = jpeg
+        guard let data = try? JSONEncoder().encode(result), data.count <= 3200 else { return state }
+        return result
+    }
+
+    private func portrait(for figure: String) -> Data? {
+        if let data = portraits[figure] { return data }
+        let source: UIImage?
+        if FadedMascotFigure.isFigure(figure) {
+            source = FadedMascotFigure.portraitImage(figure)
+        } else if figure == "youngYN" {
+            source = FadedYNStill.approvedPortrait ?? UIImage(named: FadedMascot.defaultPortraitName)
+        } else if VillageCharacterCatalog.all.contains(where: { $0.id == figure }) {
+            source = VillageProductionArt.still(character: figure)
+        } else {
+            return nil
+        }
+        guard let source, source.size.width > 0, source.size.height > 0 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let box = CGRect(x: 0, y: 0, width: 40, height: 40)
+        let factor = min(box.width / source.size.width, box.height / source.size.height)
+        let width = source.size.width * factor
+        let height = source.size.height * factor
+        let image = UIGraphicsImageRenderer(size: box.size, format: format).image { context in
+            UIColor(white: 0.12, alpha: 1).setFill()
+            context.fill(box)
+            source.draw(in: CGRect(x: (box.width - width) / 2, y: (box.height - height) / 2,
+                                   width: width, height: height))
+        }
+        guard let jpeg = image.jpegData(compressionQuality: 0.65), jpeg.count <= 1850 else { return nil }
+        portraits[figure] = jpeg
+        return jpeg
     }
 
     private func jobKey(pairing: String, job: RenderWork) -> String {

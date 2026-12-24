@@ -14,8 +14,8 @@ struct ChatComposer<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.xs) { content }
-            .padding(.horizontal, FadedSpacing.s).padding(.vertical, FadedSpacing.xs)
-            .fadedGlassSurface(radius: 22, tint: palette.cyan.opacity(0.07), border: palette.cyan.opacity(0.38))
+            .padding(4)
+            .fadedGlassSurface(radius: 20, tint: palette.card, border: palette.border)
     }
 }
 
@@ -26,12 +26,7 @@ struct ChatLocationHighlight: View {
     var body: some View {
         Capsule()
             .fill(palette.iris)
-            .overlay {
-                if palette.isDark && contrast != .increased {
-                    Capsule().fill(FadedBrand.gradient)
-                }
-            }
-            .overlay { Capsule().strokeBorder(palette.border, lineWidth: 0.5) }
+            .overlay { Capsule().strokeBorder(palette.border, lineWidth: contrast == .increased ? 2 : 0.5) }
             .padding(.vertical, 3)
             .allowsHitTesting(false)
     }
@@ -57,12 +52,12 @@ struct ChatActionGlyph: View {
     @Environment(\.fadedPalette) private var palette
     var body: some View {
         Image(systemName: icon)
-            .font(.title3.weight(.semibold))
-            .foregroundStyle(enabled ? palette.onIris : palette.secondary)
-            .frame(width: 44, height: 44)
-            .background(enabled ? palette.iris : palette.raised, in: Circle())
+            .font(.headline.weight(.bold))
+            .foregroundStyle(enabled ? FadedBrand.actionText : palette.secondary)
+            .frame(width: 34, height: 34)
+            .background(enabled ? palette.actionFill : palette.raised, in: Circle())
             .overlay { Circle().strokeBorder(palette.border).allowsHitTesting(false) }
-            .contentShape(Circle())
+            .frame(width: 44, height: 44).contentShape(Rectangle())
     }
 }
 
@@ -115,8 +110,8 @@ extension ChatView {
                 HStack(spacing: FadedSpacing.xs) {
                     composerIconButton("Tilføj billeder og værktøjer", icon: "plus", action: openAttachmentTools)
                         .disabled(task != nil || dictation.active || photoImportBusy || documentImportTask != nil)
-                    Divider().frame(height: 24).accessibilityHidden(true)
                     TextField("Skriv til FadedAI…", text: $draft, axis: .vertical)
+                        .textFieldStyle(.plain).foregroundStyle(palette.text)
                         .lineLimit(1...(compact ? 1 : (composerFocused ? 3 : 4))).frame(minHeight: 44).focused($composerFocused)
                         .padding(.horizontal, FadedSpacing.xs)
                         .dropDestination(for: StudioPhotoInput.self) { items, _ in acceptDroppedPhotos(items) }
@@ -133,14 +128,7 @@ extension ChatView {
                         dictationAction
                     }
                 }
-                .padding(.horizontal, 4)
-                .background(palette.cyan.opacity(0.065), in: RoundedRectangle(cornerRadius: 19))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 19)
-                        .strokeBorder(palette.cyan.opacity(composerFocused ? 0.52 : 0.22))
-                        .animation(FadedMotion.pressAnimation(reduceMotion: reduceMotion || calmMotion), value: composerFocused)
-                        .allowsHitTesting(false)
-                }
+                .fadedInputSurface(focused: composerFocused)
                 if let status = dictation.offlineStatus {
                     Text(status).font(.caption).foregroundStyle(palette.secondary).accessibilityAddTraits(.updatesFrequently)
                 } else if !compact, let problem = dictation.problem {
@@ -151,7 +139,7 @@ extension ChatView {
             }
             if !compact { composerStatus(length: length) }
         }
-        .padding(.horizontal, FadedSpacing.m).padding(.vertical, 6)
+        .padding(.horizontal, FadedSpacing.m).padding(.vertical, 4)
         .background {
             Rectangle().fill(.regularMaterial)
                 .mask { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom) }
@@ -367,7 +355,7 @@ extension ChatView {
         let allowed = sending || (!dictation.active && !photoImportBusy && documentImportTask == nil &&
                                   length <= 2000 && canStart)
         let icon = instagram ? "person.crop.circle.badge.plus" :
-            (effectiveReplySource == .pc && canQueuePC ? "tray.and.arrow.down" : "arrow.up")
+            (effectiveReplySource == .pc && canQueuePC ? "tray.and.arrow.down" : "paperplane.fill")
         let label = instagram ? "Vælg AI til Instagram på iPhone" :
             (effectiveReplySource == .pc && canQueuePC ? "Sæt besked i udbakke til PC" : "Send til \(effectiveReplySource.rawValue)")
         return Button {
@@ -461,7 +449,7 @@ extension ChatView {
                 FadedDetailText(LocalSpeechVoice.downloadHint)
             }
             NavigationLink {
-                Form { PersonalVoiceSettings() }
+                Form { PersonalVoiceSettings() }.musePageSurface()
                     .navigationTitle("Personlig stemme")
                     .navigationBarTitleDisplayMode(.inline)
             } label: {
@@ -742,13 +730,13 @@ private struct ChatPhoneContextButton: View {
                     Text(LocalSpeechVoice.downloadHint)
                         .foregroundStyle(.secondary)
                 }
-            }
+            }.museRowSurface()
             if let chosen {
                 Section("Dit valg") {
                     LabeledContent("Stemme", value: chosen.name)
                 }
             }
-        }
+        }.musePageSurface()
         .navigationTitle("Blind stemmetest")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

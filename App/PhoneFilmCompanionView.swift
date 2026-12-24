@@ -55,7 +55,7 @@ import SwiftUI
     @State private var showVoices = false
     private var palette: FadedPalette {
         let followsApp = FilmAppearance(storedValue: appearance) == .followApp
-        let theme: FadedTheme = filmScheme == .light ? .day : ((!followsApp || hostPalette.theme == .oled) ? .oled : .faded)
+        let theme: FadedTheme = followsApp && hostPalette.isNormal ? .normal : filmScheme == .light ? .day : ((!followsApp || hostPalette.theme == .oled) ? .oled : .faded)
         return FadedPalette(theme: theme)
     }
 

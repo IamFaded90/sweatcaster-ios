@@ -274,6 +274,7 @@ private struct WorkshopReview: Identifiable {
                     } else { FadedDetailText("Filen er for stor til forhåndsvisning.") }
                 }
             }
+            .musePageSurface()
             .navigationTitle(review.filename)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
@@ -400,7 +401,7 @@ private struct WorkshopAIReview: Identifiable {
                         .textSelection(.enabled)
                     TextField("Hvad skal ændres?", text: $request, axis: .vertical)
                     FadedDetailText("Model på iPhone: \(PhoneModels.textModelName(model))")
-                }
+                }.museRowSurface()
                 if let error { FadedDetailText(error) }
                 if let result {
                     Section("Forslag · ikke gemt") {
@@ -419,7 +420,7 @@ private struct WorkshopAIReview: Identifiable {
                     Button("Lav forslag på iPhone") { generate() }
                         .disabled(request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            }
+            }.musePageSurface()
             .navigationTitle(review.context.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }

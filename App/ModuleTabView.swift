@@ -14,17 +14,16 @@ struct ModuleTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                if let notice { Text(notice) }
-                if busy { ProgressView("Opdaterer") }
+                if let notice { Text(notice).museRowSurface() }
+                if busy { ProgressView("Opdaterer").museRowSurface() }
                 if let information {
-                    Text(verbatim: information)
+                    Text(verbatim: information).museRowSurface()
                 }
                 if notice != nil {
-                    Button("Prøv igen") { Task { await load() } }.frame(minHeight: 44).disabled(busy)
+                    Button("Prøv igen") { Task { await load() } }.frame(minHeight: 44).disabled(busy).museRowSurface()
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(FadedBackground())
+            .musePageSurface()
             .navigationTitle(tab.title)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -142,17 +141,16 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
                         }
                 }
                 if !loaded && api != nil && notice == nil { ProgressView("Henter tilføjelser…") }
-            }
+            }.museRowSurface()
             if api != nil {
                 gitHubImporter
                 creator
                 if let proposal { proposalSection(proposal) }
             }
-            if working != nil { ProgressView("Arbejder på PC’en…") }
-            if let notice { FadedDetailText(notice) }
+            if working != nil { ProgressView("Arbejder på PC’en…").museRowSurface() }
+            if let notice { FadedDetailText(notice).museRowSurface() }
         }
-        .scrollContentBackground(.hidden)
-        .background { FadedBackground() }
+        .musePageSurface()
         .navigationTitle("Tilføjelser")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: api?.queueTargetID) {
@@ -188,7 +186,7 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
             Button("Lav forslag", systemImage: "sparkles", action: generate)
                 .frame(minHeight: 44)
                 .disabled(working != nil || !(1...800).contains(brief.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count))
-        }
+        }.museRowSurface()
     }
 
     private var gitHubImporter: some View {
@@ -202,7 +200,7 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
             Button("Hent fra GitHub", systemImage: "square.and.arrow.down", action: findGitHubAddOn)
                 .frame(minHeight: 44)
                 .disabled(working != nil || !gitHubLink.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("https://"))
-        }
+        }.museRowSurface()
     }
 
     private func proposalSection(_ proposal: CodeAddOn) -> some View {
@@ -215,7 +213,7 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
             Button("Godkend og installér", systemImage: "square.and.arrow.down") { install(proposal) }
                 .frame(minHeight: 44)
                 .disabled(working != nil)
-        }
+        }.museRowSurface()
     }
 
     private func reload() async {
@@ -325,7 +323,7 @@ struct CodeAddOnDetail: View {
 
     var body: some View {
         List {
-            Text(verbatim: item.text).textSelection(.enabled)
+            Text(verbatim: item.text).textSelection(.enabled).museRowSurface()
             if let source = item.source, let link = source.gitHubURL {
                 Section("Fra GitHub") {
                     LabeledContent("Pakke", value: source.description)
@@ -335,10 +333,10 @@ struct CodeAddOnDetail: View {
                     if source.kind == .staticFiles {
                         FadedDetailText("FadedAI åbner pakken fra en lokal kopi. Webværktøjer, der kræver netadgang, skal åbnes som udgivne websider.")
                     }
-                }
+                }.museRowSurface()
             }
             ForEach(Array(item.actions.enumerated()), id: \.offset) { entry in
-                action(entry.element)
+                action(entry.element).museRowSurface()
             }
             if !preview {
                 Section {
@@ -349,11 +347,10 @@ struct CodeAddOnDetail: View {
                     .frame(minHeight: 44)
                     if deleting { ProgressView("Sletter fra PC’en…") }
                     if deletionIssue { FadedDetailText("Tilføjelsen kunne ikke slettes. Tjek PC-forbindelsen, og prøv igen.") }
-                }
+                }.museRowSurface()
             }
         }
-        .scrollContentBackground(.hidden)
-        .background { FadedBackground() }
+        .musePageSurface()
         .navigationTitle(item.title)
         .confirmationDialog("Slet \(item.title)?", isPresented: $confirmDeletion) {
             Button("Slet tilføjelse", role: .destructive) { delete() }

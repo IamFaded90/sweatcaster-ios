@@ -120,6 +120,7 @@ import UIKit
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                MuseIllustratedHeader("Fra idé til film.", pose: .video)
                 sourcePicker
                 if videoSource == "iPhone" {
                     PhoneVideoPanel(prompt: $prompt, pcAvailable: api != nil,

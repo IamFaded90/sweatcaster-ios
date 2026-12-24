@@ -303,6 +303,7 @@ extension AgentPhoneChat {
                                 ProgressView("Åbner kildemailen…")
                             }
                         }
+                        .musePageSurface()
                         .navigationTitle("Kildemail")
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { open = false } } }
                     }.task {
@@ -568,8 +569,8 @@ extension EnvironmentValues {
                         Text(notice).font(.caption)
                         Button("Tjek igen") { Task { await discover() } }.disabled(loading)
                     }
-                }
-            }
+                }.museRowSurface()
+            }.musePageSurface()
             .task(id: botID) { await discover() }
             .navigationTitle("Agentens PC-værktøjer")
             .navigationBarTitleDisplayMode(.inline)

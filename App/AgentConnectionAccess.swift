@@ -167,9 +167,9 @@ extension EnvironmentValues {
                 }
             } footer: {
                 Text("Tillad kun den valgte AI at læse oversigter fra én konto pr. tjeneste. Adgangen gælder fremtidige opgaver på iPhone, indtil du fjerner den. Ingen afsendelser eller ændringer.")
-            }
+            }.museRowSurface()
             if services.isEmpty {
-                Text("Ingen tilgængelige konti med understøttet læsefunktion. Forbind og kontrollér en tjeneste først.")
+                Text("Ingen tilgængelige konti med understøttet læsefunktion. Forbind og kontrollér en tjeneste først.").museRowSurface()
             }
             ForEach(services,id:\.self) { service in
                 Section(AgentConnectionAccess.names[service] ?? service) {
@@ -196,9 +196,9 @@ extension EnvironmentValues {
                             Text("Opdatér konti hos udbyderen, før du vælger adgang.").font(.footnote)
                         }
                     } else { NavigationLink("Værktøjer og adgang") { PhoneToolPermissionsView(owner:owner) } }
-                }
+                }.museRowSurface()
             }
-        }.scrollContentBackground(.hidden).background { FadedBackground() }.navigationTitle("Læseadgang pr. AI")
+        }.musePageSurface().navigationTitle("Læseadgang pr. AI")
     }
 }
 

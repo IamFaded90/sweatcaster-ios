@@ -18,7 +18,7 @@ import UIKit
                         }
                     }
                     if bots.isEmpty { Text("Opret en agent under Agenter først, så kan I skabe noget sammen her.").foregroundStyle(.secondary) }
-                }
+                }.museRowSurface()
                 Section("Dine kreative forløb") {
                     ForEach(projects) { project in
                         NavigationLink { CreativeProjectView(bot: owner(project), model: model(project.botID), initial: project) } label: {
@@ -36,9 +36,9 @@ import UIKit
                             Button("Slet forløb", role: .destructive) { pendingDelete = project }
                         }
                     }
-                }
-                if let notice { Text(notice) }
-            }.scrollContentBackground(.hidden).background { FadedBackground() }.navigationTitle("Skab noget sammen")
+                }.museRowSurface()
+                if let notice { Text(notice).museRowSurface() }
+            }.musePageSurface().navigationTitle("Skab noget sammen")
                 .toolbar { Button("Luk") { dismiss() } }
                 .confirmationDialog("Slet dette kreative forløb?", isPresented: Binding(
                     get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }

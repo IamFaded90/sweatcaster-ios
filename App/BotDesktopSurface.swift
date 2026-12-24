@@ -71,6 +71,7 @@ struct BotDesktopSurface: View {
                     ProgressView("Henter filen…").padding(FadedSpacing.edge)
                 }
             }
+            .musePageSurface()
             .navigationTitle(file.name).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
         }

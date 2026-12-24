@@ -239,7 +239,7 @@ extension View {
                         if let explanation = prepared.notice, webDocument == nil { Text(explanation).foregroundStyle(.secondary) }
                     } else if notice == nil { ProgressView("Gør indholdet klar…") }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
-                }
+                }.museRowSurface()
                 if chatDocument != nil || prepared?.kind == .image {
                     Section("Spørg om det delte indhold") {
                         Picker("Assistent", selection: $recipientID) {
@@ -275,7 +275,7 @@ extension View {
                     }
                 }
                 Button("Fjern fra FadedAI", role: .destructive) { remove(dismissAfter: true) }
-            }
+            }.musePageSurface()
             .navigationTitle("Delt med FadedAI")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }

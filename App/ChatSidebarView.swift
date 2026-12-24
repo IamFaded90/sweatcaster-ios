@@ -10,7 +10,6 @@ struct ChatSidebarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @Binding var query: String
-    let mascot: String
     let sessions: [SavedAgentSession]
     let selectedID: UUID
     let isBusy: Bool
@@ -120,7 +119,7 @@ struct ChatSidebarView: View {
 
     private var historyHeader: some View {
         HStack(spacing: FadedSpacing.m) {
-            Image(mascot).resizable().scaledToFill().frame(width: 44, height: 44).clipShape(Circle())
+            FadedArtwork(.mark).frame(width: 26, height: 29)
                 .accessibilityHidden(true)
             Button(action: newChat) {
                 Label("Ny samtale", systemImage: "square.and.pencil")

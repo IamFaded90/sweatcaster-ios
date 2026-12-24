@@ -31,7 +31,7 @@ enum AgentLocalDestination: String { case audio, scan, dayPlan, capture, memory 
     }
     private func card(_ title: String, detail: String, icon: String) -> some View {
         FadedCard { HStack(spacing: 14) {
-            Image(systemName: icon).font(.title2).foregroundStyle(FadedBrand.gradient).frame(width: 38)
+            Image(systemName: icon).font(.title2).foregroundStyle(.tint).frame(width: 38)
             VStack(alignment: .leading, spacing: 5) { Text(title).font(.headline).foregroundStyle(.primary); Text(detail).font(.caption).foregroundStyle(.secondary) }
             Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading) }

@@ -78,10 +78,10 @@ import SwiftUI
                             if let problem = newPageProblem {
                                 Label(problem, systemImage: "info.circle").font(.footnote)
                             }
-                        }
+                        }.museRowSurface()
                         Text("Indsæt gerne et offentligt link, eller skriv et regnestykke. Siden gemmes lokalt. Tryk på »Opdatér nu« på siden for at starte.")
                         if let notice { Text(notice) }
-                    }.navigationTitle("Ny side")
+                    }.musePageSurface().navigationTitle("Ny side")
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) { Button("Annuller") { adding = false }.disabled(creating) }
                             ToolbarItem(placement: .confirmationAction) {

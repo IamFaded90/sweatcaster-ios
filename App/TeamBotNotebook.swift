@@ -329,9 +329,9 @@ private struct BotNotebookEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                TextField("Titel", text: $draft.title).frame(minHeight: 44)
+                TextField("Titel", text: $draft.title).frame(minHeight: 44).museRowSurface()
                 if draft.kind == .memory {
-                    TextField("Hvad skal botten huske?", text: $draft.text, axis: .vertical).lineLimit(4...8)
+                    TextField("Hvad skal botten huske?", text: $draft.text, axis: .vertical).lineLimit(4...8).museRowSurface()
                 } else {
                     Section("Trin i arbejdsgangen") {
                         ForEach(draft.steps.indices, id: \.self) { index in
@@ -343,7 +343,7 @@ private struct BotNotebookEditor: View {
                         .onDelete { draft.steps.remove(atOffsets: $0) }
                         Button("Tilføj trin", systemImage: "plus") { draft.steps.append("") }
                             .frame(minHeight: 44).disabled(draft.steps.count >= 12)
-                    }
+                    }.museRowSurface()
                     Section("Valgfri SOP") {
                         Button("Vælg en tekstfil", systemImage: "doc.text") { importSOP = true }.frame(minHeight: 44)
                         if draft.sop != nil {
@@ -351,17 +351,16 @@ private struct BotNotebookEditor: View {
                                 .lineLimit(4...8)
                             Button("Fjern SOP", role: .destructive) { draft.sop = nil }.frame(minHeight: 44)
                         }
-                    }
+                    }.museRowSurface()
                 }
-                if let notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                if let notice { Text(notice).font(.caption).foregroundStyle(.secondary).museRowSurface() }
                 FadedPrimaryButton("Gem", icon: "checkmark") {
                     do { try save(draft) }
                     catch let error as TeamBotNotebookStore.Failure { AppDiagnostics.record(error); notice = error.errorDescription }
                     catch { AppDiagnostics.record(error); notice = "Posten kunne ikke gemmes på telefonen." }
-                }
+                }.museRowSurface()
             }
-            .scrollContentBackground(.hidden)
-            .background { FadedBackground() }
+            .musePageSurface()
             .navigationTitle(draft.kind == .memory ? "Hukommelse" : "Færdighed")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Luk") { dismiss() } }

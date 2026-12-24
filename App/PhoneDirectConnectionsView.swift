@@ -174,15 +174,15 @@ import SwiftUI
             Section("Server") {
                 Text(verbatim:row.endpoint ?? "")
                 Text(verbatim:name).font(.headline)
-            }
+            }.museRowSurface()
             Section("Argumenter i JSON") {
                 TextEditor(text:$args).font(.body.monospaced()).frame(minHeight:120)
                 Button("Gennemse og godkend") { confirmed = args }
                     .disabled(running || args.utf8.count > 16000 || !result.isEmpty)
-            }
+            }.museRowSurface()
             if running { ProgressView() }
             if !result.isEmpty { Text(verbatim:result).textSelection(.enabled) }
-        }
+        }.musePageSurface()
         .navigationTitle("Manuelt kald")
         .toolbar { Button("Luk") { dismiss() }.disabled(running) }
         .interactiveDismissDisabled(running)

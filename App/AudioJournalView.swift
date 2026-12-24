@@ -35,7 +35,7 @@ import UniformTypeIdentifiers
                     Text("Højst 30 minutter pr. fil. Baggrundsskift stopper mikrofonen og gemmer det optagne stykke.").font(.caption)
                     if busy { ProgressView("Arbejder…"); Button("Stop behandlingen") { operation?.cancel() }.frame(minHeight: 44) }
                     if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently) }
-                }
+                }.museRowSurface()
                 if let selected {
                     Section(selected.title) {
                         Button(player.playing ? "Stop afspilning" : "Hør optagelsen",
@@ -71,14 +71,14 @@ import UniformTypeIdentifiers
                                 Button("Noter og opfølgning fra uddrag", systemImage: "square.and.pencil") { followUp = segment }.frame(minHeight: 44).disabled(busy)
                             }.buttonStyle(.borderless).padding(.vertical, 5)
                         }
-                    }
+                    }.museRowSurface()
                 }
                 Section("Gemte optagelser") {
                     ForEach(recordings) { recording in
                         Button(recording.title) { guard saveEdits() else { return }; player.stop(); selected = recordings.first { $0.id == recording.id } ?? recording }.frame(minHeight: 44).disabled(busy || recorder.active)
                             .swipeActions { Button("Slet lyd og tekst", role: .destructive) { remove(recording) }.disabled(busy || recorder.active) }
                     }
-                }
+                }.museRowSurface()
                 if !pending.isEmpty {
                     Section("Optagelser der kan gendannes") {
                         Text("Den oprindelige lyd er bevaret. Prøv at gemme den igen. Hvis optagelsen blev afbrudt brat, kan filen være ufuldstændig.").font(.caption)
@@ -90,10 +90,10 @@ import UniformTypeIdentifiers
                                 Button("Slet den bevarede lydfil", systemImage: "trash", role: .destructive) { pendingRemoval = recording }.disabled(busy || recorder.active)
                             }.frame(minHeight: 44)
                         }
-                    }
+                    }.museRowSurface()
                 }
-                if speakerReady { Button("Slet talermodeller", role: .destructive) { operation = Task { do { try await SpeakerRuntime.shared.remove(); speakerReady = false } catch { notice = error.localizedDescription } } }.disabled(busy || recorder.active) }
-            }.scrollContentBackground(.hidden).background { FadedBackground() }
+                if speakerReady { Button("Slet talermodeller", role: .destructive) { operation = Task { do { try await SpeakerRuntime.shared.remove(); speakerReady = false } catch { notice = error.localizedDescription } } }.disabled(busy || recorder.active).museRowSurface() }
+            }.musePageSurface()
                 .navigationTitle("Optagelser · \(bot.name)").navigationBarTitleDisplayMode(.inline)
                 .safeAreaInset(edge: .bottom) {
                     if player.playing {

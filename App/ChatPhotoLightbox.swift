@@ -5,6 +5,7 @@ import SwiftUI
 struct ChatZoomPhoto: View {
     let image: UIImage
     var title = "Billede"
+    @Environment(\.fadedPalette) private var palette
     @State private var expanded = false
     @State private var reset = UUID()
     var body: some View {
@@ -15,16 +16,21 @@ struct ChatZoomPhoto: View {
                 NavigationStack {
                     ChatZoomContainer {
                         Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }.id(reset).background(.black)
+                    }.id(reset)
+                        .musePageSurface()
                         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) { Button("Luk") { expanded = false } }
                             ToolbarItem(placement: .primaryAction) { Button("Nulstil zoom", systemImage: "arrow.down.right.and.arrow.up.left") { reset = UUID() } }
                         }
                         .safeAreaInset(edge: .bottom) {
-                            Text("Knib for at zoome · dobbelttryk for at forstørre").font(.caption).foregroundStyle(.white.opacity(0.75)).padding(12)
+                            Text("Knib for at zoome · dobbelttryk for at forstørre")
+                                .font(.caption).foregroundStyle(palette.secondary).padding(12)
+                                .frame(maxWidth: .infinity).background(palette.card)
                         }
-                }.preferredColorScheme(.dark)
+                        .background { FadedBackground(variant: .studio) }
+                }
+                .tint(palette.cyan)
             }
     }
 }

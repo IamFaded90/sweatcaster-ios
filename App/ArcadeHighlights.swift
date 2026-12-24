@@ -75,6 +75,13 @@ struct ArcadePlaySession: View {
             resume = resumeGame; editing = clip
         }
         .ignoresSafeArea(edges: .bottom)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if editing == nil {
+                FadedStatusBubble(status: "Arkade", tone: .arcade)
+                    .frame(maxWidth: .infinity).padding(.vertical, 2)
+                    .allowsHitTesting(false)
+            }
+        }
         .fullScreenCover(item: $editing, onDismiss: {
             resume?(); resume = nil
         }) { clip in GamingClipEditor(clip: clip) }

@@ -247,7 +247,7 @@ import UIKit
                     }
                     if turns.isEmpty && gmailCheck == nil && !composerFocused {
                         VStack(spacing: 12) {
-                            VillageBotAvatar(bot: bot, size: 64, radius: 32)
+                            FadedArtwork(.mark).frame(width: 26, height: 28)
                             Text("Tal med " + bot.name).font(.title2.bold())
                             FadedDetailText("Din agent · din samtale. Skriv nedenfor for at begynde.")
                             if keepHistory { agentActionShortcuts }
@@ -339,13 +339,9 @@ import UIKit
     @ToolbarContentBuilder private var conversationToolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
         ToolbarItem(placement: .principal) {
-            HStack(spacing: 8) {
-                VillageBotAvatar(bot: bot, size: 30, radius: 15)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(bot.name).font(.headline).lineLimit(1)
-                    Text("Agentchat").font(.caption).foregroundStyle(palette.secondary)
-                }
-            }
+            FadedStatusBubble(status: running != nil ? "Arbejder…" : bot.name,
+                              tone: running != nil ? .working : .waiting, bot: bot)
+                .lineLimit(1)
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button("Forberedt til dig", systemImage: "tray.full") { showPreparedResults = true }

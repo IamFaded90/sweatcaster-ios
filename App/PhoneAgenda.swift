@@ -57,13 +57,13 @@ private struct ArianCaseDetail: Decodable {
                 }
                 Text("Nye svar hentes, mens FadedAI er åben og forbundet til PC’en. Der bruges ingen ekstern push-tjeneste.")
                     .font(.caption).foregroundStyle(.secondary)
-            }
+            }.museRowSurface()
             if loading { ProgressView("Henter sager fra PC…") }
             if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
             ForEach(cases) { item in
                 NavigationLink(item.title) { ArianSharedCaseDetail(api: api, item: item) }
             }
-        }
+        }.musePageSurface()
         .navigationTitle("Arians sager")
         .task { await load() }
         .refreshable { await load() }
@@ -193,7 +193,7 @@ struct ArianCaseDelivery: ViewModifier {
                 }
                 .disabled(busy)
             }
-        }
+        }.musePageSurface()
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: text) { _, _ in pendingKey = UUID() }
@@ -235,6 +235,7 @@ struct ArianCaseDelivery: ViewModifier {
             if loading { ProgressView() }
             else { Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding() }
         }
+        .musePageSurface()
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         .task {
             struct Document: Decodable { let name, text: String }

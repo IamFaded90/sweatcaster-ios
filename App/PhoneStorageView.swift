@@ -63,7 +63,7 @@ import SwiftUI
                     }
                     if measuring { ProgressView("Måler lokale filer…") }
                     Button("Mål igen", systemImage: "arrow.clockwise") { refresh += 1 }.disabled(measuring)
-                }
+                }.museRowSurface()
                 Section("Gem på telefonen") {
                     Text("Hentede modeller, musik, sange, spil og gemte klip ligger på din iPhone. Du kan bruge de lokale funktioner, når PC’en er slukket.")
                     Button("Åbn modeller og downloads", systemImage: "arrow.down.circle") { showModels = true }
@@ -80,7 +80,7 @@ import SwiftUI
                         .font(.footnote).foregroundStyle(.secondary)
                     Text("Lagerplads giver plads til flere filer. Hvor store modeller der kan køre, afhænger stadig af RAM.")
                         .font(.footnote).foregroundStyle(.secondary)
-                }
+                }.museRowSurface()
                 if hasGameSaves {
                     Section("Tidligere spil i Landsbyen") {
                         Button("Slet gemte mysteriespil", role: .destructive) { confirmGameCleanup = true }
@@ -100,7 +100,7 @@ import SwiftUI
                         if gameCleanupError {
                             Text("Nogle gemte spil kunne ikke slettes. Prøv igen.").font(.footnote)
                         }
-                    }
+                    }.museRowSurface()
                 }
                 Section("Det, agenterne husker") {
                     Text("Gem dine ønsker og noter hos den enkelte agent. Den slår relevante oplysninger op i senere samtaler, også med en lokal model og uden PC. Det træner ikke selve AI-modellen på ny.")
@@ -121,9 +121,9 @@ import SwiftUI
                     }
                     if memories.isEmpty { Text("Dine almindelige agenter vises her, når du har oprettet dem.").foregroundStyle(.secondary) }
                     if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-                }
+                }.museRowSurface()
             }
-            .scrollContentBackground(.hidden).background { FadedBackground() }
+            .musePageSurface()
             .navigationTitle("På min iPhone").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Luk") { dismiss() } }
             .task(id: refresh) { await measure() }

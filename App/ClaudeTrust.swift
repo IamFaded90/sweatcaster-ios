@@ -103,7 +103,7 @@ struct ClaudeMemoryProvenanceView: View {
         List {
             Section("Punktet") {
                 Text(quote).textSelection(.enabled)
-            }
+            }.museRowSurface()
             if let record = book.record(for: itemID) {
                 Section("Hvor ved jeg det fra?") {
                     if let source = record.sourceQuote, !source.isEmpty {
@@ -147,7 +147,7 @@ struct ClaudeMemoryProvenanceView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-        }
+        }.musePageSurface()
         .navigationTitle("Stamtavle")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { book = ClaudeProvenanceStore.load() }
@@ -215,7 +215,7 @@ struct ClaudeVerificationView: View {
             Section("Sådan virker kontrollen") {
                 Text("En opgave vises først som endeligt færdig, når den er kontrolleret mod sine kvitteringer eller kilder — af en anden bot end den, der udførte den, eller af dig. Uden kontrol står den som ”Udført — afventer kontrol”.")
                     .font(.callout).foregroundStyle(.secondary)
-            }
+            }.museRowSurface()
             Section("Registrér kontrol") {
                 TextField("Opgavens nøgle (fx job- eller kvitterings-id)", text: $taskKey)
                 TextField("Opgavens titel", text: $taskTitle)
@@ -240,7 +240,7 @@ struct ClaudeVerificationView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
-            }
+            }.museRowSurface()
             Section("Seneste kontroller") {
                 if book.verifications.isEmpty {
                     Text("Ingen kontroller registreret endnu.").foregroundStyle(.secondary)
@@ -259,8 +259,8 @@ struct ClaudeVerificationView: View {
                         if !entry.note.isEmpty { Text(entry.note).font(.caption) }
                     }
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Kontrol af færdigt arbejde")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

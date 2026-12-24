@@ -430,7 +430,7 @@ import UniformTypeIdentifiers
                         showKey = false
                     }
                 }
-            }
+            }.musePageSurface()
             .navigationTitle("Hugging Face-adgang")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Luk") { showKey = false } }

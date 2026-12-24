@@ -69,8 +69,8 @@ struct CastHomePairing {
                         filmSpeech: filmSpeech, phoneFilmHelp: { AnyView(PhoneFilmCompanionView()) },
                         phoneFilmPrompt: { AnyView(PhoneFilmCompanionView(initialPrompt: $0)) },
                         filmAdvisor: { choose in AnyView(FilmAdvisorView(api: api, choose: choose)) },
-                        filmLibrary: { AnyView(FilmViewingShelfView(store: viewingStore)) },
-                        filmShelf: { AnyView(FilmViewingStrip(store: viewingStore)) }, content: content)
+                        filmLibrary: { AnyView(FilmViewingShelfView(store: viewingStore).modifier(FilmShelfTheme())) },
+                        filmShelf: { AnyView(FilmViewingStrip(store: viewingStore).modifier(FilmShelfTheme())) }, content: content)
             .alert("Oplæsning", isPresented: Binding(get: { filmVoice.notice != nil }, set: { if !$0 { filmVoice.notice = nil } })) {
                 Button("Luk") { filmVoice.notice = nil }
             } message: { Text(filmVoice.notice ?? "") }
@@ -220,6 +220,21 @@ private enum PhoneFilmMetadata {
     }
 }
 
+/// CastBrowser supplies the effective scheme after applying the Film override.
+/// Keep this mapping local to the film shelf and its sheets.
+private struct FilmShelfTheme: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.fadedPalette) private var host
+    @AppStorage(FilmAppearance.storageKey) private var appearance = FilmAppearance.followApp.rawValue
+    @AppStorage(AppStorageKeys.appearanceMode) private var appMode = FadedAppearance.system
+
+    func body(content: Content) -> some View {
+        let normal = appMode == .normal && FilmAppearance(storedValue: appearance) == .followApp
+        let theme: FadedTheme = normal ? .normal : scheme == .light ? .day : host.theme == .oled ? .oled : .faded
+        content.environment(\.fadedPalette, FadedPalette(theme: theme))
+    }
+}
+
 @MainActor private struct FilmViewingStrip: View {
     @ObservedObject var store: FilmViewingShelfStore
     @State private var detail: PhoneFilmLibrary.Entry?
@@ -236,15 +251,15 @@ private enum PhoneFilmMetadata {
                                     Image(systemName: entry.favorite ? "star.fill" : (entry.kind == .movie ? "film" : "tv"))
                                         .foregroundStyle(.tint)
                                         .accessibilityLabel(entry.favorite ? "Favorit" : entry.kind.title)
-                                    Text(entry.title).font(.system(.headline, design: .serif))
+                                    Text(entry.title).font(.headline)
                                         .lineLimit(typeSize.isAccessibilitySize ? 6 : 3, reservesSpace: true)
                                     Text(entry.kind.title + (entry.year.map { " · \($0)" } ?? ""))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 .padding(12)
                                 .frame(width: typeSize.isAccessibilitySize ? 238 : 132, alignment: .leading)
-                                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
-                                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.16)) }
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.tint.opacity(0.26)) }
                             }.buttonStyle(.plain)
                         }
                     }
@@ -303,7 +318,7 @@ private enum PhoneFilmMetadata {
                 } else {
                     Button("Indlæs igen", action: load)
                 }
-            }
+            }.musePageSurface()
             .navigationTitle("Min se-liste")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
@@ -371,7 +386,7 @@ private enum PhoneFilmMetadata {
                 Picker("Type", selection: $kind) { ForEach(PhoneFilmLibrary.Kind.allCases) { Text($0.title).tag($0) } }
                 TextField("År (valgfrit)", text: $year).keyboardType(.numberPad)
                 if let error { FadedDetailText(error) }
-            }
+            }.musePageSurface()
             .navigationTitle("Tilføj titel")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
@@ -410,7 +425,7 @@ private enum PhoneFilmMetadata {
                 }
                 if working != nil { ProgressView("Arbejder …") }
                 if let error { FadedDetailText(error) }
-            }
+            }.musePageSurface()
             .navigationTitle(item?.title ?? "Titel")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }

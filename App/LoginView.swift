@@ -51,7 +51,7 @@ struct LoginView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: FadedSpacing.section) {
+                VStack(alignment: .leading, spacing: FadedSpacing.m) {
                     loginHeading
                     if manualExpanded {
                         manualSection
@@ -105,16 +105,27 @@ struct LoginView: View {
     }
 
     private var loginHeading: some View {
-        VStack(spacing: FadedSpacing.s) {
-            Text("f.")
-                .font(.title2.weight(.heavy))
-                .foregroundStyle(FadedColors.deep)
-                .padding(FadedSpacing.s)
-                .frame(minWidth: 48, minHeight: 48)
-                .background(FadedBrand.gradient, in: RoundedRectangle(cornerRadius: FadedRadius.card))
-                .accessibilityHidden(true)
+        let verified = model.connected && !model.isDemo && testedQRAddress == model.address
+        return VStack(spacing: FadedSpacing.s) {
+            HStack(spacing: 8) {
+                Image(systemName: "iphone")
+                HStack(spacing: 4) {
+                    Capsule().frame(width: 14, height: 2)
+                    Image(systemName: verified ? "checkmark.circle.fill" : manualExpanded ? "keyboard" : "qrcode")
+                        .foregroundStyle(palette.isNormal ? palette.lime : palette.iris)
+                    Capsule().frame(width: 14, height: 2)
+                }
+                .font(.body)
+                Image(systemName: "desktopcomputer")
+            }
+            .font(.title2.weight(.medium))
+            .foregroundStyle(palette.iris)
+            .padding(.horizontal, 15).padding(.vertical, 9)
+            .background(palette.isNormal ? palette.raised : palette.card, in: Capsule())
+            .overlay { Capsule().strokeBorder(palette.border) }
+            .accessibilityHidden(true)
             Text("Forbind til din PC")
-                .font(FadedTypography.title)
+                .font(palette.theme == .day ? .system(.title2, design: .serif, weight: .semibold) : FadedTypography.title)
                 .foregroundStyle(palette.text)
                 .accessibilityAddTraits(.isHeader)
         }
@@ -130,7 +141,7 @@ struct LoginView: View {
             FadedCard(size: .compact) {
                 HStack(spacing: FadedSpacing.m) {
                     Image(systemName: "keyboard")
-                        .foregroundStyle(palette.isDark ? FadedBrand.mint : palette.text)
+                        .foregroundStyle(palette.iris)
                         .accessibilityHidden(true)
                     Text("Indtast IP og token manuelt")
                         .font(FadedTypography.action)

@@ -196,6 +196,7 @@ extension Home {
                 case .video:
                     NavigationStack {
                         ScrollView { PhoneVideoPanel(prompt: $videoPrompt).padding() }
+                            .musePageSurface()
                             .navigationTitle("Video på iPhone")
                             .toolbar { Button("Luk") { destination = nil } }
                     }

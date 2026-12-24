@@ -355,7 +355,7 @@ struct ComposioItems: Decodable {
                     } else {
                         ProgressView("Læser opslaget…")
                     }
-                }
+                }.musePageSurface()
                 .navigationTitle(item.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

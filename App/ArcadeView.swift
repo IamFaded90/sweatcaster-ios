@@ -50,18 +50,19 @@ struct ArcadeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: FadedSpacing.l) {
+                VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                    if palette.isNormal && searchTerm.isEmpty { arcadeHero }
                     librarySearch
                     HStack(spacing: 10) {
                         FadedPrimaryButton("Find spil", icon: "globe") { showBrowser = true }
                         FadedSecondaryButton("Importér spil", icon: "folder") { showImport = true }
                     }.disabled(library.importing)
                     libraryStatus
-                    if !loadingLibrary && library.games.isEmpty { importInfo }
                     if searchTerm.isEmpty {
-                        arcadeHero
+                        if !palette.isNormal { arcadeHero }
                         consoleShelf
                     }
+                    if !loadingLibrary && library.games.isEmpty { importInfo }
                     gameShelf
                     if !searchTerm.isEmpty { consoleShelf }
                     if let selectedConsole { consoleProfileCard(selectedConsole) }
@@ -159,7 +160,15 @@ struct ArcadeView: View {
         .fullScreenCover(item: $playing) { game in ArcadePlaySession(game: game) { playing = nil } }
     }
 
-    private var arcadeHero: some View {
+    @ViewBuilder private var arcadeHero: some View {
+        if palette.isNormal && currentGame == nil && selectedConsole == nil {
+            MuseIllustratedHeader("Spil.\nVind.\nGentag.", pose: .arcade)
+        } else {
+            libraryHero
+        }
+    }
+
+    private var libraryHero: some View {
         VStack(alignment: .leading, spacing: 12) {
             if currentGame != nil { Text("Spil videre").font(.title2.bold()) }
             VStack(alignment: .leading, spacing: 12) {
@@ -188,33 +197,44 @@ struct ArcadeView: View {
                             details = currentGame
                         }
                         .labelStyle(.iconOnly).frame(width: 48, height: 48)
-                        .fadedGlassSurface(radius: 16)
+                        .foregroundStyle(palette.text).background(palette.raised, in: .rect(cornerRadius: 16))
                     }
                 }
             }
             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
             // UX S10 (Plan 5): hjørneradius som FadedRadius-token i stedet for 24.
-            .background(LinearGradient(colors: [palette.iris.opacity(0.32), palette.card, palette.cyan.opacity(0.15)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: FadedRadius.hero))
-            .fadedGlassSurface(radius: FadedRadius.hero, border: palette.iris.opacity(0.32))
+            .foregroundStyle(palette.isNormal ? palette.card : palette.text)
+            .background {
+                let base = palette.isNormal ? palette.text : palette.card
+                let glow = palette.isNormal ? palette.sunset : palette.iris
+                RoundedRectangle(cornerRadius: FadedRadius.hero).fill(base)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: FadedRadius.hero)
+                            .fill(LinearGradient(colors: [glow.opacity(0.12), .clear],
+                                                 startPoint: .topTrailing, endPoint: .bottomLeading))
+                    }
+                    .overlay { RoundedRectangle(cornerRadius: FadedRadius.hero).strokeBorder(palette.border) }
+            }
         }
     }
 
     private var heroTitle: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let detail = palette.isNormal ? FadedBrand.secondary : palette.secondary
+        return VStack(alignment: .leading, spacing: 6) {
             if currentGame != nil {
-                Text("Sidst spillet").font(.caption.weight(.semibold)).foregroundStyle(palette.iris)
+                Text("Sidst spillet").font(.caption.weight(.semibold)).foregroundStyle(palette.isNormal ? palette.sunset : palette.iris)
             }
             Text(currentGame?.title ?? selectedConsole?.title ?? "Spil uden net")
                 .font(FadedTypography.title).accessibilityAddTraits(.isHeader)
             if let currentGame {
-                Text(currentGame.console.title).font(.subheadline).foregroundStyle(palette.secondary)
+                Text(currentGame.console.title).font(.subheadline).foregroundStyle(detail)
                 if let resumeInfo {
                     Label("Gemt " + resumeInfo.date.formatted(date: .abbreviated, time: .shortened), systemImage: "clock")
-                        .font(.caption).foregroundStyle(palette.secondary)
+                        .font(.caption).foregroundStyle(detail)
                 }
             } else {
                 Text("Find dine spil, eller importér en spilfil fra Filer.")
-                    .font(.subheadline).foregroundStyle(palette.secondary)
+                    .font(.subheadline).foregroundStyle(detail)
             }
         }
     }
@@ -232,11 +252,11 @@ struct ArcadeView: View {
                 ArcadeConsoleArt(console: selectedConsole).frame(width: 62, height: 50)
             } else {
                 Image(systemName: "gamecontroller.fill").font(.system(size: 36, weight: .medium))
-                    .foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
+                    .foregroundStyle(palette.cyan)
             }
         }
             .frame(width: 76, height: 76)
-            .background { ChatGlassSurface(radius: 23, colors: [FadedBrand.blue, palette.purple]) }
+            .background { ChatGlassSurface(radius: 23, colors: [palette.cyan, palette.purple]) }
             .accessibilityHidden(true)
     }
 
@@ -293,7 +313,7 @@ struct ArcadeView: View {
         let counts = library.games.reduce(into: [ArcadeConsole: Int]()) { $0[$1.console, default: 0] += 1 }
         return VStack(alignment: .leading, spacing: 10) {
             FadedSectionLabel("Spillemaskiner")
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2), spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
                 ForEach(ArcadeConsole.allCases, id: \.self) { console in
                     consoleButton(console, count: counts[console, default: 0])
                 }
@@ -309,24 +329,40 @@ struct ArcadeView: View {
         return Button {
             selectedConsole = console
         } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: 5) {
                 Group {
                     if let console { ArcadeConsoleArt(console: console) }
-                    else { Image(systemName: "square.grid.2x2.fill").font(.title2) }
+                    else { Image(systemName: "square.grid.2x2.fill").font(.largeTitle).foregroundStyle(palette.iris) }
                 }
-                .frame(height: 58).shadow(color: .black.opacity(0.32), radius: 4, y: 4)
-                Text(shortName(console)).font(.subheadline.weight(.semibold))
+                .frame(height: 69)
+                .shadow(color: .black.opacity(palette.isDark ? 0.42 : 0.17), radius: 4, y: 4)
+                Text(console == .nes ? "Nintendo NES" : title)
+                    .font(.system(.subheadline, design: .rounded, weight: .bold))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(minHeight: 23, alignment: .top)
-                Text("\(count) spil").font(.caption).foregroundStyle(palette.secondary)
+                HStack(spacing: 6) {
+                    if let console {
+                        Text(shortName(console))
+                            .font(.system(.caption2, design: .monospaced, weight: .heavy))
+                            .tracking(0.7).foregroundStyle(palette.iris)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(palette.iris.opacity(0.11), in: Capsule())
+                    }
+                    Text("\(count) spil").font(.caption).foregroundStyle(palette.secondary)
+                }
             }
-            .padding(.horizontal, 4).padding(.vertical, 7)
+            .padding(.horizontal, 6).padding(.vertical, 10)
             .frame(maxWidth: .infinity)
-            .background(outline.fill(LinearGradient(colors: [selected ? palette.iris.opacity(0.35) : palette.cyan.opacity(0.15), palette.card], startPoint: .topLeading, endPoint: .bottomTrailing)))
-            .overlay(outline.strokeBorder(selected ? palette.cyan : palette.border, lineWidth: selected ? 2 : 1))
+            .background {
+                outline.fill(palette.card)
+                outline.fill(RadialGradient(colors: [
+                    (selected || palette.isNormal ? palette.actionFill : palette.iris)
+                        .opacity(selected ? 0.31 : 0.13), .clear
+                ], center: UnitPoint(x: 0.5, y: 0.25), startRadius: 4, endRadius: 85))
+            }
+            .overlay(outline.strokeBorder(selected ? palette.iris : palette.border, lineWidth: selected ? 2 : 1))
             .overlay(alignment: .topTrailing) {
-                if selected { Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(palette.cyan).padding(5) }
+                if selected { Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(palette.iris).padding(7) }
             }
             .contentShape(outline)
         }
@@ -379,7 +415,7 @@ struct ArcadeView: View {
             }
             Button("Kun favoritter", systemImage: favoritesOnly ? "star.fill" : "star") { favoritesOnly.toggle() }
                 .labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
-                .foregroundStyle(favoritesOnly && palette.isDark ? FadedBrand.sky : palette.text)
+                .foregroundStyle(favoritesOnly ? palette.lime : palette.text)
                 .accessibilityAddTraits(favoritesOnly ? .isSelected : [])
         }
         .buttonStyle(.plain)
@@ -396,7 +432,7 @@ struct ArcadeView: View {
                         .frame(maxWidth: .infinity, minHeight: 74)
                         .background {
                             RoundedRectangle(cornerRadius: 14).fill(LinearGradient(
-                                colors: [FadedBrand.blue.opacity(0.26), palette.purple.opacity(0.19)],
+                                colors: [palette.cyan.opacity(0.15), palette.purple.opacity(0.12)],
                                 startPoint: .topLeading, endPoint: .bottomTrailing))
                         }
                         .accessibilityHidden(true)
@@ -428,7 +464,7 @@ struct ArcadeView: View {
             }
             .labelStyle(.iconOnly).buttonStyle(.plain)
             .frame(width: 44, height: 44)
-            .foregroundStyle(game.favorite && palette.isDark ? FadedBrand.sky : palette.secondary)
+            .foregroundStyle(game.favorite ? palette.lime : palette.secondary)
             .background {
                 Circle().fill(palette.card).frame(width: 29, height: 29)
             }
@@ -559,10 +595,30 @@ private struct ArcadeConsoleArt: View {
             let cherry = Color(red: 0.82, green: 0.31, blue: 0.43)
             let lcd = Color(red: 0.58, green: 0.87, blue: 0.87)
             func block(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat, _ color: Color) {
-                drawing.fill(Path(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: r), with: .color(color))
+                let rect = Path(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: r)
+                drawing.fill(rect, with: .color(color))
+                if h >= 4 {
+                    drawing.fill(rect, with: .linearGradient(Gradient(colors: [.white.opacity(0.23), .clear, ink.opacity(0.18)]),
+                        startPoint: CGPoint(x: x, y: y), endPoint: CGPoint(x: x + w * 0.2, y: y + h)))
+                    drawing.stroke(rect, with: .color(ink.opacity(0.4)), lineWidth: 0.46)
+                }
             }
             func button(_ x: CGFloat, _ y: CGFloat, _ diameter: CGFloat, _ color: Color) {
-                drawing.fill(Path(ellipseIn: CGRect(x: x, y: y, width: diameter, height: diameter)), with: .color(color))
+                let face = CGRect(x: x, y: y, width: diameter, height: diameter)
+                drawing.fill(Path(ellipseIn: face.offsetBy(dx: 0, dy: 0.6)), with: .color(ink.opacity(0.65)))
+                drawing.fill(Path(ellipseIn: face), with: .color(color))
+                drawing.fill(Path(ellipseIn: CGRect(x: x + diameter * 0.2, y: y + diameter * 0.12,
+                                                    width: diameter * 0.45, height: diameter * 0.22)),
+                             with: .color(.white.opacity(0.55)))
+            }
+            func landscape(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, mono: Bool = false) {
+                block(x, y, w, h, 1, mono ? Color(red: 0.69, green: 0.81, blue: 0.4) : lcd)
+                block(x + w * 0.68, y + 2, 3, 3, 0.25, mono ? .white.opacity(0.5) : .orange)
+                for (i, level) in [2, 3, 4, 3, 2, 2, 1, 2, 3, 2].enumerated() {
+                    let rise = CGFloat(level) * h / 8
+                    block(x + CGFloat(i) * w / 10, y + h - rise, w / 10 + 0.1, rise, 0, mono ? ink.opacity(0.5) : .teal)
+                }
+                block(x, y + h - 1.6, w, 1.6, 0.3, ink.opacity(0.55))
             }
             func dpad(_ x: CGFloat, _ y: CGFloat) {
                 block(x + 3, y, 3.5, 9.5, 0.8, ink)
@@ -573,8 +629,9 @@ private struct ArcadeConsoleArt: View {
                 let color = console == .gameBoyColor
                 block(22, 1, 28, 46, color ? 7 : 4, color ? violet : pearl)
                 block(24, 4, 24, 21, 3, ink)
-                block(28, 7, 16, 14, 1, color ? lcd : Color(red: 0.65, green: 0.77, blue: 0.40))
-                if color { block(28, 17, 16, 4, 0.5, .teal) }
+                landscape(28, 7, 16, 14, mono: !color)
+                button(25, 12, 1.5, cherry)
+                for i in 0..<4 { block(41 + CGFloat(i) * 1.6, 37, 0.8, 2.4, 0.4, ink.opacity(0.5)) }
                 dpad(24, 28)
                 button(37, 32, 4.5, color ? ink : cherry)
                 button(43, 29, 4.5, color ? ink : cherry)
@@ -585,7 +642,10 @@ private struct ArcadeConsoleArt: View {
                 block(10, 8, 12, 4, 2, silver)
                 block(50, 8, 12, 4, 2, silver)
                 block(21, 11, 30, 24, 4, ink)
-                block(24, 14, 24, 17, 1.5, lcd)
+                landscape(24, 14, 24, 17)
+                for i in 0..<3 { block(55, 31 + CGFloat(i) * 1.5, 5, 0.8, 0.4, ink.opacity(0.65)) }
+                button(12, 31, 2, silver)
+                button(16, 31, 2, silver)
                 dpad(8, 19)
                 button(54, 25, 4.5, pearl)
                 button(60, 20, 4.5, pearl)
@@ -617,6 +677,20 @@ private struct ArcadeConsoleArt: View {
                 button(52, 37, 3.5, .teal)
                 button(57, 40, 3.5, .orange)
             case .n64:
+                block(6, 7, 51, 28, 8, ink)
+                block(8, 4, 47, 21, 7, Color(red: 0.25, green: 0.27, blue: 0.34))
+                block(15, 9, 33, 5, 2, .black)
+                block(18, 9, 27, 1, 0.4, silver)
+                for i in 0..<4 {
+                    let x = 10 + CGFloat(i) * 10
+                    button(x, 26, 6, silver)
+                    button(x + 1, 27, 4, ink)
+                }
+                block(12, 19, 6, 3, 1, .black)
+                button(20, 20, 1.5, cherry)
+                block(44, 19, 6, 3, 1, .black)
+                drawing.translateBy(x: 28, y: 17)
+                drawing.scaleBy(x: 0.63, y: 0.65)
                 var grip = Path()
                 grip.move(to: CGPoint(x: 4, y: 22))
                 grip.addQuadCurve(to: CGPoint(x: 21, y: 10), control: CGPoint(x: 3, y: 4))
@@ -631,7 +705,9 @@ private struct ArcadeConsoleArt: View {
                 grip.addLine(to: CGPoint(x: 12, y: 40))
                 grip.addQuadCurve(to: CGPoint(x: 4, y: 22), control: CGPoint(x: 5, y: 46))
                 grip.closeSubpath()
-                drawing.fill(grip, with: .color(silver))
+                drawing.fill(grip, with: .linearGradient(Gradient(colors: [pearl, silver]),
+                            startPoint: CGPoint(x: 34, y: 10), endPoint: CGPoint(x: 34, y: 42)))
+                drawing.stroke(grip, with: .color(ink), lineWidth: 1)
                 dpad(10, 15)
                 button(32, 24, 8, ink)
                 button(33, 23, 6, pearl)
@@ -643,11 +719,17 @@ private struct ArcadeConsoleArt: View {
             case .ds:
                 block(12, 2, 48, 20, 3, pearl)
                 block(21, 4, 30, 16, 1.5, ink)
-                block(23, 6, 26, 12, 1, lcd)
+                landscape(23, 6, 26, 12)
+                for x: CGFloat in [15, 54] {
+                    for i in 0..<3 { block(x, 10 + CGFloat(i) * 2, 3, 0.8, 0.4, silver) }
+                }
                 block(15, 21, 42, 4, 2, silver)
                 block(9, 25, 54, 20, 3, pearl)
                 block(23, 27, 26, 15, 1.5, ink)
                 block(25, 29, 22, 11, 1, lcd)
+                for i in 0..<3 {
+                    block(27 + CGFloat(i) * 6.5, 32, 5, 5, 1, [violet, cherry, pearl][i])
+                }
                 dpad(11, 29)
                 button(53, 29, 3, ink)
                 button(57, 33, 3, ink)
@@ -687,6 +769,7 @@ struct ArcadeCredits: View {
     var body: some View {
         NavigationStack {
             ScrollView { Text(notices).font(.footnote).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding() }
+                .musePageSurface()
                 .navigationTitle("Open source").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Færdig") { dismiss() } } }
         }.task {
@@ -783,7 +866,7 @@ private struct ArcadeCover: View {
                     }
                 }
                 if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
-            }
+            }.musePageSurface()
             .navigationTitle(game?.title ?? "Spiloplysninger")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }

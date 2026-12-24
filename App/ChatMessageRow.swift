@@ -33,7 +33,7 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
     let noticeActions: () -> NoticeActions
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FadedSpacing.m) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: FadedSpacing.xs) {
@@ -44,7 +44,7 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                     if let file = turn.attachedFileName { Label(file, systemImage: "doc.text").font(.caption).lineLimit(2) }
                     Text(turn.prompt)
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .padding(.horizontal, 13).padding(.vertical, 9)
                         .background { ChatUserSurface() }
                         .accessibilityLabel("Dig. " + turn.prompt)
                         .accessibilityAction(named: Text("Kopiér prompt")) { copyPrompt() }
@@ -52,10 +52,10 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                 .frame(maxWidth: userBubbleWidth, alignment: .trailing)
             }
             if !turn.reply.isEmpty || turn.phoneTaskID != nil {
-                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 7) {
-                        FadedArtwork(.mark).frame(width: 24, height: 28)
-                        Text("FadedAI").font(.headline).accessibilityAddTraits(.isHeader)
+                        FadedArtwork(.mark).frame(width: 19, height: 21)
+                        Text("FadedAI").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
                     }
                     if turn.source == "Telefon", turn.branchSource == nil, turn.specialistRole != nil,
                        let reason = turn.autoModelReason, turn.notice == nil {
@@ -65,13 +65,16 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                         .font(.footnote).foregroundStyle(palette.secondary)
                     }
                     answerContent
-                        .padding(.leading, 14)
-                        .overlay(alignment: .leading) { ChatReplyStripe(speaking: isSpeaking) }
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                        .background { ChatAssistantSurface() }
+                        .overlay(alignment: .leading) {
+                            if isSpeaking { ChatReplyStripe(speaking: true).padding(.vertical, 10) }
+                        }
                     if turn.mediaJobID == nil && turn.imageName == nil {
                         let stack = typeSize.isAccessibilitySize || userBubbleWidth < 252
                             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                             : AnyLayout(HStackLayout(spacing: 8))
-                        stack { answerControls }
+                        stack { answerControls }.tint(palette.iris)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -134,18 +137,40 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
 
 struct ChatUserSurface: View {
     var privateMode = false
+    @Environment(\.fadedPalette) private var palette
     @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        let rich = privateMode ? Color(red: 0.36, green: 0.19, blue: 0.65) : Color(red: 0.08, green: 0.32, blue: 0.81)
-        let deep = privateMode ? Color(red: 0.16, green: 0.10, blue: 0.36) : Color(red: 0.08, green: 0.17, blue: 0.54)
-        shape.fill(LinearGradient(colors: contrast == .increased ? [deep, deep] : [rich, deep],
-                                  startPoint: .topLeading, endPoint: .bottomTrailing))
-            .overlay {
-                shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.84), .white.opacity(0.20), .white.opacity(0.51)],
-                                                  startPoint: .topLeading, endPoint: .bottomTrailing))
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        Group {
+            if palette.isNormal {
+                shape.fill(palette.text)
+            } else if palette.theme == .day {
+                shape.fill(palette.iris)
+            } else {
+                let blue = Color(red: 0.025, green: 0.38, blue: 0.65)
+                let indigo = Color(red: 0.22, green: 0.23, blue: 0.68)
+                shape.fill(LinearGradient(colors: contrast == .increased ? [indigo, indigo] : [blue, indigo],
+                                          startPoint: .leading, endPoint: .trailing))
             }
-            .allowsHitTesting(false)
+        }
+        .overlay {
+            shape.strokeBorder(privateMode ? palette.iris : palette.border,
+                               lineWidth: contrast == .increased ? 2 : 1)
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct ChatAssistantSurface: View {
+    @Environment(\.fadedPalette) private var palette
+    var body: some View {
+        if palette.isDark {
+            ChatGlassSurface(radius: 16, colors: [palette.cyan, palette.purple])
+        } else {
+            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.raised)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 }
 
@@ -277,8 +302,8 @@ private struct ChatReadAlong: View {
         let after = text[range.upperBound...].prefix(context + 1)
         var excerpt = AttributedString((before.count > context ? "…" : "") + String(before.suffix(context)))
         var word = AttributedString(String(text[range]))
-        word.backgroundColor = palette.actionFill
-        word.foregroundColor = FadedColors.deep
+        word.backgroundColor = palette.iris
+        word.foregroundColor = palette.onIris
         excerpt.append(word)
         excerpt.append(AttributedString(String(after.prefix(context)) + (after.count > context ? "…" : "")))
         return excerpt

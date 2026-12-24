@@ -76,7 +76,7 @@ struct PersonalVaultView: View {
                 Text("Alle dine agenter bruger samme Vault. Logins ligger i iPhonens nøglering. Du godkender hvert opslag, før resultatet deles med en agent.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-            }
+            }.museRowSurface()
             if entries.isEmpty {
                 ContentUnavailableView("Ingen gemte oplysninger", systemImage: "lock.doc")
             }
@@ -117,7 +117,7 @@ struct PersonalVaultView: View {
                 }
             }
             if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-        }
+        }.musePageSurface()
         .navigationTitle("Fælles Vault")
         .privacySensitive()
         .toolbar {
@@ -272,7 +272,7 @@ private struct VaultEntryEditor: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 if saveFailed { Text("Oplysningen kunne ikke gemmes. Prøv igen.") }
-            }
+            }.musePageSurface()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -366,7 +366,7 @@ struct VaultJobAccessView: View {
                 }
                 if busy { ProgressView() }
                 if let status { Text(status).font(.footnote).foregroundStyle(.secondary) }
-            }
+            }.musePageSurface()
             .navigationTitle("Brug Fælles Vault")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

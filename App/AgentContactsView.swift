@@ -32,7 +32,7 @@ import UIKit
                             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                         }.frame(minHeight: 44)
                     }
-                }
+                }.museRowSurface()
                 ForEach(people) { person in
                     Section(person.name) {
                         ForEach(person.phones, id: \.self) { number in
@@ -46,9 +46,9 @@ import UIKit
                                 notice = "Kontakten er valgt til \(bot.name)s næste opgave. Ved flere numre/adresser skal du vælge, hvilken der skal bruges."
                             } catch { notice = error.localizedDescription }
                         }.frame(minHeight: 44)
-                    }
+                    }.museRowSurface()
                 }
-            }.scrollContentBackground(.hidden).background { FadedBackground() }.navigationTitle("Kontakter").navigationBarTitleDisplayMode(.inline)
+            }.musePageSurface().navigationTitle("Kontakter").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Luk") { operation?.cancel(); dismiss() } }
                 .onAppear { if query.isEmpty { query = initialQuery; if !query.isEmpty { search() } } }
                 .onDisappear { operation?.cancel() }

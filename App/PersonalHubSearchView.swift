@@ -33,7 +33,7 @@ import UIKit
                     if busy { ProgressView("Finder mails…"); Button("Stop") { operation?.cancel() } }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                     if let advanced { Button("Søg også i PC og videoklip", systemImage: "magnifyingglass") { advanced() }.frame(minHeight: 44) }
-                }
+                }.museRowSurface()
                 if !mails.isEmpty {
                     Section("Gmail · vælg mailen") {
                         ForEach(mails) { mail in
@@ -43,7 +43,7 @@ import UIKit
                                 VStack(alignment: .leading, spacing: 5) { Text(mail.subject.isEmpty ? "Uden emne" : mail.subject); Text(mail.sender).font(.caption).foregroundStyle(.secondary) }.frame(minHeight: 48)
                             }
                         }
-                    }
+                    }.museRowSurface()
                 }
                 Section(query.isEmpty ? "Gemt i dit univers" : "Fundet på telefonen") {
                     ForEach(matches) { source in
@@ -57,8 +57,8 @@ import UIKit
                         }
                     }
                     if matches.isEmpty { Text("Ingen match i det gemte materiale. Prøv et navn, en ting eller et par ord fra indholdet.").foregroundStyle(.secondary) }
-                }
-            }.scrollContentBackground(.hidden).background { FadedBackground() }
+                }.museRowSurface()
+            }.musePageSurface()
                 .navigationTitle("Find i dit univers")
                 .searchable(text: $query, prompt: "Fx sangen ved billedet af den røde bil")
                 .toolbar { Button("Luk") { dismiss() } }

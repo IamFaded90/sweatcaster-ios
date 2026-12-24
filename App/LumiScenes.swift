@@ -394,7 +394,7 @@ struct LumiSceneCardEditor: View {
                             Text(mood.title).tag(mood)
                         }
                     }
-                }
+                }.museRowSurface()
                 Section("Roller og ramme") {
                     TextField("Lumis rolle", text: $card.lumiRole, axis: .vertical)
                         .lineLimit(1...3)
@@ -402,10 +402,9 @@ struct LumiSceneCardEditor: View {
                         .lineLimit(1...3)
                     TextField("Sted og oplæg", text: $card.setting, axis: .vertical)
                         .lineLimit(2...5)
-                }
+                }.museRowSurface()
             }
-            .scrollContentBackground(.hidden)
-            .background { FadedBackground() }
+            .musePageSurface()
             .navigationTitle("Scenekort")
             .navigationBarTitleDisplayMode(.inline)
             .privacySensitive()
@@ -462,7 +461,7 @@ struct LumiSceneLibraryView: View {
                         dismiss()
                     }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
-                }
+                }.museRowSurface()
                 Section("Gemte scener") {
                     if current.isEmpty {
                         Text("Gem en scene i Lumi for at fortsætte den her.").foregroundStyle(.secondary)
@@ -491,10 +490,9 @@ struct LumiSceneLibraryView: View {
                             Button("Slet", systemImage: "trash", role: .destructive) { removing = scene }
                         }
                     }
-                }
+                }.museRowSurface()
             }
-            .scrollContentBackground(.hidden)
-            .background { FadedBackground() }
+            .musePageSurface()
             .navigationTitle("Lumis scener")
             .searchable(text: $query, prompt: "Søg i titler og samtaler")
             .autocorrectionDisabled()

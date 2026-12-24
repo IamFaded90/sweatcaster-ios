@@ -304,7 +304,7 @@ struct OfflineStudio: View {
         // full nested type here exhausted the Swift runtime stack on iPhone.
         AnyView(studioContent)
             .navigationBarBackButtonHidden(true)
-            .background { FadedBackground(variant: privateSession ? .privateChat : .standard) }
+            .background { FadedBackground(variant: privateSession ? .privateChat : .studio) }
             .navigationTitle(ephemeralOnly ? (imageOnly ? "Lumi · iPhone" : "Privat chat") : (sessionUnlocked ? studioPage.title : "Privat område"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -613,7 +613,7 @@ struct OfflineStudio: View {
 
     @ViewBuilder private var studioContent: some View {
         if studioPhase != .active {
-            FadedBackground(variant: privateSession ? .privateChat : .standard)
+            FadedBackground(variant: privateSession ? .privateChat : .studio)
         } else if canShowStudio {
             VStack(spacing: 0) {
                 if privateSession {
@@ -722,9 +722,9 @@ struct OfflineStudio: View {
                 VStack(spacing: 20) {
                     Image(systemName: "lock.shield.fill")
                         .font(.system(size: 38, weight: .medium))
-                        .foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
+                        .foregroundStyle(palette.cyan)
                         .frame(width: 84, height: 84)
-                        .background { ChatGlassSurface(radius: 27, colors: [FadedBrand.blue, palette.purple]) }
+                        .background { ChatGlassSurface(radius: 27, colors: [palette.cyan, palette.purple]) }
                         .accessibilityHidden(true)
                     VStack(spacing: 9) {
                         Text(privateSession ? "Dit private rum" : "Lås studiet op").font(.largeTitle.bold())
@@ -741,7 +741,7 @@ struct OfflineStudio: View {
                     }
                 }
                 .padding(24).frame(maxWidth: 440)
-                .background { ChatGlassSurface(radius: 32, colors: [FadedBrand.blue, palette.purple]) }
+                .background { ChatGlassSurface(radius: 32, colors: [palette.cyan, palette.purple]) }
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 20).padding(.vertical, 12)
                 .frame(maxWidth: .infinity, minHeight: proxy.size.height)

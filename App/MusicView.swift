@@ -131,7 +131,7 @@ import CastBrowserFeature
     private var overview: some View {
         VStack(alignment: .leading, spacing: 18) {
             MusicOverviewPlayer(width: shelfViewport - 2 * FadedSpacing.edge,
-                                controlsVisible: $overviewControlsVisible) { showPlayer = true }
+                                controlsVisible: $overviewControlsVisible, search: { section = .search }) { showPlayer = true }
             MusicMixShelf(width: shelfWidth) { showMix = true }
             if !library.recent.isEmpty { recentTracks }
             musicAction("Sangstudie", icon: "music.note") { showSongs = true }
@@ -155,7 +155,7 @@ import CastBrowserFeature
                     showAllRecent.toggle()
                 }
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.cyan)
+                .foregroundStyle(MusicEdition.accent(palette))
                 .frame(minHeight: 44)
             }
         }
@@ -204,7 +204,7 @@ import CastBrowserFeature
                 Button(action: performSearch) {
                     Image(systemName: "arrow.right").font(.headline.weight(.bold))
                         .frame(width: 44, height: 44)
-                        .foregroundStyle(palette.onIris).background(palette.iris, in: Circle())
+                        .foregroundStyle(palette.onIris).background(MusicEdition.accent(palette), in: Circle())
                 }.accessibilityLabel("Søg i musik").disabled(empty).opacity(empty ? 0.6 : 1)
             }
         }
@@ -262,10 +262,10 @@ import CastBrowserFeature
             shelfTitle("Gå på opdagelse")
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10),
                                      count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
-                genre("Dansk musik", icon: "sparkles", color: MusicEdition.mint)
-                genre("Hip-hop", icon: "mic.fill", color: MusicEdition.lilac)
-                genre("Pop", icon: "bolt.fill", color: MusicEdition.apricot)
-                genre("House", icon: "waveform", color: MusicEdition.sky)
+                genre("Dansk musik", icon: "sparkles", color: palette.green)
+                genre("Hip-hop", icon: "mic.fill", color: palette.purple)
+                genre("Pop", icon: "bolt.fill", color: palette.coralText)
+                genre("House", icon: "waveform", color: MusicEdition.accent(palette))
             }
         }
     }
@@ -277,14 +277,14 @@ import CastBrowserFeature
         } label: {
             VStack(alignment: .leading, spacing: 12) {
                 Image(systemName: icon).font(.title2)
-                    .foregroundStyle(palette.isDark ? color : palette.iris)
+                    .foregroundStyle(color)
                     .accessibilityHidden(true)
                 Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
             .foregroundStyle(palette.text)
-            .background(LinearGradient(colors: [color.opacity(0.22), color.opacity(0.02)],
+            .background(LinearGradient(colors: [color.opacity(palette.isDark ? 0.22 : 0.08), .clear],
                                        startPoint: .topTrailing, endPoint: .bottomLeading),
                         in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .fadedGlassSurface(radius: 18, interactive: true)
@@ -424,9 +424,50 @@ struct MusicLinkedCover: View {
     }
 }
 
+/// Static sleeve art. No waveform or playback state is inferred from this drawing.
+struct MusicVinylArt: View {
+    @Environment(\.fadedPalette) private var palette
+    var body: some View {
+        let label = palette.isDark ? palette.iris : palette.sunset
+        Canvas { context, size in
+            let side = min(size.width, size.height)
+            let scale = side / 120
+            context.translateBy(x: size.width / 2, y: size.height / 2)
+            context.scaleBy(x: scale, y: scale)
+            func ring(_ r: CGFloat) -> Path {
+                Path(ellipseIn: CGRect(x: -r, y: -r, width: r * 2, height: r * 2))
+            }
+            let ink = Color(red: 0.035, green: 0.054, blue: 0.10)
+            let sheen = Color(red: 0.23, green: 0.30, blue: 0.42)
+            let finish = Gradient(colors: [ink, ink, sheen, ink, ink, ink, sheen, ink, ink])
+            context.fill(ring(56), with: .conicGradient(finish, center: .zero, angle: .degrees(-26)))
+            context.stroke(ring(56), with: .color(.white.opacity(0.52)), lineWidth: 0.8)
+            for i in 0..<21 {
+                context.stroke(ring(53 - CGFloat(i) * 1.48),
+                               with: .color(.white.opacity(i.isMultiple(of: 5) ? 0.3 : 0.11)), lineWidth: 0.5)
+            }
+            context.fill(ring(21), with: .color(ink))
+            context.fill(ring(19), with: .color(label))
+            context.stroke(ring(16), with: .color(ink.opacity(0.6)), lineWidth: 0.4)
+            context.fill(ring(3.2), with: .color(ink))
+            context.fill(ring(1.7), with: .color(.white))
+            context.rotate(by: .degrees(-17))
+            for i in 0..<5 {
+                let height = CGFloat([2, 4, 6, 4, 2][i])
+                let bar = CGRect(x: CGFloat(i) * 2.8 - 6.4, y: -9 - height / 2, width: 1.6, height: height)
+                context.fill(Path(roundedRect: bar, cornerRadius: 0.8), with: .color(ink))
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .shadow(color: .black.opacity(0.32), radius: 5, y: 6)
+        .accessibilityHidden(true)
+    }
+}
+
 @MainActor private struct MusicOverviewPlayer: View {
     let width: CGFloat
     @Binding var controlsVisible: Bool
+    let search: () -> Void
     let open: () -> Void
     @State private var missingCover: URL?
     @ObservedObject private var player = MusicPlayer.shared
@@ -439,7 +480,7 @@ struct MusicLinkedCover: View {
         if player.showsMiniPlayer, let track = player.current {
             let stacked = typeSize > .xLarge || width < 310
             let layout = stacked ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 18))
-            let side = max(80, min(260, width * (stacked ? 0.62 : 0.55)))
+            let side = max(80, min(220, width * (stacked ? 0.55 : 0.36)))
             layout {
                 if let artwork = track.artwork, artwork != missingCover {
                     Button(action: open) {
@@ -454,7 +495,13 @@ struct MusicLinkedCover: View {
                             .background(palette.card)
                             .clipShape(.rect(cornerRadius: 8))
                             .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border) }
-                            .shadow(color: .black.opacity(0.28), radius: 12, y: 7)
+                            .shadow(color: MusicEdition.coverShadow(palette), radius: 12, y: 7)
+                    }
+                    .accessibilityLabel("Åbn afspiller og kø for " + track.title)
+                    .contextMenu { MusicDismissAction() }
+                } else {
+                    Button(action: open) {
+                        MusicVinylArt().frame(width: side, height: side)
                     }
                     .accessibilityLabel("Åbn afspiller og kø for " + track.title)
                     .contextMenu { MusicDismissAction() }
@@ -462,12 +509,13 @@ struct MusicLinkedCover: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Button(action: open) {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(track.title).font(.title.bold())
+                            Text(track.title).font(.title2.bold())
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                             Text(track.artist).font(.subheadline)
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                             if player.loading {
-                                Text(player.loadingStatus).font(.caption).foregroundStyle(palette.secondary)
+                                Text(player.loadingStatus).font(.caption)
+                                    .foregroundStyle(palette.isNormal ? FadedBrand.secondary : palette.secondary)
                             }
                         }
                         .fixedSize(horizontal: false, vertical: true)
@@ -477,22 +525,77 @@ struct MusicLinkedCover: View {
                     }
                     .accessibilityValue(playbackStatus)
                     .accessibilityHint("Åbner afspilleren og køen")
+                    if player.duration.isFinite, player.duration > 0, player.position.isFinite {
+                        ProgressView(value: max(0, min(1, player.position / player.duration)))
+                            .tint(palette.isNormal ? palette.sunset : palette.iris)
+                            .accessibilityLabel("Afspilning")
+                    }
                     controls
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(palette.text)
+            .padding(14)
+            .foregroundStyle(palette.isNormal ? palette.card : palette.text)
             .background {
                 if let url = track.artwork, url != missingCover, !reduceTransparency,
                    contrast == .standard, palette.theme == .faded {
                     GeometryReader { proxy in
                         KFImage(url).resizable().scaledToFill()
                             .frame(width: proxy.size.width, height: proxy.size.height)
-                            .clipped().blur(radius: 34).opacity(0.32)
+                            .clipped().blur(radius: 34).opacity(0.17)
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
+            .background(palette.isNormal ? palette.text : palette.card)
+            .clipShape(.rect(cornerRadius: FadedRadius.hero))
+            .overlay { RoundedRectangle(cornerRadius: FadedRadius.hero).strokeBorder(palette.border) }
             .onChange(of: track.artwork) { _, _ in missingCover = nil }
+        } else {
+            Button(action: search) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Din lyd.\nDin stemning.")
+                            .font(.system(.title2, design: .rounded, weight: .heavy))
+                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        Label("Søg i musik", systemImage: "magnifyingglass")
+                            .font(.subheadline.bold()).foregroundStyle(palette.isNormal ? palette.sunset : palette.iris)
+                    }
+                    .layoutPriority(1)
+                    Spacer(minLength: 0)
+                    if palette.isNormal && MusePlace.music.artwork != nil && !typeSize.isAccessibilitySize {
+                        Color.clear.frame(width: min(154, width * 0.37), height: 128)
+                    } else if !typeSize.isAccessibilitySize && width > 275 {
+                        MusicVinylArt()
+                            .frame(width: min(154, width * 0.37))
+                            .overlay(alignment: .topLeading) {
+                                Image(systemName: "music.note").font(.title2.bold())
+                                    .rotationEffect(.degrees(-14)).foregroundStyle(palette.isNormal ? palette.sunset : palette.iris)
+                            }
+                            .overlay(alignment: .bottomTrailing) {
+                                Image(systemName: "music.note.list").font(.headline)
+                                    .rotationEffect(.degrees(11))
+                            }
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 128)
+                .foregroundStyle(palette.isNormal ? palette.card : palette.text)
+                .background {
+                    if palette.isNormal {
+                        if typeSize.isAccessibilitySize || contrast == .increased {
+                            palette.text
+                        } else {
+                            MuseScene(pose: .music)
+                        }
+                    } else {
+                        palette.card
+                        RadialGradient(colors: [palette.iris.opacity(0.19), .clear],
+                                       center: UnitPoint(x: 0.8, y: 0.45), startRadius: 15, endRadius: 154)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: FadedRadius.hero, style: .continuous))
+            }.buttonStyle(.plain)
         }
     }
 
@@ -510,9 +613,7 @@ struct MusicLinkedCover: View {
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(FadedBrand.actionText)
                     .frame(width: 48, height: 48)
-                    .background(LinearGradient(colors: [Color(red: 0.77, green: 1, blue: 1),
-                                                        Color(red: 0.29, green: 0.83, blue: 0.98)],
-                                               startPoint: .top, endPoint: .bottom), in: Circle())
+                    .background(MusicEdition.playFill(palette), in: Circle())
             }
             .accessibilityLabel(player.canPause ? "Pause" : "Afspil")
             .disabled(player.loading && !player.canPause)
@@ -524,7 +625,8 @@ struct MusicLinkedCover: View {
             } label: {
                 Image(systemName: "ellipsis").font(.body.bold())
                     .frame(width: 44, height: 44)
-                    .fadedGlassSurface(radius: 22, interactive: true)
+                    .foregroundStyle(palette.text)
+                    .background(palette.raised, in: Circle())
             }.accessibilityLabel("Afspilningsvalg")
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible in controlsVisible = visible }
@@ -578,7 +680,7 @@ struct MusicLinkedCover: View {
                 .overlay(alignment: .bottom) {
                     if player.duration.isFinite, player.duration > 0, player.position.isFinite {
                         ProgressView(value: max(0, min(player.position, player.duration)), total: player.duration)
-                            .tint(palette.cyan)
+                            .tint(MusicEdition.accent(palette))
                             .padding(.horizontal, 14).padding(.bottom, 3)
                             .accessibilityHidden(true)
                             .allowsHitTesting(false)
@@ -726,8 +828,10 @@ extension MusicView {
 }
 
 struct MusicCover: View {
+    @Environment(\.fadedPalette) private var palette
     let url: URL?
     var symbol = "music.note"
+    var vinylPlaceholder = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -741,8 +845,12 @@ struct MusicCover: View {
         .accessibilityHidden(true)
     }
 
-    private var placeholder: some View {
-        Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundStyle(.secondary)
+    @ViewBuilder private var placeholder: some View {
+        if vinylPlaceholder {
+            MusicVinylArt()
+        } else {
+            Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundStyle(palette.secondary)
+        }
     }
 }
 
@@ -752,43 +860,36 @@ enum MusicEdition {
         return "\(Int(value) / 60):" + String(format: "%02d", Int(value) % 60)
     }
 
-    static let ink = Color(red: 24 / 255, green: 41 / 255, blue: 48 / 255)
-    static let apricot = Color(red: 248 / 255, green: 177 / 255, blue: 132 / 255)
-    static let mint = Color(red: 158 / 255, green: 228 / 255, blue: 201 / 255)
-    static let lilac = Color(red: 201 / 255, green: 186 / 255, blue: 245 / 255)
-    static let sky = Color(red: 162 / 255, green: 210 / 255, blue: 243 / 255)
-
     static func accent(_ palette: FadedPalette) -> Color {
-        palette.iris
+        palette.theme == .faded ? FadedBoardTheme.accent : palette.cyan
+    }
+
+    static func playFill(_ palette: FadedPalette) -> LinearGradient {
+        let start = palette.actionFill
+        let end = palette.theme == .faded ? palette.lime : start
+        return LinearGradient(colors: [start, end], startPoint: .top, endPoint: .bottom)
+    }
+
+    static func coverShadow(_ palette: FadedPalette) -> Color {
+        palette.isDark ? palette.background.opacity(0.28) : palette.text.opacity(0.14)
     }
 
     static func surface(_ palette: FadedPalette) -> Color {
         palette.card
     }
-
-    static func paper(_ palette: FadedPalette) -> Color {
-        switch palette.theme {
-        case .day: Color(red: 246 / 255, green: 239 / 255, blue: 224 / 255)
-        case .faded: FadedBrand.canvas
-        case .oled: .black
-        }
-    }
 }
 
 struct MusicBackdrop: View {
     @Environment(\.fadedPalette) private var palette
-    @Environment(\.fadedLookPreset) private var lookPreset
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var opaque
 
     var body: some View {
-        ZStack {
-            MusicEdition.paper(palette)
-            if palette.theme == .faded, let lookPreset {
-                lookPreset.background(in: palette)
-            }
-            if palette.theme != .oled && contrast == .standard {
-                FadedBlueWallpaper()
-            }
-        }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+        // The shared Muse backdrop handles the user's preset, hue and motion settings.
+        if (palette.theme == .faded || palette.isNormal), contrast == .standard, !opaque {
+            FadedBackground()
+        } else {
+            palette.background.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 }

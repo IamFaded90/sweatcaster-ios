@@ -332,8 +332,12 @@ import AVFAudio
             guard connecting || connected else { return }
             let state = value["state"] as? String
             if state == "connected" { connecting = false; connected = true }
-            else if state == "disconnected" { dropProposalOnDisconnect() }
-            else if state == "closed" || state == "failed" { fail("Liveforbindelsen blev afbrudt. Start igen.") }
+            else if state == "disconnected" {
+                // WebRTC kan genoprette samme session. Afvent en ny connected-besked.
+                connected = false
+                connecting = true
+                dropProposalOnDisconnect()
+            } else if state == "closed" || state == "failed" { fail("Liveforbindelsen blev afbrudt. Start igen.") }
         case "stats":
             if let fps = value["fps"] as? Int, let kbps = value["kbps"] as? Int {
                 stats = "\(max(0, fps)) billeder/s · \(max(0, kbps)) kbit/s"

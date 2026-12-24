@@ -56,6 +56,7 @@ import WebKit
                 }
                 .padding(.horizontal).padding(.bottom, 8)
             }
+            .musePageSurface()
             .navigationTitle("Tilmelding")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Luk") { dismiss() } }

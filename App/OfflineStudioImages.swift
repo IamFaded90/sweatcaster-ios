@@ -467,7 +467,7 @@ extension OfflineStudio {
             Label(imageCooling
                   ? "Telefonen er varm. Generering er sat på pause i 30 sekunder."
                   : "Telefonen er varm.", systemImage: "thermometer.sun.fill")
-                .foregroundStyle(.red).font(.callout)
+                .foregroundStyle(palette.coralText).font(.callout)
         }
         if let upscaleProgress {
             ProgressView(value: upscaleProgress) {
@@ -489,7 +489,7 @@ extension OfflineStudio {
                                     .overlay(alignment: .topTrailing) {
                                         if imageURL == file {
                                             Image(systemName: "checkmark.circle.fill").padding(6)
-                                                .foregroundStyle(FadedColors.deep, palette.actionFill)
+                                                .foregroundStyle(palette.onIris, palette.iris)
                                         }
                                     }
                             }

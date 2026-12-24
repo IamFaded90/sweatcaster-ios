@@ -18,8 +18,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
     @State private var advisedPlayback: FilmPlaybackRequest?
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var hostColorScheme
-    @AppStorage(FilmAppearance.storageKey) private var appearance = FilmAppearance.followApp.rawValue
-    @AppStorage(FilmAppearance.hostThemeKey) private var appTheme = "Faded"
+    private var look = FilmLook()
     private let onBack: (() -> Void)?
     private let isVisible: Bool
     private let filmAdvisor: CastFilmAdvisor?
@@ -66,7 +65,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
     }()
 
     public var body: some View {
-        let palette = FilmAppearance(storedValue: appearance).palette(appIsDark: hostColorScheme == .dark, hostTheme: appTheme)
+        let palette = look.palette(for: hostColorScheme)
         NavigationStack {
             VStack(spacing: 0) {
                 FadedMediaPicker("Vis i Film", selection: $model.selectedTab,
@@ -139,7 +138,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
             Text("Vil du fortsætte \(model.resumePromptVideo?.title ?? "videoen") fra \(model.resumePromptPosition.clockString)?")
         }
         .foregroundStyle(Style.ink)
-        .tint(Style.accent.color(in: palette.colorScheme))
+        .tint(look.tint(for: palette))
         .environment(\.colorScheme, palette.colorScheme)
         .environment(\.filmPalette, palette)
         .environment(\.filmHostScheme, hostColorScheme)
@@ -383,12 +382,14 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
 }
 
 enum Style {
-    static let accent = FilmTone(light: rgb(0, 91, 116), dark: rgb(142, 239, 251))
-    static let canvas = FilmTone(light: rgb(243, 235, 222), dark: rgb(7, 17, 30), oled: .black)
-    static let card = FilmTone(light: rgb(248, 243, 234), dark: rgb(20, 36, 54), oled: rgb(23, 24, 31))
-    static let raised = FilmTone(light: rgb(234, 224, 210), dark: rgb(30, 48, 68), oled: rgb(30, 31, 41))
-    static let ink = FilmTone(light: rgb(28, 33, 43), dark: rgb(242, 247, 255))
-    static let muted = FilmTone(light: rgb(66, 75, 88), dark: rgb(193, 212, 236))
+    static let midnight = rgb(13, 39, 66)
+    static let sunset = rgb(255, 148, 74)
+    static let accent = FilmTone(light: rgb(25, 85, 62), dark: rgb(63, 232, 255))
+    static let canvas = FilmTone(light: rgb(251, 245, 229), dark: rgb(7, 17, 30), oled: .black)
+    static let card = FilmTone(light: rgb(255, 251, 240), dark: rgb(20, 36, 54), oled: rgb(23, 24, 31))
+    static let raised = FilmTone(light: rgb(240, 232, 210), dark: rgb(30, 48, 68), oled: rgb(30, 31, 41))
+    static let ink = FilmTone(light: rgb(18, 49, 39), dark: rgb(242, 247, 255))
+    static let muted = FilmTone(light: rgb(69, 86, 73), dark: rgb(193, 212, 236))
     static let actionInk = FilmTone(light: .white, dark: rgb(18, 20, 48))
     static let title = Font.system(.title2, design: .default, weight: .bold)
     static let body = Font.system(.body, design: .default)

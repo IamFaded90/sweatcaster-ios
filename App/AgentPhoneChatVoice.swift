@@ -545,11 +545,10 @@ struct AgentDictationTranscript: View {
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         Text(verbatim: segment.text.trimmingCharacters(in: .whitespacesAndNewlines))
                             .textSelection(.enabled)
-                    }
+                    }.museRowSurface()
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background { FadedBackground() }
+            .musePageSurface()
             .navigationTitle("Seneste diktering")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
@@ -592,9 +591,9 @@ struct AgentRecordingTranscript: View {
                 } footer: {
                     Text("Vælg en WAV- eller M4A-fil på højst 45 sekunder. Din parrede PC genkender talen på \(language == "en" ? "engelsk" : "dansk"). Slå kanalvalg til, hvis mikrofonerne blev optaget hver for sig.")
                 }
-                .disabled(busy)
-                if busy { ProgressView("PC’en lytter til optagelsen…") }
-                if let notice { Text(verbatim: notice) }
+                .disabled(busy).museRowSurface()
+                if busy { ProgressView("PC’en lytter til optagelsen…").museRowSurface() }
+                if let notice { Text(verbatim: notice).museRowSurface() }
                 if let recording {
                     Section(recording.separateChannels ? "Separate lydkanaler" : "Samlet lyd") {
                         if recording.cues.isEmpty { Text("Ingen tydelig tale i optagelsen.") }
@@ -606,11 +605,10 @@ struct AgentRecordingTranscript: View {
                                 Text(verbatim: cue.text).textSelection(.enabled)
                             }
                         }
-                    }
+                    }.museRowSurface()
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background { FadedBackground() }
+            .musePageSurface()
             .navigationTitle("Lyd til tekst")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }

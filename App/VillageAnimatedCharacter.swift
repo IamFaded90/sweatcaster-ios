@@ -73,21 +73,11 @@ struct VillageSpriteFace: View {
         HStack(spacing: 12) {
             if let name = VillagePortraitIdentity.name(for: bot) {
                 Button { destination = .portrait(name) } label: {
-                    VillagePortraitView(name: name, botID: bot.id)
-                        .frame(width: 56, height: 58)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    Image(systemName: "person.crop.square")
+                        .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Se portræt af \(bot.name)")
-            } else if let image = VillageProductionArt.frame(
-                character: VillageAssets.newArtName(name: bot.name, id: bot.id.uuidString), direction: 0, step: 0) {
-                VillagePresenceFigure(image: image, state: listening ? .listening : thinking ? .thinking :
-                    motion.isSpeaking(figure.id) ? .speaking : .idle,
-                    character: VillageAssets.newArtName(name: bot.name, id: bot.id.uuidString), greetOnAppear: true)
-                    .frame(width: 56, height: 58)
-            } else {
-                VillageBotSprite(bot: figure, size: 58, animateWalk: true)
-                    .frame(width: 56, height: 58)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(bot.name).font(.subheadline.bold())

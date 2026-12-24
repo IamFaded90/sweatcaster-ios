@@ -199,15 +199,20 @@ import UniformTypeIdentifiers
                 songHistory
             }.padding()
         }
-        .background { MuseStudioBackground() }
-        .tint(palette.cyan)
+        .background { MusicBackdrop() }
+        .foregroundStyle(palette.text)
+        .tint(MusicEdition.accent(palette))
         .navigationTitle("Sangstudie")
         .safeAreaInset(edge: .top, spacing: 0) { if focusedField == nil { songStatus } }
     }
 
     @ViewBuilder private var studioHeader: some View {
-        Text("Musik, du selv er med til at skabe").font(.title2.bold())
-        Text("Lav en ny sang, brug en favorit som inspiration, eller giv en lydfil en ny stil. Originalen bliver bevaret.").foregroundStyle(.secondary)
+        if palette.isNormal {
+            MuseIllustratedHeader("Din sang.\nDin lyd.", pose: .music)
+        } else {
+            Text("Musik, du selv er med til at skabe").font(.title2.bold())
+        }
+        Text("Lav en ny sang, brug en favorit som inspiration, eller giv en lydfil en ny stil. Originalen bliver bevaret.").foregroundStyle(palette.secondary)
         projectCard
         Button {
             stopSongPreview()
@@ -236,20 +241,20 @@ import UniformTypeIdentifiers
 
     @ViewBuilder private var phoneControls: some View {
         Label("ACE-Step 1.5 · musik med vokal · uden PC efter hentning", systemImage: "iphone")
-        Text("Du kan skifte side i FadedAI, mens sangen skabes. Hold appen åben; iPhone kan stoppe arbejdet i baggrunden. Første klargøring kan tage ekstra tid. Start med 30 sekunder.").font(.caption).foregroundStyle(.secondary)
+        Text("Du kan skifte side i FadedAI, mens sangen skabes. Hold appen åben; iPhone kan stoppe arbejdet i baggrunden. Første klargøring kan tage ekstra tid. Start med 30 sekunder.").font(.caption).foregroundStyle(palette.secondary)
         if !phone.installed {
             FadedSecondaryButton("Hent ACE-Step · ca. 10 GB", icon: "arrow.down.circle") { phone.download() }.disabled(busy || phone.busy || phone.referenceBusy)
             if !phone.busy && !phone.referenceBusy && phone.hasModelFolder {
                 Button("Ryd rester af sangmodellen", systemImage: "trash", role: .destructive) { pendingModelRemoval = .full }
                     .frame(minHeight: 44).disabled(busy)
             }
-            Text("ACE-Step 1.5 2B · MIT · iPhone-port af Yu Yao-Hsing. Modellen hentes én gang og fylder cirka 10 GB udpakket.").font(.caption).foregroundStyle(.secondary)
+            Text("ACE-Step 1.5 2B · MIT · iPhone-port af Yu Yao-Hsing. Modellen hentes én gang og fylder cirka 10 GB udpakket.").font(.caption).foregroundStyle(palette.secondary)
         } else {
             Button("Slet sangmodellen fra iPhone", systemImage: "trash", role: .destructive) { pendingModelRemoval = .full }.disabled(busy || phone.busy || phone.referenceBusy)
             referenceControls
         }
         downloadStatus
-        if !phone.showingSongStatus, let notice = phone.notice { Text(notice).foregroundStyle(.secondary) }
+        if !phone.showingSongStatus, let notice = phone.notice { Text(notice).foregroundStyle(palette.secondary) }
     }
 
     @ViewBuilder private var referenceControls: some View {
@@ -263,7 +268,7 @@ import UniformTypeIdentifiers
             Button("Slet modeldelene til lydreference", systemImage: "trash", role: .destructive) { pendingModelRemoval = .reference }.disabled(busy || phone.busy)
         } else {
             FadedSecondaryButton("Hent lydreference · ca. 380 MB", icon: "arrow.down.circle") { phone.downloadReferenceModel() }.disabled(busy || phone.busy)
-            Text("Bruges til remix og stemmeprøve. Klargøringen kræver ca. 1,5 GB ledig plads. Første prøve skal testes på iPhone.").font(.caption).foregroundStyle(.secondary)
+            Text("Bruges til remix og stemmeprøve. Klargøringen kræver ca. 1,5 GB ledig plads. Første prøve skal testes på iPhone.").font(.caption).foregroundStyle(palette.secondary)
             Button("Slet delvist hentede modeldele", systemImage: "trash", role: .destructive) { pendingModelRemoval = .reference }.disabled(busy || phone.busy)
         }
     }
@@ -276,7 +281,7 @@ import UniformTypeIdentifiers
                     Text(phone.progress).font(.subheadline)
                     if !phone.downloadSize.isEmpty {
                         Text(phone.downloadSize + " · \(Int(fraction * 100)) %")
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
                     }
                 }.accessibilityElement(children: .combine)
             } else {
@@ -296,13 +301,13 @@ import UniformTypeIdentifiers
                     Label(job.progressTitle, systemImage: "exclamationmark.circle").font(.headline)
                     Text(job.notice).foregroundStyle(palette.text).textSelection(.enabled)
                     Text("Et nyt forsøg opretter en ny sangopgave. Din beskrivelse og lydreference er bevaret.")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if !busy, let notice { Text(notice).foregroundStyle(.secondary) }
+                        .font(.caption).foregroundStyle(palette.secondary)
+                } else if !busy, let notice { Text(notice).foregroundStyle(palette.secondary) }
                 if let problem = currentProblem {
                     Label(problem, systemImage: "info.circle").font(.subheadline).foregroundStyle(palette.text)
                 }
                 if onPhone && needsPhoneReferences && !phone.referenceReady {
-                    Text("Hent først modeldelene til lydreference ovenfor.").font(.caption).foregroundStyle(.secondary)
+                    Text("Hent først modeldelene til lydreference ovenfor.").font(.caption).foregroundStyle(palette.secondary)
                 }
                 Button(createTitle, systemImage: "music.note") { create() }.buttonStyle(MuseStudioButtonStyle())
                     .disabled(busy || phone.busy || phone.referenceBusy)
@@ -325,7 +330,7 @@ import UniformTypeIdentifiers
         FadedCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text(job.title).font(.headline)
-                Text(job.notice).font(.subheadline).foregroundStyle(.secondary)
+                Text(job.notice).font(.subheadline).foregroundStyle(palette.secondary)
                 if job.state == "completed" {
                     Button("Ret i chat", systemImage: "pencil") {
                         stopSongPreview()
@@ -333,7 +338,7 @@ import UniformTypeIdentifiers
                     }
                         .frame(minHeight: 44)
                     if let version = SongVersion.Store().read(job.id) {
-                        Text("Ny version · " + version.instruction).font(.caption).foregroundStyle(.secondary)
+                        Text("Ny version · " + version.instruction).font(.caption).foregroundStyle(palette.secondary)
                     }
                     completedSongActions(job)
                 }
@@ -463,16 +468,17 @@ import UniformTypeIdentifiers
                                             spinning: Bool = false, @ViewBuilder action: () -> Action) -> some View {
         HStack(alignment: .center, spacing: 10) {
             if spinning { ProgressView().accessibilityHidden(true) }
-            else { Image(systemName: icon).foregroundStyle(palette.cyan).accessibilityHidden(true) }
+            else { Image(systemName: icon).foregroundStyle(MusicEdition.accent(palette)).accessibilityHidden(true) }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.bold()).accessibilityAddTraits(.updatesFrequently)
                 if let detail, !detail.isEmpty {
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                    Text(detail).font(.caption).foregroundStyle(palette.secondary)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             action().font(.subheadline).frame(minHeight: 44)
         }.padding(.horizontal, 12).padding(.vertical, 6)
-            .background(.regularMaterial, in: .rect(cornerRadius: 16))
+            .foregroundStyle(palette.text)
+            .fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
             .padding(.horizontal, 16).padding(.bottom, 4)
     }
 
@@ -561,10 +567,10 @@ import UniformTypeIdentifiers
             }.onChange(of: favoriteID) { _, _ in chooseFavorite() }
         }
         if !draft.favorite.isEmpty {
-            Text("Valgt favorit: " + draft.favorite).font(.caption).foregroundStyle(.secondary)
+            Text("Valgt favorit: " + draft.favorite).font(.caption).foregroundStyle(palette.secondary)
             Text(musicReferenceName.isEmpty
                 ? "Kun navn og kunstner er valgt. Beskriv, hvad du kan lide ved musikken, eller tilføj en lydreference."
-                : onPhone ? "Den lokale lydfil bruges som reference på iPhone." : "Op til tre minutter af lydfilen bruges som reference.").font(.caption).foregroundStyle(.secondary)
+                : onPhone ? "Den lokale lydfil bruges som reference på iPhone." : "Op til tre minutter af lydfilen bruges som reference.").font(.caption).foregroundStyle(palette.secondary)
             Button(phoneMusicURL == nil ? "Find stilen i min favorit" : "Analysér lyden og foreslå stil", systemImage: "waveform") { suggest(style: true) }.frame(minHeight: 44)
             if !referenceSources.isEmpty {
                 DisclosureGroup("Kilder til musikstilen") {
@@ -581,10 +587,10 @@ import UniformTypeIdentifiers
                 pickingVoice = false; pickingStyle = false; picking = true
             }.frame(minHeight: 44)
             Text("MP3, M4A/AAC, WAV, FLAC, AIFF eller CAF.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(palette.secondary)
             if draft.mode == .remix {
                 Text("Vælg en lydfil, der varer mindst så længe som dit remix. De første tre minutter kan bruges.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(palette.secondary)
                 if let url = phoneMusicURL { MuseStudioWave(url: url) }
                 remixControls
             }
@@ -609,7 +615,7 @@ import UniformTypeIdentifiers
                     get: { draft.preserveRecordedVocal == true }, set: { draft.preserveRecordedVocal = $0 }))
                 if draft.keepsRecordedVocal {
                     Text("Vokalen isoleres og lægges over det nye instrumentale remix i samme tempo. Der tilføjes ingen rumklang. Adskillelsen kan efterlade lyd fra originalen.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(palette.secondary)
                 }
             }
         }
@@ -626,7 +632,7 @@ import UniformTypeIdentifiers
                       placeholder: draft.keepsOriginalLyrics ? "Originalens sangtekst · indsæt og ret her" : "Tomt felt giver en ny sangtekst",
                       text: $session.draft.lyrics, field: .lyrics, lines: 4...12)
         if draft.keepsOriginalLyrics {
-            Text("Ved dine egne FadedAI-sange genbruges den gemte tekst. Ved importerede sange kan du indsætte teksten eller forsøge at læse den fra lyden. Den nye vokal kan afvige fra originalens indspilning.").font(.caption).foregroundStyle(.secondary)
+            Text("Ved dine egne FadedAI-sange genbruges den gemte tekst. Ved importerede sange kan du indsætte teksten eller forsøge at læse den fra lyden. Den nye vokal kan afvige fra originalens indspilning.").font(.caption).foregroundStyle(palette.secondary)
             Button("Find teksten i originalens lyd", systemImage: "text.magnifyingglass") { transcribeOriginalLyrics() }.frame(minHeight: 44)
         } else {
             Button("Skriv et nyt tekstforslag", systemImage: "pencil.and.sparkles") { suggest(style: false) }.frame(minHeight: 44)
@@ -646,7 +652,7 @@ import UniformTypeIdentifiers
                         session.clearPhoneVoice()
                     }
                 }
-                Text("Din personlige iPhone-stemme til oplæsning bliver bevaret. Sangprøven bruger optagelsen, du vælger her.").font(.caption).foregroundStyle(.secondary)
+                Text("Din personlige iPhone-stemme til oplæsning bliver bevaret. Sangprøven bruger optagelsen, du vælger her.").font(.caption).foregroundStyle(palette.secondary)
             }
         }
     }
@@ -656,10 +662,9 @@ import UniformTypeIdentifiers
         TextField(title, text: text, prompt: Text(placeholder).foregroundStyle(palette.secondary),
                   axis: field == .title ? .horizontal : .vertical)
             .focused($focusedField, equals: field)
-            .textFieldStyle(.plain).foregroundStyle(palette.text).lineLimit(lines)
+            .textFieldStyle(.plain).lineLimit(lines)
             .padding(12).frame(minHeight: 48)
-            .fadedGlassSurface(radius: FadedRadius.small, tint: palette.raised,
-                               border: focusedField == field ? palette.lime : palette.border)
+            .fadedInputSurface(focused: focusedField == field)
     }
 
     private var styleSuggestions: some View {
@@ -687,12 +692,12 @@ import UniformTypeIdentifiers
             Text("Hvor tæt skal remixet følge originalen?").font(.subheadline.weight(.semibold))
             Slider(value: Binding(get: { draft.effectiveCoverStrength }, set: { draft.coverStrength = $0 }), in: 0.25...1, step: 0.05)
                 .accessibilityLabel("Lighed med originalen").accessibilityValue("\(Int(draft.effectiveCoverStrength * 100)) procent")
-            HStack { Text("Mere frihed"); Spacer(); Text("Tæt på originalen") }.font(.caption).foregroundStyle(.secondary)
-            Text("Styrer, hvor meget sangens opbygning styrer den nye version. Det er ikke en procentvis lydblanding.").font(.caption).foregroundStyle(.secondary)
+            HStack { Text("Mere frihed"); Spacer(); Text("Tæt på originalen") }.font(.caption).foregroundStyle(palette.secondary)
+            Text("Styrer, hvor meget sangens opbygning styrer den nye version. Det er ikke en procentvis lydblanding.").font(.caption).foregroundStyle(palette.secondary)
             Button(session.phoneStyleName.isEmpty ? "Tilføj sang B som stilreference" : "Skift sang B · " + session.phoneStyleName, systemImage: "waveform.badge.plus") {
                 pickingVoice = false; pickingStyle = true; picking = true
             }.frame(minHeight: 44)
-            Text("Sang A giver grundlaget. Sang B giver inspiration til klang og produktion; din beskrivelse bestemmer den ønskede retning.").font(.caption).foregroundStyle(.secondary)
+            Text("Sang A giver grundlaget. Sang B giver inspiration til klang og produktion; din beskrivelse bestemmer den ønskede retning.").font(.caption).foregroundStyle(palette.secondary)
             if session.phoneStyleURL != nil || draft.styleReference != nil {
                 Button("Fjern sang B", role: .destructive) { session.clearStyleReference() }.frame(minHeight: 44)
             }
@@ -705,7 +710,7 @@ import UniformTypeIdentifiers
                 FadedCard {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Image(systemName: "waveform").foregroundStyle(palette.cyan)
+                            Image(systemName: "waveform").foregroundStyle(MusicEdition.accent(palette))
                             Text(job.title).font(.headline)
                             Spacer()
                             if pcStatusUnavailable || api == nil {
@@ -718,7 +723,7 @@ import UniformTypeIdentifiers
                             .font(.subheadline.weight(.semibold))
                         HStack(spacing: 6) {
                             ForEach(0..<4) { step in
-                                Capsule().fill(step <= job.progressStep ? palette.cyan : palette.border)
+                                Capsule().fill(step <= job.progressStep ? MusicEdition.accent(palette) : palette.border)
                                     .frame(height: 4)
                             }
                         }.accessibilityLabel("Trin \(min(4, job.progressStep + 1)) af 4. Ingen tidsprognose.")

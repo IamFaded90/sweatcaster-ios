@@ -19,13 +19,19 @@ private struct FadedDockSelection: ViewModifier {
         let board = palette.theme == .faded && !opaque && contrast != .increased
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         content
-            .foregroundStyle(selected ? (board ? Color.white : palette.onIris) : palette.text)
+            .foregroundStyle(selected ? (board ? palette.cyan : palette.isNormal ? palette.lime : palette.onIris) : palette.text)
             .background {
                 if selected {
                     if board {
-                        shape.fill(FadedBoardTheme.screenGradient)
-                            .overlay { shape.strokeBorder(FadedBoardTheme.accent, lineWidth: 1.2) }
-                            .shadow(color: FadedBoardTheme.accent.opacity(0.23), radius: 5)
+                        shape.fill(palette.cyan.opacity(0.11))
+                            .overlay(alignment: .bottom) {
+                                Capsule().fill(palette.cyan).frame(width: 20, height: 2)
+                            }
+                    } else if palette.isNormal {
+                        shape.fill(palette.raised)
+                            .overlay(alignment: .bottom) {
+                                Capsule().fill(palette.lime).frame(width: 20, height: 2)
+                            }
                     } else {
                         shape.fill(palette.iris)
                     }
@@ -147,8 +153,9 @@ struct FadedNavigationWheel: View {
 
     private var still: Bool { reduceMotion || systemReduceMotion }
     private var dockShape: RoundedRectangle { RoundedRectangle(cornerRadius: fixed ? 34 : 28, style: .continuous) }
-    private var usesOpaqueSurface: Bool { reduceTransparency || contrast == .increased }
+    private var usesOpaqueSurface: Bool { palette.theme == .oled || reduceTransparency || contrast == .increased }
     private var boardStyle: Bool { palette.theme == .faded && !usesOpaqueSurface }
+    private var dockAccent: Color { boardStyle ? FadedBoardTheme.accent : palette.lime }
     private var dockTint: Color { surfaceTint ?? (boardStyle ? FadedBoardTheme.glassTint : palette.card) }
     private static let mediaPins = ["Music", "Entertainment", "Library"]
     @State private var confirmMediaPins = false
@@ -219,7 +226,8 @@ struct FadedNavigationWheel: View {
                 Image(systemName: UIImage(systemName: item.icon) == nil ? "square.grid.2x2" : item.icon)
                     .font(.system(size: 20, weight: .medium))
                     .symbolVariant(selected ? .fill : .none)
-                    .foregroundStyle(selected ? (boardStyle ? FadedBoardTheme.accent : palette.onIris) : palette.text)
+                    .foregroundStyle(selected ? (boardStyle ? FadedBoardTheme.accent : palette.isNormal ? palette.lime : palette.onIris) : palette.text)
+                    .scaleEffect(still || !selected ? 1 : 1.07)
                 Text(item.title).font(.caption.weight(.semibold))
                     .multilineTextAlignment(.center).lineLimit(2)
                     .minimumScaleFactor(0.85).fixedSize(horizontal: false, vertical: true)
@@ -370,11 +378,17 @@ struct FadedNavigationWheel: View {
     @ViewBuilder private var dockSurface: some View {
         if usesOpaqueSurface {
             dockShape.fill(palette.card)
-                .overlay { dockShape.strokeBorder(palette.border) }
+                .overlay { dockShape.strokeBorder(contrast == .increased ? palette.text : palette.border) }
         } else if #available(iOS 26.0, *) {
             let tint = dockTint
             Color.clear.glassEffect(.regular.tint(tint.opacity(palette.isDark ? 0.42 : 0.14)), in: dockShape)
-                .overlay { if palette.isDark { dockShape.strokeBorder(FadedBrand.glint, lineWidth: 0.8) } }
+                .overlay {
+                    if palette.isDark {
+                        dockShape.strokeBorder(FadedBrand.glint, lineWidth: 0.8)
+                    } else {
+                        dockShape.strokeBorder(palette.border, lineWidth: 0.8)
+                    }
+                }
         } else {
             dockShape.fill(.regularMaterial)
                 .overlay { dockShape.fill(dockTint.opacity(palette.isDark ? 0.35 : 0.28)) }
@@ -444,7 +458,7 @@ struct FadedNavigationWheel: View {
             }
             .scrollContentBackground(.hidden)
             .background { FadedBackground() }
-            .tint(boardStyle ? FadedBoardTheme.accent : palette.iris)
+            .tint(dockAccent)
             .navigationTitle("Alle faner")
             .onDisappear { tabSearch = "" }
             .navigationBarTitleDisplayMode(.inline)
@@ -468,7 +482,7 @@ struct FadedNavigationWheel: View {
                     Spacer(minLength: 0)
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
+                            .foregroundStyle(dockAccent)
                             .accessibilityHidden(true)
                     }
                 }
@@ -482,7 +496,7 @@ struct FadedNavigationWheel: View {
                     togglePin(tab.id)
                 } label: {
                     Image(systemName: pinned ? "pin.fill" : "pin")
-                        .foregroundStyle(pinned && palette.isDark ? palette.cyan : pinned ? palette.text : palette.secondary)
+                        .foregroundStyle(pinned ? dockAccent : palette.secondary)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }

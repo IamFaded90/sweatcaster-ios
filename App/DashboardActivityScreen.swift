@@ -36,7 +36,7 @@ struct AttentionQueue: Decodable {
     var body: some View {
         List {
             if localReadIssue {
-                RetryNotice(message: "Nogle lokale godkendelser kunne ikke læses.") { reloadLocal() }
+                RetryNotice(message: "Nogle lokale godkendelser kunne ikke læses.") { reloadLocal() }.museRowSurface()
             }
             if !local.isEmpty {
                 Section("På denne iPhone") {
@@ -52,22 +52,21 @@ struct AttentionQueue: Decodable {
                             }.frame(minHeight: 44)
                         }
                     }
-                }
+                }.museRowSurface()
             }
             if let api, let queue, queueTargetID == api.queueTargetID {
                 entries(queue, api: api)
             } else if api == nil {
                 FadedDetailText(local.isEmpty && !localReadIssue
                     ? "Ingen lokale godkendelser. Forbind PC’en for at se dens kø."
-                    : "Forbind PC’en for også at se dens kø.")
+                    : "Forbind PC’en for også at se dens kø.").museRowSurface()
             } else if let notice {
-                RetryNotice(message: notice) { Task { await reload() } }
+                RetryNotice(message: notice) { Task { await reload() } }.museRowSurface()
             } else {
-                ProgressView("Tjekker godkendelser på din PC…")
+                ProgressView("Tjekker godkendelser på din PC…").museRowSurface()
             }
         }
-        .scrollContentBackground(.hidden)
-        .background { FadedBackground() }
+        .musePageSurface()
         .navigationTitle("Afventer dig")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { reloadLocal(); await reload() }
@@ -92,7 +91,7 @@ struct AttentionQueue: Decodable {
                         BatchProposalView(api: api, id: job.id)
                     } label: { Label(job.goal, systemImage: "chevron.left.forwardslash.chevron.right").frame(minHeight: 44) }
                 }
-            }
+            }.museRowSurface()
         }
         if !queue.video.isEmpty {
             Section("Video Studio") {
@@ -104,7 +103,7 @@ struct AttentionQueue: Decodable {
                             .frame(minHeight: 44)
                     }
                 }
-            }
+            }.museRowSurface()
         }
         if let botID = queue.mail?.botID,
            let bot = VillageBot.list(from: MigratedAppData.shared.villageBots).first(where: { $0.id == botID }),
@@ -120,9 +119,9 @@ struct AttentionQueue: Decodable {
                         }.frame(minHeight: 44)
                     }
                 }
-            }
+            }.museRowSurface()
         } else if !proposals.isEmpty {
-            FadedDetailText("Mailforslagene tilhører en agent, der mangler på denne iPhone.")
+            FadedDetailText("Mailforslagene tilhører en agent, der mangler på denne iPhone.").museRowSurface()
         }
     }
 

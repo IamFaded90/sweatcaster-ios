@@ -21,7 +21,7 @@ import SwiftUI
                         Label("Tradera er forbundet", systemImage: "checkmark.circle.fill")
                         if let name = access?.alias { Text(name) }
                         Text("Salgsagenten kan klargøre dine annoncer og følge deres salgsstatus.")
-                    }
+                    }.museRowSurface()
                 } else {
                     Section("Dit Tradera-login") {
                         TextField("Dit Tradera-brugernavn", text: $alias).textInputAutocapitalization(.never)
@@ -33,7 +33,7 @@ import SwiftUI
                             Text("Godkend adgangen hos Tradera. Vend tilbage og tryk her.")
                             Button("Jeg har godkendt · Opdatér") { finish() }.disabled(busy)
                         }
-                    }
+                    }.museRowSurface()
                     if access?.hasPublicKey != true {
                         Section("Forbindelsen på PC’en") {
                             Text("Traderas annonce-API bruger en appforbindelse. Har du allerede den til prisvagter, genbruger vi den.")
@@ -45,17 +45,17 @@ import SwiftUI
                             Button("Gem forbindelse krypteret på PC’en") { configure() }
                                 .disabled(publicKey.isEmpty || busy)
                             Link("Åbn Traderas udviklerside", destination: URL(string: "https://api.tradera.com/")!)
-                        }
+                        }.museRowSurface()
                     }
                     Section {
                         Text("Du kan også arbejde med annoncen i Tradera-vinduet på PC’en gennem salgsagentens PC-knap.")
                             .font(.callout)
-                    }
+                    }.museRowSurface()
                 }
-                if busy { ProgressView("Forbinder…") }
-                if let notice { Text(notice).foregroundStyle(.secondary) }
+                if busy { ProgressView("Forbinder…").museRowSurface() }
+                if let notice { Text(notice).foregroundStyle(.secondary).museRowSurface() }
             }
-            .scrollContentBackground(.hidden).background { FadedBackground() }
+            .musePageSurface()
             .navigationTitle("Forbind Tradera").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
             .task { access = try? await api.moduleJSON("sales/access") }

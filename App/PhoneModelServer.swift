@@ -209,7 +209,7 @@ import UniformTypeIdentifiers
                     .disabled(selected.isEmpty)
             }
             if let notice = server.notice { FadedDetailText(notice) }
-        }
+        }.musePageSurface()
         .navigationTitle("Del iPhone-modellen")
         .onAppear { if PhoneModels.isReady(preferred) { selected = preferred } }
         .onDisappear { server.stop() }

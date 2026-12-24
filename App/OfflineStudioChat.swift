@@ -52,7 +52,7 @@ extension OfflineStudio {
                             privateTextModelSetup
                         }
                         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                        .background { ChatGlassSurface(radius: 20, colors: [FadedBrand.blue, palette.purple]) }
+                        .background { ChatGlassSurface(radius: 20, colors: [palette.cyan, palette.purple]) }
                     }
                     ForEach(currentBotTurns) { turn in privateTurn(turn) }
                     if privateSession, task == nil, !status.isEmpty {
@@ -92,7 +92,7 @@ extension OfflineStudio {
                     .padding(.horizontal, 14).frame(minHeight: 44)
                     .buttonStyle(.plain)
                     .foregroundStyle(palette.text)
-                    .background { ChatGlassSurface(radius: 22, colors: [FadedBrand.blue, palette.purple]) }
+                    .background { ChatGlassSurface(radius: 22, colors: [palette.cyan, palette.purple]) }
                     .padding(12)
                 }
             }
@@ -213,8 +213,8 @@ extension OfflineStudio {
                 studioEditorButton(forImage: false)
                 Button { sendPrivateMessage() } label: {
                     Image(systemName: "arrow.up")
-                        .foregroundStyle(FadedColors.deep)
-                        .frame(width: 40, height: 40).background(FadedBrand.gradient, in: Circle())
+                        .foregroundStyle(palette.onIris)
+                        .frame(width: 40, height: 40).background(palette.iris, in: Circle())
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -234,7 +234,7 @@ extension OfflineStudio {
                 Button("Ryd") { prompt = "" }.disabled(prompt.isEmpty || task != nil)
             }
         }
-        .padding(12).background { ChatGlassSurface(radius: 24, colors: [FadedBrand.blue, FadedBrand.sky]) }
+        .padding(12).background { ChatGlassSurface(radius: 24, colors: [palette.cyan, palette.iris]) }
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
 

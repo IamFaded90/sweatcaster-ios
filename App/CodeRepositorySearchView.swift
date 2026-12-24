@@ -58,6 +58,7 @@ import SwiftUI
                         Text(verbatim: file.text).font(FadedTypography.code).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading).padding()
                     }
+                    .musePageSurface()
                     .navigationTitle(file.id)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar { Button("Luk") { preview = nil } }

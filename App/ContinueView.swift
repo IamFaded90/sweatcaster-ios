@@ -2,6 +2,21 @@ import CastBrowserFeature
 import PhoneAgentCore
 import SwiftUI
 
+private struct WorkSticker: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for i in 0..<32 {
+            let angle = CGFloat(i) * .pi / 16
+            let radius: CGFloat = i.isMultiple(of: 2) ? 0.5 : 0.405
+            let point = CGPoint(x: rect.midX + cos(angle) * radius * rect.width,
+                                y: rect.midY + sin(angle) * radius * rect.height)
+            if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
 @MainActor struct FadedContinueView: View {
     let api: LiveAPI?
     let open: (EveningPlan.Kind) -> Void
@@ -29,7 +44,30 @@ import SwiftUI
     @State private var trackedCases: [UUID: [CaseTracker]] = [:]
     @State private var caseBot: VillageBot?
     private enum DeskSection: String, CaseIterable {
-        case tasks = "Overblik", active = "Aktive", complete = "Færdige", people = "Mine AI’er", files = "Filer"
+        case tasks = "Overblik", active = "Aktive", running = "Kører", waiting = "Venter"
+        case outbox = "Udbakke", complete = "Færdige", people = "Mine AI’er", files = "Filer"
+
+        func includes(_ group: DeskWorkItem.Group) -> Bool {
+            switch self {
+            case .tasks: true
+            case .active: group != .done
+            case .running: group == .working
+            case .waiting: group != .working && group != .done
+            case .complete: group == .done
+            case .outbox, .people, .files: false
+            }
+        }
+
+        var emptyTitle: String {
+            switch self {
+            case .active: "Ingen aktive opgaver"
+            case .running: "Ingen opgaver kører nu"
+            case .waiting: "Ingen opgaver venter"
+            case .complete: "Ingen færdige opgaver"
+            case .outbox: "Ingen opgaver i udbakken"
+            default: "Ingen opgaver"
+            }
+        }
     }
     @Environment(\.scenePhase) private var phase
     @ObservedObject private var journal = PhoneAgentCoordinator.shared
@@ -41,6 +79,16 @@ import SwiftUI
     @State private var index = DeskWorkspaceIndex()
     @State private var indexRevision = UUID()
     @State private var showAllDone = false
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    private var progressAnimation: Animation? {
+        reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.24)
+    }
+    @State private var showAllRows = false
+    @State private var outboxOrigins: [PCChatOutbox.TaskOrigin] = []
+    @State private var outboxTarget: String?
+    @State private var outboxUnreadable = false
     // Plan 5 (05A/05B/05F): film-genoptagelse, Fortsæt-kø og lokalt skjulte
     // Fortsæt-poster på denne skærm.
     @State private var filmResumePoint: PhoneFilmResume.Point?
@@ -71,6 +119,11 @@ import SwiftUI
                 .privacySensitive()
                 .opacity(phase == .active ? 1 : 0).accessibilityHidden(phase != .active)
                 .onAppear { refresh() }
+                .onChange(of: api?.queueTargetID) { reloadOutbox() }
+                .onReceive(NotificationCenter.default.publisher(for: PCChatOutbox.didChange)) { _ in reloadOutbox() }
+                .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                    if phase == .active { refresh() }
+                }
                 .refreshable { refresh() }
                 .onChange(of: phase) { _, value in if value == .active { refresh() } }
                 .onReceive(NotificationCenter.default.publisher(for: AgentWorkspaceRunner.changed)) { _ in
@@ -158,6 +211,18 @@ import SwiftUI
                 }
     }
 
+    private func reloadOutbox() {
+        outboxOrigins = []
+        outboxTarget = api?.queueTargetID
+        outboxUnreadable = false
+        guard let api, phase == .active else { return }
+        do {
+            // Only keep task keys. Ordinary chats, messages and replies stay out of this view.
+            outboxOrigins = try PCChatOutbox().waitingEntries(for: api.server.address, targetID: api.queueTargetID)
+                .compactMap(\.taskOrigin)
+        } catch { outboxUnreadable = true }
+    }
+
     private var deskContent: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
@@ -168,10 +233,15 @@ import SwiftUI
                         }
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Text(section == .people || section == .files ? section.rawValue : "Arbejde")
-                            .font(.title.bold()).lineLimit(1).minimumScaleFactor(0.7)
-                        Image(systemName: "chevron.down").font(.caption.bold())
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(section == .people || section == .files ? section.rawValue : "Arbejde")
+                                .font(.title.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                            Image(systemName: "chevron.down").font(.caption.bold())
+                        }
+                        if section == .tasks {
+                            Text(palette.isNormal ? "Dine opgaver" : palette.isDark ? dayLabel : "Følg dine opgaver").font(.subheadline).foregroundStyle(palette.secondary)
+                        }
                     }.frame(minHeight: 44)
                 }.accessibilityLabel("Vælg arbejdsområde")
                 Spacer(minLength: 0)
@@ -201,19 +271,6 @@ import SwiftUI
             if section == .files || section == .people {
                 Button("Tilbage til overblik", systemImage: "chevron.left") { section = .tasks; query = "" }
                     .frame(minHeight: 44)
-            } else {
-                HStack(spacing: 3) {
-                    ForEach([DeskSection.tasks, .active, .complete], id: \.self) { tab in
-                        Button { section = tab } label: {
-                            Text(tab.rawValue).font(.subheadline.weight(section == tab ? .bold : .medium))
-                                .foregroundStyle(section == tab ? palette.onIris : palette.text)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(section == tab ? palette.iris : Color.clear, in: RoundedRectangle(cornerRadius: 16))
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                        .accessibilityAddTraits(section == tab ? .isSelected : [])
-                    }
-                }.padding(3).fadedGlassSurface(radius: 19).padding(.horizontal, FadedSpacing.edge)
             }
             if showSearch {
                 TextField("Søg i " + section.rawValue, text: $query)
@@ -223,9 +280,9 @@ import SwiftUI
                     .onAppear { searchFocused = true }
             }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: palette.isDark ? 6 : 12) {
                     switch section {
-                    case .tasks, .active, .complete: taskSections
+                    case .tasks, .active, .running, .waiting, .complete, .outbox: taskSections
                     case .people: people
                     case .files: fileList
                     }
@@ -239,7 +296,337 @@ import SwiftUI
         }
         .foregroundStyle(palette.text).frame(maxWidth: 720)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { FadedBackground(variant: .agents) }
+        .background { FadedBackground(variant: .standard) }
+    }
+
+    private var dayLabel: String {
+        let now = Date.now
+        let weekday = now.formatted(.dateTime.locale(Locale(identifier: "da_DK")).weekday(.wide))
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.timeZone = .current
+        return "\(weekday.capitalized) · uge \(calendar.component(.weekOfYear, from: now))"
+    }
+
+    private var statusFilters: some View {
+        let tabs: [DeskSection] = [.tasks, .running, palette.isDark ? .outbox : .waiting, .complete]
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: textSize.isAccessibilitySize ? 2 : 4)
+        return LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(tabs, id: \.self) { tab in
+                let selected = section == tab
+                let title = filterTitle(tab)
+                Button { section = tab } label: {
+                    Text(title).font(.subheadline.weight(selected ? .bold : .medium))
+                        .minimumScaleFactor(0.84).multilineTextAlignment(.center)
+                        .padding(.horizontal, 3).frame(maxWidth: .infinity, minHeight: 36)
+                        .foregroundStyle(filterInk(selected))
+                        .background {
+                            if palette.isDark {
+                                if selected { Capsule().fill(palette.iris).frame(height: 3).frame(maxHeight: .infinity, alignment: .bottom) }
+                            } else {
+                                Capsule().fill(selected ? (palette.isNormal ? palette.actionFill : palette.iris) : palette.raised)
+                            }
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+
+    private func filterTitle(_ tab: DeskSection) -> String {
+        switch tab {
+        case .tasks: palette.isDark && term.isEmpty ? "I dag" : "Alle"
+        case .running: palette.isDark ? "I gang" : "Kører"
+        case .complete where !palette.isDark: "Færdig"
+        default: tab.rawValue
+        }
+    }
+
+    private func filterInk(_ selected: Bool) -> Color {
+        guard selected, !palette.isNormal else { return palette.text }
+        return palette.isDark ? palette.iris : palette.onIris
+    }
+
+    private func daySummary(_ today: DeskWorkItem.Today) -> some View {
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("I dag").font(.subheadline.weight(.medium))
+                Text(today.total == 1 ? "1 opgave" : "\(today.total) opgaver")
+                    .font(.title3.bold()).monospacedDigit()
+                Text("\(today.done) færdige · \(today.running) i gang · \(today.waiting) venter")
+                    .font(.caption).foregroundStyle(palette.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if palette.isDark && today.total > 0 {
+                ZStack {
+                    Circle().stroke(palette.text.opacity(0.19), lineWidth: 8)
+                    Circle().trim(from: 0, to: CGFloat(today.fraction))
+                        .stroke(palette.iris, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(progressAnimation, value: today.fraction)
+                    Text(today.fraction, format: .percent.precision(.fractionLength(0)))
+                        .font(.title3.weight(.semibold)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
+                }
+                .frame(width: 76, height: 76).padding(4)
+            }
+        }
+        .padding(14)
+        .fadedGlassSurface(radius: FadedRadius.medium, tint: palette.card, border: palette.border)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opgaver oprettet, opdateret eller planlagt i dag. Fremdriften viser andelen, der er færdige.")
+    }
+
+    private func isInOutbox(_ item: DeskWorkItem) -> Bool {
+        guard api != nil, api?.queueTargetID == outboxTarget, item.source == .phone else { return false }
+        return outboxOrigins.contains { $0.owner == item.owner && $0.taskID == item.key }
+    }
+
+    private func outbox(_ count: Int) -> some View {
+        Button { section = .outbox } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "tray.and.arrow.up").foregroundStyle(palette.iris)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Udbakke").font(.headline)
+                    Text(count == 1 ? "1 opgave venter på PC" : "\(count) opgaver venter på PC")
+                        .foregroundStyle(palette.secondary).font(.caption)
+                }
+                Spacer(minLength: 0)
+                Label("Gennemgå", systemImage: "arrow.right")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(palette.iris)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 52)
+            .fadedGlassSurface(radius: FadedRadius.medium, tint: palette.raised, border: palette.border)
+        }.buttonStyle(.plain)
+    }
+
+    // Only receipts from this owner's current work plan can give a step count.
+    @ViewBuilder private func planMeter(_ item: DeskWorkItem) -> some View {
+        if item.source == .phone, item.group != .done,
+           let task = journal.records.first(where: { $0.id == item.key && $0.owner == item.owner }),
+           let steps = task.verifiedPlanProgress, steps.total > 0, (0...steps.total).contains(steps.done) {
+            let value = Double(steps.done) / Double(steps.total)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 7) {
+                    ProgressView(value: value).progressViewStyle(.linear)
+                        .tint(palette.isNormal ? palette.actionFill : palette.iris)
+                        .animation(progressAnimation, value: value)
+                    Text(value, format: .percent.precision(.fractionLength(0)))
+                        .font(.caption.monospacedDigit()).fixedSize()
+                }
+                Text("\(steps.done) af \(steps.total) trin bekræftet").font(.caption).foregroundStyle(palette.secondary)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var taskLayout: AnyLayout {
+        textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 10))
+    }
+
+    // The paper shows the actual date on this row, including a plan's start date.
+    private func taskPaper(_ item: DeskWorkItem) -> some View {
+        let working = item.group == .working
+        let paper = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return ZStack {
+            paper.fill(palette.raised)
+                .overlay { paper.strokeBorder(palette.border) }
+                .rotationEffect(.degrees(-8))
+            VStack(spacing: 7) {
+                HStack(spacing: 8) {
+                    ForEach(0..<4, id: \.self) { _ in
+                        Capsule().fill(palette.text).frame(width: 4, height: 12)
+                    }
+                }
+                Image(systemName: statusIcon(item.group))
+                    .font(.system(size: 24, weight: .semibold)).foregroundStyle(palette.lime)
+                Text(item.updated.formatted(.dateTime.locale(Locale(identifier: "da_DK")).day().month(.abbreviated)))
+                    .font(.headline.weight(.bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                Rectangle().fill(palette.border).frame(width: 52, height: 1)
+            }
+            .frame(width: 88, height: 100)
+            .background(palette.card, in: paper)
+            .overlay { paper.strokeBorder(palette.text, lineWidth: 1.5) }
+            .rotationEffect(.degrees(6))
+        }
+        .frame(width: 88, height: 100)
+        .padding(12)
+        .overlay(alignment: .topLeading) {
+            if working {
+                Text("I\nGANG!").multilineTextAlignment(.center).font(.system(size: 11, weight: .heavy))
+                    .frame(width: 56, height: 56)
+                    .background {
+                        WorkSticker().fill(palette.actionFill)
+                            .overlay { WorkSticker().stroke(palette.card, lineWidth: 2) }
+                    }
+                    .rotationEffect(.degrees(-10)).offset(x: -9, y: -7)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.updated.formatted(date: .abbreviated, time: .omitted))
+    }
+
+    private func focusTask(_ item: DeskWorkItem) -> some View {
+        let working = item.group == .working
+        return Button { openTask(item) } label: {
+            taskLayout {
+                if textSize <= .xLarge { taskPaper(item) }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(item.title).font(.headline).lineLimit(textSize.isAccessibilitySize ? nil : 4)
+                    Text([owners[item.owner] ?? "", item.channel].joined(separator: " · "))
+                        .font(.caption).foregroundStyle(palette.secondary)
+                    Text(working ? "I gang nu" : groupTitle(item.group))
+                        .font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(palette.actionFill, in: Capsule())
+                    if !item.status.isEmpty {
+                        Text(item.status).font(.caption).foregroundStyle(palette.secondary).lineLimit(3)
+                    }
+                    if textSize > .xLarge { itemStamp(item) }
+                    planMeter(item)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .multilineTextAlignment(.leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(FadedPressStyle())
+        .accessibilityHint("Åbn opgaven")
+    }
+
+    private var completionSeal: some View {
+        ZStack {
+            ForEach(0..<16, id: \.self) { index in
+                Capsule().fill(index.isMultiple(of: 3) ? palette.lime : palette.actionFill)
+                    .frame(width: 3, height: index.isMultiple(of: 2) ? 13 : 7)
+                    .offset(y: -46).rotationEffect(.degrees(Double(index) * 22.5))
+            }
+            Circle().fill(palette.text).frame(width: 68, height: 68)
+                .overlay { Circle().strokeBorder(palette.card, lineWidth: 3) }
+            Image(systemName: "checkmark").font(.system(size: 32, weight: .heavy, design: .rounded))
+                .foregroundStyle(palette.card)
+        }
+        .frame(width: 108, height: 108)
+        .accessibilityHidden(true)
+    }
+
+    private func completionPoster(_ item: DeskWorkItem) -> some View {
+        Button { openTask(item) } label: {
+            taskLayout {
+                if textSize <= .xLarge { completionSeal }
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("FÆRDIG!", systemImage: "star.fill")
+                        .font(.headline.bold()).padding(.horizontal, 9).padding(.vertical, 6)
+                        .background(palette.card, in: RoundedRectangle(cornerRadius: 4))
+                        .shadow(color: palette.text.opacity(0.16), radius: 2, y: 2)
+                        .rotationEffect(.degrees(textSize.isAccessibilitySize ? 0 : -6))
+                    Text(item.title).font(.headline).lineLimit(textSize.isAccessibilitySize ? nil : 3)
+                    itemStamp(item)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(12)
+            .background {
+                RoundedRectangle(cornerRadius: FadedRadius.medium)
+                    .fill(LinearGradient(colors: [palette.actionFill.opacity(0.38), palette.raised],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .overlay { RoundedRectangle(cornerRadius: FadedRadius.medium).strokeBorder(palette.border) }
+            }
+            .contentShape(Rectangle())
+        }.buttonStyle(FadedPressStyle())
+    }
+
+    private func normalTasks(_ rows: [DeskWorkItem]) -> some View {
+        let focus = rows.first { $0.group == .working } ?? rows.first { $0.group == .decision }
+            ?? rows.first { $0.group != .done }
+        let completed = rows.first { $0.group == .done }
+        let other = rows.filter { $0.id != focus?.id && $0.id != completed?.id }
+        return Group {
+            if let focus {
+                VStack(spacing: 0) {
+                    focusTask(focus)
+                    checklist(other, limit: 3)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(palette.card, in: RoundedRectangle(cornerRadius: FadedRadius.medium))
+                .overlay { RoundedRectangle(cornerRadius: FadedRadius.medium).strokeBorder(palette.border).allowsHitTesting(false) }
+                if let completed { completionPoster(completed) }
+            } else if let done = completed {
+                completionPoster(done)
+                if !other.isEmpty {
+                    VStack(spacing: 0) { checklist(other, limit: 3) }
+                        .padding(.horizontal, 12)
+                        .background(palette.card, in: RoundedRectangle(cornerRadius: FadedRadius.medium))
+                }
+            }
+        }
+    }
+
+    private func checklist(_ rows: [DeskWorkItem], limit: Int) -> some View {
+        let compact = section == .tasks && term.isEmpty && rows.count > limit
+        return Group {
+            ForEach(rows.prefix(compact && !showAllRows ? limit : rows.count)) { item in
+                if palette.isNormal || item.id != rows.first?.id { Divider().overlay(palette.border) }
+                Button { openTask(item) } label: {
+                    compactRow(item)
+                }.buttonStyle(.plain)
+            }
+            if compact {
+                Button(showAllRows ? "Vis færre" : "Vis alle (\(rows.count))") { showAllRows.toggle() }
+                    .font(.subheadline).frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func compactRow(_ item: DeskWorkItem) -> some View {
+        let done = item.group == .done
+        let ink = item.group == .decision ? palette.warning : palette.iris
+        return HStack(spacing: 9) {
+            Image(systemName: done ? "checkmark.square.fill" : item.group == .working ? "record.circle" : "square")
+                .foregroundStyle(ink).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                Text([owners[item.owner] ?? "", item.status].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(palette.secondary).lineLimit(2)
+                if item.group == .decision { Text("Gennemgå").font(.caption.bold()).foregroundStyle(ink) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(isInOutbox(item) ? "Udbakke" : item.channel)
+                    .font(.caption2.weight(.semibold)).lineLimit(2)
+                    .padding(.vertical, 2).padding(.horizontal, 7)
+                    .background(ink.opacity(0.14), in: Capsule())
+                itemStamp(item)
+            }.frame(maxWidth: 92, alignment: .trailing)
+        }
+        .padding(.vertical, 4).frame(minHeight: 48).contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(groupTitle(item.group))
+    }
+
+    private func itemStamp(_ item: DeskWorkItem) -> some View {
+        let today = Calendar.current.isDateInToday(item.updated)
+        let label = item.source == .workspace ? "Oprettet" : item.source == .dayPlan ? "Planstart" : "Opdateret"
+        return Text(item.updated.formatted(date: today ? .omitted : .abbreviated, time: today ? .shortened : .omitted))
+            .font(.caption2.monospacedDigit()).foregroundStyle(palette.secondary)
+            .accessibilityLabel(label + " " + item.updated.formatted(date: .abbreviated, time: .shortened))
+    }
+
+    @ViewBuilder private func darkTasks(_ rows: [DeskWorkItem]) -> some View {
+        let todayOnly = section == .tasks && term.isEmpty
+        let current = todayOnly ? rows.filter { Calendar.current.isDateInToday($0.updated) } : rows
+        let others = todayOnly ? rows.filter { !Calendar.current.isDateInToday($0.updated) } : []
+        if !current.isEmpty {
+            VStack(spacing: 0) { checklist(current, limit: 5) }
+                .padding(.horizontal, 12).padding(.vertical, 4)
+                .fadedGlassSurface(radius: FadedRadius.medium, tint: palette.card, border: palette.border)
+        }
+        if !others.isEmpty {
+            DisclosureGroup("Andre dage (\(others.count))") {
+                VStack(spacing: 0) { checklist(others, limit: others.count) }
+            }.padding(.horizontal, 12).padding(.vertical, 10)
+                .fadedGlassSurface(radius: FadedRadius.medium)
+        }
     }
 
     private var taskSections: some View {
@@ -248,28 +635,58 @@ import SwiftUI
             journal.records.first { $0.id == key && $0.owner == owner && $0.isSharedExcerpt != true }?.id
         }
         let overview = section == .tasks
-        let work = allWork.filter { row in
-            if !overview { return (row.group == .done) == (section == .complete) }
+        let visible = allWork
+        let queued = visible.filter { isInOutbox($0) }
+        let work = section == .outbox ? queued : visible.filter { row in
+            if !overview { return section.includes(row.group) }
             return !term.isEmpty || row.source != .phone || row.owner != owner || row.key != pin
         }
         return Group {
-            if work.isEmpty {
+            if palette.isDark && term.isEmpty { daySummary(DeskWorkItem.Today(visible)) }
+            if !palette.isNormal || !overview || !term.isEmpty { statusFilters }
+            if section == .active || (section == .waiting && palette.isDark) || section == .outbox {
+                FadedSectionLabel(section == .active ? "Alle aktive opgaver" : section.rawValue)
+            }
+            if section == .outbox && (outboxUnreadable || api == nil) {
+                FadedDetailText(api == nil ? "Forbind din PC for at se udbakken." : "Udbakken kunne ikke læses. Prøv at opdatere.")
+            } else if work.isEmpty {
                 if !overview && term.isEmpty {
-                    ContentUnavailableView(section == .active ? "Ingen aktive opgaver" : "Ingen færdige opgaver", systemImage: "tray")
+                    ContentUnavailableView(section.emptyTitle, systemImage: "tray")
                 } else if term.isEmpty && pin == nil {
-                    DayPlanEntry()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Din dagsplan", systemImage: "list.bullet.clipboard")
+                            .font(.headline).accessibilityAddTraits(.isHeader)
+                        DayPlanEntry()
+                            .font(.subheadline.weight(.semibold))
+                            .tint(palette.iris)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background {
+                        if palette.isNormal { HomeSky(subdued: true) }
+                        else { palette.card }
+                    }
+                    .clipShape(.rect(cornerRadius: FadedRadius.medium))
+                    .overlay { RoundedRectangle(cornerRadius: FadedRadius.medium).strokeBorder(palette.border).allowsHitTesting(false) }
                     Button { section = .people } label: {
                         continuationLabel("Giv din AI en opgave", detail: "Vælg en AI og åbn dens chat eller arbejdsrum.", icon: "bubble.left")
                     }.buttonStyle(.plain)
                 } else if !term.isEmpty { ContentUnavailableView.search(text: term) }
             }
-            ForEach(DeskWorkItem.Group.allCases, id: \.self) { group in
-                let rows = work.filter { $0.group == group }
-                if !rows.isEmpty {
-                    taskGroup(group, rows: rows)
+            if palette.isNormal && overview && term.isEmpty {
+                normalTasks(work)
+            } else if palette.isDark {
+                darkTasks(work)
+            } else {
+                ForEach(DeskWorkItem.Group.allCases, id: \.self) { group in
+                    let rows = work.filter { $0.group == group }
+                    if !rows.isEmpty { taskGroup(group, rows: rows) }
                 }
             }
             if overview && term.isEmpty {
+                if !queued.isEmpty { outbox(queued.count) }
+                if outboxUnreadable { FadedDetailText("Udbakken kunne ikke læses. Prøv at opdatere.") }
+                if palette.isNormal { statusFilters }
                 PinnedPhoneResult(owner: owner)
                 HStack {
                     Button("Mine AI’er", systemImage: "person.2") { section = .people }
@@ -292,8 +709,12 @@ import SwiftUI
         let compact = section == .tasks && group == .done && rows.count > 3 && term.isEmpty
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
-                if group == .decision { Circle().fill(palette.warning).frame(width: 10, height: 10) }
-                Text(group == .decision ? "Afventer dig" : group.rawValue).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Image(systemName: statusIcon(group))
+                    .foregroundStyle(group == .decision ? palette.warning : palette.iris)
+                    .accessibilityHidden(true)
+                Text(groupTitle(group))
+                    .font(palette.theme == .day ? .system(.headline, design: .serif, weight: .semibold) : .headline)
+                    .accessibilityAddTraits(.isHeader)
                 Text(String(rows.count)).font(.subheadline.monospacedDigit()).foregroundStyle(palette.secondary)
                 Spacer()
                 if compact {
@@ -301,7 +722,9 @@ import SwiftUI
                         .font(.subheadline).frame(minHeight: 44)
                 }
             }
+            if palette.theme == .day { Divider().overlay(palette.border) }
             ForEach(rows.prefix(compact && !showAllDone ? 3 : rows.count)) { item in
+                if item.id != rows.first?.id { Divider().overlay(palette.border) }
                 Button { openTask(item) } label: {
                     if group == .decision && rows.first?.id == item.id {
                         attentionCard(item)
@@ -311,40 +734,66 @@ import SwiftUI
                 }.buttonStyle(.plain)
             }
         }
+        .padding(12)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: FadedRadius.medium))
+        .overlay { RoundedRectangle(cornerRadius: FadedRadius.medium).strokeBorder(palette.border).allowsHitTesting(false) }
+    }
+
+    private func statusIcon(_ group: DeskWorkItem.Group) -> String {
+        switch group {
+        case .working: "record.circle"
+        case .decision: "exclamationmark.circle"
+        case .done: "checkmark.circle.fill"
+        case .queued: "tray"
+        case .paused: "pause.circle"
+        case .waiting: "clock"
+        }
+    }
+
+    private func groupTitle(_ group: DeskWorkItem.Group) -> String {
+        switch group {
+        case .decision: "Afventer dig"
+        case .working where palette.theme == .day: "Kører nu"
+        case .waiting: "Venter"
+        default: group.rawValue
+        }
     }
 
     private func attentionCard(_ item: DeskWorkItem) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 9) {
-                Text(item.title).font(.title2.bold()).lineLimit(3)
+                Text(item.title).font(.headline).lineLimit(3)
                 Text([owners[item.owner] ?? "", item.channel, item.status].joined(separator: " · "))
                     .font(.subheadline).foregroundStyle(palette.secondary).lineLimit(4)
+                planMeter(item)
                 Label(item.source == .dayPlan ? "Se planen" : "Gennemgå", systemImage: "arrow.right")
                     .font(.subheadline.bold()).padding(.horizontal, 15).frame(minHeight: 44)
-                    .foregroundStyle(palette.onIris).background(palette.iris, in: Capsule())
+                    .foregroundStyle(palette.isNormal ? palette.text : palette.onIris)
+                    .background(palette.isNormal ? palette.actionFill : palette.iris, in: Capsule())
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(16)
-        .fadedGlassSurface(radius: 20, tint: palette.iris.opacity(0.12), border: palette.iris.opacity(0.85))
+        .contentShape(Rectangle())
     }
 
     private func workRow(_ item: DeskWorkItem) -> some View {
-        HStack(spacing: 11) {
-            if let bot = bots.first(where: { $0.id == item.owner }) {
-                VillageBotAvatar(bot: bot, size: 44, radius: 22)
-            } else {
-                FadedArtwork(.mark).frame(width: 42, height: 44)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(.headline).lineLimit(2)
-                Text([owners[item.owner] ?? "", item.channel].joined(separator: " · "))
-                    .font(.subheadline).foregroundStyle(palette.secondary)
-                Text(item.status).font(.caption).lineLimit(2)
+        let done = item.group == .done
+        return HStack(spacing: 10) {
+            Image(systemName: statusIcon(item.group)).foregroundStyle(palette.iris).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                if !done { planMeter(item) }
+                Text([owners[item.owner] ?? "", item.channel, item.status].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(palette.secondary).lineLimit(3)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.right").font(.caption.weight(.medium)).accessibilityHidden(true)
+            if isInOutbox(item) {
+                Text("I udbakke").font(.caption.bold()).foregroundStyle(palette.notebookAction)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .overlay { Capsule().strokeBorder(palette.notebookAction) }
+            } else if done {
+                itemStamp(item)
+            }
         }
-        .frame(minHeight: 44).padding(14)
-        .fadedGlassSurface(radius: 22, border: palette.border)
+        .frame(minHeight: 44).contentShape(Rectangle())
     }
 
     private var people: some View {
@@ -494,14 +943,19 @@ import SwiftUI
         SongActivityLink(api: api, includeFinished: true)
         GamingContinuations()
         if let cast {
-            // Færdiggørelsesrunde (22.12.2026): statusboblen med filmtonen
-            // forbundet til den eksisterende cast-tilstand på denne skærm
-            // (@State cast, opdateret via CastLibraryBridge.playbackChanged).
-            // Vises kun, mens noget faktisk spiller på TV'et.
-            FadedStatusBubble(status: cast.title, tone: .film)
-            row(cast.title, detail: cast.route + " · " + AudioTranscript.clock(cast.position), icon: "tv") {
+            Button {
                 CastLibraryBridge.showControls(); open(.film)
-            }
+            } label: {
+                FadedCard(size: .compact) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(cast.title, systemImage: "film")
+                            .font(FadedTypography.action).foregroundStyle(palette.text)
+                        FadedDetailText(cast.route + " · " + AudioTranscript.clock(cast.position))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .multilineTextAlignment(.leading)
+                }
+            }.buttonStyle(FadedPressStyle()).accessibilityHint("Vis afspilning på TV")
         }
         // Plan 5 (05A): genoptagelseskortet øverst i Fortsæt-listen, når
         // intet spiller lige nu, men et bekræftet punkt findes.
@@ -664,6 +1118,7 @@ import SwiftUI
         }
     }
     private func refresh() {
+        reloadOutbox()
         bots = ((try? MigratedAppData.shared.loadBots().get()) ?? []).filter { $0.id != VillageBot.lumiID }
         let visible = Set(bots.map(\.id))
         turns = MigratedAppData.shared.regularStudioTurns().filter { $0.botID.map(visible.contains) ?? false }
@@ -730,6 +1185,23 @@ import SwiftUI
 
 // Read-only index. A task key is meaningful only in its original store and owner.
 struct DeskWorkItem: Identifiable, Equatable, Sendable {
+    // Workspace jobs carry their creation date, plans their start and other records their last update.
+    // The ring measures the share of finished items, never estimated runtime for an individual job.
+    struct Today {
+        let total: Int
+        let done: Int
+        let running: Int
+        var waiting: Int { total - done - running }
+        var fraction: Double { total == 0 ? 0 : Double(done) / Double(total) }
+
+        init(_ items: [DeskWorkItem], now: Date = .now, calendar: Calendar = .current) {
+            let dated = items.filter { calendar.isDate($0.updated, inSameDayAs: now) }
+            total = dated.count
+            done = dated.filter { $0.group == .done }.count
+            running = dated.filter { $0.group == .working }.count
+        }
+    }
+
     enum Source: String, Sendable { case phone, workspace, trackedCase, dayPlan }
     enum Group: String, CaseIterable, Sendable {
         case decision = "Venter på dig"

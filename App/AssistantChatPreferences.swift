@@ -111,8 +111,8 @@ extension ChatView {
                     Text("Kun hos " + ownerLabel)
                 } footer: {
                     Text("Gem ét ønske om sproget eller stilen. Det erstatter et tidligere ønske om samme emne. Andre AI’er påvirkes ikke.")
-                }
-            }
+                }.museRowSurface()
+            }.musePageSurface()
             .navigationTitle("Redigér ønske")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

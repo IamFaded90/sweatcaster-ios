@@ -5,9 +5,10 @@ enum FadedTheme: String, CaseIterable, Identifiable {
     case faded = "Faded"
     case oled = "OLED Sort"
     case day = "Dag"
+    case normal = "Normal"
 
     var id: Self { self }
-    var colorScheme: ColorScheme { self == .day ? .light : .dark }
+    var colorScheme: ColorScheme { self == .day || self == .normal ? .light : .dark }
 
     static func migrateIfNeeded(_ defaults: UserDefaults = .standard, domain: String? = Bundle.main.bundleIdentifier) {
         guard let domain,
@@ -41,19 +42,30 @@ enum FadedTheme: String, CaseIterable, Identifiable {
 }
 
 enum FadedAppearance: String, CaseIterable {
+    case normal = "Normal"
     case system = "Følg system"
     case dark = "Altid mørk"
     case light = "Altid lys"
+
+    var title: String {
+        switch self {
+        case .normal: "Normal"
+        case .light: "Light"
+        case .dark: "Dark"
+        case .system: "Følg iPhone"
+        }
+    }
 
     func preferredScheme(for theme: FadedTheme) -> ColorScheme? {
         switch self {
         case .system: nil
         case .dark: .dark
-        case .light: .light
+        case .light, .normal: .light
         }
     }
 
     func resolve(theme: FadedTheme, system: ColorScheme) -> FadedTheme {
+        if self == .normal { return .normal }
         if (preferredScheme(for: theme) ?? system) == .light { return .day }
         return theme == .oled ? .oled : .faded
     }
@@ -95,18 +107,18 @@ enum FadedColors {
     static let purple = Color(red: 183 / 255, green: 140 / 255, blue: 255 / 255)
     static let green = Color(red: 74 / 255, green: 222 / 255, blue: 128 / 255)
     static let coral = Color(red: 255 / 255, green: 107 / 255, blue: 74 / 255)
-    static let dayCanvas = Color(red: 243 / 255, green: 235 / 255, blue: 222 / 255)
-    static let dayCard = Color(red: 248 / 255, green: 243 / 255, blue: 234 / 255)
-    static let dayRaised = Color(red: 234 / 255, green: 224 / 255, blue: 210 / 255)
-    static let dayBorder = Color(red: 205 / 255, green: 191 / 255, blue: 171 / 255)
-    static let dayText = Color(red: 20 / 255, green: 38 / 255, blue: 66 / 255)
-    static let daySecondary = Color(red: 63 / 255, green: 83 / 255, blue: 113 / 255)
-    static let dayBlue = Color(red: 27 / 255, green: 72 / 255, blue: 147 / 255)
-    static let dayTeal = Color(red: 8 / 255, green: 96 / 255, blue: 115 / 255)
-    static let dayViolet = Color(red: 97 / 255, green: 57 / 255, blue: 152 / 255)
+    static let dayCanvas = Color(red: 251 / 255, green: 245 / 255, blue: 229 / 255)
+    static let dayCard = Color(red: 255 / 255, green: 251 / 255, blue: 240 / 255)
+    static let dayRaised = Color(red: 240 / 255, green: 232 / 255, blue: 210 / 255)
+    static let dayBorder = Color(red: 213 / 255, green: 204 / 255, blue: 179 / 255)
+    static let dayText = Color(red: 18 / 255, green: 49 / 255, blue: 39 / 255)
+    static let daySecondary = Color(red: 69 / 255, green: 86 / 255, blue: 73 / 255)
+    static let dayBlue = Color(red: 28 / 255, green: 87 / 255, blue: 64 / 255)
+    static let dayTeal = Color(red: 25 / 255, green: 85 / 255, blue: 62 / 255)
+    static let dayViolet = Color(red: 158 / 255, green: 59 / 255, blue: 15 / 255)
     static let dayGreen = Color(red: 21 / 255, green: 106 / 255, blue: 65 / 255)
-    static let dayAmber = Color(red: 133 / 255, green: 83 / 255, blue: 19 / 255)
-    static let dayAction = Color(red: 184 / 255, green: 216 / 255, blue: 254 / 255)
+    static let dayAmber = Color(red: 139 / 255, green: 66 / 255, blue: 21 / 255)
+    static let dayAction = Color(red: 255 / 255, green: 169 / 255, blue: 102 / 255)
     static let dayCoralText = Color(red: 154 / 255, green: 44 / 255, blue: 23 / 255)
     static let privateGlow = Color(red: 23 / 255, green: 18 / 255, blue: 31 / 255)
     static let sunset = Color(red: 26 / 255, green: 20 / 255, blue: 16 / 255)
@@ -128,34 +140,38 @@ enum FadedColors {
 
 struct FadedPalette {
     var theme: FadedTheme = .faded
-    var isDark: Bool { theme != .day }
-    var iris: Color { isDark ? Color(red: 0.82, green: 0.73, blue: 1) : Color(red: 0.29, green: 0.19, blue: 0.64) }
+    var isNormal: Bool { theme == .normal }
+    var isDark: Bool { theme == .faded || theme == .oled }
+    var sunset: Color { Color(red: 1, green: 0.58, blue: 0.29) }
+    var notebookAction: Color { Color(red: 0.73, green: 0.25, blue: 0.055) }
+    var iris: Color { isNormal ? text : isDark ? FadedBoardTheme.accent : FadedColors.dayTeal }
     var onIris: Color { isDark ? Color(red: 0.07, green: 0.08, blue: 0.19) : .white }
     var background: Color {
         switch theme {
         case .faded: FadedBrand.canvas
         case .oled: .black
+        case .normal: Color(red: 255 / 255, green: 242 / 255, blue: 219 / 255)
         case .day: FadedColors.dayCanvas
         }
     }
-    var card: Color { theme == .faded ? FadedBrand.panel : isDark ? FadedColors.card : FadedColors.dayCard }
-    var raised: Color { theme == .faded ? FadedBrand.raised : isDark ? FadedColors.raised : FadedColors.dayRaised }
-    var border: Color { theme == .faded ? FadedBrand.border : isDark ? FadedColors.border : FadedColors.dayBorder }
-    var text: Color { theme == .faded ? FadedBrand.text : isDark ? FadedColors.text : FadedColors.dayText }
-    var secondary: Color { theme == .faded ? FadedBrand.secondary : isDark ? FadedColors.secondary : FadedColors.daySecondary }
-    var muted: Color { theme == .faded ? FadedBrand.secondary : theme == .day ? FadedColors.daySecondary : FadedColors.secondary }
-    var lime: Color { theme == .faded ? FadedBrand.mint : isDark ? FadedColors.lime : FadedColors.dayBlue }
-    var cyan: Color { theme == .faded ? FadedBrand.pc : isDark ? FadedColors.cyan : FadedColors.dayTeal }
-    var purple: Color { isDark ? FadedColors.purple : FadedColors.dayViolet }
+    var card: Color { isNormal ? Color(red: 255 / 255, green: 249 / 255, blue: 235 / 255) : theme == .faded ? FadedBrand.panel : isDark ? FadedColors.card : FadedColors.dayCard }
+    var raised: Color { isNormal ? Color(red: 246 / 255, green: 228 / 255, blue: 201 / 255) : theme == .faded ? FadedBrand.raised : isDark ? FadedColors.raised : FadedColors.dayRaised }
+    var border: Color { isNormal ? Color(red: 212 / 255, green: 188 / 255, blue: 153 / 255) : theme == .faded ? FadedBrand.border : isDark ? FadedColors.border : FadedColors.dayBorder }
+    var text: Color { isNormal ? Color(red: 13 / 255, green: 39 / 255, blue: 66 / 255) : theme == .faded ? FadedBrand.text : isDark ? FadedColors.text : FadedColors.dayText }
+    var secondary: Color { isNormal ? Color(red: 61 / 255, green: 78 / 255, blue: 94 / 255) : theme == .faded ? FadedBrand.secondary : isDark ? FadedColors.secondary : FadedColors.daySecondary }
+    var muted: Color { theme == .faded ? FadedBrand.secondary : !isDark ? secondary : FadedColors.secondary }
+    var lime: Color { isNormal ? Color(red: 160 / 255, green: 59 / 255, blue: 11 / 255) : theme == .faded ? FadedBrand.mint : isDark ? FadedColors.lime : FadedColors.dayBlue }
+    var cyan: Color { isNormal ? Color(red: 23 / 255, green: 67 / 255, blue: 103 / 255) : isDark ? FadedColors.cyan : FadedColors.dayTeal }
+    var purple: Color { isNormal ? Color(red: 157 / 255, green: 59 / 255, blue: 14 / 255) : isDark ? FadedColors.purple : FadedColors.dayViolet }
     var green: Color { theme == .faded ? FadedBrand.phone : isDark ? FadedColors.green : FadedColors.dayGreen }
     var coral: Color { theme == .faded ? FadedBrand.destructive : isDark ? FadedColors.coral : FadedColors.dayCoralText }
     var coralText: Color { coral }
     var warning: Color { isDark ? .yellow : FadedColors.dayAmber }
-    var actionFill: Color { isDark ? lime : FadedColors.dayAction }
+    var actionFill: Color { isNormal ? sunset : isDark ? cyan : FadedColors.dayAction }
 
     // Fields have an opaque base even when their parent is glass or a live image.
     var inputFill: Color { isDark ? raised : card }
-    var inputFocus: Color { isDark ? lime : FadedColors.dayBlue }
+    var inputFocus: Color { cyan }
     func controlBorder(focused: Bool, increasedContrast: Bool) -> Color {
         if focused { return inputFocus }
         return increasedContrast ? text : secondary.opacity(isDark ? 0.62 : 0.68)
@@ -167,8 +183,8 @@ struct FadedPalette {
 
 enum FadedBrand {
     static let canvas = Color(red: 6 / 255, green: 12 / 255, blue: 23 / 255)
-    static let panel = Color(red: 19 / 255, green: 28 / 255, blue: 42 / 255)
-    static let raised = Color(red: 32 / 255, green: 44 / 255, blue: 61 / 255)
+    static let panel = Color(red: 15 / 255, green: 29 / 255, blue: 61 / 255)
+    static let raised = Color(red: 29 / 255, green: 47 / 255, blue: 83 / 255)
     static let border = Color(red: 206 / 255, green: 217 / 255, blue: 237 / 255, opacity: 0.15)
     static let text = Color(red: 245 / 255, green: 247 / 255, blue: 247 / 255)
     static let secondary = Color(red: 192 / 255, green: 203 / 255, blue: 219 / 255)
@@ -185,8 +201,10 @@ enum FadedBrand {
     static func accentGradient(from start: Color, to end: Color) -> LinearGradient {
         LinearGradient(colors: [start, end], startPoint: .top, endPoint: .bottom)
     }
-    static let gradient = accentGradient(from: Color(red: 0.87, green: 0.81, blue: 1),
-                                         to: Color(red: 0.77, green: 0.66, blue: 0.98))
+    static let gradient = LinearGradient(
+        colors: [Color(red: 0.32, green: 0.91, blue: 1), Color(red: 0.54, green: 0.73, blue: 1),
+                 Color(red: 0.72, green: 0.65, blue: 1)],
+        startPoint: .leading, endPoint: .trailing)
 }
 
 private struct FadedPaletteKey: EnvironmentKey {
@@ -264,6 +282,7 @@ struct FadedBackground: View {
     var variant: Variant = .standard
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @Environment(\.colorSchemeContrast) private var surfaceContrast
     @Environment(\.fadedPalette) private var palette
     @Environment(\.fadedLookPreset) private var lookPreset
@@ -278,10 +297,7 @@ struct FadedBackground: View {
     private var surface: Color {
         switch (palette.theme, variant) {
         case (.oled, _): .black
-        case (.day, .village): Color(red: 0.92, green: 0.93, blue: 0.88)
-        case (.day, .privateChat): Color(red: 0.95, green: 0.91, blue: 0.92)
-        case (.day, .terminal): Color(red: 0.91, green: 0.91, blue: 0.92)
-        case (.day, .standard): palette.background
+        case (.day, _), (.normal, _): palette.background
         case (.faded, .standard): palette.background
         case (.faded, .privateChat): Color(red: 0.052, green: 0.043, blue: 0.095)
         case (.faded, .village): Color(red: 0.12, green: 0.17, blue: 0.25)
@@ -298,6 +314,12 @@ struct FadedBackground: View {
             // faste, ugennemsigtige flade — samme farveidentitet, men
             // intet indhold skal kunne skinne igennem baggrunden.
             surface
+        } else if palette.isNormal {
+            LinearGradient(stops: [
+                .init(color: palette.sunset.opacity(0.35), location: 0),
+                .init(color: palette.background, location: 0.36),
+                .init(color: palette.card, location: 1)
+            ], startPoint: .top, endPoint: .bottom)
         } else if palette.theme == .faded && variant == .standard {
             // Visuel runde (22.12.2026): boardsenes samlede blå-til-lilla
             // skærmforløb som fælles baggrund for .faded-temaet. Dag, OLED
@@ -314,7 +336,7 @@ struct FadedBackground: View {
             // fortsat uændret.
             ZStack {
                 FadedBoardTheme.screenGradient
-                surface.opacity(0.62)
+                surface.opacity(variant == .terminal ? 0.56 : 0.26)
             }
         } else {
             surface
@@ -330,7 +352,7 @@ struct FadedBackground: View {
                 }
             }
             .overlay {
-                if palette.theme != .oled && !opaque && surfaceContrast != .increased &&
+                if palette.theme == .faded && !opaque && surfaceContrast != .increased &&
                     (variant == .village || variant == .terminal || variant == .arcade) { texture }
             }
             .overlay {
@@ -342,8 +364,8 @@ struct FadedBackground: View {
                 // Presets keep their pattern, but must not swallow the motion setting.
                 // Runde E (20D): systemets reducerede bevægelse gælder også
                 // her — røgen er bevægelse og vises ikke, når den er slået til.
-                if palette.theme != .oled && !opaque && !reduceMotion && surfaceContrast != .increased {
-                    FadedBlueWallpaper().opacity(palette.isDark ? 0.21 : 1)
+                if palette.theme == .faded && !opaque && !reduceMotion && !calmMotion && surfaceContrast != .increased {
+                    FadedBlueWallpaper().opacity(0.21)
                     if variant != .standard {
                         RadialGradient(colors: [variant.accent.opacity(palette.isDark ? 0.085 : 0.095), .clear],
                                        center: .topLeading, startRadius: 8, endRadius: 410)
@@ -352,8 +374,13 @@ struct FadedBackground: View {
             }
             .overlay {
                 if !palette.isDark && !opaque && surfaceContrast != .increased {
-                    RadialGradient(colors: [FadedBrand.blue.opacity(0.075), .clear], center: .bottomTrailing,
+                    RadialGradient(colors: [palette.sunset.opacity(0.07), .clear], center: .bottomTrailing,
                                    startRadius: 14, endRadius: 420)
+                }
+            }
+            .overlay {
+                if !palette.isDark && !opaque && surfaceContrast != .increased {
+                    MusePaperGrain().opacity(palette.isNormal ? 0.066 : 0.038)
                 }
             }
             // 20E: nuanceforskydningen lægges på hele baggrundsforløbet
@@ -387,17 +414,35 @@ struct FadedBackground: View {
     }
 }
 
+private struct MusePaperGrain: View {
+    var body: some View {
+        Canvas(opaque: false, rendersAsynchronously: true) { context, size in
+            // A fixed paper texture, drawn once per layout. No time-based redraw.
+            var dots = Path()
+            var seed: UInt32 = 230411
+            for _ in 0..<min(7500, Int(size.width * size.height / 52)) {
+                seed = seed &* 1664525 &+ 1013904223
+                let x = size.width * CGFloat(seed & 65535) / 65536
+                let y = size.height * CGFloat(seed >> 16) / 65536
+                dots.addRect(CGRect(x: x, y: y, width: 0.85, height: 0.65))
+            }
+            context.fill(dots, with: .color(Color(red: 0.26, green: 0.14, blue: 0.06)))
+        }
+    }
+}
+
 /// The same smoked-glass artwork and motion settings used by Film.
 /// Runde E (20D): røgen er en animeret, gennemsigtig effekt, så den
 /// vises ikke ved systemets reducerede bevægelse eller reducerede
 /// gennemsigtighed — uanset hvilket kaldested der bruger tapetet.
 /// Baggrunden under tapetet (FadedBackground) står tilbage som fast flade.
 struct FadedBlueWallpaper: View {
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        if reduceMotion || reduceTransparency {
+        if calmMotion || reduceMotion || reduceTransparency {
             Color.clear
         } else {
             BlueGlassSmoke()

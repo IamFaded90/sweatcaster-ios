@@ -817,6 +817,7 @@ import UIKit
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
             }
+            .musePageSurface()
             .navigationTitle("Gmail").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
             .task(id: item.id) {

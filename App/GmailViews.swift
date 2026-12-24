@@ -379,6 +379,9 @@ private struct GmailRow: View {
         // åbn + kopiér afsender i kontekstmenuen, åbn-knap på trådlabel).
         List {
             Section {
+                MuseIllustratedHeader("Indbakke", pose: .mail)
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
                 header
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)

@@ -25,8 +25,8 @@ import UIKit
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    MuseIllustratedHeader("Salg", pose: .shop)
                     HStack(spacing: 12) {
-                        VillageBotAvatar(bot: bot, size: 52, radius: 14)
                         VStack(alignment: .leading) {
                             Text(bot.name + " sælger for dig").font(.title3.bold())
                             Text("Annoncer, tilbud og aftaler samlet.").foregroundStyle(.secondary)
@@ -449,7 +449,7 @@ private struct AgentSaleCategoryPicker: View {
                 }, id: \.0) { id, name in
                     Button(name) { selection = id; dismiss() }
                 }
-            }.searchable(text: $search, prompt: "Find kategori")
+            }.musePageSurface().searchable(text: $search, prompt: "Find kategori")
                 .navigationTitle("Kategori")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
         }

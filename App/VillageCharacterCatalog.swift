@@ -94,6 +94,11 @@ enum VillageCharacterCatalog {
         valid(defaults.string(forKey: key(id)), for: UUID(uuidString: id)) ?? initial(name: name, id: id)
     }
 
+    /// Læs kun en kendt figur til låseskærmen. Slå aldrig en bots egne billeder op.
+    static func indexedFigure(for id: UUID, defaults: UserDefaults = .standard) -> String? {
+        valid(defaults.string(forKey: key(id.uuidString)), for: id)
+    }
+
     /// Derived render index. The profile JSON remains the authoritative source and travels in backups.
     static func index(_ profiles: [VillageBot], defaults: UserDefaults = .standard) {
         for profile in profiles {

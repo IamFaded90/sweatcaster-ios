@@ -20,39 +20,25 @@ struct AgentChatBubble<Content: View>: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            if user { Spacer(minLength: 40) }
-            VStack(alignment: user ? .trailing : .leading, spacing: 8) {
+            if user { Spacer(minLength: 32) }
+            VStack(alignment: user ? .trailing : .leading, spacing: 4) {
                 Label(title, systemImage: user ? "person.crop.circle.fill" : pc ? "desktopcomputer" : "iphone")
                     .font(.caption.bold())
                     .foregroundStyle(user ? palette.text : palette.isDark ? accent : palette.text)
-                VStack(alignment: .leading, spacing: 10) { content }
-                    .foregroundStyle(user ? FadedColors.deep : palette.text)
-                    .padding(.horizontal, 16).padding(.vertical, 12)
+                VStack(alignment: .leading, spacing: 7) { content }
+                    .foregroundStyle(user ? Color.white : palette.text)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
                     .frame(maxWidth: user ? nil : .infinity, alignment: .leading)
                     .background {
-                        if user {
-                            RoundedRectangle(cornerRadius: 18)
-                                .fill(LinearGradient(colors: [Color(red: 0.80, green: 1, blue: 0.42), FadedBrand.mint],
-                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                        } else {
-                            ChatGlassSurface(radius: 18, colors: colors)
-                        }
-                    }
-                    .overlay(alignment: .leading) {
-                        if !user {
-                            Capsule().fill(accent).frame(width: 4).padding(.vertical, 8)
-                                .accessibilityHidden(true)
-                        }
+                        if user { ChatUserSurface() }
+                        else { ChatAssistantSurface() }
                     }
             }
         }
         .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
     }
 
-    private var accent: Color { pc ? FadedBrand.pc : FadedBrand.mint }
-    private var colors: [Color] {
-        pc ? [FadedBrand.pc, FadedBrand.blue] : [FadedBrand.mint, FadedColors.purple]
-    }
+    private var accent: Color { pc ? palette.cyan : palette.iris }
 }
 
 /// BorderBeam is active only while work is pending; the package pauses its timeline at rest.

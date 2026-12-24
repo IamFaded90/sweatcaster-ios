@@ -145,7 +145,7 @@ extension AgentPhoneChat {
     }
 
     func turnCard(_ turn: PrivateChatTurn, liveAnswer: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 10) {
             AgentChatBubble(user: true, title: "Dig", pc: false) {
                 if let photo = sentPhotos[turn.id] { ChatPhotoPreview(data: photo) }
                 Text(turn.prompt).textSelection(.enabled)
@@ -349,10 +349,10 @@ extension AgentPhoneChat {
             }
             agentComposerInput
         }
-        .padding(.horizontal, 8).padding(.vertical, 5)
-        .fadedGlassSurface(radius: 26, border: palette.iris.opacity(0.52))
+        .padding(4)
+        .fadedGlassSurface(radius: 20, tint: palette.card, border: palette.border)
         .fadedWorkingBeam(active: running != nil, pc: source == .pc)
-        .padding(.horizontal, FadedSpacing.edge).padding(.vertical, 6)
+        .padding(.horizontal, FadedSpacing.m).padding(.vertical, 4)
         .onChange(of: composerFocused) { _, focused in
             if focused { showingComposerActions = false }
         }
@@ -435,7 +435,7 @@ extension AgentPhoneChat {
     }
 
     private var agentComposerInput: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: 4) {
             if running == nil {
                 Button {
                     composerFocused = false
@@ -456,12 +456,15 @@ extension AgentPhoneChat {
                 Button("Stop svar", systemImage: "stop.fill") { stopCurrentResponse() }
                     .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
             } else {
-                Button("Send", systemImage: "arrow.up") { send() }
-                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                    .buttonStyle(FadedButtonStyle(kind: .primary))
-                    .disabled(!canSendAgentDraft)
+                Button { send() } label: {
+                    ChatActionGlyph(icon: "paperplane.fill", enabled: canSendAgentDraft)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Send")
+                .disabled(!canSendAgentDraft)
             }
         }
+        .fadedInputSurface(focused: composerFocused)
     }
 }
 

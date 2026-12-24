@@ -131,6 +131,7 @@ enum AssistantPDFProfileField: String, Codable, CaseIterable, Identifiable {
                 if let output {
                     NavigationStack {
                         AssistantPDFPreview(data: output.data)
+                            .musePageSurface()
                             .navigationTitle("Gennemgå kopien")
                             .navigationBarTitleDisplayMode(.inline)
                             .toolbar {
@@ -243,9 +244,9 @@ enum AssistantPDFProfileField: String, Codable, CaseIterable, Identifiable {
                     ForEach(AssistantPDFProfileField.allCases) { field in
                         TextField(field.title, text: Binding(get: { profile[field] ?? "" }, set: { profile[field] = String($0.prefix(240)) }))
                     }
-                }
+                }.museRowSurface()
                 Button("Ryd formularoplysninger", role: .destructive) { savedProfile = Data(); profile = [:] }
-            }
+            }.musePageSurface()
             .navigationTitle("Mine oplysninger")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Luk") { editingProfile = false } }
@@ -393,7 +394,7 @@ enum AssistantPDFProfileField: String, Codable, CaseIterable, Identifiable {
                             }
                         }
                     }
-                }
+                }.musePageSurface()
                 .navigationTitle("Tekst på side \(placement.page + 1)")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

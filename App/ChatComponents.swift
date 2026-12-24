@@ -553,17 +553,7 @@ extension ChatView {
     }
 
     private var chatBrandMark: some View {
-        ZStack {
-            Image(chatPortraitName)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 32, height: 32)
-                .id(chatPortraitName)
-                .transition(.opacity)
-        }
-        .clipShape(Circle())
-        .animation(.easeInOut(duration: 0.25), value: chatPortraitName)
-        .accessibilityHidden(true)
+        FadedArtwork(.mark).frame(width: 24, height: 26).accessibilityHidden(true)
     }
 
     @ViewBuilder var chatAgentActivity: some View {

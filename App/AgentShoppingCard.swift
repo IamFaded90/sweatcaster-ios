@@ -26,6 +26,7 @@ import SwiftUI
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            MuseIllustratedHeader("Indkøb", pose: .shop)
             if lists.count > 1 {
                 Picker("Liste i Påmindelser", selection: $listID) {
                     ForEach(lists, id: \.calendarIdentifier) { list in

@@ -2,19 +2,22 @@ import ActivityKit
 import AppIntents
 import SwiftUI
 import WidgetKit
+import UIKit
 
 private struct RenderingWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RenderActivityAttributes.self) { context in
             VStack(alignment: .leading, spacing: 8) {
-                Label(title(context), systemImage: icon(context))
-                    .font(.headline)
+                HStack(spacing: 8) {
+                    portrait(context, size: 26).accessibilityHidden(true)
+                    Text(title(context)).font(.headline)
+                }
                 status(context)
             }
             .padding().widgetURL(link(context))
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { Image(systemName: icon(context)) }
+                DynamicIslandExpandedRegion(.leading) { portrait(context, size: 28) }
                 DynamicIslandExpandedRegion(.trailing) {
                     progressLabel(context)
                 }
@@ -24,13 +27,26 @@ private struct RenderingWidget: Widget {
                     }
                 }
             } compactLeading: {
-                Image(systemName: icon(context)).accessibilityLabel("FadedAI")
+                portrait(context, size: 19)
             } compactTrailing: {
                 progressLabel(context)
             } minimal: {
-                Image(systemName: icon(context)).accessibilityLabel("FadedAI")
+                portrait(context, size: 19)
             }
             .widgetURL(link(context))
+        }
+    }
+
+    @ViewBuilder private func portrait(_ context: ActivityViewContext<RenderActivityAttributes>, size: CGFloat) -> some View {
+        if context.isStale {
+            Image(systemName: "clock").accessibilityLabel("Afventer opdatering")
+        } else if let data = context.state.portraitJPEG, let image = UIImage(data: data) {
+            Image(uiImage: image).renderingMode(.original).resizable().scaledToFit()
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+                .accessibilityLabel(title(context))
+        } else {
+            Image(systemName: icon(context)).accessibilityLabel(title(context))
         }
     }
 

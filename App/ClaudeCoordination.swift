@@ -61,7 +61,7 @@ struct ClaudeHandoffInboxView: View {
                     Text("Den sidste beslutning kunne ikke gemmes på enheden. Overdragelsen kan derfor stå som ventende igen, næste gang du åbner listen.")
                         .font(.caption).foregroundStyle(.orange)
                 }
-            }
+            }.museRowSurface()
             Section("Overdragelser, der venter") {
                 if book.waiting.isEmpty {
                     Text("Ingen ventende overdragelser.").foregroundStyle(.secondary)
@@ -95,8 +95,8 @@ struct ClaudeHandoffInboxView: View {
                     }
                     .padding(.vertical, 2)
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Overdragelser")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { book = ClaudeHandoffStore.load() }
@@ -201,7 +201,7 @@ struct ClaudeGoalListView: View {
                     Text("Den sidste ændring kunne ikke gemmes på enheden. Den gælder kun, til appen lukkes.")
                         .font(.caption).foregroundStyle(.orange)
                 }
-            }
+            }.museRowSurface()
             Section("Aktive mål") {
                 if book.active.isEmpty {
                     Text("Ingen aktive mål. Mål bor her — ikke kun i chatten — så de kan følges over tid.")
@@ -256,7 +256,7 @@ struct ClaudeGoalListView: View {
                     }
                     .padding(.vertical, 2)
                 }
-            }
+            }.museRowSurface()
             let finished = book.goals.filter { $0.state != .active }
             if !finished.isEmpty {
                 Section("Afsluttede") {
@@ -269,7 +269,7 @@ struct ClaudeGoalListView: View {
                     }
                 }
             }
-        }
+        }.musePageSurface()
         .navigationTitle("Mål og forpligtelser")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

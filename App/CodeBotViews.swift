@@ -3,36 +3,38 @@ import Foundation
 import SwiftUI
 
 private struct CodeWorkspaceHero: View {
-    let connected: Bool
+    let connected: Bool?
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .center, spacing: FadedSpacing.l) {
-            VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                FadedBadge(connected ? "PC tilsluttet" : "PC offline", tone: connected ? .success : .info)
-                Text("Dit kodearbejdsrum")
-                    .font(.title.bold())
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                FadedDetailText(connected
-                    ? "Vælg et projekt, undersøg en fejl, eller åbn en fil."
-                    : "Byg og afprøv faner på iPhone. PC-filer kræver forbindelse.")
+        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+            MuseIllustratedHeader("Kode og\nprojekter", pose: .code)
+            HStack(spacing: FadedSpacing.m) {
+                if !palette.isNormal && !typeSize.isAccessibilitySize {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(palette.iris)
+                        .frame(width: 48, height: 48)
+                        .background(palette.iris.opacity(0.13), in: .rect(cornerRadius: 14))
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    if !palette.isNormal {
+                        Text("Dit kodearbejdsrum").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    }
+                    if let connected {
+                        FadedBadge(connected ? "PC tilsluttet" : "PC offline", tone: connected ? .success : .info)
+                    }
+                    FadedDetailText(connected == false
+                        ? "Byg og afprøv faner på iPhone. PC-filer kræver forbindelse."
+                        : "Vælg et projekt, undersøg en fejl, eller åbn en fil.")
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if !typeSize.isAccessibilitySize {
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 32, weight: .medium))
-                    .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
-                    .frame(width: 72, height: 72)
-                    .background(palette.cyan.opacity(0.16), in: .rect(cornerRadius: 22))
-                    .accessibilityHidden(true)
-            }
+            .padding(FadedSpacing.m)
+            .foregroundStyle(palette.text)
+            .fadedGlassSurface(radius: FadedRadius.card, tint: palette.card, border: palette.border)
         }
-        .padding(FadedSpacing.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(palette.text)
-        .fadedGlassSurface(radius: FadedRadius.hero, tint: palette.raised, border: palette.cyan.opacity(0.28))
     }
 }
 
@@ -225,6 +227,7 @@ struct CodeWorkspaceView: View {
         .scrollDismissesKeyboard(.interactively)
         .background { FadedBackground(variant: .terminal) }
         .navigationTitle("Code Bot")
+        .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
@@ -255,8 +258,8 @@ struct CodeWorkspaceView: View {
     }
 
     private func workspaceHome(useSplit: Bool) -> some View {
-        VStack(alignment: .leading, spacing: FadedSpacing.edge) {
-            CodeWorkspaceHero(connected: pcConnected ?? true)
+        VStack(alignment: .leading, spacing: FadedSpacing.m) {
+            CodeWorkspaceHero(connected: pcConnected)
             NavigationLink {
                 CodeWorkshopView()
             } label: {
@@ -326,9 +329,9 @@ struct CodeWorkspaceView: View {
         HStack(spacing: FadedSpacing.m) {
             Image(systemName: icon)
                 .font(.headline)
-                .foregroundStyle(palette.isDark ? palette.cyan : palette.text)
+                .foregroundStyle(palette.iris)
                 .frame(width: 38, height: 38)
-                .background(palette.raised, in: .rect(cornerRadius: FadedRadius.small))
+                .background(palette.isDark ? palette.iris.opacity(0.12) : palette.raised, in: .rect(cornerRadius: FadedRadius.small))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(FadedTypography.action).foregroundStyle(palette.text)

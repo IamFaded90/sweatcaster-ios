@@ -626,6 +626,7 @@ extension OfflineStudio {
                     }
                 } else { Text("Studiet er låst.") }
             }
+            .musePageSurface()
             .navigationTitle("Prompteditor")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {

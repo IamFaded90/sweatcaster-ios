@@ -186,7 +186,7 @@ struct ClaudeImprovementInboxView: View {
                     Text("Gennemgangen er kørt. Nye forslag står herunder; var der ingen nye mønstre, er listen uændret.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            }
+            }.museRowSurface()
             Section("Forslag, der venter") {
                 if book.waiting.isEmpty {
                     Text("Ingen forslag lige nu. Der foreslås kun noget, når registrerede hændelser viser et mønster.")
@@ -211,7 +211,7 @@ struct ClaudeImprovementInboxView: View {
                     }
                     .padding(.vertical, 2)
                 }
-            }
+            }.museRowSurface()
             Section("Accepteret — afventer udførelse") {
                 if book.acceptedPendingExecution.isEmpty {
                     Text("Ingen accepterede forslag venter på udførelse.")
@@ -234,7 +234,7 @@ struct ClaudeImprovementInboxView: View {
                     }
                     .padding(.vertical, 2)
                 }
-            }
+            }.museRowSurface()
             Section("Udførte ændringer") {
                 if book.executedChanges.isEmpty {
                     Text("Ingen udførte ændringer registreret endnu. En ændring står først her, når en udførelse er registreret med kvittering.")
@@ -257,8 +257,8 @@ struct ClaudeImprovementInboxView: View {
                     }
                     .padding(.vertical, 2)
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Forbedringsforslag")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { book = ClaudeProposalStore.load() }
@@ -369,7 +369,7 @@ struct ClaudeMaintenanceLogView: View {
                     Text("Kørt \(lastRun.ranAt.formatted(date: .abbreviated, time: .shortened)): \(lastRun.changes.joined(separator: " "))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            }
+            }.museRowSurface()
             Section("Tidligere gennemgange") {
                 if book.runs.isEmpty {
                     Text("Ingen gennemgange endnu.").foregroundStyle(.secondary)
@@ -387,8 +387,8 @@ struct ClaudeMaintenanceLogView: View {
                         }
                     }
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Vedligeholdelse")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { book = ClaudeMaintenanceStore.load() }

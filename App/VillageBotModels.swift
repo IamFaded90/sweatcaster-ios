@@ -337,6 +337,8 @@ struct VillageSpritePhoto: Transferable {
     @Environment(\.fadedPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+
     private var tint: Color {
         switch bot.color {
         case "Grøn": palette.green
@@ -363,7 +365,7 @@ struct VillageSpritePhoto: Transferable {
                         }
                     }
                     .cancelOnDisappear(true)
-                    .fade(duration: reduceMotion ? 0 : 0.15)
+                    .fade(duration: reduceMotion || calmMotion ? 0 : 0.15)
                     .placeholder { placeholder }
                     .onFailureView { placeholder }
                     .resizable()
@@ -373,10 +375,14 @@ struct VillageSpritePhoto: Transferable {
                 placeholder
             }
         }
-        .frame(width: size, height: size)
-        .clipShape(.rect(cornerRadius: radius))
-        .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(tint.opacity(0.35)) }
+        .frame(width: portraitSize, height: portraitSize)
+        .clipShape(.rect(cornerRadius: min(radius, portraitSize / 2)))
+        .overlay { RoundedRectangle(cornerRadius: min(radius, portraitSize / 2)).strokeBorder(tint.opacity(0.35)) }
         .accessibilityHidden(true)
+    }
+
+    private var portraitSize: CGFloat {
+        bot.sprite == nil && FadedMascotFigure.isFigure(bot.villageFigure) ? min(size, 36) : size
     }
 
     private var placeholder: some View {

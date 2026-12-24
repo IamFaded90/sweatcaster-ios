@@ -5,61 +5,62 @@ import AVFoundation
 import UIKit
 
 struct MuseStudioBackground: View {
-    @Environment(\.fadedPalette) private var palette
-    var body: some View {
-        if palette.theme == .faded {
-            ZStack {
-                Color(red: 0.015, green: 0.035, blue: 0.105)
-                FadedBoardTheme.screenGradient.opacity(0.42)
-                RadialGradient(colors: [.cyan.opacity(0.12), .clear], center: .topLeading, startRadius: 0, endRadius: 390)
-            }.ignoresSafeArea().allowsHitTesting(false)
-        } else {
-            FadedBackground()
-        }
-    }
+    var body: some View { FadedBackground(variant: .studio) }
 }
 
 struct MuseStudioDevice: View {
     @Binding var onPC: Bool
     @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    @Namespace private var selection
     var body: some View {
         HStack(spacing: 5) {
             option(false, "iPhone", "iphone")
             option(true, "PC", "desktopcomputer")
         }
         .padding(4).background(palette.raised, in: Capsule())
+        .animation(reduced || calm ? nil : .easeInOut(duration: 0.2), value: onPC)
     }
     private func option(_ pc: Bool, _ title: String, _ symbol: String) -> some View {
         Button { onPC = pc } label: {
             Label(title, systemImage: symbol).font(.subheadline.bold())
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .foregroundStyle(onPC == pc ? Color.black : palette.text)
-                .background(onPC == pc ? Color.cyan : Color.clear, in: Capsule())
+                .foregroundStyle(onPC == pc ? palette.onIris : palette.text)
+                .background {
+                    if onPC == pc {
+                        Capsule().fill(palette.iris).matchedGeometryEffect(id: "device", in: selection)
+                    }
+                }
         }.buttonStyle(.plain)
             .accessibilityAddTraits(onPC == pc ? .isSelected : [])
     }
 }
 
 struct MuseStudioButtonStyle: ButtonStyle {
+    @Environment(\.fadedPalette) private var palette
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.headline).multilineTextAlignment(.center)
+        let start = palette.isDark ? palette.cyan : palette.isNormal ? palette.sunset : palette.notebookAction
+        let end = palette.theme == .faded ? Color(red: 0.63, green: 0.68, blue: 1) : start
+        return configuration.label.font(.headline).multilineTextAlignment(.center)
             .padding(.horizontal, 12).padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 48)
-            .foregroundStyle(Color.white)
-            .background(LinearGradient(colors: [Color(red: 0, green: 0.44, blue: 0.62), .indigo],
-                                       startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 15))
+            .foregroundStyle(palette.theme == .day ? Color.white : FadedBrand.actionText)
+            .background(LinearGradient(colors: [start, end], startPoint: .leading, endPoint: .trailing),
+                        in: RoundedRectangle(cornerRadius: 15))
             .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.45)
     }
 }
 
 struct MuseStudioWave: View {
+    @Environment(\.fadedPalette) private var palette
     let url: URL
     @State private var values: [Float] = []
     var body: some View {
         HStack(spacing: 2) {
             ForEach(values.indices, id: \.self) { i in
-                Capsule().fill(Color.cyan).frame(height: max(2, CGFloat(values[i]) * 48))
+                Capsule().fill(palette.cyan).frame(height: max(2, CGFloat(values[i]) * 48))
             }
         }
         .accessibilityHidden(true)

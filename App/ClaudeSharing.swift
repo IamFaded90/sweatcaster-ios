@@ -98,7 +98,7 @@ struct ClaudeSharingRulesView: View {
                     Text("Den sidste ændring kunne ikke gemmes på enheden. Den gælder kun, til appen lukkes.")
                         .font(.caption).foregroundStyle(.orange)
                 }
-            }
+            }.museRowSurface()
             Section("Ny regel") {
                 TextField("Kontaktens navn", text: $newName).textInputAutocapitalization(.words)
                 Picker("Regel", selection: $newLevel) {
@@ -108,7 +108,7 @@ struct ClaudeSharingRulesView: View {
                 }
                 Button("Gem regel", systemImage: "person.badge.key") { add() }
                     .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
+            }.museRowSurface()
             Section("Dine regler") {
                 if book.rules.isEmpty {
                     Text("Ingen regler endnu. Alt kræver dit ja, indtil du sætter en regel.")
@@ -129,8 +129,8 @@ struct ClaudeSharingRulesView: View {
                         .font(.caption)
                     }
                 }
-            }
-        }
+            }.museRowSurface()
+        }.musePageSurface()
         .navigationTitle("Delingsregler")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -210,14 +210,14 @@ struct ClaudeRelationsView: View {
                     Text("Den sidste ændring kunne ikke gemmes på enheden. Den gælder kun, til appen lukkes.")
                         .font(.caption).foregroundStyle(.orange)
                 }
-            }
+            }.museRowSurface()
             Section("Ny note") {
                 TextField("Personens navn", text: $name).textInputAutocapitalization(.words)
                 TextField("Note (fx ”min bror”, ”kunde siden 2023”)", text: $text)
                 TextField("Kilde (fx ”sagt af dig i dag”)", text: $source)
                 Button("Gem note", systemImage: "person.text.rectangle") { add() }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || text.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
+            }.museRowSurface()
             if book.notes.isEmpty {
                 Section("Noter") {
                     Text("Ingen noter endnu.").foregroundStyle(.secondary)
@@ -239,7 +239,7 @@ struct ClaudeRelationsView: View {
                     }
                 }
             }
-        }
+        }.musePageSurface()
         .navigationTitle("Personer og relationer")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

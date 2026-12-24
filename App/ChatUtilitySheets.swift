@@ -223,7 +223,7 @@ extension ChatView {
                                 Section("Kladde til \(label)") {
                                     Text(verbatim: excerpt).textSelection(.enabled)
                                     FadedDetailText("Du kan rette kladden i arbejdsrummet, før du selv sender den.")
-                                }
+                                }.museRowSurface()
                                 Section {
                                     NavigationLink {
                                         let current = VillageBot.list(from: MigratedAppData.shared.villageBots)
@@ -239,8 +239,8 @@ extension ChatView {
                                         Label("Del som kladde med \(label)", systemImage: "checkmark.circle")
                                             .frame(minHeight: 44)
                                     }
-                                }
-                            }
+                                }.museRowSurface()
+                            }.musePageSurface()
                             .navigationTitle("Bekræft deling")
                         } label: {
                             Label(label, systemImage: "person.crop.circle")
