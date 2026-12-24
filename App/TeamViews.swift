@@ -454,7 +454,7 @@ private struct TeamApprovalCard: View {
                     }
                 }
                 FadedFieldLabel("Uddrag")
-                FadedDiff(diff: preview.excerpt)
+                FadedNumberedDiff(diff: preview.excerpt)
             }
         } else if let previewError {
             RetryNotice(message: previewError) { retry += 1 }
@@ -498,6 +498,7 @@ private struct TeamAgentActivity: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var history: [V2History]?
     @State private var historyError: String?
+    @State private var historyAgentID: String?
     @State private var requestID: UUID?
     @State private var reload = 0
     @State private var showActivity = false
@@ -544,7 +545,14 @@ private struct TeamAgentActivity: View {
         }
         .background(FadedBackground())
         .navigationTitle(agent.name)
-        .task(id: "\(showActivity):\(reload)") {
+        .task(id: "\(agent.id):\(showActivity):\(reload)") {
+            // Card 011 control: switching agent must not inherit the previous
+            // agent's activity. Drop loaded history when the agent changes.
+            if historyAgentID != agent.id {
+                history = nil
+                historyError = nil
+                historyAgentID = agent.id
+            }
             if showActivity && (history == nil || historyError != nil) { await load() }
         }
     }
@@ -573,15 +581,16 @@ private struct TeamAgentActivity: View {
 
     private func load() async {
         let request = UUID()
+        let requestedAgent = agent.id
         requestID = request
         historyError = nil
         do {
-            let items = try await api.v2History(agentID: agent.id).items
+            let items = try await api.v2History(agentID: requestedAgent).items
             try Task.checkCancellation()
-            guard requestID == request else { return }
+            guard requestID == request, historyAgentID == requestedAgent else { return }
             history = items
         } catch {
-            guard !Task.isCancelled, requestID == request else { return }
+            guard !Task.isCancelled, requestID == request, historyAgentID == requestedAgent else { return }
             AppDiagnostics.record(error)
             historyError = "Aktiviteten kunne ikke hentes. Tjek forbindelsen til PC’en."
         }

@@ -88,6 +88,35 @@ actor ArcadeStorage {
         }
     }
 
+    /// Plan 5 (06D/S16): læs en ZIP (eller løs fil) uden at importere, så
+    /// importkontrollen kan køre samme plads- og dublettjek for ZIP som for
+    /// løse filer. Genbruger extractGame i en midlertidig staging-mappe med
+    /// defer-rydning — intet persisteres.
+    func peekImport(_ source: URL) throws -> (title: String, system: ArcadeSystem, bytes: Int) {
+        try Task.checkCancellation()
+        #if canImport(Darwin)
+        let access = source.startAccessingSecurityScopedResource()
+        defer { if access { source.stopAccessingSecurityScopedResource() } }
+        #endif
+        let name = source.lastPathComponent
+        let staging = root.appendingPathComponent("peek-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let input: URL
+        if URL(fileURLWithPath: name).pathExtension.lowercased() == "zip" {
+            input = try extractGame(source, into: staging)
+        } else {
+            guard ArcadeSystem.matching(name) != nil else { throw ArcadeError.unsupported }
+            input = source
+        }
+        let finalName = input == source ? name : input.lastPathComponent
+        guard let system = ArcadeSystem.matching(finalName) else { throw ArcadeError.unsupported }
+        let values = try input.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard values.isRegularFile == true, let bytes = values.fileSize, bytes >= 512 else { throw ArcadeError.invalidFile }
+        guard bytes <= ArcadeFilePolicy.maximumROMBytes else { throw ArcadeError.tooLarge }
+        return (ArcadeFilePolicy.readableTitle(finalName), system, bytes)
+    }
+
     func selectLayout(_ id: UUID, _ layout: ArcadeControllerLayout) throws -> [ArcadeGame] {
         var games = try load()
         guard let index = games.firstIndex(where: { $0.id == id }) else { throw ArcadeError.missingFile }
@@ -250,6 +279,10 @@ actor ArcadeStorage {
         }
         catch is CancellationError { notice = "Importen blev afbrudt." }
         catch { notice = error.localizedDescription }
+    }
+    /// Plan 5 (06D): tynd App-vendt bro til ArcadeStorage.peekImport.
+    func peekImport(_ url: URL) async throws -> (title: String, system: ArcadeSystem, bytes: Int) {
+        try await storage.peekImport(url)
     }
     func toggleFavorite(_ game: ArcadeGame) async {
         do { games = try await storage.update(game.id, toggleFavorite: true) } catch { notice = error.localizedDescription }

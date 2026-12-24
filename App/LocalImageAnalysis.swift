@@ -1,5 +1,7 @@
 // Læser tekst og genkender motiver i et valgt foto på telefonen.
 
+import CoreImage
+import CryptoKit
 import Foundation
 import ImageIO
 import PhoneAgentCore
@@ -20,6 +22,41 @@ extension LumiChatImageRequest {
     }
 }
 
+/// Runde D (08D): fjern baggrunden på telefonen med Visions egen
+/// forgrundsmaske. Resultatet er en ny billeddata-version; originalen
+/// (det data, visningen blev åbnet med) ændres aldrig.
+enum LocalBackgroundRemoval {
+    enum Failure: Error { case noForeground, renderFailed }
+    /// Plan 5 (08D): den baggrundsfri version gemmes som en rigtig fil i
+    /// Application Support (ikke temporaryDirectory, hvor den forsvandt ved
+    /// lukning), navngivet efter en hash af originalen, så samme billede
+    /// genfinder sin version ved genåbning.
+    static func versionFile(for original: Data) -> URL {
+        let hash = SHA256.hash(data: original).map { String(format: "%02x", $0) }.joined()
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("FadedAI/BackgroundVersions", isDirectory: true)
+        return folder.appendingPathComponent(hash + ".png")
+    }
+    static func remove(_ data: Data) async throws -> Data {
+        let work = Task.detached(priority: .userInitiated) { () throws -> Data in
+            let request = VNGenerateForegroundInstanceMaskRequest()
+            let handler = VNImageRequestHandler(data: data, options: [:])
+            try handler.perform([request])
+            guard let result = request.results?.first else { throw Failure.noForeground }
+            let instances = result.allInstances
+            guard !instances.isEmpty else { throw Failure.noForeground }
+            let buffer = try result.generateMaskedImage(forInstances: instances, from: handler, croppedToInstancesExtent: false)
+            let image = CIImage(cvPixelBuffer: buffer)
+            let context = CIContext()
+            guard let png = context.pngRepresentation(of: image, format: .RGBA8,
+                                                      colorSpace: CGColorSpaceCreateDeviceRGB(), options: [:])
+            else { throw Failure.renderFailed }
+            return png
+        }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+}
+
 struct LocalImageAnalysisView: View {
     let data: Data
     let onChooseNote: ((String) -> Void)?
@@ -37,6 +74,13 @@ struct LocalImageAnalysisView: View {
     @State private var source: String?
     @State private var answer = ""
     @State private var analysisNotice: String?
+    // Runde D (08D/08E): redigeret version + hold-for-at-se-originalen.
+    @State private var editedImage: Data?
+    @State private var editedFile: URL?
+    @State private var showingOriginal = false
+    @State private var removingBackground = false
+    @State private var backgroundNotice: String?
+    @State private var copiedText = false
 
     init(data: Data, onChooseNote: ((String) -> Void)?, api: LiveAPI? = nil, initialPrompt: String = "") {
         self.data = data
@@ -55,6 +99,7 @@ struct LocalImageAnalysisView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: FadedSpacing.section) {
+                    imageCard
                     ocrCard
                     modelCard
                 }.padding(FadedSpacing.edge)
@@ -79,10 +124,77 @@ struct LocalImageAnalysisView: View {
             }
         }
         .task(id: "\(api?.queueTargetID ?? ""):\(pcLookupAttempt)") { await findPCModel() }
+        .onAppear {
+            // Plan 5 (08D): genindlæs en tidligere gemt baggrundsfri version
+            // for præcis dette billede, hvis den findes.
+            guard editedImage == nil else { return }
+            let file = LocalBackgroundRemoval.versionFile(for: data)
+            if let saved = try? Data(contentsOf: file), UIImage(data: saved) != nil {
+                editedImage = saved; editedFile = file
+            }
+        }
         .onChange(of: api?.queueTargetID) { _, _ in
             if source == "PC" { analysis?.cancel() }
         }
         .onDisappear { analysis?.cancel() }
+    }
+
+    // Runde D (08D/08E): billedet selv med separat baggrundsfri version.
+    // Langt tryk viser originalen, mens fingeren holdes nede.
+    private var imageCard: some View {
+        let shown = showingOriginal ? data : (editedImage ?? data)
+        return FadedCard {
+            VStack(alignment: .leading, spacing: FadedSpacing.action) {
+                FadedSectionHeader(editedImage == nil ? "Dit billede" : (showingOriginal ? "Originalen" : "Uden baggrund · ny version"))
+                if let image = UIImage(data: shown) {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .clipShape(.rect(cornerRadius: 14))
+                        .onLongPressGesture(minimumDuration: 0.3, maximumDistance: 40,
+                                            pressing: { pressing in showingOriginal = pressing }, perform: {})
+                        .accessibilityLabel(editedImage == nil ? "Dit billede" : "Hold nede for at se originalen")
+                        .accessibilityHint(editedImage == nil ? "" : "Hold fingeren på billedet for at se originalen, slip for at se versionen uden baggrund.")
+                }
+                if editedImage != nil {
+                    Text("Hold fingeren på billedet for at se originalen. Slip for at vende tilbage.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        // Plan 5 (08D/QoL 08-3): fast knap ved siden af Del —
+                        // og den sletter nu også den gemte versionsfil.
+                        Button("Vend tilbage til originalen", systemImage: "arrow.uturn.backward") {
+                            if let editedFile { try? FileManager.default.removeItem(at: editedFile) }
+                            editedImage = nil; editedFile = nil; backgroundNotice = nil
+                        }.frame(minHeight: 44)
+                        if let editedFile { ShareLink(item: editedFile) { Label("Del ny version", systemImage: "square.and.arrow.up") } }
+                    }.buttonStyle(.bordered)
+                } else {
+                    Button(removingBackground ? "Fjerner baggrund…" : "Fjern baggrund · gem som ny version",
+                           systemImage: "person.crop.rectangle") { removeBackground() }
+                        .buttonStyle(.bordered).frame(minHeight: 44).disabled(removingBackground)
+                }
+                if let backgroundNotice { FadedDetailText(backgroundNotice) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func removeBackground() {
+        guard !removingBackground else { return }
+        removingBackground = true; backgroundNotice = nil
+        Task { @MainActor in
+            defer { removingBackground = false }
+            do {
+                let result = try await LocalBackgroundRemoval.remove(data)
+                // Plan 5 (08D): Application Support/FadedAI/BackgroundVersions
+                // i stedet for temporaryDirectory, så versionen overlever,
+                // at analysevisningen lukkes.
+                let file = LocalBackgroundRemoval.versionFile(for: data)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try result.write(to: file, options: .atomic)
+                editedImage = result; editedFile = file
+                backgroundNotice = "Den nye version uden baggrund er gemt på telefonen. Originalen er uændret."
+            } catch {
+                backgroundNotice = "Baggrunden kunne ikke fjernes fra dette billede. Originalen er uændret."
+            }
+        }
     }
 
     private var ocrCard: some View {
@@ -100,6 +212,11 @@ struct LocalImageAnalysisView: View {
                     if !result.text.isEmpty {
                         Text(result.text).textSelection(.enabled)
                         attachButton("Vedhæft tekstuddrag", text: result.text)
+                        // Ekstra friktion (08): kopiér med ét tryk uden at åbne chatten først.
+                        FadedSecondaryButton(copiedText ? "Teksten er kopieret" : "Kopiér teksten", icon: copiedText ? "checkmark" : "doc.on.doc") {
+                            UIPasteboard.general.string = result.text
+                            copiedText = true
+                        }
                     } else if result.labels.isEmpty {
                         Text("Jeg fandt ingen tydelige motiver eller læsbar tekst. Prøv et skarpere billede.")
                     }

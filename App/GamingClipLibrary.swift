@@ -26,10 +26,19 @@ struct GamingClip: Codable, Identifiable, Sendable {
     var revisions: [Revision]? = nil
     var parentID: UUID? = nil
     var subtitles: String? = nil
+    /// Plan 5 (07B): navngivne kapitler fra rigtige tidskoder. Valgfrit felt
+    /// med standardværdi nil, så gamle library.json uden feltet stadig afkodes.
+    struct Chapter: Codable, Equatable, Sendable {
+        var time: Double
+        var name: String
+    }
+    var chapters: [Chapter]? = nil
     var revision: Revision { .init(edited: edited, voice: voice, thumbnail: thumbnail, duration: duration, settings: settings) }
     var safe: Bool {
         duration.isFinite && duration > 0 && [original, edited, voice, thumbnail, subtitles].compactMap { $0 }.allSatisfy(ArcadeFilePolicy.isLeaf)
             && (revisions?.count ?? 0) <= 3 && (revisions ?? []).allSatisfy(\.safe)
+            && (chapters?.count ?? 0) <= 50
+            && (chapters ?? []).allSatisfy { $0.time.isFinite && $0.time >= 0 && $0.time <= duration && $0.name.count <= 120 }
     }
 }
 
@@ -199,6 +208,19 @@ actor GamingClipStorage {
             return clips
         } catch { for file in added { try? FileManager.default.removeItem(at: file) }; throw error }
     }
+    /// Plan 5 (07B): gem kapitler på klippet. Valideres af GamingClip.safe
+    /// (tider inden for varigheden, navne ≤ 120 tegn), før der persisteres.
+    func setChapters(_ chapters: [GamingClip.Chapter], for id: UUID) throws -> [GamingClip] {
+        var clips = try load()
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { throw GamingClipError.invalidLibrary }
+        var clip = clips[i]
+        clip.chapters = chapters.isEmpty ? nil : chapters.sorted { $0.time < $1.time }
+        clip.updated = Date()
+        guard clip.safe else { throw GamingClipError.invalidLibrary }
+        clips[i] = clip
+        try persist(clips)
+        return clips
+    }
     func restorePrevious(_ id: UUID) throws -> GamingClip {
         var clips = try load()
         guard let i = clips.firstIndex(where: { $0.id == id }) else { throw GamingClipError.invalidLibrary }
@@ -252,6 +274,29 @@ actor GamingClipStorage {
         defer { working = false }
         do { clips = try await GamingClipStorage.shared.save(result, for: id); notice = "Gemt. Dit originalklip er bevaret." }
         catch { notice = "Redigeringen kunne ikke gemmes: " + error.localizedDescription }
+    }
+    /// Runde D (07F): fortryd sidste klipning. Genbruger lagets eksisterende
+    /// restorePrevious, som bytter med den forrige version uden at overskrive
+    /// originalen — den version, man forlader, gemmes selv som revision.
+    func restorePrevious(_ clip: GamingClip) async {
+        guard !working else { return }
+        working = true
+        defer { working = false }
+        do {
+            _ = try await GamingClipStorage.shared.restorePrevious(clip.id)
+            clips = try await GamingClipStorage.shared.load()
+            notice = "Den forrige version er gendannet. Originalen er uændret."
+        } catch { notice = "Der var ingen tidligere version at gendanne: " + error.localizedDescription }
+    }
+    /// Plan 5 (07B): kapitelredigering fra GamingClipChat.
+    func setChapters(_ chapters: [GamingClip.Chapter], for clip: GamingClip) async {
+        guard !working else { return }
+        working = true
+        defer { working = false }
+        do {
+            clips = try await GamingClipStorage.shared.setChapters(chapters, for: clip.id)
+            notice = chapters.isEmpty ? "Kapitlerne er fjernet." : "Kapitlerne er gemt på klippet."
+        } catch { notice = "Kapitlerne kunne ikke gemmes: " + error.localizedDescription }
     }
     func remove(_ clip: GamingClip) async {
         guard !working else { notice = "Vent til den igangværende handling er færdig, og vælg derefter Slet klip igen."; return }

@@ -59,7 +59,7 @@ import SwiftUI
                         )) {
                             Text("Original").tag(false)
                             Text("Ny version").tag(true)
-                        }.pickerStyle(.segmented)
+                        }.pickerStyle(.segmented).disabled(saveTask != nil || renderTask != nil)
                         if showingVersion { FadedDetailText(version.title) }
                     }
                     controls
@@ -116,12 +116,23 @@ import SwiftUI
         FadedCard {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 if saveTask != nil { ProgressView("Gemmer i Klip…") }
-                else if saved { Label("Gemt i Klip", systemImage: "checkmark.circle") }
-                else {
-                    FadedSecondaryButton("Gem i Klip", icon: "film.stack") { save(version) }.disabled(renderTask != nil)
+                else if renderTask == nil {
+                    if !showingVersion || move != version.move || strength != version.strength {
+                        FadedDetailText("Den færdige prøve er \(version.title). Se den igen, eller lav en ny prøve med dine valgte indstillinger.")
+                        FadedSecondaryButton("Vis den færdige prøve", icon: "play.rectangle") {
+                            move = version.move; strength = version.strength
+                            show(true)
+                        }
+                    } else {
+                        if saved { Label("Gemt i Klip", systemImage: "checkmark.circle") }
+                        else {
+                            FadedDetailText("Den viste version gemmes som et nyt klip på iPhone. Originalen bevares.")
+                            FadedSecondaryButton("Gem i Klip", icon: "film.stack") { save(version) }
+                        }
+                        ShareLink(item: version.url) { Label("Del den nye version", systemImage: "square.and.arrow.up") }
+                            .frame(minHeight: 44)
+                    }
                 }
-                ShareLink(item: version.url) { Label("Del den nye version", systemImage: "square.and.arrow.up") }
-                    .frame(minHeight: 44)
             }
         }
     }
@@ -175,7 +186,8 @@ import SwiftUI
     }
 
     private func save(_ version: Version) {
-        guard saveTask == nil, renderTask == nil, !saved else { return }
+        guard saveTask == nil, renderTask == nil, !saved, showingVersion,
+              self.version?.url == version.url, move == version.move, strength == version.strength else { return }
         notice = nil
         saveTask = Task {
             defer { saveTask = nil }

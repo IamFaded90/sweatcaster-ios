@@ -107,7 +107,7 @@ import UIKit
                 AgentSaleComposer(api: api, bot: bot, prompt: sale.description, existing: sale)
             }
             .sheet(isPresented: $operatorOpen) {
-                AgentWindowHelp(api: api, botName: bot.name, prompt: operatorGoal ?? "Hjælp mig med denne Tradera-annonce.")
+                AgentWindowHelp(api: api, botName: bot.name, bot: bot, prompt: operatorGoal ?? "Hjælp mig med denne Tradera-annonce.")
             }
             .confirmationDialog("Udgiv \(sale.title) til \(sale.priceSEK ?? 0) SEK?", isPresented: $confirmPublish,
                                 titleVisibility: .visible) {

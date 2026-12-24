@@ -1154,6 +1154,8 @@ extension ContractTests {
                            sessionID: UUID(), modelID: nil)
         let before = Stub.timedOutChatPosts.count
         await outbox.deliverReady(using: api)
+        XCTAssertEqual(Stub.timedOutChatPosts.count, before)
+        await outbox.deliverReady(using: api, requestedOwner: outbox.activeChatOwner)
         XCTAssertEqual(Stub.timedOutChatPosts.count - before, 1)
         let reopened = PCChatOutbox(file: file)
         XCTAssertEqual(reopened.reviewCount(for: address, targetID: api.queueTargetID), 1)

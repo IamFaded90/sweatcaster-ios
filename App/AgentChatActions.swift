@@ -25,6 +25,13 @@ struct AgentChatAction: Codable {
     let kind: Kind
     var receipt: String?
     var receiptLink: URL?
+    var reviewSession: UUID? = nil
+    var reviewDigest: String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(self) else { return nil }
+        return ClaudeHash.of(data.base64EncodedString())
+    }
     var mailDraft: AgentGmailReply.StoredDraft? = nil
     var instagramDraft: AgentInstagramDraft? = nil
 
@@ -108,7 +115,7 @@ enum AgentMailRevision {
 
 extension AgentPhoneChat {
     func loadModels(preferSetting: Bool = false) {
-        let available = PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }
+        let available = FadedModelRegistry.installedText
             .map { Model(id: $0.id, title: $0.name) }
         models = available
         let ids = Set(available.map(\.id))
@@ -412,6 +419,7 @@ extension AgentPhoneChat {
         var turn = PrivateChatTurn(prompt: prompt, reply: receipt ?? "", source: source, botID: bot.id)
         turn.agentAction = AgentChatAction(kind: kind, receipt: receipt, receiptLink: link)
         if case .instagramPost = kind, receipt == nil { turn.agentAction?.instagramDraft = AgentInstagramIntent.draft(from: prompt) }
+        turn.agentAction?.reviewSession = transcriptSessionID
         turns.append(turn)
         persistChatTurn(turn)
         openAgentAction = turn.id
@@ -439,7 +447,9 @@ extension AgentPhoneChat {
     }
 
     func finishAgentAction(_ id: UUID, receipt: String, link: URL? = nil) {
-        guard let index = turns.firstIndex(where: { $0.id == id && $0.botID == bot.id }) else { return }
+        guard !receipt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              let index = turns.firstIndex(where: { $0.id == id && $0.botID == bot.id }),
+              turns[index].agentAction != nil, turns[index].agentAction?.receipt == nil else { return }
         if case .instagramPost? = turns[index].agentAction?.kind {
             // A late receipt must not create another copy after chat deletion.
             guard let saved = MigratedAppData.shared.regularStudioTurns().first(where: {
@@ -552,6 +562,27 @@ extension AgentPhoneChat {
             history: [], usesTools: false, showsPartialText: false) { _ in }
     }
 
+    func saveReview(_ turn: PrivateChatTurn) {
+        guard keepHistory, turn.botID == bot.id, let action = turn.agentAction,
+              action.reviewSession == transcriptSessionID, action.receipt == nil,
+              let digest = action.reviewDigest else { return }
+        var book = ClaudePreparedStore.load()
+        let ref = turn.id.uuidString
+        let summary = action.title + " · Kontrollér indholdet i chatten før udførelse."
+        let bound = ClaudePreparedAction(kind:.openContent, title:"Gennemgå i chat", contentSummary:summary,
+            recipientName:nil, recipientRef:ref, reviewDigest:digest)
+        let existing = book.waiting.filter { $0.botID == bot.id && $0.threadRef == transcriptSessionID.uuidString && $0.action?.recipientRef == ref }
+        for previous in existing {
+            if previous.sourceRef == digest && !previous.isExpired && book.dataIntact(previous) {
+                notice = "Opgaven ligger allerede i Forberedt til dig."; return
+            }
+            book.setState(id:previous.id,state:.dismissed)
+        }
+        book.add(.init(kind:.draft,title:action.title,body:"Åbner den gemte opgave til gennemgang. Intet sendes automatisk.",
+            action:bound,botID:bot.id,botName:bot.name,threadRef:transcriptSessionID.uuidString,sourceRef:digest))
+        notice = ClaudePreparedStore.save(book) ? "Gemt i Forberedt til dig." : "Opgaven kunne ikke gemmes."
+    }
+
     @ViewBuilder func agentActionCard(_ turn: PrivateChatTurn) -> some View {
         if let action = turn.agentAction {
             VStack(alignment: .leading, spacing: 16) {
@@ -576,6 +607,10 @@ extension AgentPhoneChat {
                         }
                     } else if openAgentAction == turn.id {
                         agentActionContent(turn, action: action)
+                        if keepHistory && action.reviewSession == transcriptSessionID {
+                            Button("Gem til gennemgang",systemImage:"tray.and.arrow.down") { saveReview(turn) }
+                                .frame(minHeight:44)
+                        }
                     } else {
                         Button("Åbn opgaven", systemImage: "arrow.turn.down.right") { openAgentAction = turn.id }
                             .frame(minHeight: 44)
@@ -599,7 +634,8 @@ extension AgentPhoneChat {
                 finishAgentAction(turn.id, receipt: receipt)
             }
         case .today:
-            AgentTodayOverview(api: api, botName: bot.name)
+            // Plan 4 runde A (01): ejer-nøglet overblik, se TeamToolCard.
+            AgentTodayOverview(api: api, botName: bot.name, ownerID: bot.id)
         case .appointmentCheck:
             AgentAvailabilityCheck(api: api, prompt: AgentActionIntent.normalize(turn.prompt))
         case .meetingPrep:

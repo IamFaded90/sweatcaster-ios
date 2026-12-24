@@ -84,6 +84,27 @@ struct AssistantCaptureStrip: View {
     @State private var status: String?
     @State private var confirm = false
 
+    private var transcriptHint: String? {
+        if transcript.count > 4_000 { return "Del teksten op i kortere bidder på højst 4.000 tegn." }
+        if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Skriv eller indtal en idé for at se forslagene."
+        }
+        return nil
+    }
+
+    private var selectionHint: String? {
+        let pending = items.filter { !$0.saved }
+        if pending.isEmpty { return "Alle forslag er gemt." }
+        let selected = pending.filter(\.include)
+        if selected.isEmpty { return "Slå “Medtag forslag” til ved det, du vil gemme." }
+        for item in selected {
+            let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { return "Udfyld de tomme forslag, eller slå dem fra." }
+            if text.count > 240 { return "Forkort hvert valgt forslag til højst 240 tegn, eller slå det fra." }
+        }
+        return nil
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -119,9 +140,13 @@ struct AssistantCaptureStrip: View {
                                      icon: dictation.active ? "stop.fill" : "mic.fill", action: toggleRecording)
                     .disabled(saving || !items.isEmpty)
                 if let problem = dictation.problem { FadedDetailText(problem) }
-                TextField("Det, du vil huske", text: $transcript, axis: .vertical).lineLimit(4...9)
-                    .textFieldStyle(.roundedBorder).disabled(dictation.active || saving || !items.isEmpty)
+                TextField("Fx køb mælk og husk at ringe til Bo i morgen kl. 10", text: $transcript, axis: .vertical).lineLimit(4...9)
+                    .accessibilityLabel("Det, du vil huske")
+                    .textFieldStyle(.fadedTask).disabled(dictation.active || saving || !items.isEmpty)
                 if items.isEmpty {
+                    if dictation.active { FadedDetailText("Stop optagelsen for at rette teksten.") }
+                    if let transcriptHint { FadedDetailText(transcriptHint) }
+                    else { FadedDetailText("\(transcript.count) af 4.000 tegn") }
                     FadedPrimaryButton("Vis forslag", icon: "list.bullet") {
                         dictation.stop()
                         guard transcript.count <= 4_000 else { status = "Del teksten op i kortere bidder på højst 4.000 tegn."; return }
@@ -130,7 +155,9 @@ struct AssistantCaptureStrip: View {
                         items = suggestions
                         status = items.isEmpty ? "Skriv eller dikter en idé først." : nil
                     }
-                    .disabled(transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(transcriptHint != nil)
+                } else {
+                    FadedDetailText("Vælg “Tilbage til teksten” nedenfor for at skrive eller indtale mere.")
                 }
             }
         }
@@ -148,8 +175,11 @@ struct AssistantCaptureStrip: View {
                                 Picker("Type", selection: $item.kind) {
                                     ForEach(VoiceInboxParser.Kind.allCases) { Label($0.rawValue, systemImage: $0.icon).tag($0) }
                                 }
-                                TextField("Forslag", text: $item.text).textFieldStyle(.roundedBorder)
+                                TextField("Skriv dit forslag", text: $item.text, axis: .vertical)
+                                    .lineLimit(1...4).textFieldStyle(.fadedTask)
+                                    .accessibilityLabel("Tekst til \(item.kind.rawValue.lowercased())")
                             }
+                            if item.text.count >= 220 { FadedDetailText("\(item.text.count) af 240 tegn") }
                             if item.kind != .note {
                                 if let chosen = item.manualDue {
                                     DatePicker("Tidspunkt", selection: Binding(get: { item.manualDue ?? chosen }, set: { item.manualDue = $0 }),
@@ -165,8 +195,9 @@ struct AssistantCaptureStrip: View {
                         .disabled(saving)
                     }
                 }
+                if !saving, let selectionHint { FadedDetailText(selectionHint) }
                 FadedPrimaryButton(saving ? "Gemmer…" : "Gem valgte", icon: "checkmark") { confirm = true }
-                    .disabled(saving || !items.contains(where: { $0.include && !$0.saved && !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }))
+                    .disabled(saving || selectionHint != nil)
                 FadedSecondaryButton("Tilbage til teksten", icon: "chevron.left") {
                     if items.contains(where: \.saved) { transcript = remainingText }
                     items = []

@@ -166,9 +166,24 @@ struct AppleScheduleView: View {
                 let today = Calendar.current.startOfDay(for: .now)
                 guard let end = Calendar.current.date(byAdding: .day, value: 7, to: today) else { return }
                 let predicate = store.predicateForEvents(withStart: today, end: end, calendars: nil)
-                entries = store.events(matching: predicate).sorted { $0.startDate < $1.startDate }.prefix(30).map {
-                    let date = $0.startDate?.formatted(date: .abbreviated, time: $0.isAllDay ? .omitted : .shortened) ?? ""
-                    return Entry(title: $0.title ?? "Aftale", detail: date)
+                entries = store.events(matching: predicate).sorted { $0.startDate < $1.startDate }.prefix(30).map { event in
+                    var parts: [String] = []
+                    if let start = event.startDate {
+                        parts.append(start.formatted(date: .abbreviated, time: event.isAllDay ? .omitted : .shortened))
+                        if !event.isAllDay {
+                            let zone = event.timeZone ?? .current
+                            parts.append(zone.abbreviation(for: start) ?? zone.identifier)
+                        }
+                    }
+                    if let calendar = event.calendar {
+                        parts.append(calendar.title)
+                        if let account = calendar.source?.title, !account.isEmpty, account != calendar.title {
+                            parts.append(account)
+                        }
+                    }
+                    let names = (event.attendees ?? []).compactMap(\.name).filter { !$0.isEmpty }
+                    if !names.isEmpty { parts.append(names.joined(separator: ", ")) }
+                    return Entry(title: event.title ?? "Aftale", detail: parts.filter { !$0.isEmpty }.joined(separator: " · "))
                 }
             case .reminders:
                 guard try await store.requestFullAccessToReminders() else { return showDenied() }
@@ -177,7 +192,9 @@ struct AppleScheduleView: View {
                     store.fetchReminders(matching: predicate) { reminders in
                         continuation.resume(returning: (reminders ?? []).prefix(30).map {
                             let date = $0.dueDateComponents?.date?.formatted(date: .abbreviated, time: .omitted) ?? ""
-                            return Entry(title: $0.title ?? "Påmindelse", detail: date)
+                            let list = $0.calendar?.title ?? ""
+                            return Entry(title: $0.title ?? "Påmindelse",
+                                         detail: [date, list].filter { !$0.isEmpty }.joined(separator: " · "))
                         })
                     }
                 }

@@ -397,6 +397,7 @@ extension Home {
                             }
                         }, preferPhone: preferPhoneInChat, embedded: embedded,
                         focusRequest: embedded && selectedHomeTab == Space.notes.rawValue ? $homeChatFocus : .constant(false),
+                        homeEntry: embedded && selectedHomeTab == Space.notes.rawValue ? (model.isDemo ? demoEntry : homeEntry) : nil,
                         newConversationRequest: newChatRequest,
                         onConsumeNewConversation: { newChatRequest = nil },
                         openBots: {

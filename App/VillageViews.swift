@@ -170,7 +170,7 @@ import UniformTypeIdentifiers
                     includeLumi: draft.id == VillageBot.lumiID
                 )
             } label: {
-                Label("Vælg landsbyfigur · " + draft.villageFigure.capitalized, systemImage: "person.crop.square")
+                Label("Vælg landsbyfigur · " + (VillageCharacterCatalog.displayName(forID: draft.villageFigure) ?? draft.villageFigure.capitalized), systemImage: "person.crop.square")
             }
             PhotosPicker("Vælg profilbillede fra Fotos", selection: $selectedSprite, matching: .images)
                 .onChange(of: selectedSprite) { _, item in

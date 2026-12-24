@@ -5,6 +5,7 @@ import CoreMLLLM
 import CoreGraphics
 import Foundation
 import FoundationModels
+import Combine
 import Observation
 import UIKit
 import UserNotifications
@@ -24,7 +25,7 @@ enum SwiftletPack {
     static let name = "Qwen3.6 35B A3B · Heretic"
     static let folder = URL.applicationSupportDirectory.appendingPathComponent("SwiftletHeretic35")
     static let staging = URL.applicationSupportDirectory.appendingPathComponent("SwiftletHeretic35.partial")
-    static var ready: Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(".verified-v1").path) }
+    static var ready: Bool { complete(folder) }
     static var hasFiles: Bool { [folder, staging].contains { FileManager.default.fileExists(atPath: $0.path) } }
     @MainActor static var importing = false
     @MainActor static func remove() throws {
@@ -38,7 +39,7 @@ enum SwiftletPack {
     }
 
     // jbenzaquen/Qwen3.6-35B-A3B-Uncensored-Heretic-QPack @ 15d6c8355e798f312417b460eb116f623f3b81fe
-    private static let files: [(String, Int64, String)] = [
+    fileprivate static let files: [(String, Int64, String)] = [
         ("chat_template.jinja", 11269, "94e944287ffaf8c3ed8b5840a0c92fd4ca3caefa721f4f5e31e92605e63f1ad4"),
         ("config.json", 23644, "05c928be0c5bc0871b0638c69a0458177bc70c7eb73b4e98b4b92c2583c48378"),
         ("generation_config.json", 226, "6416dfba22335cc3bf4925f9517a7701f4c3e286edacd3e5a9f6bda9ea5fed41"),
@@ -93,13 +94,12 @@ enum SwiftletPack {
     static var packageBytes: Int64 { files.reduce(0) { $0 + $1.1 } }
 
     static func transfer(compact small: Bool) -> ModelPackTransfer {
-        let root = "https://huggingface.co/jbenzaquen/Qwen3.6-35B-A3B-Uncensored-Heretic-QPack/resolve/15d6c8355e798f312417b460eb116f623f3b81fe/"
         if small {
             return ModelPackTransfer(pack: "heretic18", files: compact.files,
                                      staging: compact.staging, folder: compact.folder, publicRoot: nil)
         }
         return ModelPackTransfer(pack: "heretic35", files: files,
-                                 staging: staging, folder: folder, publicRoot: URL(string: root))
+                                 staging: staging, folder: folder, publicRoot: sourceURL)
     }
 
     static func install(_ source: URL, progress: @escaping @MainActor @Sendable (Int) -> Void) async throws {
@@ -175,7 +175,7 @@ struct CompactSwiftletPack: Sendable {
     var packageBytes: Int64 { files.reduce(0) { $0 + $1.1 } }
     var hasFiles: Bool { [folder, staging].contains { FileManager.default.fileExists(atPath: $0.path) } }
     var ready: Bool {
-        !files.isEmpty && FileManager.default.fileExists(atPath: folder.appendingPathComponent(".verified-v1").path)
+        SwiftletPack.complete(folder, entries: files)
     }
 
     @MainActor func remove() throws {
@@ -279,7 +279,7 @@ enum PhoneModels {
         if SwiftletPack.ready { choices.append(.init(id: SwiftletPack.id, name: SwiftletPack.name)) }
         let compact = SwiftletPack.compact
         if compact.ready { choices.append(.init(id: compact.id, name: compact.name)) }
-        return choices
+        return FadedModelRegistry.unique(choices)
     }
 
     static func textModelName(_ id: String) -> String {
@@ -603,7 +603,7 @@ enum PhoneModels {
         case ModelDownloader.ModelInfo.qwen35_08b.id: ["code"]
         case ModelDownloader.ModelInfo.gemma4e2b.id: ["vision", "long_context"]
         case ModelDownloader.ModelInfo.qwen3vl_2b.id: ["vision"]
-        case PhoneModels.miniCPMCatalogID: ["long_context"]
+        case PhoneModels.miniCPMCatalogID, GGUFPhoneModel.miniCPMID: ["long_context"]
         default: []
         }
     }
@@ -911,12 +911,15 @@ enum PhoneModels {
         PhoneModelDownloads.shared.activate()
         StudioImageDownloads.shared.activate()
         GGUFModelDownloads.shared.activate()
+        SwiftletTransfer.shared.restore()
         return true
     }
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
         switch identifier {
+        case SwiftletTransfer.identifier:
+            SwiftletTransfer.shared.restore(completionHandler)
         case PhoneModelDownloads.backgroundIdentifier:
             PhoneModelDownloads.shared.handleBackgroundEvents(completion: completionHandler)
         case StudioImageDownloads.backgroundIdentifier:
@@ -926,5 +929,348 @@ enum PhoneModels {
         default:
             completionHandler()
         }
+    }
+}
+
+// Build 19's background transport uses the same manifest, destination and import lock as SweatCaster.
+extension SwiftletPack {
+    static let didChange = Notification.Name("FadedAI.swiftletPackChanged")
+    static func complete(_ folder: URL, entries: [(String, Int64, String)] = files) -> Bool {
+        let fm = FileManager.default
+        guard let directory = try? fm.attributesOfItem(atPath: folder.path),
+              (directory[.type] as? FileAttributeType) == .typeDirectory,
+              let marker = try? fm.attributesOfItem(atPath: folder.appendingPathComponent(".verified-v1").path),
+              (marker[.type] as? FileAttributeType) == .typeRegular,
+              !entries.isEmpty else { return false }
+        if entries.contains(where: { $0.0.hasPrefix("packed_experts/") }) {
+            guard let experts = try? fm.attributesOfItem(atPath: folder.appendingPathComponent("packed_experts").path),
+                  (experts[.type] as? FileAttributeType) == .typeDirectory else { return false }
+        }
+        return entries.allSatisfy { name, bytes, _ in
+            guard let attrs = try? fm.attributesOfItem(atPath: folder.appendingPathComponent(name).path),
+                  (attrs[.type] as? FileAttributeType) == .typeRegular,
+                  let size = attrs[.size] as? NSNumber else { return false }
+            return size.int64Value == bytes
+        }
+    }
+
+    static var installedFiles: Bool { FileManager.default.fileExists(atPath: folder.path) }
+    static let sourceURL = URL(string: "https://huggingface.co/jbenzaquen/Qwen3.6-35B-A3B-Uncensored-Heretic-QPack/resolve/15d6c8355e798f312417b460eb116f623f3b81fe/")!
+
+    private static func valid(_ url: URL, bytes: Int64, digest: String) throws -> Bool {
+        let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true, info.fileSize == Int(bytes) else { return false }
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        var hash = SHA256()
+        while let chunk = try autoreleasepool(invoking: { try input.read(upToCount: 1_048_576) }), !chunk.isEmpty {
+            try Task.checkCancellation()
+            hash.update(data: chunk)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined() == digest
+    }
+
+
+    static func verifyPackage() throws {
+        for (path, size, digest) in files {
+            let url = staging.appendingPathComponent(path)
+            guard try valid(url, bytes:size, digest:digest) else {
+                try FileManager.default.removeItem(at:url)
+                throw PhoneModelError.invalidBundle
+            }
+        }
+        try Data().write(to: staging.appendingPathComponent(".verified-v1"))
+        try FileManager.default.moveItem(at:staging,to:folder)
+    }
+}
+
+@MainActor final class SwiftletTransfer: NSObject, ObservableObject, @preconcurrency URLSessionDownloadDelegate {
+    static let shared = SwiftletTransfer()
+    @Published private(set) var rangeCompact: Bool?
+    @Published private(set) var rangeMessage = ""
+    @Published private(set) var rangeFraction: Double = 0
+    private var foreground: Task<Void, Never>?
+    var hasSuspendedJobs: Bool { !jobs.isEmpty || !mode.isEmpty }
+    var active: Bool { running || busy || rangeCompact != nil }
+
+    func begin(compact: Bool, pc: LiveAPI?) {
+        guard !active, !SwiftletPack.importing,
+              !(compact ? SwiftletPack.compact.ready : SwiftletPack.ready) else { return }
+        let transfer = SwiftletPack.transfer(compact: compact)
+        // Keep partially received byte ranges in their original transfer format.
+        let hasRanges = transfer.files.contains {
+            fm.fileExists(atPath: transfer.staging.appendingPathComponent($0.0).appendingPathExtension("part").path)
+        }
+        if !compact && SwiftletPack.installedFiles {
+            message = "Modelpakken er ufuldstændig. Slet appens kopi, og hent pakken igen."
+            return
+        }
+        if !compact && (!hasRanges || hasSuspendedJobs) { start(); return }
+        startRange(compact: compact, pc: pc)
+    }
+
+    func startRange(compact: Bool, pc: LiveAPI?) {
+        guard !active, !SwiftletPack.importing, compact || !hasSuspendedJobs,
+              !(compact ? SwiftletPack.compact.ready : SwiftletPack.ready) else { return }
+        let transfer = SwiftletPack.transfer(compact: compact)
+        let pcs = ModelPackTransfer.pairedPCs(pc)
+        rangeCompact = compact
+        rangeMessage = "Forbereder hentning…"
+        rangeFraction = 0
+        SwiftletPack.importing = true
+        foreground = Task {
+            defer {
+                foreground = nil
+                rangeCompact = nil
+                SwiftletPack.importing = false
+                NotificationCenter.default.post(name: SwiftletPack.didChange, object: nil)
+            }
+            do {
+                try await transfer.fetch(pcs: pcs) { [weak self] label, bytes, total in
+                    self?.rangeFraction = Double(bytes) / Double(max(1, total))
+                    self?.rangeMessage = label + " · " + ModelDiskStorage.gigabytes(bytes) + " af " + ModelDiskStorage.gigabytes(total)
+                }
+                rangeMessage = "Filerne er kontrolleret."
+            } catch {
+                rangeMessage = Task.isCancelled ? "Hentning stoppet. Gemte dele kan genoptages." : error.localizedDescription
+            }
+            lastRangeCompact = compact
+        }
+    }
+    @Published private(set) var lastRangeCompact: Bool?
+    func pauseRange() { foreground?.cancel() }
+    func clearRangeMessage(compact: Bool) {
+        if lastRangeCompact == compact { lastRangeCompact = nil; rangeMessage = "" }
+    }
+    static let identifier = "faded.swiftlet.15d6c835.v1"
+    private let key = "swiftlet.transfer.state.v1"
+    private let fm = FileManager.default
+    private var jobs = [Int:URLSessionDownloadTask]()
+    private var received = [Int:Int64]()
+    private var done = Set<Int>()
+    private var wake = [() -> Void]()
+    private var initialized = false
+    private var failed = false
+    private var sampleTime = 0.0
+    private var sampleBytes: Int64 = 0
+    @Published private(set) var speed = ""
+    @Published private(set) var busy = false
+    @Published private(set) var bytes: Int64 = 0
+    @Published private(set) var message = ""
+    @Published private(set) var running = false
+    private var entries: [(String,Int64,String)] { SwiftletPack.files }
+    private var mode: String {
+        get { UserDefaults.standard.string(forKey:key) ?? "" }
+        set { UserDefaults.standard.set(newValue,forKey:key) }
+    }
+    private lazy var session: URLSession = {
+        let c = URLSessionConfiguration.background(withIdentifier:Self.identifier)
+        c.isDiscretionary = false
+        c.sessionSendsLaunchEvents = true
+        c.httpMaximumConnectionsPerHost = 3
+        c.allowsCellularAccess = false
+        c.timeoutIntervalForResource = 7 * 86400
+        return URLSession(configuration:c,delegate:self,delegateQueue:.main)
+    }()
+    func restore(_ completion: (() -> Void)? = nil) {
+        if let completion { wake.append(completion) }
+        // iOS can deliver the session identifier after an ordinary launch
+        // with no saved mode, including a late callback after deletion.
+        guard !initialized else { return }
+        guard !mode.isEmpty || completion != nil else { return }
+        if mode.isEmpty {
+            // Reconnect only to drain late events, without taking the import lock.
+            _ = session
+            return
+        }
+        initialized = true
+        busy = true
+        SwiftletPack.importing = true
+        Task {
+            let existing: [URLSessionTask] = await withCheckedContinuation { continuation in
+                session.getAllTasks { tasks in continuation.resume(returning: tasks) }
+            }
+            for case let task as URLSessionDownloadTask in existing {
+                guard let i = index(task), !mode.isEmpty, jobs[i] == nil,
+                      task.state == .running || task.state == .suspended else { task.cancel(); continue }
+                if mode == "pause", task.state == .running { task.suspend() }
+                jobs[i] = task
+                received[i] = max(0,task.countOfBytesReceived)
+            }
+            busy = false
+            SwiftletPack.importing = false
+            if SwiftletPack.installedFiles {
+                for task in jobs.values { task.cancel() }
+                jobs.removeAll()
+                mode = ""
+                message = SwiftletPack.ready ? "" : "Modelpakken mangler filer. Slet appens kopi og hent igen."
+                return
+            }
+            if mode == "verify" {
+                mode = "pause"
+                scan()
+                message = "Kontrollen blev afbrudt. Tryk på Fortsæt hentning for at kontrollere filerne igen."
+            }
+            else if mode == "run" {
+                // Older versions kept "run" during verification. Avoid a launch loop.
+                scan()
+                if jobs.isEmpty && done.count == entries.count && !SwiftletPack.installedFiles {
+                    mode = "pause"
+                    message = "Alle filer er hentet. Tryk på Fortsæt hentning for at kontrollere dem."
+                } else {
+                    start()
+                }
+            }
+            else { scan(); message = mode == "pause" ? "Hentning sat på pause" : "" }
+        }
+    }
+    private func index(_ task: URLSessionTask) -> Int? {
+        guard let tag = task.taskDescription, let i = Int(tag), entries.indices.contains(i),
+              task.originalRequest?.url == SwiftletPack.sourceURL.appendingPathComponent(entries[i].0) else { return nil }
+        return i
+    }
+    private func scan() {
+        done = Set(entries.indices.filter { i in
+            let url = SwiftletPack.staging.appendingPathComponent(entries[i].0)
+            return (try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize) == Int(entries[i].1)
+        })
+        update()
+    }
+    private func update() {
+        bytes = entries.indices.reduce(Int64(0)) { sum, i in
+            sum + (done.contains(i) ? entries[i].1 : min(entries[i].1,received[i] ?? 0))
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = now - sampleTime
+        if running, elapsed >= 2 {
+            let rate = Double(max(0,bytes - sampleBytes)) / elapsed
+            speed = rate > 0 ? ByteCountFormatter.string(fromByteCount:Int64(rate),countStyle:.file) + "/s" : ""
+            sampleTime = now
+            sampleBytes = bytes
+        }
+        if running && !failed { message = "\(done.count) af \(entries.count) filer hentet · kun Wi-Fi" }
+    }
+    private func start() {
+        guard !busy, !running, !SwiftletPack.importing, !SwiftletPack.installedFiles else { return }
+        do {
+            clearRangeMessage(compact: false)
+            var dir = SwiftletPack.staging
+            for path in [dir, dir.appendingPathComponent("packed_experts")] where fm.fileExists(atPath: path.path) {
+                let info = try path.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard info.isDirectory == true, info.isSymbolicLink != true else { throw ModelPackTransfer.Failure.unsafe }
+            }
+            try fm.createDirectory(at:dir.appendingPathComponent("packed_experts"),withIntermediateDirectories:true)
+            var flags = URLResourceValues()
+            flags.isExcludedFromBackup = true
+            try dir.setResourceValues(flags)
+            scan()
+            if let free = try dir.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+               free < SwiftletPack.packageBytes - bytes + 1_073_741_824 {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            mode = "run"
+            initialized = true
+            sampleTime = ProcessInfo.processInfo.systemUptime
+            sampleBytes = bytes
+            speed = ""
+            running = true
+            SwiftletPack.importing = true
+            failed = false
+            for i in entries.indices where !done.contains(i) {
+                let task = jobs[i] ?? session.downloadTask(with:SwiftletPack.sourceURL.appendingPathComponent(entries[i].0))
+                task.taskDescription = String(i)
+                jobs[i] = task
+                if task.state == .suspended { task.resume() }
+            }
+            update()
+            finishIfReady()
+        } catch {
+            pause()
+            message = "Hentning stoppet. " + error.localizedDescription
+        }
+    }
+    func pause() {
+        guard !busy, rangeCompact == nil else { return }
+        mode = "pause"
+        running = false
+        speed = ""
+        SwiftletPack.importing = false
+        for task in jobs.values where task.state == .running { task.suspend() }
+        message = "Hentning sat på pause"
+    }
+    func remove() throws {
+        guard !running, !busy, !SwiftletPack.importing, !LocalCompute.isRunning, LocalCompute.queuedCount == 0 else { throw PhoneModelError.downloadBusy }
+        mode = ""
+        for task in jobs.values { task.cancel() }
+        jobs.removeAll()
+        received.removeAll()
+        try SwiftletPack.remove()
+        clearRangeMessage(compact: false)
+        NotificationCenter.default.post(name: SwiftletPack.didChange, object: nil)
+        done.removeAll()
+        bytes = 0
+        message = ""
+    }
+    func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask,
+                    didWriteData count: Int64, totalBytesWritten total: Int64, totalBytesExpectedToWrite expected: Int64) {
+        guard running, let i = index(task), jobs[i]?.taskIdentifier == task.taskIdentifier else { return }
+        if total - (received[i] ?? 0) >= 1_048_576 { received[i] = total; update() }
+    }
+    func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard !mode.isEmpty, mode != "verify", let i = index(task), (busy && jobs[i] == nil) || jobs[i]?.taskIdentifier == task.taskIdentifier else { return }
+        let (path,size,_) = entries[i]
+        do {
+            guard let http = task.response as? HTTPURLResponse, [200,206].contains(http.statusCode),
+                  try location.resourceValues(forKeys:[.fileSizeKey]).fileSize == Int(size) else { throw PhoneModelError.invalidBundle }
+            let target = SwiftletPack.staging.appendingPathComponent(path)
+            if fm.fileExists(atPath:target.path) { try fm.removeItem(at:target) }
+            try fm.moveItem(at:location,to:target)
+            done.insert(i)
+        } catch {
+            failed = true
+            message = "En fil kunne ikke gemmes. " + error.localizedDescription
+        }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let i = index(task), jobs[i]?.taskIdentifier == task.taskIdentifier else { return }
+        jobs[i] = nil
+        received[i] = nil
+        if let error { failed = true; message = "Forbindelsen blev afbrudt. " + error.localizedDescription }
+        update()
+        finishIfReady()
+    }
+    private func finishIfReady() {
+        guard running, !busy, jobs.isEmpty else { return }
+        guard done.count == entries.count else {
+            pause()
+            message = "Nogle filer mangler. Tryk på Fortsæt hentning. Færdige filer bevares."
+            return
+        }
+        busy = true
+        speed = ""
+        mode = "verify"
+        message = "Kontrollerer de hentede filer. Åbn appen igen, hvis kontrollen afbrydes."
+        Task {
+            defer {
+                running = false
+                busy = false
+                SwiftletPack.importing = false
+                if mode.isEmpty { NotificationCenter.default.post(name:SwiftletPack.didChange,object:nil) }
+            }
+            do {
+                try await Task.detached(priority:.utility) { try SwiftletPack.verifyPackage() }.value
+                mode = ""
+                message = ""
+            } catch {
+                mode = "pause"
+                scan()
+                message = "Kontrollen mislykkedes. Fortsæt for at prøve igen. " + error.localizedDescription
+            }
+        }
+    }
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        let callbacks = wake
+        wake.removeAll()
+        for callback in callbacks { callback() }
     }
 }

@@ -46,7 +46,7 @@ struct ChatModelPill: ViewModifier {
             .background {
                 RoundedRectangle(cornerRadius: 13, style: .continuous).fill(palette.cyan.opacity(0.09))
                     .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(palette.cyan.opacity(0.33)) }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 2)
             }
     }
 }
@@ -78,7 +78,7 @@ extension ChatView {
                 // a single presentation anchor, including the first Cloud tap.
                 if !demo && !showChatSettings && (!composerFocused || choosingChatModel) {
                     HStack(spacing: 6) {
-                        chatModelSelectionButton.modifier(ChatModelPill()).lineLimit(1).truncationMode(.middle)
+                        chatModelSelectionButton.modifier(ChatModelPill())
                         Spacer(minLength: 0)
                         ChatResponseDepthButton(effort: $chatEffort).disabled(task != nil).layoutPriority(1)
                     }
@@ -129,7 +129,12 @@ extension ChatView {
                 }
                 .padding(.horizontal, 4)
                 .background(palette.cyan.opacity(0.065), in: RoundedRectangle(cornerRadius: 19))
-                .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(palette.cyan.opacity(0.22)).allowsHitTesting(false) }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 19)
+                        .strokeBorder(palette.cyan.opacity(composerFocused ? 0.52 : 0.22))
+                        .animation(FadedMotion.pressAnimation(reduceMotion: reduceMotion || calmMotion), value: composerFocused)
+                        .allowsHitTesting(false)
+                }
                 if let status = dictation.offlineStatus {
                     Text(status).font(.caption).foregroundStyle(palette.secondary).accessibilityAddTraits(.updatesFrequently)
                 } else if !compact, let problem = dictation.problem {
@@ -348,7 +353,10 @@ extension ChatView {
         } else if imageRevision != nil {
             canStart = !demo && routeChoice.location != .cloud
         } else {
-            canStart = canSendToSource || (!demo && FilmPlaybackRequest.parse(draft) != nil)
+            let media = !demo && attachedDocument == nil && attachedNote == nil && attachedQuote == nil
+                && routeChoice.location != .cloud && (AgentImageWorkbench.request(draft) != nil ||
+                    ChatMediaKind.detect(draft).map { $0 != .picture } == true)
+            canStart = media || canSendToSource || (!demo && FilmPlaybackRequest.parse(draft) != nil)
         }
         let allowed = sending || (!dictation.active && !photoImportBusy && documentImportTask == nil &&
                                   length <= 2000 && canStart)
@@ -592,11 +600,17 @@ struct ChatResponseDepthButton: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: effort.symbol)
-                if !size.isAccessibilitySize { Text(effort == .automatic ? "Svar · Auto" : effort.title).font(.caption.weight(.semibold)) }
+                if !size.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Svarniveau").font(.caption2.weight(.medium)).foregroundStyle(palette.secondary)
+                        Text(effort.title).font(.caption.weight(.semibold))
+                    }
+                    .lineLimit(1)
+                }
                 Image(systemName: "chevron.down").font(.caption2)
             }
             .foregroundStyle(palette.text).padding(.horizontal, 10)
-            .frame(minWidth: 44, minHeight: 32)
+            .frame(minWidth: 44, minHeight: 40)
             .background((effort == .automatic ? palette.cyan : palette.iris).opacity(effort == .automatic ? 0.09 : 0.21), in: RoundedRectangle(cornerRadius: 13))
             .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder((effort == .automatic ? palette.cyan : palette.iris).opacity(0.33)).allowsHitTesting(false) }
             .frame(minHeight: 44).contentShape(Rectangle())

@@ -227,6 +227,31 @@ struct SpeechPlaybackTiming {
     @Published private(set) var loading = false
     @Published private(set) var playing = false
     @Published private(set) var notice: String?
+    // Runde C (03C/03F): pause ved den enkelte besked og genoptagelse fra
+    // den sætning, der blev afbrudt (fx af et opkald eller et stop).
+    @Published private(set) var paused = false
+    private var currentPassageIndex: Int?
+    private var resumePassageIndex: Int?
+    private var resumeAction: ((Int) -> Void)?
+    var hasResumePoint: Bool { resumeAction != nil && resumePassageIndex != nil }
+
+    func pausePlayback() {
+        guard playing, !paused, let player else { return }
+        player.pause()
+        paused = true
+    }
+
+    func resumePlayback() {
+        guard paused, let player else { return }
+        if player.play() { paused = false }
+    }
+
+    func resumeInterrupted() {
+        guard let action = resumeAction, let index = resumePassageIndex else { return }
+        resumeAction = nil
+        resumePassageIndex = nil
+        action(index)
+    }
     private var player: AVAudioPlayer?
     private var pending: Task<Void, Never>?
     private var stallMonitor: Task<Void, Never>?
@@ -240,6 +265,14 @@ struct SpeechPlaybackTiming {
     private var metering: Task<Void, Never>?
 
     func play(text: String, pc: LiveAPI?) {
+        play(text: text, pc: pc, startPassage: 0)
+    }
+
+    // 03F (Plan 5): Christel-enkeltkaldet bruger nu samme passager og
+    // genoptagelse som playKokoro/playDownloaded — teksten deles i
+    // sætningsdele, så resumeInterrupted() også virker her i stedet for
+    // at starte hele svaret forfra efter en afbrydelse.
+    private func play(text: String, pc: LiveAPI?, startPassage: Int) {
         stop()
         let configuration = ChristelConfiguration.load()
         guard configuration != nil || pc != nil else {
@@ -250,7 +283,15 @@ struct SpeechPlaybackTiming {
             notice = "Vælg oplæsning på iPhone til dette lange svar."
             return
         }
-        start(parts: [text], agentID: VillageBot.lumiID, failure: "Christel kunne ikke læse op. Tjek forbindelsen til Microsoft Speech.") { text in
+        let allParts = PCSpeechPassages.speech(text, maximumScalars: 500, opening: 120)
+        guard startPassage < allParts.count else { return }
+        resumeAction = { [weak self] from in
+            self?.play(text: text, pc: pc, startPassage: from)
+        }
+        currentPassageIndex = startPassage
+        start(parts: Array(allParts.dropFirst(startPassage)), agentID: VillageBot.lumiID,
+              failure: "Christel kunne ikke læse op. Tjek forbindelsen til Microsoft Speech.",
+              onPassage: { [weak self] index in self?.currentPassageIndex = startPassage + index }) { text in
             if let configuration {
                 return try await ChristelSpeech.audio(for: text, configuration: configuration)
             }
@@ -260,22 +301,44 @@ struct SpeechPlaybackTiming {
     }
 
     func playKokoro(text: String, voice: String, agentID: UUID, pc: LiveAPI) {
+        playKokoro(text: text, voice: voice, agentID: agentID, pc: pc, startPassage: 0)
+    }
+
+    private func playKokoro(text: String, voice: String, agentID: UUID, pc: LiveAPI, startPassage: Int) {
         stop()
-        start(parts: PCSpeechPassages.speech(text, maximumScalars: 500, opening: 120), agentID: agentID, failure: "Kokoro kunne ikke læse op på den parrede PC.") { part in
+        let allParts = PCSpeechPassages.speech(text, maximumScalars: 500, opening: 120)
+        guard startPassage < allParts.count else { return }
+        resumeAction = { [weak self] from in
+            self?.playKokoro(text: text, voice: voice, agentID: agentID, pc: pc, startPassage: from)
+        }
+        currentPassageIndex = startPassage
+        start(parts: Array(allParts.dropFirst(startPassage)), agentID: agentID, failure: "Kokoro kunne ikke læse op på den parrede PC.",
+              onPassage: { [weak self] index in self?.currentPassageIndex = startPassage + index }) { part in
             try await pc.kokoroAudio(part, voice: voice)
         }
     }
 
     func playAgentVoice(text: String, voice: AgentPCVoice, agentID: UUID, pc: LiveAPI, pan: Float = 0) {
+        playAgentVoice(text: text, voice: voice, agentID: agentID, pc: pc, pan: pan, startPassage: 0)
+    }
+
+    private func playAgentVoice(text: String, voice: AgentPCVoice, agentID: UUID, pc: LiveAPI, pan: Float, startPassage: Int) {
         stop()
-        startClips(parts: PCSpeechPassages.speech(text, maximumScalars: 500, opening: 120), agentID: agentID, pan: pan, failure: "\(voice.name) kunne ikke læse op på den parrede PC.") { part in
+        let allParts = PCSpeechPassages.speech(text, maximumScalars: 500, opening: 120)
+        guard startPassage < allParts.count else { return }
+        resumeAction = { [weak self] from in
+            self?.playAgentVoice(text: text, voice: voice, agentID: agentID, pc: pc, pan: pan, startPassage: from)
+        }
+        currentPassageIndex = startPassage
+        startClips(parts: Array(allParts.dropFirst(startPassage)), agentID: agentID, pan: pan, failure: "\(voice.name) kunne ikke læse op på den parrede PC.",
+                   onPassage: { [weak self] index in self?.currentPassageIndex = startPassage + index }) { part in
             try await pc.agentPCVoiceClip(part, voice: voice)
         }
     }
 
     func playDownloaded(text: String, voice: DownloadedAgentVoice, agentID: UUID?, language: String = "da-DK",
                         rate: Double = 1, pan: Float = 0, quickStart: Bool = false, pausesMusic: Bool = true,
-                        headset: AgentHeadsetInterruption? = nil) {
+                        headset: AgentHeadsetInterruption? = nil, startPassage: Int = 0) {
         stop()
         guard AgentVoiceDownload.available(voice) else {
             notice = "Hent stemmepakken under Vælg og hør stemmer."
@@ -298,12 +361,26 @@ struct SpeechPlaybackTiming {
         } else {
             selected = voice
         }
-        let parts = PCSpeechPassages.speech(text, maximumScalars: 180, opening: quickStart ? 90 : 120)
+        let allParts = PCSpeechPassages.speech(text, maximumScalars: 180, opening: quickStart ? 90 : 120)
+        if startPassage > 0, startPassage >= allParts.count {
+            notice = "Oplæsningen var allerede færdig."
+            return
+        }
+        let parts = Array(allParts.dropFirst(max(0, startPassage)))
+        // Genoptagelse sker med samme stemme, sprog og hastighed, men uden
+        // headset-lytning: den skal slås til igen af brugeren.
+        resumeAction = { [weak self] from in
+            self?.playDownloaded(text: text, voice: voice, agentID: agentID, language: language,
+                                 rate: rate, pan: pan, quickStart: quickStart, pausesMusic: pausesMusic,
+                                 headset: nil, startPassage: from)
+        }
+        currentPassageIndex = max(0, startPassage)
         let slow = selected.cloneID != nil || selected.engine != nil
         let usePlayerRate = slow || voice.isAutomatic
         requestedRate = usePlayerRate ? Float(min(1.8, max(0.6, rate.isFinite ? rate : 1))) : 1
         playPipeline(parts: parts, agentID: agentID, pan: pan, pausesMusic: pausesMusic,
-                     slowerVoice: slow, headset: headset, failure: "Telefonen kunne ikke læse op med " + selected.name + ".") { part, play in
+                     slowerVoice: slow, headset: headset, failure: "Telefonen kunne ikke læse op med " + selected.name + ".",
+                     onPassage: { [weak self] index in self?.currentPassageIndex = max(0, startPassage) + index }) { part, play in
             var received = false
             let stream = AgentVoiceDownload.stream(part, voice: selected, language: locale, rate: usePlayerRate ? 1 : rate)
             for try await data in stream {
@@ -331,15 +408,17 @@ struct SpeechPlaybackTiming {
     }
 
     func start<Part>(parts: [Part], agentID: UUID?, pan: Float = 0, pausesMusic: Bool = true, failure: String,
+                             onPassage: ((Int) -> Void)? = nil,
                              audio: @escaping @MainActor (Part) async throws -> Data) {
-        startClips(parts: parts, agentID: agentID, pan: pan, pausesMusic: pausesMusic, failure: failure) { part in
+        startClips(parts: parts, agentID: agentID, pan: pan, pausesMusic: pausesMusic, failure: failure, onPassage: onPassage) { part in
             AgentSpeechClip(audio: try await audio(part))
         }
     }
 
     private func startClips<Part>(parts: [Part], agentID: UUID?, pan: Float = 0, pausesMusic: Bool = true, failure: String,
+                                 onPassage: ((Int) -> Void)? = nil,
                                  audio: @escaping @MainActor (Part) async throws -> AgentSpeechClip) {
-        playPipeline(parts: parts, agentID: agentID, pan: pan, pausesMusic: pausesMusic, failure: failure) { part, play in
+        playPipeline(parts: parts, agentID: agentID, pan: pan, pausesMusic: pausesMusic, failure: failure, onPassage: onPassage) { part, play in
             let clip = try await audio(part)
             try await play(clip)
         }
@@ -348,6 +427,7 @@ struct SpeechPlaybackTiming {
     private func playPipeline<Part>(
         parts: [Part], agentID: UUID?, pan: Float, pausesMusic: Bool,
         slowerVoice: Bool = false, headset: AgentHeadsetInterruption? = nil, failure: String,
+        onPassage: ((Int) -> Void)? = nil,
         render: @escaping @MainActor (Part, @MainActor (AgentSpeechClip) async throws -> Void) async throws -> Void
     ) {
         guard !parts.isEmpty else { notice = "Der er ingen tekst at læse op."; return }
@@ -360,8 +440,9 @@ struct SpeechPlaybackTiming {
         armTimeout()
         pending = Task {
             do {
-                for part in parts {
+                for (index, part) in parts.enumerated() {
                     try Task.checkCancellation()
+                    onPassage?(index)
                     try await render(part) { clip in
                         try Task.checkCancellation()
                         guard current == self.run else { throw CancellationError() }
@@ -453,6 +534,7 @@ struct SpeechPlaybackTiming {
         guard audioPlayer.play() else { player = nil; throw APIError.malformed }
         stallMonitor?.cancel()
         timing.playing()
+        paused = false
         playing = true
         loading = false
         metering = Task { [weak self] in
@@ -477,6 +559,16 @@ struct SpeechPlaybackTiming {
     func stop() { stop(reason: .interrupted) }
 
     private func stop(reason: SpeechPlaybackTiming.End) {
+        // En afbrudt eller stoppet oplæsning med hentet stemme kan fortsættes
+        // fra den aktuelle sætning. En færdig oplæsning rydder punktet.
+        if reason == .completed {
+            resumeAction = nil
+            resumePassageIndex = nil
+        } else if resumeAction != nil, let currentPassageIndex {
+            resumePassageIndex = currentPassageIndex
+        }
+        currentPassageIndex = nil
+        paused = false
         if playing || loading { timing.end(reason) }
         stallMonitor?.cancel()
         stallMonitor = nil
@@ -512,6 +604,7 @@ struct SpeechPlaybackTiming {
             guard flag else { self.stop(reason: .failed); self.notice = "Lyden kunne ikke afspilles færdig."; return }
             self.metering?.cancel()
             self.metering = nil
+            self.paused = false
             self.player = nil
             if let owner = self.motionOwner { VillageSpeechMotion.shared.setSpeaking(false, owner: owner) }
             self.loading = self.endOfPassage == nil

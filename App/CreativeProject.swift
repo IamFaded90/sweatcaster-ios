@@ -47,6 +47,19 @@ struct CreativeProject: Codable, Equatable, Identifiable {
         case invalid
         var errorDescription: String? { "Forslaget kunne ikke bruges. Du kan skrive eller rette teksten selv og fortsætte." }
     }
+    enum ReviewError: LocalizedError {
+        case changed
+        var errorDescription: String? { "Indholdet har ændret sig. Gå tilbage, og åbn en ny forhåndsvisning." }
+    }
+
+    struct FileReview {
+        enum Kind: String { case audio = "narration.wav", pdf = "project.pdf" }
+        let projectID: UUID
+        let kind: Kind
+        let data: Data
+        let previous: Data?
+        fileprivate let savedProject: Data?
+    }
     struct Store {
         var root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("FadedAI/CreativeProjects", isDirectory: true)
@@ -54,6 +67,33 @@ struct CreativeProject: Codable, Equatable, Identifiable {
         func asset(_ id: UUID, name: String) -> URL? {
             guard ["narration.wav", "project.pdf"].contains(name) else { return nil }
             return folder(id).appendingPathComponent(name)
+        }
+        private func contents(_ file: URL) throws -> Data? {
+            guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+            return try Data(contentsOf: file, options: .mappedIfSafe)
+        }
+        func review(_ id: UUID, kind: FileReview.Kind, data: Data) throws -> FileReview {
+            guard !data.isEmpty, let target = asset(id, name: kind.rawValue) else { throw Failure.invalid }
+            return try FileReview(projectID: id, kind: kind, data: data, previous: contents(target),
+                                  savedProject: contents(folder(id).appendingPathComponent("project.json")))
+        }
+        // The reviewed bytes remain in memory. Reject an intervening replacement or deletion.
+        func commit(_ review: FileReview, to project: CreativeProject) throws -> CreativeProject {
+            guard review.projectID == project.id, let target = asset(project.id, name: review.kind.rawValue),
+                  try contents(folder(project.id).appendingPathComponent("project.json")) == review.savedProject,
+                  try contents(target) == review.previous else { throw ReviewError.changed }
+            var updated = project
+            updated.updated = .now
+            if review.kind == .pdf { updated.hasPDF = true } else { updated.hasVoice = true }
+            try FileManager.default.createDirectory(at: folder(project.id), withIntermediateDirectories: true)
+            try review.data.write(to: target, options: [.atomic, .completeFileProtection])
+            do { try save(updated) }
+            catch {
+                if let previous = review.previous { try previous.write(to: target, options: [.atomic, .completeFileProtection]) }
+                else { try FileManager.default.removeItem(at: target) }
+                throw error
+            }
+            return updated
         }
         func save(_ value: CreativeProject) throws {
             guard value.title.count <= 160, value.text.count <= 12_000, value.brief.count <= 2_000, value.imagePrompt.count <= 1_000 else { throw Failure.invalid }

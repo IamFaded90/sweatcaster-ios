@@ -81,7 +81,7 @@ private struct VillageChiefPlan: Codable, Equatable {
     private enum Dialog: Equatable { case send, remove }
 
     private var roster: [VillageBot] { bots.filter { $0.id != VillageBot.lumiID } }
-    private var models: [PhoneModels.TextOption] { PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) } }
+    private var models: [PhoneModels.TextOption] { FadedModelRegistry.installedText }
     private var pending: [VillageChiefPlan.Step] { plan.steps.filter { $0.receipt == nil } }
     private var goal: String { plan.goal.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canSend: Bool {

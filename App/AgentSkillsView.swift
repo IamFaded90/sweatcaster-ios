@@ -599,10 +599,14 @@ private struct AgentSkillDocument: FileDocument {
     @State private var suggestionID: UUID?
     @Environment(\.dismiss) private var dismiss
 
+    private let recovery: AgentSkillLibrary.WorkflowStep?
+
     init(steps: [AgentSkillLibrary.WorkflowStep], owner: UUID, lesson: String? = nil,
+         recovery: AgentSkillLibrary.WorkflowStep? = nil,
          save: @escaping (String, [AgentSkillLibrary.WorkflowStep], AgentSkillLibrary.WorkflowRule?) throws -> Void) {
         self.steps = steps
         self.owner = owner
+        self.recovery = recovery
         self.save = save
         _lesson = State(initialValue: lesson ?? "")
         _selected = State(initialValue: Set(steps))
@@ -637,6 +641,15 @@ private struct AgentSkillDocument: FileDocument {
                     }
                 }
                 .disabled(suggestionID != nil)
+                if rule == nil,
+                   let proposed = AgentSkillLibrary.MethodSuggestion.proposedRule(for: recovery, selected: selected) {
+                    Section("Lær af det tidligere opslag") {
+                        Text("Et opslag lykkedes efter en fejl. Metoden kan tjekke kilden næste gang og markere oplysninger, der stadig mangler.")
+                        Button("Tilføj kildekontrol", systemImage: "checkmark.shield") {
+                            rule = proposed
+                        }.disabled(suggestionID != nil)
+                    }
+                }
                 AgentRuleFields(rule: $rule).disabled(suggestionID != nil)
                 Text("Kun dit navn på metoden, de valgte trin og din eventuelle regel gemmes. Undgå personoplysninger i navnet. Du vælger selv metoden i en ny opgave. Ingen adgang eller godkendelser følger med.")
                     .font(.footnote).foregroundStyle(.secondary)

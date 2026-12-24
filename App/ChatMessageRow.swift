@@ -12,9 +12,12 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
     let turn: ChatTurn
+    var mediaSession: UUID? = nil
+    var mediaAPI: LiveAPI? = nil
     var photo: Data? = nil
     var taskOwner: UUID? = nil
     var liveTaskAnswer = true
+    var showsToolActivity = false
     var streaming = false
     let userBubbleWidth: CGFloat
     let accent: Color
@@ -53,13 +56,18 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                     HStack(spacing: 7) {
                         FadedArtwork(.mark).frame(width: 24, height: 28)
                         Text("FadedAI").font(.headline).accessibilityAddTraits(.isHeader)
-                        Label(attribution, systemImage: icon)
-                            .font(.caption).foregroundStyle(palette.secondary).lineLimit(2)
+                    }
+                    if turn.source == "Telefon", turn.branchSource == nil, turn.specialistRole != nil,
+                       let reason = turn.autoModelReason, turn.notice == nil {
+                        DisclosureGroup("Hvorfor valgte Auto denne model?") {
+                            Text(verbatim: reason).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .font(.footnote).foregroundStyle(palette.secondary)
                     }
                     answerContent
                         .padding(.leading, 14)
                         .overlay(alignment: .leading) { ChatReplyStripe(speaking: isSpeaking) }
-                    if turn.imageName == nil {
+                    if turn.mediaJobID == nil && turn.imageName == nil {
                         let stack = typeSize.isAccessibilitySize || userBubbleWidth < 252
                             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                             : AnyLayout(HStackLayout(spacing: 8))
@@ -83,7 +91,9 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
 
     private var answerContent: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.s) {
-            if let name = turn.imageName {
+            if let id = turn.mediaJobID, let taskOwner, taskOwner == turn.agentOwnerID, let mediaSession {
+                ChatMediaResult(id: id, owner: taskOwner, thread: mediaSession, api: mediaAPI).id(id)
+            } else if let name = turn.imageName {
                 ChatGeneratedImage(name: name, revise: { reviseImage(name) })
                 if turn.imageParentName != nil {
                     Text("Ny version · originalen ligger tidligere i chatten").font(.caption).foregroundStyle(.secondary)
@@ -91,15 +101,26 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
             } else {
                 if let id = turn.phoneTaskID, let taskOwner {
                     PhoneAgentTurnStatus(id: id, owner: taskOwner, fallback: turn.reply,
-                                         liveAnswer: liveTaskAnswer, separateTaskButton: liveTaskAnswer)
+                                         liveAnswer: liveTaskAnswer, separateTaskButton: liveTaskAnswer,
+                                         showsToolActivity: showsToolActivity)
                 } else {
                     ChatTranscriptView(reply: turn.reply, streaming: streaming)
                 }
                 if let readAlong { ChatReadAlong(progress: readAlong) }
-                if showsWordCount && !streaming && !turn.reply.isEmpty {
-                    FadedDetailText("\(turn.reply.split(whereSeparator: \.isWhitespace).count) ord")
-                }
             }
+            replyDetails
+        }
+    }
+
+    @ViewBuilder private var replyDetails: some View {
+        let showWords = showsWordCount && !streaming && !turn.reply.isEmpty && turn.imageName == nil
+        let showSource = !attribution.isEmpty && attribution != "AI"
+        if showWords || showSource {
+            let words = showWords ? "\(turn.reply.split(whereSeparator: \.isWhitespace).count) ord" : ""
+            let text = showSource ? attribution + (showWords ? " · " + words : "") : words
+            Label(text, systemImage: showSource ? icon : "text.alignleft")
+                .font(.caption).foregroundStyle(palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -285,6 +306,9 @@ extension ChatView {
               original.agentOwnerID == nil || original.agentOwnerID == task.owner else { return original }
         var turn = original
         turn.reply = task.state == .completed ? task.answer : ""
+        if task.model != original.replyModelID || task.cloudProvider != nil || task.answer != original.reply {
+            turn.autoModelReason = nil
+        }
         if turn.notice == "Modtagelsen er stoppet." { turn.notice = nil }
         return turn
     }
@@ -300,24 +324,58 @@ extension ChatView {
                 let record = original.phoneTaskID.flatMap { records[$0] }
                 let turn = presentedTurn(original, task: live ? record : nil)
                 transcriptRow(turn, owner: turn.agentOwnerID ?? record?.owner ?? preferenceOwnerID,
-                              live: live, userBubbleWidth: userBubbleWidth)
+                              live: live, record: live ? record : nil, userBubbleWidth: userBubbleWidth)
                     .id(turn.id)
+                if turn.source == PhoneServiceAccess.statusSource, turn.agentOwnerID == preferenceOwnerID,
+                   turn.id == turns.last?.id {
+                    GmailStatusActions(owner: preferenceOwnerID)
+                }
                 if live, let record, record.owner == preferenceOwnerID,
                    original.agentOwnerID == nil || original.agentOwnerID == record.owner {
-                    PhoneServiceRepairLink(task: record)
+                    if record.state == .completed, record.isSharedExcerpt != true,
+                       let page = verifiedPage(record), let host = page.host {
+                        Link(destination: page) {
+                            Label("Læst kilde · " + host, systemImage: "link")
+                                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                        }.accessibilityHint("Åbn den side, som opgaven har læst")
+                    }
+                    PhoneServiceRepairLink(task: record, activeTurn: original.id == turns.last?.id)
+                    AgentConnectPrompt(task: record)
                 }
             }
         }
     }
 
-    @ViewBuilder private func transcriptRow(_ turn: ChatTurn, owner: UUID, live: Bool, userBubbleWidth: CGFloat) -> some View {
+    // Display only the exact, user-supplied page. A search snippet, model link
+    // or failed read never earns a source badge.
+    private func verifiedPage(_ task: AgentRecord) -> URL? {
+        guard let target = AgentSharedLink.target(task), AgentSharedLink.receipt(task, for: target) != nil
+        else { return nil }
+        return AssistantWatchRequest.url(target)
+    }
+
+    // A resumed task can have a different model. Use its owner-bound selection
+    // for the live label only. History and all actions keep the original turn.
+    private func answerSource(_ turn: ChatTurn, owner: UUID, record: AgentRecord?) -> (label: String, icon: String) {
+        guard let record, record.owner == owner, turn.phoneTaskID == record.id,
+              turn.branchSource == nil, !record.model.isEmpty else {
+            return (replyAttribution(for: turn), sourceIcon(turn.source))
+        }
+        var selection = turn
+        selection.source = record.cloudProvider ?? "Telefon"
+        selection.replyModelID = record.model
+        return ("Valgt · " + replyAttribution(for: selection), record.cloudProvider == nil ? "iphone" : "cloud")
+    }
+
+    @ViewBuilder private func transcriptRow(_ turn: ChatTurn, owner: UUID, live: Bool, record: AgentRecord?, userBubbleWidth: CGFloat) -> some View {
             let reading = activeChatPlayback == .reply(turn.id)
+            let source = answerSource(turn, owner: owner, record: record)
             ChatMessageRow(
-                turn: turn, photo: sentPhotos[turn.id], taskOwner: owner,
-                liveTaskAnswer: live,
+                turn: turn, mediaSession: sessionID, mediaAPI: api as? LiveAPI, photo: sentPhotos[turn.id], taskOwner: owner,
+                liveTaskAnswer: live, showsToolActivity: aiShowTools,
                 streaming: task != nil && turns.last?.id == turn.id,
                 userBubbleWidth: userBubbleWidth, accent: replyColor(turn.source),
-                attribution: replyAttribution(for: turn), icon: sourceIcon(turn.source),
+                attribution: source.label, icon: source.icon,
                 showsTime: aiTimestamps, showsWordCount: aiWordCount,
                 readAlong: speechBox.playback == .reply(turn.id) ? speechBox.wordProgress : nil,
                 isSpeaking: reading && (speechBox.isSpeaking || chatPCSpeech.playing),

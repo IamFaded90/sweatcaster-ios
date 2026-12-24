@@ -2,6 +2,7 @@
 import CoreMLLLM
 import Foundation
 import MediaGenerationKit
+import PhoneAgentCore
 import SwiftUI
 
 private struct PhoneMoEResourceCheck: View {
@@ -19,13 +20,15 @@ private struct PhoneMoEResourceCheck: View {
                     let status = free.map { $0 < bytes + 1_073_741_824 ? "For lidt ledig plads til en kopi" : "Plads til en kopi" }
                     return "\(name) · \(size)\n" + (installed ? "Installeret" : status ?? "Kunne ikke måle ledig plads.")
                 }
-                func estimate(_ name: String, _ bytes: Int64) -> String {
-                    let chat = PhoneMemoryBudget.ggufRequiredMiB(bytes: bytes)
-                    let work = PhoneMemoryBudget.ggufRequiredMiB(bytes: bytes, taskMode: true)
+                func estimate(_ name: String, _ bytes: Int64, filename: String? = nil) -> String {
+                    let chat = PhoneMemoryBudget.ggufRequiredMiB(bytes: bytes, filename: filename)
+                    let work = PhoneMemoryBudget.ggufRequiredMiB(bytes: bytes, filename: filename, taskMode: true)
                     return "\(name)\nChat \(chat) MiB · Opgaver \(work) MiB\n" +
                         (ram < chat ? "For lidt RAM lige nu" : ram < work ? "Kun chat inden for estimatet" : "Begge inden for estimatet")
                 }
                 status = ["Appens ledige RAM nu: \(ram) MiB",
+                          estimate(Qwen35HauhauCS.name, Qwen35HauhauCS.bytes, filename: Qwen35HauhauCS.filename),
+                          estimate("Qwen3.5 9B · XXS", 4_016_235_744, filename: "Qwen3.5-9B-UD-IQ3_XXS.gguf"),
                           estimate("Gemma 4 12B · original, Huihui Abliterated og Heretic 2 · i1-IQ2_XXS", max(3_568_109_248, 3_568_109_408, 3_568_105_568)),
                           estimate("Qwen3 14B · Abliterated · i1-IQ2_XXS", 4_299_192_352),
                           estimate("Qwen3 14B · UD-IQ2_XXS", 4_470_113_664),
@@ -45,13 +48,14 @@ import UniformTypeIdentifiers
     let allowsImageDownloads: Bool
     let onSelection: ((String) -> Void)?
     let privateSessionModel: String?
-    init(allowsImageDownloads: Bool = true, initialImages: Bool = false, privateSessionModel: String? = nil,
+    init(allowsImageDownloads: Bool = true, initialImages: Bool = false, initialStorage: Bool = false,
+         privateSessionModel: String? = nil,
          pcAPI: LiveAPI? = nil, onSelection: ((String) -> Void)? = nil) {
         self.pcAPI = pcAPI
         self.allowsImageDownloads = allowsImageDownloads
         self.privateSessionModel = privateSessionModel
         self.onSelection = onSelection
-        _page = State(initialValue: allowsImageDownloads && initialImages ? .images : .models)
+        _page = State(initialValue: allowsImageDownloads && initialImages ? .images : initialStorage ? .storage : .models)
     }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.fadedPalette) private var palette
@@ -70,6 +74,8 @@ import UniformTypeIdentifiers
     @State private var benchmarkRun = PhoneBenchmarkRun()
     @State private var comparisonTask: Task<Void, Never>?
     @State private var comparisonRows: [String] = []
+    @State private var includeAppleComparison = false
+    @State private var includeToolTrial = true
     @State private var pickPack = false
     @State private var deletePack = false
     @State private var packTask: Task<Void, Never>?
@@ -84,12 +90,19 @@ import UniformTypeIdentifiers
     // but keep readiness, removal and selection tied to the verified folder.
     @State private var verifiedPackFiles = 0
     @State private var stoppingPack = false
-    @State private var transferFraction: Double?
+    @ObservedObject private var packDownloads = SwiftletTransfer.shared
     @State private var comparisonStatus = ""
+    @State private var pairChoiceA = ""
+    @State private var pairChoiceB = ""
+    @State private var pairRows: [String] = []
+    @State private var pairStatus = ""
+    @State private var pairTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var comparisonPhase
     @State private var benchmarkChoice: String?
     @State private var deleteTarget: DeleteTarget?
     @State private var page: Page = .models
+    @State private var failedDownloadID: String?
+    @State private var collapsedCatalogFormats: Set<String> = []
     @State private var catalogFilter: CatalogFilter = .all
     @State private var manageModels = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -172,6 +185,19 @@ import UniformTypeIdentifiers
                         NavigationLink { PCModelsView(api: pcAPI) } label: { destinationChip("PC", "desktopcomputer") }
                         NavigationLink { MobileCloudConnections(api: pcAPI) } label: { destinationChip("Cloud", "cloud") }
                     }.buttonStyle(.plain)
+                    NavigationLink {
+                        Plan6DownloadCenterView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.down.circle")
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Modeller og downloads").font(.headline)
+                                Text("Tekst, billeder, video, sang og stemmer").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").accessibilityHidden(true)
+                        }.frame(minHeight: 48)
+                    }.buttonStyle(.plain)
                 }
                 if typeSize.isAccessibilitySize { pagePicker.pickerStyle(.menu) }
                 else { pagePicker.pickerStyle(.segmented) }
@@ -197,16 +223,14 @@ import UniformTypeIdentifiers
     private var modelLifecycle: some View {
         modelList
             .onAppear { GGUFModelDownloads.shared.activate() }
-            .onDisappear { benchmarkRun.stop(); comparisonTask?.cancel(); compactTask?.cancel(); packTask?.cancel() }
+            .onReceive(NotificationCenter.default.publisher(for: SwiftletPack.didChange)) { _ in storageRevision += 1 }
+            .onDisappear { benchmarkRun.stop(); comparisonTask?.cancel(); pairTask?.cancel(); compactTask?.cancel(); packTask?.cancel() }
             .onChange(of: comparisonPhase) { _, phase in
-                if phase != .active { comparisonTask?.cancel() }
-                if phase == .background && transferFraction != nil {
-                    compactTask?.cancel()
-                    packTask?.cancel()
-                }
+                if phase != .active { comparisonTask?.cancel(); pairTask?.cancel() }
+                if phase == .background { packDownloads.pauseRange() }
             }
             .onChange(of: page) { _, newPage in
-                if newPage != .performance { benchmarkRun.stop(); comparisonTask?.cancel() }
+                if newPage != .performance { benchmarkRun.stop(); comparisonTask?.cancel(); pairTask?.cancel() }
             }
             .task(id: storageRevision) { await refreshStorage() }
             .onChange(of: downloader.isDownloading) { _, isDownloading in
@@ -320,6 +344,7 @@ import UniformTypeIdentifiers
             StudioImageDownloadsView(canStart: !mutationBusy)
         case .storage:
             storageSection
+            downloadedTextModelsSection
             extraModelsLink
             if storage?.text.isEmpty == true && GGUFPhoneModel.installed.isEmpty {
                 FadedEmptyState(icon: "arrow.down.circle", title: "Ingen gemte tekstmodeller",
@@ -382,6 +407,16 @@ import UniformTypeIdentifiers
                 if !installed {
                     Text("Vælg eller hent en tekstmodel nedenfor. Når den er klar, kan den bruges uden net.")
                         .font(.caption).foregroundStyle(palette.secondary)
+                    // Direkte fra manglende model til Hent, uden at lede i
+                    // kataloget først (13F). Store hentninger bekræftes som
+                    // alle andre steder.
+                    if let entry = PhoneModels.catalog.first(where: { $0.selectionID == effective }),
+                       entry.model != nil, PhoneModels.supportsLocalInference(entry.id) {
+                        FadedPrimaryButton("Hent \(entry.name)", icon: "arrow.down.circle") {
+                            if entry.downloadBudget().remaining > PhoneModels.Entry.largeDownloadBytes { downloadConfirmation = entry }
+                            else { download(entry) }
+                        }.disabled(mutationBusy)
+                    }
                 }
             }
             .padding(18).frame(maxWidth: .infinity, alignment: .leading)
@@ -427,11 +462,9 @@ import UniformTypeIdentifiers
     private func packProgress(_ active: Task<Void, Never>, total: Int) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if stoppingPack {
-                ProgressView(transferFraction == nil ? "Stopper import…" : "Sætter på pause…")
+                ProgressView("Stopper import…")
             } else {
-                if let transferFraction {
-                    ProgressView(value: transferFraction).accessibilityLabel("Hentet")
-                } else if verifiedPackFiles == 0 {
+                if verifiedPackFiles == 0 {
                     ProgressView().accessibilityLabel("Forbereder model")
                 } else {
                     ProgressView(value: Double(verifiedPackFiles), total: Double(total))
@@ -441,8 +474,7 @@ import UniformTypeIdentifiers
                     stoppingPack = true
                     active.cancel()
                 } label: {
-                    if transferFraction == nil { Label("Stop", systemImage: "stop.circle") }
-                    else { Label("Pause", systemImage: "pause.circle") }
+                    Label("Stop", systemImage: "stop.circle")
                 }.frame(minHeight: 44)
             }
         }
@@ -635,8 +667,47 @@ import UniformTypeIdentifiers
                     actionTitle: "Se alle modeller") { catalogFilter = .all }
             }
             if let restored = PhoneModelDownloads.shared.restorationNotice { FadedDetailText(restored) }
-            ForEach(entries) { entry in catalogRow(entry, ready: installed.contains(entry.id)) }
+            ForEach(catalogGroups(entries)) { group in
+                DisclosureGroup(isExpanded: catalogGroupBinding(group.format)) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(group.entries) { entry in catalogRow(entry, ready: installed.contains(entry.id)) }
+                    }.padding(.top, FadedSpacing.s)
+                } label: {
+                    let installedCount = group.entries.filter { installed.contains($0.id) }.count
+                    Text("\(group.format.rawValue)-modeller · \(group.entries.count) modeller · \(installedCount) på iPhone · samlet ca. \(ModelDiskStorage.gigabytes(group.entries.reduce(0) { $0 + $1.estimatedDownloadBytes }))")
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityLabel("\(group.format.rawValue)-modeller, \(group.entries.count) modeller, \(installedCount) på iPhone")
+                }
+            }
         }
+    }
+
+    private struct CatalogGroup: Identifiable {
+        let format: PhoneModels.Entry.PackageFormat
+        var entries: [PhoneModels.Entry] = []
+        var id: String { format.rawValue }
+    }
+
+    // Group the flat catalog by its real package format, keeping the
+    // existing pinning order (active, selected, installed) inside each group.
+    private func catalogGroups(_ entries: [PhoneModels.Entry]) -> [CatalogGroup] {
+        var groups: [CatalogGroup] = []
+        for entry in entries {
+            if let index = groups.firstIndex(where: { $0.format == entry.packageFormat }) {
+                groups[index].entries.append(entry)
+            } else {
+                groups.append(CatalogGroup(format: entry.packageFormat, entries: [entry]))
+            }
+        }
+        return groups
+    }
+
+    private func catalogGroupBinding(_ format: PhoneModels.Entry.PackageFormat) -> Binding<Bool> {
+        Binding(get: { !collapsedCatalogFormats.contains(format.rawValue) },
+                set: { expanded in
+                    if expanded { collapsedCatalogFormats.remove(format.rawValue) }
+                    else { collapsedCatalogFormats.insert(format.rawValue) }
+                })
     }
 
     @ViewBuilder private func catalogRow(_ entry: PhoneModels.Entry, ready: Bool) -> some View {
@@ -672,22 +743,30 @@ import UniformTypeIdentifiers
                     }
                 }
                 Text("Bedst til: \(entry.bestFor)").font(.subheadline)
-                if ready {
-                    Text("\(entry.packageFormat.rawValue) · ca. \(PhoneModels.minimumMemory(for: entry.id)) MiB RAM")
+                // Krav, størrelse og seneste målte hastighed står altid samlet
+                // (13A). En umålt hastighed vises som tekst — aldrig som 0
+                // eller med grøn farve.
+                Text("\(entry.packageFormat.rawValue) · \(ready ? "På telefonen: \(ModelDiskStorage.gigabytes(onDisk ?? entry.estimatedDownloadBytes))" : "Ca. \(ModelDiskStorage.gigabytes(entry.estimatedDownloadBytes)) at hente") · kræver ca. \(PhoneModels.minimumMemory(for: entry.id)) MiB RAM")
+                    .font(.caption).foregroundStyle(palette.secondary)
+                measuredSpeedLine(entry)
+                if !ready {
+                    // Nødvendig ekstra plads før start (14E).
+                    let budget = entry.downloadBudget()
+                    Text("Før start: kræver ca. \(ModelDiskStorage.gigabytes(budget.free)) ledig plads i alt · \(ModelDiskStorage.gigabytes(budget.remaining)) mangler at hente.")
                         .font(.caption).foregroundStyle(palette.secondary)
-                } else {
-                    Text("\(entry.packageFormat.rawValue) · ca. \(ModelDiskStorage.gigabytes(entry.estimatedDownloadBytes)) at hente")
-                        .font(.caption).foregroundStyle(palette.secondary)
+                }
+                if let reason = selectionBlockReason(entry, ready: ready, supported: supported, onDisk: onDisk != nil) {
+                    FadedDetailText(reason)
                 }
                 if downloading || preparing {
                     FadedDetailText("Se hentningen øverst.")
-                } else if let reason = entry.unavailableReason {
-                    FadedDetailText(reason)
                 } else if ready && (selectedID != entry.id || onSelection != nil) {
                     FadedSecondaryButton(selectionTitle, icon: "checkmark") { select(entry.id) }
-                } else if !ready, supported {
+                        .disabled(selectionBlockReason(entry, ready: ready, supported: supported, onDisk: onDisk != nil) != nil)
+                } else if !ready, supported, entry.unavailableReason == nil {
                     let resumable = QwenPhoneRuntime.Variant(modelID: entry.id) != nil
-                    let action = onDisk == nil ? "Hent modellen" : (resumable ? "Hent manglende filer" : "Reparér modellen")
+                    let action = failedDownloadID == entry.id ? "Prøv igen" :
+                        onDisk == nil ? "Hent modellen" : (resumable ? "Hent manglende filer" : "Reparér modellen")
                     FadedSecondaryButton(action, icon: "arrow.down.circle") {
                         if entry.downloadBudget().remaining > PhoneModels.Entry.largeDownloadBytes { downloadConfirmation = entry }
                         else { download(entry) }
@@ -707,6 +786,34 @@ import UniformTypeIdentifiers
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// Seneste målte hastighed på denne iPhone, eller en udtrykkelig
+    /// "ikke målt"-tekst. Ukendt må aldrig vises som 0 eller som grøn (13A).
+    @ViewBuilder private func measuredSpeedLine(_ entry: PhoneModels.Entry) -> some View {
+        if let profile = GGUFPhoneRuntime.lastProfile(for: entry.selectionID) {
+            Text("Seneste måling på denne iPhone: \(profile.tokensPerSecond, specifier: "%.1f") tok/s · \(profile.measuredAt.formatted(date: .abbreviated, time: .shortened))")
+                .font(.caption).foregroundStyle(palette.secondary)
+        } else {
+            Text("Hastighed på denne iPhone: Ikke målt endnu")
+                .font(.caption).foregroundStyle(palette.secondary)
+        }
+    }
+
+    /// Hvorfor modellen ikke kan vælges lige nu — eller nil, når den kan (13E).
+    private func selectionBlockReason(_ entry: PhoneModels.Entry, ready: Bool, supported: Bool, onDisk: Bool) -> String? {
+        if let reason = entry.unavailableReason { return reason }
+        if !supported { return "Kan ikke vælges: Modellen kan ikke køre lokalt på denne iPhone." }
+        if !ready {
+            return onDisk
+                ? "Kan ikke vælges endnu: Hentningen er ufuldstændig. Hent de manglende filer, eller reparér modellen herunder."
+                : "Kan ikke vælges endnu: Modellen er ikke hentet. Brug Hent herunder."
+        }
+        let required = PhoneModels.minimumMemory(for: entry.id)
+        if !LocalComputeQueue.fits(requiredMiB: required, availableBytes: LocalCompute.headroom) {
+            return "Kan ikke vælges lige nu: For lidt fri RAM (kræver ca. \(required) MiB). Frigiv ledige modeller under Hastighed, eller vælg en mindre model."
+        }
+        return nil
     }
 
     private func catalogStatus(_ downloading: Bool, _ preparing: Bool, _ supported: Bool, _ partial: Bool) -> FadedBadge {
@@ -790,58 +897,46 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func downloadHeretic(compact: Bool) {
-        guard !mutationBusy, !(compact ? SwiftletPack.compact.ready : SwiftletPack.ready) else { return }
-        let transfer = SwiftletPack.transfer(compact: compact)
-        stoppingPack = false
-        verifiedPackFiles = 0
-        transferFraction = 0
-        SwiftletPack.importing = true
-        setPackStatus("Forbereder hentning…", compact: compact)
-        let task = Task { @MainActor in
-            defer {
-                SwiftletPack.importing = false
-                if compact { compactTask = nil } else { packTask = nil }
-                transferFraction = nil
-                storageRevision += 1
-            }
-            do {
-                let pcs = ModelPackTransfer.pairedPCs(pcAPI)
-                try await transfer.fetch(pcs: pcs) { label, bytes, total in
-                    transferFraction = Double(bytes) / Double(total)
-                    let size = ModelDiskStorage.gigabytes(bytes) + " af " + ModelDiskStorage.gigabytes(total)
-                    setPackStatus(label + " · " + size, compact: compact)
-                }
-                setPackStatus("Alle filer er kontrolleret. Modellen kan vælges på iPhone.", compact: compact)
-            } catch {
-                let partial = compact ? SwiftletPack.compact.hasFiles : SwiftletPack.hasFiles
-                let paused = partial ? "På pause. Hentede dele er gemt på iPhone." : "Hentning afbrudt før første fil."
-                let suffix = partial ? " Genoptag eller slet delpakken." : ""
-                setPackStatus(Task.isCancelled ? paused : error.localizedDescription + suffix, compact: compact)
-            }
+    @ViewBuilder private func transferStatus(compact: Bool) -> some View {
+        if packDownloads.rangeCompact == compact {
+            ProgressView(value: packDownloads.rangeFraction)
+            Text(packDownloads.rangeMessage).font(.caption)
+            Button("Pause") { packDownloads.pauseRange() }
+        } else if !compact && (packDownloads.running || packDownloads.busy) {
+            ProgressView(value: Double(packDownloads.bytes) / Double(SwiftletPack.packageBytes))
+            Text(packDownloads.message + " " + packDownloads.speed).font(.caption)
+            if !packDownloads.busy { Button("Pause") { packDownloads.pause() } }
+        } else if packDownloads.lastRangeCompact == compact {
+            Text(packDownloads.rangeMessage).font(.caption)
+        } else if !compact && !packDownloads.message.isEmpty {
+            Text(packDownloads.message).font(.caption)
         }
-        if compact { compactTask = task } else { packTask = task }
     }
 
-    private func setPackStatus(_ message: String, compact: Bool) {
-        if compact { compactStatus = message } else { packStatus = message }
-    }
-
-    private func packDownloadButton(compact: Bool, resume: Bool) -> some View {
+    @ViewBuilder private func packDownloadButton(compact: Bool, resume: Bool) -> some View {
         FadedPrimaryButton(resume ? "Genoptag" : "Hent model", icon: resume ? "play.fill" : "arrow.down.circle") {
-            downloadHeretic(compact: compact)
+            if compact { compactStatus = "" } else { packStatus = "" }
+            packDownloads.begin(compact: compact, pc: pcAPI)
         }.disabled(mutationBusy)
+        if !compact && !packDownloads.hasSuspendedJobs && pcAPI != nil {
+            Button("Brug PC eller net, mens appen er åben") {
+                packDownloads.startRange(compact: false, pc: pcAPI)
+            }.disabled(mutationBusy)
+        }
     }
 
     private var swiftletCard: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 10) {
                 modelHeader(SwiftletPack.name, icon: "memorychip", id: SwiftletPack.id, ready: SwiftletPack.ready)
-                Text("Eksperimentel · 19,53 GB. Vælger automatisk mellem din parrede PC og Hugging Face. Brug helst Wi-Fi. Hold Modelcenteret åbent. Modellen kan være langsom og gøre telefonen varm.")
+                Text("Eksperimentel · 19,53 GB. Hent over Wi-Fi i baggrunden. Henter du via PC eller fortsætter en gammel delpakke, skal appen være åben. Modellen kan være langsom og gøre telefonen varm.")
                     .font(.footnote)
                 Link("Se den understøttede modelpakke", destination: URL(string: "https://huggingface.co/jbenzaquen/Qwen3.6-35B-A3B-Uncensored-Heretic-QPack/tree/15d6c8355e798f312417b460eb116f623f3b81fe")!)
                 if !packStatus.isEmpty { Text(packStatus).font(.caption) }
-                if let packTask {
+                transferStatus(compact: false)
+                if packDownloads.running || packDownloads.busy || packDownloads.rangeCompact == false {
+                    EmptyView()
+                } else if let packTask {
                     packProgress(packTask, total: SwiftletPack.fileCount)
                 } else if SwiftletPack.hasFiles {
                     if SwiftletPack.ready {
@@ -890,7 +985,7 @@ import UniformTypeIdentifiers
                 guard !mutationBusy else { return }
                 do {
                     let installed = SwiftletPack.ready
-                    try SwiftletPack.remove()
+                    try packDownloads.remove()
                     storageRevision += 1
                     guard installed else { packStatus = "Delpakken er slettet fra iPhone."; return }
                     useLargeForThorough = false
@@ -918,7 +1013,10 @@ import UniformTypeIdentifiers
                 if !compactStatus.isEmpty {
                     Text(compactStatus).font(.caption).accessibilityAddTraits(.updatesFrequently)
                 }
-                if let compactTask {
+                transferStatus(compact: true)
+                if packDownloads.rangeCompact == true {
+                    EmptyView()
+                } else if let compactTask {
                     packProgress(compactTask, total: pack.fileCount)
                 } else if pack.hasFiles {
                     if ready {
@@ -1035,13 +1133,46 @@ import UniformTypeIdentifiers
         }
     }
 
+    // Every text model folder measured on disk, with deletion in the same
+    // place. Only ids that remove(_:) actually supports (catalog entries and
+    // the imported model) get a delete button; GGUF files, the QPack packs
+    // and the shared Dolphin model keep their own guarded deletion under
+    // Modeller, so nothing in use can be removed from here.
+    @ViewBuilder private var downloadedTextModelsSection: some View {
+        if let text = storage?.text {
+            let rows = text.filter { $0.value > 0 }.sorted { $0.value > $1.value }
+            if !rows.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    FadedSectionLabel("Hentede tekstmodeller")
+                    ForEach(rows, id: \.key) { (id, bytes) in
+                        let name = PhoneModels.textModelName(id)
+                        FadedCard {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label(name, systemImage: "cpu").font(.headline)
+                                Text(ModelDiskStorage.gigabytes(bytes)).font(.caption).foregroundStyle(palette.secondary)
+                                if id == "imported" || PhoneModels.catalog.contains(where: { $0.id == id }) {
+                                    FadedSecondaryButton("Slet model", icon: "trash", role: .destructive) {
+                                        deleteTarget = .text(id: id, name: name)
+                                    }.disabled(mutationBusy).accessibilityLabel("Slet \(name)")
+                                } else {
+                                    FadedDetailText("Slettes under Modeller, hvor valg og agenter, der bruger modellen, håndteres først.")
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var imageFilesSection: some View {
         if let files = storage?.files, !files.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 FadedSectionLabel("Billedmodelfiler og LoRA")
                 Text("Billedmodeller kan dele filer. Når du sletter en delt fil, kan den skulle hentes igen for andre modeller.")
                     .font(.caption).foregroundStyle(palette.secondary)
-                ForEach(files, content: imageFileCard)
+                // Størst først, så den største pladsgevinst ses øverst (14C).
+                ForEach(files.sorted { $0.bytes > $1.bytes }, content: imageFileCard)
             }
         }
     }
@@ -1061,6 +1192,7 @@ import UniformTypeIdentifiers
         VStack(alignment: .leading, spacing: 14) {
             PhoneResourceStatusView(selectedModel: shownTextModel)
             if privateSessionModel == nil && onSelection == nil { comparisonCard }
+            if privateSessionModel == nil && onSelection == nil && benchmarkModels.count > 1 { pairComparisonCard }
             benchmarkCard
             FadedCard {
                 VStack(alignment: .leading, spacing: 8) {
@@ -1115,6 +1247,66 @@ import UniformTypeIdentifiers
         .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(palette.lime.opacity(0.28)) }
     }
 
+    /// Sammenlign præcis to valgte modeller på samme enhed med måletid (13B).
+    /// Genbruger den samme prøveopgave som hastighedstesten
+    /// (PhoneModels.benchmark). En fejlet prøve vises som Ukendt — aldrig 0.
+    private var pairComparisonCard: some View {
+        let models = benchmarkModels
+        let choiceA = models.contains(where: { $0.id == pairChoiceA }) ? pairChoiceA : (models.first?.id ?? "")
+        let choiceB = models.contains(where: { $0.id == pairChoiceB && $0.id != choiceA }) ? pairChoiceB
+            : (models.first(where: { $0.id != choiceA })?.id ?? "")
+        return FadedCard {
+            VStack(alignment: .leading, spacing: 10) {
+                FadedSectionLabel("Sammenlign to modeller på denne iPhone")
+                FadedDetailText("Begge modeller får den samme korte prøveopgave på denne iPhone. Måletiden er hele prøven fra start til færdigt svar, inklusive indlæsning.")
+                Picker("Model A", selection: Binding(get: { choiceA }, set: { pairChoiceA = $0 })) {
+                    ForEach(models) { model in Text(model.name).tag(model.id) }
+                }.disabled(pairTask != nil)
+                Picker("Model B", selection: Binding(get: { choiceB }, set: { pairChoiceB = $0 })) {
+                    ForEach(models) { model in Text(model.name).tag(model.id) }
+                }.disabled(pairTask != nil)
+                if pairTask != nil {
+                    FadedSecondaryButton("Stop sammenligning", icon: "stop.fill") { pairTask?.cancel() }
+                } else {
+                    FadedPrimaryButton("Mål begge modeller", icon: "chart.bar") {
+                        pairChoiceA = choiceA
+                        pairChoiceB = choiceB
+                        comparePair()
+                    }.disabled(benchmarkBusy || benchmarkRun.isRunning || choiceA.isEmpty || choiceB.isEmpty || choiceA == choiceB)
+                }
+                if !pairStatus.isEmpty { Text(pairStatus).font(.subheadline) }
+                ForEach(pairRows, id: \.self) { row in Text(row).font(.footnote).monospacedDigit() }
+            }
+        }
+    }
+
+    private func comparePair() {
+        let models = benchmarkModels
+        guard pairTask == nil, let a = models.first(where: { $0.id == pairChoiceA }),
+              let b = models.first(where: { $0.id == pairChoiceB }), a.id != b.id else { return }
+        pairRows = []
+        pairStatus = "Måler \(a.name)…"
+        pairTask = Task { @MainActor in
+            defer { pairTask = nil }
+            for model in [a, b] {
+                guard !Task.isCancelled else { pairStatus = "Sammenligningen blev stoppet. Kun færdige målinger vises."; return }
+                pairStatus = "Måler \(model.name)…"
+                let start = ContinuousClock.now
+                do {
+                    let report = try await PhoneModels.benchmark(modelID: model.id)
+                    let parts = start.duration(to: .now).components
+                    let elapsed = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+                    let timing = report.split(separator: "\n").dropFirst().first.map(String.init) ?? ""
+                    pairRows.append("\(model.name) · Måletid i alt: \(elapsed.formatted(.number.precision(.fractionLength(1)))) sek. · \(timing)")
+                } catch {
+                    if Task.isCancelled { pairStatus = "Sammenligningen blev stoppet. Kun færdige målinger vises."; return }
+                    pairRows.append("\(model.name) · Måletid: Ukendt · Prøven kunne ikke gennemføres: \(PhoneModels.replyFailureMessage(error, modelID: model.id))")
+                }
+            }
+            if !Task.isCancelled { pairStatus = "Færdig. Begge målinger er fra denne iPhone med samme prøveopgave." }
+        }
+    }
+
     private var benchmarkModels: [BenchmarkModel] {
         PhoneModels.textOptions.filter { (privateSessionModel == nil || $0.id != "apple") && PhoneModels.isReady($0.id) }
             .map { BenchmarkModel(id: $0.id, name: $0.name) }
@@ -1138,15 +1330,31 @@ import UniformTypeIdentifiers
         return choices
     }
 
+    private var installedPair: [BenchmarkModel] {
+        let local = GGUFPhoneModel.installed
+        return [true, false].compactMap { hauhau in
+            guard let file = local.first(where: { $0.supportsAdaptiveAgent && $0.isQwenHauhau == hauhau })
+            else { return nil }
+            return BenchmarkModel(id: file.id, name: hauhau ? "HauhauCS 9B Q4_K_M" : "XXS")
+        }
+    }
+
     private var comparisonCard: some View {
         let packs = readyComparisonPacks
         let extra = packs.first { $0.id == comparePackID }
-        let xxs = GGUFPhoneModel.installed.first {
-            $0.url.lastPathComponent == "Qwen3.5-9B-UD-IQ3_XXS.gguf" && $0.bytes == 4_016_235_744
-        }?.id
+        let pair = installedPair
+        let includeApple = includeAppleComparison && PhoneModels.appleSupportsChat
         return FadedCard {
             VStack(alignment: .leading, spacing: 10) {
-                FadedSectionLabel("Sammenlign lokale modeller")
+                FadedSectionLabel("Sammenlign på din iPhone")
+                ForEach(pair) { candidate in
+                    Label(candidate.name, systemImage: "cpu")
+                        .font(.subheadline.weight(.semibold))
+                    PhoneModelMeasurement(modelID: candidate.id, locked: mutationBusy)
+                }
+                if pair.isEmpty {
+                    Text("Hent XXS eller HauhauCS 9B Q4_K_M for at måle på telefonen.").font(.footnote)
+                }
                 Text(PhoneModels.appleDiagnostics)
                 DisclosureGroup("Større modeller · Tjek plads og RAM") { PhoneMoEResourceCheck() }
                 if !packs.isEmpty {
@@ -1157,48 +1365,57 @@ import UniformTypeIdentifiers
                         ForEach(packs) { pack in Text(pack.name).tag(pack.id) }
                     }.pickerStyle(.menu).disabled(mutationBusy)
                 }
-                Text("10 korte tekstprøver pr. model. XXS deltager altid. Hvis Apple er klar, testes også Apple og Auto med valg mellem Apple og XXS. Kun fiktive data, ingen værktøjer eller gemte svar. Hold skærmen åben.")
+                if PhoneModels.appleSupportsChat {
+                    Toggle("Medtag Apple og Auto i tekstprøven", isOn: $includeAppleComparison)
+                        .disabled(mutationBusy)
+                }
+                Toggle("Test også værktøjer på 9B", isOn: $includeToolTrial).disabled(mutationBusy)
+                Text("10 tekstprøver pr. model. Værktøjsprøven bruger et fiktivt bilag, lommeregneren og en afbrydelse. Ingen adgang til dine konti eller filer. Hold skærmen åben.")
                     .font(.footnote).foregroundStyle(palette.secondary)
-                if xxs == nil { Text("Mangler Qwen3.5-9B-UD-IQ3_XXS.gguf i original størrelse.").font(.caption) }
                 if comparisonTask != nil {
                     FadedSecondaryButton("Stop sammenligning", icon: "stop.fill") { comparisonTask?.cancel() }
                 } else {
-                    FadedPrimaryButton("Sammenlign på iPhone", icon: "chart.bar") {
-                        if let xxs { compareLocally(xxs: xxs) }
-                    }.disabled(mutationBusy || importing || xxs == nil || (!PhoneModels.appleSupportsChat && extra == nil))
+                    FadedPrimaryButton(pair.count > 1 || includeApple || extra != nil ? "Sammenlign på iPhone" : "Prøv på iPhone", icon: "chart.bar") {
+                        compareLocally(pair: pair, apple: includeApple)
+                    }.disabled(mutationBusy || importing || pair.isEmpty)
                 }
                 if !comparisonStatus.isEmpty { Text(comparisonStatus).font(.subheadline) }
                 ForEach(comparisonRows, id: \.self) { row in Text(row).font(.footnote).monospacedDigit() }
                 if comparisonTask == nil && !comparisonRows.isEmpty {
-                    Button("Ryd målinger") { comparisonRows = []; comparisonStatus = "" }
+                    Button("Ryd prøveresultater") { comparisonRows = []; comparisonStatus = "" }
                 }
             }
         }
     }
 
-    private func compareLocally(xxs: String) {
+    private func compareLocally(pair: [BenchmarkModel], apple: Bool) {
         guard comparisonTask == nil, !mutationBusy, !importing else { return }
         let extra = readyComparisonPacks.first { $0.id == comparePackID }
-        let apple = PhoneModels.appleSupportsChat
-        guard apple || extra != nil else { return }
+        guard !pair.isEmpty else { return }
+        let trials = includeToolTrial
+        let ids = Set(pair.map(\.id))
         comparisonRows = []
         comparisonStatus = "Forbereder sammenligningen…"
         comparisonTask = Task { @MainActor in
             defer {
+                GGUFPhoneRuntime.releaseIdleWeights()
                 if Task.isCancelled { comparisonStatus = "Afbrudt. Kun afsluttede runder vises." }
                 comparisonTask = nil
             }
-            var modes = [BenchmarkModel]()
+            var modes = pair
             if apple { modes.append(.init(id: "apple", name: "Apple")) }
-            modes.append(.init(id: xxs, name: "XXS"))
             if apple { modes.append(.init(id: "auto", name: "Auto")) }
             if let extra { modes.append(extra) }
             for mode in modes {
+                guard !Task.isCancelled else { return }
+                GGUFPhoneRuntime.releaseIdleWeights()
                 var peak: UInt64 = 0
                 var firstTextMs = [Int]()
                 let initialHeat = ProcessInfo.processInfo.thermalState
                 let initialCharge = UIDevice.current.batteryLevel
                 var hits = 0, errors = 0, appleCount = 0
+                var firstFailure: String?
+                var stoppedForResources = false
                 var misses = [String]()
                 let start = ContinuousClock.now
                 for (index, item) in LocalComparison.items.enumerated() {
@@ -1212,11 +1429,12 @@ import UniformTypeIdentifiers
                     var id = mode.id
                     if mode.id == "auto" {
                         let role = PhoneSpecialistRole.dispatch(text: item.prompt, agent: item.agent, lookup: false)
-                        let candidates = PhoneSpecialistRouter.candidates(for: role).filter { $0.id == "apple" || $0.id == xxs }
+                        let candidates = PhoneSpecialistRouter.candidates(for: role).filter { $0.id == "apple" || ids.contains($0.id) }
                         guard let choice = PhoneSpecialistRouter.select(role: role, text: item.prompt, candidates: candidates,
                             fallback: ModelRouter.choose(text: item.prompt, hasImage: false, candidates: candidates)),
                               candidates.contains(where: { $0.id == choice.candidate.id }) else {
                             errors += 1
+                            if firstFailure == nil { firstFailure = "Ingen klar model til Auto i denne prøve." }
                             continue
                         }
                         id = choice.candidate.id
@@ -1228,7 +1446,7 @@ import UniformTypeIdentifiers
                         var first: Int?
                         try await PhoneModels.reply(modelID: id, prompt: item.prompt,
                             instructions: "Følg svarformatet præcist. Brug kun de oplyste data. Udfør ingen handlinger.",
-                            taskMode: item.agent) { text in
+                            taskMode: item.agent, reuseChatWeights: ids.contains(id)) { text in
                                 if first == nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                     first = Int(((ProcessInfo.processInfo.systemUptime - requested) * 1_000).rounded())
                                 }
@@ -1241,6 +1459,19 @@ import UniformTypeIdentifiers
                     } catch {
                         if Task.isCancelled { return }
                         errors += 1
+                        let message = PhoneModels.replyFailureMessage(error, modelID: id)
+                        if firstFailure == nil { firstFailure = message }
+                        if error is LocalComputeError { stoppedForResources = true }
+                        if let failure = error as? GGUFPhoneRuntime.Failure {
+                            switch failure {
+                            case .memoryPressure, .thermalPressure, .unsupportedModel: stoppedForResources = true
+                            case .inference: break
+                            }
+                        }
+                        if stoppedForResources {
+                            firstFailure = message
+                            break
+                        }
                     }
                 }
                 let seconds = start.duration(to: .now).components.seconds
@@ -1261,10 +1492,41 @@ import UniformTypeIdentifiers
                 let charge = UIDevice.current.batteryLevel
                 let battery = initialCharge >= 0 && charge >= 0
                     ? " · batteri \(Int((initialCharge * 100).rounded())) → \(Int((charge * 100).rounded())) %" : ""
-                let score = "\(mode.name) · \(hits)/\(LocalComparison.items.count) · \(seconds) sek. · \(errors) kørselsfejl"
-                comparisonRows.append([score, split, latency, ram, temperatures, battery, details].joined())
+                let answered = hits + misses.count
+                let marks = answered == 0 ? "Ingen svar at bedømme" : "\(hits)/\(answered) korrekte svar"
+                let coverage = answered == LocalComparison.items.count ? "" : " · \(answered) af \(LocalComparison.items.count) besvaret"
+                let score = "\(mode.name) · \(marks)\(coverage) · \(seconds) sek. · \(errors) kørselsfejl"
+                let reason = firstFailure.map { "\n" + $0 } ?? ""
+                comparisonRows.append([score, split, latency, ram, temperatures, battery, details, reason].joined())
+                if trials && ids.contains(mode.id) && answered > 0 && !stoppedForResources {
+                    await compareTools(mode)
+                }
             }
-            comparisonStatus = "Afsluttet · tiden omfatter indlæsning."
+            if !Task.isCancelled { comparisonStatus = "Afsluttet · tid og point gælder tekstprøven. Værktøjstrin vises særskilt." }
+        }
+    }
+
+    private func compareTools(_ mode: BenchmarkModel) async {
+        for sample in PhoneLocalAgentTrial.Sample.allCases {
+            guard !Task.isCancelled else { return }
+            let heat = ProcessInfo.processInfo.thermalState
+            guard heat != .serious && heat != .critical else {
+                comparisonRows.append("\(mode.name) · Værktøjsprøve afbrudt pga. varme.")
+                return
+            }
+            comparisonStatus = "\(mode.name) · \(sample.rawValue)"
+            let prefix = "\(mode.name) · \(sample.rawValue) · "
+            do {
+                guard PhoneSpecialistRouter.supportsAgentProfile(mode.id) else { throw PhoneModelError.unavailable }
+                let result = try await PhoneLocalAgentTrial.run(sample, model: mode.id) { prompt, rules in
+                    try await PhoneAgentCoordinator.infer(model: mode.id, cloud: nil, prompt: prompt, instructions: rules, objectReply: true)
+                }
+                try Task.checkCancellation()
+                comparisonRows.append(prefix + (result.correct ? "Bestået · " : "Ikke bestået · ") + result.reason)
+            } catch {
+                if Task.isCancelled { return }
+                comparisonRows.append(prefix + "Afbrudt · " + String(error.localizedDescription.prefix(120)))
+            }
         }
     }
 
@@ -1295,7 +1557,23 @@ import UniformTypeIdentifiers
     }
     private func select(_ id: String) {
         let choice = PhoneModels.selectionID(for: id)
-        guard (privateSessionModel == nil || choice != "apple"), PhoneModels.isReady(choice) else { return }
+        guard privateSessionModel == nil || choice != "apple" else {
+            notice = "Vælg en lokal model til den private samtale."
+            return
+        }
+        let ready = PhoneModels.isReady(choice)
+        if let entry = PhoneModels.catalog.first(where: { $0.id == id }),
+           let reason = selectionBlockReason(entry, ready: ready,
+                                            supported: PhoneModels.supportsLocalInference(entry.id),
+                                            onDisk: storage?.text[entry.id] != nil) {
+            notice = reason
+            return
+        }
+        guard ready else { notice = "Modellen er ikke klar. Tjek hentningen."; return }
+        guard LocalComputeQueue.fits(requiredMiB: PhoneModels.minimumMemory(for: id), availableBytes: LocalCompute.headroom) else {
+            notice = "Der er for lidt ledig hukommelse. Stop en anden model, eller vælg en mindre."
+            return
+        }
         if let onSelection { onSelection(choice) }
         else { selected = choice }
     }
@@ -1322,13 +1600,18 @@ import UniformTypeIdentifiers
         requestedDownloadID = model.id
         notice = nil
         downloadSuccess = nil
+        if failedDownloadID == entry.id { failedDownloadID = nil }
         Task {
             defer { requestedDownloadID = nil; storageRevision += 1 }
             do {
                 try await PhoneModelDownloads.shared.download(model)
                 downloadSuccess = "\(entry.name) er hentet. Du kan vælge den nu."
             } catch is CancellationError { AppDiagnostics.record(CancellationError()); notice = "Download annulleret." }
-            catch { AppDiagnostics.record(error); notice = PhoneModelDownloads.failureMessage(for: error) }
+            catch {
+                AppDiagnostics.record(error)
+                failedDownloadID = entry.id
+                notice = PhoneModelDownloads.failureMessage(for: error) + " Brug “Prøv igen” ved modellen for at genoptage hentningen."
+            }
         }
     }
 
@@ -1386,7 +1669,12 @@ import UniformTypeIdentifiers
                             try downloader.delete(model)
                         } else { throw PhoneModelError.unavailable }
                         PhoneSpecialistRouter.forgetModel(PhoneModels.selectionID(for: id))
-                        if selected == id { selected = "apple" }
+                        if selected == id {
+                            // Fald tilbage til en model, der faktisk er klar,
+                            // i stedet for altid Apple — Apple kan være
+                            // utilgængelig på enheden.
+                            selected = PhoneModels.textOptions.first { $0.id != id && PhoneModels.isReady($0.id) }?.id ?? "apple"
+                        }
                     case .image(let file):
                         try ModelDiskStorage.delete(file, within: ModelDiskStorage.allowedImageRoots(MediaGenerationEnvironment.default.externalUrls))
                     }
@@ -1536,7 +1824,7 @@ import UniformTypeIdentifiers
                             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                                 ForEach(grouped[id] ?? [], id: \.id) { record in
                                     Text(record.role.title).font(.subheadline.bold())
-                                    FadedDetailText("Bekræftet \(record.verified) · leveret \(record.delivered) · fejlet \(record.failed)")
+                                    FadedDetailText([record.verified ? "Bekræftet" : "Ikke bekræftet", record.delivered ? "Leveret" : "Ikke leveret", record.failed ? "Fejlede" : "Ingen fejl"].joined(separator: " · "))
                                     FadedDetailText("Gode svar \(record.helpful) · dårlige svar \(record.corrected) · værktøjsfejl \(record.toolFailure)")
                                 }
                                 Button("Slet læring for modellen", systemImage: "trash", role: .destructive) {

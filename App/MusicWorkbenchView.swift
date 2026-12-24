@@ -162,6 +162,9 @@ import UniformTypeIdentifiers
             VStack(alignment: .leading, spacing: 14) {
                 Text(source.title).font(.headline)
                 if !bench.waveform.isEmpty {
+                    // Runde D (04B): bølgeformen er bygget af den rigtige lyd
+                    // (MusicWorkbench.waveform fra WorkbenchAudio.waveform).
+                    // Tryk et sted på den for at flytte uddragets start dertil.
                     GeometryReader { proxy in
                         Path { path in
                             let width = proxy.size.width / CGFloat(bench.waveform.count)
@@ -170,7 +173,17 @@ import UniformTypeIdentifiers
                                 path.addRoundedRect(in: CGRect(x: CGFloat(index) * width, y: (52-height)/2, width: max(1, width-1), height: height), cornerSize: CGSize(width: 1, height: 1))
                             }
                         }.fill(palette.cyan)
-                    }.frame(height: 52).accessibilityLabel("Bølgeform for den hentede lyd")
+                            .contentShape(Rectangle())
+                            .gesture(DragGesture(minimumDistance: 0).onEnded { drag in
+                                guard proxy.size.width > 0, source.seconds > 11 else { return }
+                                let fraction = min(1, max(0, drag.location.x / proxy.size.width))
+                                bench.start = min(fraction * source.seconds, max(0, source.seconds - 10))
+                            })
+                    }.frame(height: 52)
+                        .accessibilityLabel("Bølgeform for den hentede lyd. Tryk for at vælge start på uddraget.")
+                        .accessibilityValue("Start ved \(Int(bench.start)) sekunder")
+                    Text("Tryk på bølgeformen for at vælge, hvor uddraget starter.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Text("Uddrag · \(Int(bench.start))–\(Int(bench.start + bench.clipSeconds)) sek.").font(.subheadline.monospacedDigit())
                 if source.seconds > 11 {

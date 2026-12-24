@@ -191,6 +191,8 @@ struct BotPhoneActionReview: View {
     let botName: String
     let botID: UUID?
     let onApplied: (String) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @State private var store = EKEventStore()
     @State private var day: Date
     @State private var slots: [DateInterval] = []
@@ -222,6 +224,7 @@ struct BotPhoneActionReview: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion))
         .sheet(item: $review, onDismiss: { if receipt == nil && request.kind == nil { refresh = UUID() } }) { review in
             BotPhoneActionReview(action: review.action, jobID: review.id, botName: botName,
                                  requiresAvailableTime: request.kind == nil,
@@ -244,6 +247,7 @@ struct BotPhoneActionReview: View {
                                                   calendar: AgentCalendarAvailability.clock)
                 review = Review(id: request.id, action: action, suggestedDay: date)
             }
+            .buttonStyle(FadedPressStyle())
             .frame(minHeight: 44)
         }
     }

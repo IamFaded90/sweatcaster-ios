@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 
 @MainActor struct AssistantJobsView: View {
     let owner: UUID
@@ -77,6 +78,8 @@ import SwiftUI
 @MainActor struct UnifiedTasksView: View {
     let api: LiveAPI?
     var owner: UUID? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @ObservedObject private var chat = AssistantJobs.shared
     @ObservedObject private var studio = SongStudioSession.shared
     @ObservedObject private var phone = PhoneSongStudio.shared
@@ -99,7 +102,7 @@ import SwiftUI
             case .failed: .failed
             case .stopped: .stopped
             }
-            values.append(.init(id: "song:" + job.id.uuidString, source: .song, key: job.id, owner: job.owner,
+            values.append(.init(id: (job.isVideo ? "video:" : "song:") + job.id.uuidString, source: job.isVideo ? .video : .song, key: job.id, owner: job.owner,
                 title: job.title, detail: job.message, phone: job.phone, state: state, created: job.created))
         }
         if owner == nil {
@@ -124,13 +127,14 @@ import SwiftUI
         }
     }
     var body: some View {
+        let visibleItems = items
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 FadedSectionHeader("Alt dit arbejde", detail: "Arbejdsrum, browser, chat og musik samlet. Åbn en opgave for at se eller fortsætte arbejdet.")
                 Toggle("Kun igangværende og ventende", isOn: $onlyActive)
-                if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-                if items.isEmpty { FadedCard { FadedDetailText("Her kommer opgaver og færdige resultater frem. At åbne oversigten starter ingen ny opgave.") } }
-                ForEach(items) { item in
+                if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion)) }
+                if visibleItems.isEmpty { FadedCard { FadedDetailText("Her kommer opgaver og færdige resultater frem. At åbne oversigten starter ingen ny opgave.") }.transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion)) }
+                ForEach(visibleItems) { item in
                     FadedCard {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(item.title).font(.headline).lineLimit(2)
@@ -139,19 +143,20 @@ import SwiftUI
                             Text((item.phone ? "På iPhone" : "På PC") + ownerName(item)).font(.caption).foregroundStyle(.secondary)
                             Text(item.detail).font(.subheadline).lineLimit(5)
                             NavigationLink { destination(item) } label: { Text("Åbn opgaven").frame(minHeight: 44) }
-                            if item.source == .song, let record = chat.records.first(where: {
+                            if item.source == .song || item.source == .video, let record = chat.records.first(where: {
                                 $0.id == item.key && $0.owner == item.owner && $0.phone == item.phone
                             }) {
                                 if record.active { Button(record.phone ? "Stop" : "Stop statusvisning") { chat.stop(record) }.frame(minHeight: 44) }
                                 if record.state == .waiting { Button("Hent PC-status") { chat.resume(record, api: api) }.disabled(api?.queueTargetID != record.pcTarget).frame(minHeight: 44) }
-                                if let track = record.trackID, record.state == .completed {
+                                if let track = record.trackID, chat.mediaFile(record) != nil {
                                     Button("Afspil resultat", systemImage: "play.fill") { MusicPlayer.shared.play(.init(id: track, title: record.title, artist: "Skabt i FadedAI")) }.frame(minHeight: 44)
                                 }
                             }
                         }
                     }
                 }
-            }.padding(20).frame(maxWidth: 680).frame(maxWidth: .infinity)
+            }.animation(FadedMotion.navigationAnimation(reduceMotion: reduceMotion || calmMotion), value: visibleItems.isEmpty)
+            .padding(20).frame(maxWidth: 680).frame(maxWidth: .infinity)
         }.background { FadedBackground() }.navigationTitle("Opgaver og resultater").navigationBarTitleDisplayMode(.inline)
             .refreshable { await refresh() }
             .task {
@@ -165,7 +170,10 @@ import SwiftUI
         bots.first(where: { $0.id == item.owner }).map { " · " + $0.name } ?? ""
     }
     @ViewBuilder private func destination(_ item: UnifiedTaskItem) -> some View {
-        if item.source == .song, let id = item.key {
+        if let id = item.key, let bot = item.owner, item.source == .video || item.source == .song,
+           let job = chat.records.first(where: { $0.id == id && $0.owner == bot }), let thread = job.threadID {
+            ChatMediaResult(id: id, owner: bot, thread: thread, api: api).padding()
+        } else if item.source == .song, let id = item.key {
             let record = chat.records.first { $0.id == id && $0.owner == item.owner && $0.phone == item.phone }
             let pcJob = item.phone ? nil : studio.catalog?.jobs.first { $0.id == id }
             let target = record?.pcTarget ?? (pcJob == nil ? nil : studio.connectionID)
@@ -219,13 +227,19 @@ import SwiftUI
 }
 
 extension ChatView {
-    func handleSongJob(_ message: String) -> Bool {
+    func handleMediaJob(_ message: String, source: ReplySource) -> Bool {
         guard !demo, task == nil, stagedPhoto == nil, imageRevision == nil, attachedNote == nil, attachedQuote == nil,
-              AssistantSongRequest.accepts(message) else { return false }
+              let kind = ChatMediaKind.detect(message), kind != .picture else { return false }
+        guard source == .pc || source == .phone else { chatNotice = "Vælg iPhone eller PC til video og musik."; return true }
         do {
-            let receipt = try AssistantJobs.shared.startSong(owner: preferenceOwnerID, original: message,
-                context: workingContext(for: effectiveReplySource), api: api as? LiveAPI)
-            var turn = ChatTurn(prompt: message, createdAt: .now); turn.reply = receipt
+            let id = try AssistantJobs.shared.startMedia(kind, owner: preferenceOwnerID, thread: sessionID,
+                prompt: message, phone: source == .phone, api: api as? LiveAPI, context: workingContext(for: source))
+            var turn = ChatTurn(prompt: message, createdAt: .now)
+            turn.source = source == .phone ? "Telefon" : "PC"
+            turn.agentOwnerID = preferenceOwnerID
+            turn.mediaJobID = id
+            turn.reply = kind.rawValue + " fra chatten"
+            chatNotice = nil
             turns.append(turn); draft = ""; savedDraft = ""; composerFocused = false; dictation.stop(); save()
         } catch { chatNotice = error.localizedDescription }
         return true
@@ -289,16 +303,114 @@ extension AgentPhoneChat {
         return true
     }
 
-    func handleSongJob(_ message: String) -> Bool {
-        guard keepHistory, running == nil, nextDocument == nil, attachedPhoto == nil,
-              AssistantSongRequest.accepts(message) else { return false }
+    func handleMediaJob(_ message: String, source: Source) -> Bool {
+        guard keepHistory, running == nil, nextDocument == nil, attachedPhoto == nil, imageRevision == nil,
+              let kind = ChatMediaKind.detect(message), kind != .picture else { return false }
+        guard source == .pc || source == .phone else { notice = "Vælg iPhone eller PC til video og musik."; return true }
         do {
-            let receipt = try AssistantJobs.shared.startSong(owner: bot.id, original: message,
-                context: chatWorkingContext(source: source), api: api)
-            let turn = PrivateChatTurn(prompt: message, reply: receipt, botID: bot.id)
-            turns.append(turn); draft = ""; composerFocused = false; appleDictation.stop(); saveDraft()
-            try MigratedAppData.shared.saveRegularStudioTurns(MigratedAppData.shared.regularStudioTurns() + [turn])
+            let id = try AssistantJobs.shared.startMedia(kind, owner: bot.id, thread: transcriptSessionID,
+                prompt: message, phone: source == .phone, api: api, context: chatWorkingContext(source: source))
+            var turn = PrivateChatTurn(prompt: message, reply: kind.rawValue + " fra chatten", source: source.rawValue, botID: bot.id)
+            turn.mediaJobID = id
+            notice = nil
+            turns.append(turn)
+            persistChatTurn(turn)
+            draft = ""; composerFocused = false; appleDictation.stop(); saveDraft()
         } catch { notice = error.localizedDescription }
         return true
     }
+}
+
+/// The journal owns the task. This view only opens a verified, locally stored result.
+@MainActor struct ChatMediaResult: View {
+    let id: UUID
+    let owner: UUID
+    let thread: UUID
+    let api: LiveAPI?
+    @ObservedObject private var jobs = AssistantJobs.shared
+    @Environment(\.scenePhase) private var phase
+    @State private var player: AVPlayer?
+    @State private var removing = false
+    @State private var remote = false
+    @State private var pending = false
+    @State private var notice: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let job = jobs.records.first(where: { $0.id == id && $0.belongs(to: owner, thread: thread) }) {
+                Label(job.title, systemImage: job.isVideo ? "film" : "music.note").font(.headline)
+                if job.active {
+                    ProgressView(job.message)
+                    Button(job.phone ? "Stop" : "Stop statusvisning") { jobs.stop(job) }
+                } else if job.state == .completed {
+                    result(job)
+                } else {
+                    Text(job.message)
+                    if job.state == .waiting {
+                        Button("Hent PC-status") { jobs.resume(job, api: api) }
+                            .disabled(!jobs.canResume(job, api: api))
+                        if api?.queueTargetID != job.pcTarget { Text("Forbind den samme PC igen.").font(.caption) }
+                    }
+                }
+                if let notice { Text(notice).font(.footnote) }
+                if !job.active && job.state != .waiting && jobs.mediaFile(job) == nil &&
+                    (job.phone || job.state != .completed || job.pcRemoved == true) {
+                    Button("Fjern opgaven fra oversigten") { jobs.hide(job) }
+                }
+            } else { Text("Resultatet er ikke tilgængeligt i denne samtale.") }
+        }
+        .onDisappear { pause() }
+        .onChange(of: phase) { _, value in if value != .active { pause() } }
+        .buttonStyle(.borderless)
+    }
+
+    @ViewBuilder private func result(_ job: AssistantJobRecord) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let file = jobs.mediaFile(job) {
+                if let player {
+                    VideoPlayer(player: player).frame(height: job.isVideo ? 190 : 100)
+                        .onDisappear { player.pause() }
+                    Button("Luk afspiller") { pause() }
+                } else {
+                    Button(job.isVideo ? "Afspil video" : "Afspil sang", systemImage: "play.fill") {
+                        guard jobs.mediaFile(job) == file else { notice = "Filen er ikke tilgængelig."; return }
+                        let next = AVPlayer(url: file)
+                        player = next
+                        next.play()
+                    }.frame(minHeight: 44)
+                }
+                ShareLink(item: file) { Label("Hent en kopi", systemImage: "square.and.arrow.up").frame(minHeight: 44) }
+                Button("Slet fra iPhone", role: .destructive) { remote = false; removing = true }.frame(minHeight: 44)
+            } else { Text(job.removed == true ? "Slettet fra iPhone." : "Filen findes ikke længere på iPhone.") }
+            if !job.phone && job.pcRemoved != true {
+                Button("Slet fra PC", role: .destructive) { remote = true; removing = true }
+                    .disabled(api?.queueTargetID != job.pcTarget).frame(minHeight: 44)
+                if api?.queueTargetID != job.pcTarget { Text("Forbind den samme PC for at slette dér.").font(.caption) }
+            }
+        }.disabled(pending)
+        .confirmationDialog(remote ? "Slet fra PC?" : "Slet fra iPhone?", isPresented: $removing, titleVisibility: .visible) {
+            Button(remote ? "Slet fra PC" : "Slet fra iPhone", role: .destructive) {
+                notice = nil
+                if remote, let api {
+                    pending = true
+                    Task {
+                        defer { pending = false }
+                        do { try await jobs.deleteRemoteMedia(job, owner: owner, thread: thread, api: api) }
+                        catch { notice = "PC-sletningen kunne ikke bekræftes. Kontrollér filen på PC’en." }
+                    }
+                } else if !remote {
+                    pause()
+                    do { try jobs.deleteMedia(job, owner: owner, thread: thread) }
+                    catch { notice = error.localizedDescription }
+                }
+            }
+            Button("Annuller", role: .cancel) {}
+        } message: {
+            Text(remote ? "Kun resultatet på PC’en slettes. Kopier på iPhone bevares." :
+                (job.isVideo ? "Fjerner også videoen fra studiet. Kopier andre steder bevares." :
+                 "Fjerner også sangen fra biblioteket, favoritter og spillelister. Andre kopier bevares."))
+        }
+    }
+
+    private func pause() { player?.pause(); player = nil }
 }

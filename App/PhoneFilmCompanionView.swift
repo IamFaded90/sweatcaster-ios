@@ -27,6 +27,16 @@ import SwiftUI
     @State private var answer = ""
     @State private var notice: String?
     @State private var context: PhoneFilmContext?
+    // Runde D (05A/05F): seneste bekræftede genoptagelsespunkt + fortryd-data.
+    @State private var resumePoint: PhoneFilmResume.Point?
+    @State private var removedResume: [PhoneFilmResume.Point] = []
+    // Plan 5 (S12): seneste kendte nowPlaying-snapshot, så den sidste
+    // position kan gemmes eksplicit ved overgangen til nil.
+    @State private var lastKnownPlaying: PhoneFilmResume.Point?
+    // Plan 5 (05D): afventende, IKKE automatisk, overtagelse. claim kaldes
+    // først, når brugeren trykker "Bekræft overtagelse".
+    @State private var pendingTakeover: PhoneFilmResume.Point?
+    @State private var dismissedTakeoverID: String?
     @State private var operation: Task<Void, Never>?
     @State private var limit: Task<Void, Never>?
     @State private var busy = false
@@ -49,6 +59,43 @@ import SwiftUI
         return FadedPalette(theme: theme)
     }
 
+    // Runde D (05A/05E/05F): vises, når TV-forbindelsen er væk, men en
+    // bekræftet position findes. Positionen gemmes automatisk ved hvert
+    // playbackChanged med nowPlaying-data (ingen ekstra menu eller gem-tryk).
+    @ViewBuilder private var filmResumeCard: some View {
+        if CastLibraryBridge.nowPlaying == nil, let point = resumePoint {
+            FadedCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Forbindelsen til TV'et er væk", systemImage: "tv.slash").font(.headline)
+                    Text("Senest bekræftede position i \(point.title): " + AudioTranscript.clock(point.position)
+                        + " · på " + point.playerID + ". Positionen er gemt på telefonen og bruges, når du fortsætter.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    // QoL 05-3 (Plan 5): vis det sete forløb frem til punktet
+                    // på selve kortet, når der findes gemte uddrag for filmen.
+                    let seenText = PhoneFilmHistory.seen(through: .init(id: point.filmID, title: point.title, position: point.position))
+                    if !seenText.isEmpty {
+                        Text("Set indtil " + AudioTranscript.clock(point.position) + ":\n" + seenText)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(6)
+                    }
+                    HStack {
+                        Button("Fjern fra Fortsæt", role: .destructive) {
+                            removedResume = PhoneFilmResume.remove(filmID: point.filmID)
+                            resumePoint = nil
+                        }.frame(minHeight: 44)
+                        Spacer()
+                    }
+                }
+            }
+        }
+        if !removedResume.isEmpty {
+            Button("Fortryd fjernelse fra Fortsæt", systemImage: "arrow.uturn.backward") {
+                PhoneFilmResume.restore(removedResume)
+                resumePoint = PhoneFilmResume.latestOverall()
+                removedResume = []
+            }.frame(minHeight: 44)
+        }
+    }
+
     private var navigationTitle: String {
         switch initialPrompt {
         case .cast?: "Filmens rolleliste"
@@ -65,7 +112,41 @@ import SwiftUI
                     Text("Filmvennen på din iPhone").font(.title2.bold())
                     Text("Find skuespillerne, eller spørg om det, du allerede har set.")
                         .foregroundStyle(.secondary)
-                    if let current = CastLibraryBridge.nowPlaying { Label(current.title, systemImage: "tv").font(.headline) }
+                    if let current = CastLibraryBridge.nowPlaying {
+                        Label(current.title, systemImage: "tv").font(.headline)
+                        DisclosureGroup("Lyd og undertekster") {
+                            if let tracks = current.tracks, !tracks.isEmpty {
+                                ForEach(tracks) { track in
+                                    Label((track.subtitle ? "Undertekst · " : "Lyd · ") + track.label,
+                                          systemImage: track.active == true ? "checkmark.circle.fill" : "circle")
+                                }
+                            } else { Text("Modtageren har ikke oplyst nogen spor.") }
+                        }
+                    }
+                    filmResumeCard
+                    // Plan 5 (05D): eksplicit bekræftet overtagelse — kortet
+                    // vises, når afspilningen er flyttet til en anden
+                    // afspiller end den aktive; claim sker først ved tryk.
+                    if let pending = pendingTakeover {
+                        FadedCard {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("Afspilningen er flyttet til " + pending.playerID + ". Overtag her?", systemImage: "tv")
+                                    .font(.headline)
+                                Text("«\(pending.title)» spiller nu på " + pending.playerID + ". Den tidligere afspiller er stadig markeret som aktiv, indtil du bekræfter.")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                HStack {
+                                    Button("Bekræft overtagelse", systemImage: "checkmark.circle") {
+                                        PhoneFilmResume.claim(playerID: pending.playerID, filmID: pending.filmID)
+                                        self.pendingTakeover = nil
+                                    }.frame(minHeight: 44)
+                                    Button("Ikke nu") {
+                                        dismissedTakeoverID = pending.playerID + "|" + pending.filmID
+                                        self.pendingTakeover = nil
+                                    }.frame(minHeight: 44)
+                                }
+                            }
+                        }
+                    }
                     FadedCard {
                         VStack(alignment: .leading, spacing: 14) {
                             ViewThatFits {
@@ -165,6 +246,7 @@ import SwiftUI
                 .sheet(isPresented: $showModels) { PhoneModelsView() }
                 .sheet(isPresented: $showVoices) { NavigationStack { SettingsDownloadedVoices() } }
                 .onAppear {
+                    resumePoint = PhoneFilmResume.latestOverall()
                     contextVisible = true
                     guard !appliedInitialPrompt else { return }
                     appliedInitialPrompt = true
@@ -179,6 +261,37 @@ import SwiftUI
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playbackChanged)) { _ in
+                    // Runde D (05A/05E): gem den aktive afspillers egen position
+                    // som bekræftet genoptagelsespunkt, før et enhedsskift eller
+                    // et forbindelsestab kan nå at slette den.
+                    if let playing = CastLibraryBridge.nowPlaying {
+                        let point = PhoneFilmResume.Point(filmID: playing.resumeID, title: playing.title,
+                            episodeID: playing.episodeID, playerID: playing.route, position: playing.position,
+                            confirmed: true, updated: .now)
+                        PhoneFilmResume.remember(point)
+                        lastKnownPlaying = point
+                        // Plan 5 (05D/S03): ingen automatisk claim ved
+                        // afspillerskift. Kun når ingen afspiller er aktiv,
+                        // markeres den aktuelle direkte; ved afvigelse fra
+                        // den aktive afspiller afventes brugerens bekræftelse.
+                        if let active = PhoneFilmResume.activePlayer() {
+                            if active.playerID == playing.route {
+                                pendingTakeover = nil
+                            } else if dismissedTakeoverID != playing.route + "|" + playing.resumeID {
+                                pendingTakeover = point
+                            }
+                        } else {
+                            PhoneFilmResume.claim(playerID: playing.route, filmID: playing.resumeID)
+                        }
+                        resumePoint = PhoneFilmResume.latest(filmID: playing.resumeID, episodeID: playing.episodeID)
+                    } else {
+                        // Plan 5 (S12): gem den sidst kendte position
+                        // eksplicit ved overgangen til nil, før snapshot
+                        // nulstilles af resten af handleren.
+                        if let lastKnownPlaying { PhoneFilmResume.remember(lastKnownPlaying) }
+                        pendingTakeover = nil
+                        resumePoint = PhoneFilmResume.latestOverall()
+                    }
                     let current = CastLibraryBridge.nowPlaying
                     if current?.id != observedPlaybackID {
                         stop(); transcript = ""; answer = ""; context = nil

@@ -1,23 +1,11 @@
+import FadedAISpeakerRuntime
 import Foundation
 
 @MainActor enum AssistantCapabilityProbe {
     static func inspect(api: LiveAPI?, actions: Set<AssistantToolCatalog.ID>) async throws -> AssistantCapabilities {
         let memory = LocalCompute.headroom / 1_048_576
         let disk = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
-        var items = PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }.prefix(20).map { option in
-            AssistantCapabilities.Item(id: option.id, name: option.name, location: "iPhone", state:
-                AssistantCapabilities.modelState(installed: true, requiredMiB: GGUFPhoneModel.installed(id: option.id)?.memoryEstimateMiB,
-                            headroomMiB: memory, busy: LocalCompute.isRunning), detail: "Hentet; genkontrollér RAM ved start")
-        }
-        for model in StudioImageModel.allCases {
-            items.append(.init(id: model.id, name: model.title, location: "iPhone", state:
-                AssistantCapabilities.modelState(installed: model.isInstalled, requiredMiB: model.minimumWorkingMemoryMiB,
-                                                 headroomMiB: memory, busy: LocalCompute.isRunning), detail: "Billedmodel"))
-        }
-        items.append(.init(id: "song.phone", name: "ACE-Step", location: "iPhone",
-                           state: AssistantCapabilities.modelState(installed: PhoneSongStudio.shared.installed, requiredMiB: 3_800,
-                                headroomMiB: memory, busy: PhoneSongStudio.shared.busy || LocalCompute.isRunning),
-                           detail: "Sangmotor; RAM kontrolleres ved start"))
+        var items = FadedModelRegistry.phoneInventory(headroom: memory).map(\.item)
         items.append(.init(id: "web.phone", name: "Offentlig websøgning", location: "iPhone",
                            state: AgentInternetTools.phoneWebAvailable ? .unknown : .missing,
                            detail: AgentInternetTools.webProvider.title + " · internetforbindelsen kontrolleres ved opslag"))
@@ -30,7 +18,7 @@ import Foundation
                 _ = try await api.health()
                 items.append(.init(id: "pc", name: "PC", location: "PC", state: .ready, detail: "Health svarede nu"))
                 if let models = try? await api.v2Models() {
-                    items += models.models.prefix(20).map { .init(id: $0.id, name: $0.label, location: "PC", state: $0.available ? .ready : .missing, detail: $0.loaded ? "Indlæst" : "Ikke indlæst") }
+                    items += FadedModelRegistry.pcInventory(models.models).map(\.item)
                 }
                 if let songs = try? await api.songStudio() {
                     items.append(.init(id: "song.pc", name: "ACE-Step", location: "PC", state: songs.ready ? .ready : .missing, detail: songs.hasActiveJobs ? "Har igangværende job" : "Motorstatus hentet"))
@@ -47,5 +35,78 @@ import Foundation
         }
         try Task.checkCancellation()
         return .init(measuredAt: .now, headroomMiB: memory, freeDiskMiB: disk.map { $0 / 1_048_576 }, items: items)
+    }
+}
+
+extension FadedModelRegistry {
+    struct Entry {
+        let use: Use
+        let item: AssistantCapabilities.Item
+    }
+
+    static var installedText: [PhoneModels.TextOption] {
+        PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }
+    }
+
+    @MainActor static func chatImage(preferred: String) -> StudioImageModel? {
+        if let model = StudioImageModel(rawValue: preferred), model.isInstalled { return model }
+        return StudioImageModel.allCases.first(where: \.isInstalled)
+    }
+
+    @MainActor static func chatVideo(preferred: PhoneVideoStudio.Engine) -> PhoneVideoStudio.Engine? {
+        preferredAvailable(preferred, alternatives: PhoneVideoStudio.Engine.allCases) {
+            PhoneVideoStudio.isInstalled($0)
+        }
+    }
+
+    static func textVideoMode(_ catalog: PCStudioVideoCatalog) -> PCStudioVideoCatalog.Mode? {
+        catalog.modes.first { $0.photos == 0 && $0.ready && !$0.id.isEmpty }
+    }
+
+    @MainActor static func pcInventory(_ models: [V2Models.Entry]) -> [Entry] {
+        unique(models).map { model in
+            let eligible = PCModelSelection.usable(model)
+            let detail = eligible ? (model.loaded ? "Indlæst" : "Ikke indlæst") :
+                (model.requiresImageForChat ? "Kræver et billede" : "Ikke klar til tekstchat")
+            return Entry(use: .chat, item: .init(id: model.id, name: model.label, location: "PC",
+                        state: eligible ? .ready : .missing, detail: detail))
+        }
+    }
+
+    @MainActor static func phoneInventory(headroom: UInt64) -> [Entry] {
+        var entries: [Entry] = []
+        func add(_ use: Use, _ id: String, _ name: String, installed: Bool, required: UInt64? = nil,
+                 busy: Bool = false, detail: String? = nil) {
+            let state = AssistantCapabilities.modelState(installed: installed, requiredMiB: required,
+                headroomMiB: headroom, busy: busy || LocalCompute.isRunning)
+            entries.append(Entry(use: use, item: .init(id: id, name: name, location: "iPhone",
+                state: state, detail: detail ?? use.destination)))
+        }
+        for option in installedText {
+            add(.chat, option.id, option.name, installed: true, required: PhoneModels.minimumMemory(for: option.id))
+        }
+        for model in StudioImageModel.allCases {
+            add(.image, model.id, model.title, installed: model.isInstalled, required: model.minimumWorkingMemoryMiB)
+        }
+        let video = PhoneVideoStudio.shared
+        for engine in PhoneVideoStudio.Engine.allCases {
+            let current = video.engine == engine
+            add(.video, current ? "video.phone" : "video.phone." + engine.rawValue, engine.title,
+                installed: PhoneVideoStudio.isInstalled(engine),
+                required: engine == .fastWan ? 6_000 : video.length.baseWanMinimumMiB,
+                busy: video.busy, detail: current ? "Valgt i Videostudiet" : "Kan vælges i Videostudiet")
+        }
+        let song = PhoneSongStudio.shared
+        add(.song, "song.phone", "ACE-Step", installed: song.installed, required: 3_800, busy: song.busy)
+        let voices = AgentVoiceDownload.shared
+        add(.voice, "stemme-supertonic-original", "Supertonic 3", installed: voices.installed)
+        for pack in NativeVoicePack.allCases {
+            add(.voice, "stemme-native-" + pack.rawValue, pack.name, installed: pack.installed,
+                busy: voices.installing == pack)
+        }
+        for model in AgentWhisper.Model.allCases {
+            add(.dictation, "whisper-" + model.rawValue, "Whisper · " + model.title, installed: model.installed)
+        }
+        return entries
     }
 }

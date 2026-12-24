@@ -19,6 +19,7 @@ struct ChatTurn: Identifiable, Codable, Sendable {
     var imageName: String?
     var imageParentName: String?
     var imageRequest: Bool?
+    var mediaJobID: UUID? = nil
     var phoneTaskID: UUID?
     var agentOwnerID: UUID?
     var attachedFileName: String?
@@ -28,6 +29,7 @@ struct ChatTurn: Identifiable, Codable, Sendable {
     // Recorded only for attributed local Auto turns. Never inherited when
     // branching, copying a reply, or handing text to another provider.
     var specialistRole: String?
+    var autoModelReason: String?
     var imageReader: String?
 
     func permitsReplay(to destination: String, local: String) -> Bool {
@@ -48,7 +50,7 @@ struct ChatTurn: Identifiable, Codable, Sendable {
             }
             let previous = turns[index]
             guard previous.prompt == turn.prompt, previous.agentOwnerID == turn.agentOwnerID,
-                  previous.phoneTaskID == turn.phoneTaskID else { continue }
+                  previous.mediaJobID == turn.mediaJobID, previous.phoneTaskID == turn.phoneTaskID else { continue }
             // A later placeholder must not erase a reply already in this snapshot.
             var result = turn.reply.isEmpty && !previous.reply.isEmpty ? previous : turn
             result.favorite = turn.favorite ?? previous.favorite
@@ -57,6 +59,9 @@ struct ChatTurn: Identifiable, Codable, Sendable {
             result.attachedFileName = turn.attachedFileName ?? previous.attachedFileName
             if result.replyModelID == previous.replyModelID {
                 result.specialistRole = result.specialistRole ?? previous.specialistRole
+                if result.source == "Telefon", previous.source == "Telefon", result.branchSource == nil {
+                    result.autoModelReason = result.autoModelReason ?? previous.autoModelReason
+                }
                 result.imageReader = result.imageReader ?? previous.imageReader
             }
             if result.imageRequest == true && result.notice == nil {
@@ -68,15 +73,20 @@ struct ChatTurn: Identifiable, Codable, Sendable {
         return turns
     }
 
-    static func upsertOutbox(_ turn: Self, in turns: inout [Self]) {
+    @discardableResult
+    static func upsertOutbox(_ turn: Self, in turns: inout [Self]) -> Bool {
         guard let index = turns.firstIndex(where: { $0.id == turn.id }) else {
             turns.append(turn)
-            return
+            return true
         }
+        guard turns[index].prompt == turn.prompt, turns[index].phoneTaskID == nil,
+              turns[index].agentOwnerID == nil || turns[index].agentOwnerID == turn.agentOwnerID else { return false }
+        turns[index].agentOwnerID = turn.agentOwnerID
         turns[index].reply = turn.reply
         turns[index].notice = turn.notice
         turns[index].source = turn.source
         turns[index].replyModelID = turn.replyModelID
+        return true
     }
 }
 
@@ -359,7 +369,7 @@ enum ChatArchive {
     @MainActor static func appendOutboxTurn(_ turn: ChatTurn, to sessionID: UUID) -> Bool {
         let session = sessions().first { $0.id == sessionID }
         var turns = session?.turns ?? []
-        ChatTurn.upsertOutbox(turn, in: &turns)
+        guard ChatTurn.upsertOutbox(turn, in: &turns) else { return false }
         return append(SavedAgentSession(id: sessionID, turns: turns, toolSteps: session?.toolSteps ?? [],
                                         pending: false, routeChoice: session?.routeChoice, activeOwnerID: session?.activeOwnerID))
     }
@@ -466,37 +476,13 @@ private struct ChatAgentActivity: View {
     }
 }
 
-struct CloudModelSettings: View {
-    @State private var draft = ""
-    @State private var hasKey = CloudModelKey.exists()
-    @State private var notice: String?
-
+@MainActor struct CloudModelSettings: View {
     var body: some View {
-        DisclosureGroup("Valgfri xAI-nøgle") {
-            Text("Nøglen gemmes i iPhones Keychain. Vælg Grok i chatten for at sende til xAI. Forbruget kan koste penge.")
-                .font(.caption).foregroundStyle(.secondary)
-            SecureField("xAI API-nøgle", text: $draft)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button("Gem nøgle") {
-                do {
-                    try CloudModelKey.save(draft)
-                    ConnectionLedger.shared.record(.forget, for: .grok)
-                    draft = ""
-                    notice = "Nøglen er gemt på telefonen."
-                } catch { AppDiagnostics.record(error); notice = "Nøglen kunne ikke gemmes." }
-            }.disabled(draft.isEmpty)
-            if hasKey {
-                RemoveConnectionButton(service: .grok) {
-                    CloudModelKey.remove()
-                    if !CloudModelKey.exists() { ConnectionLedger.shared.record(.forget, for: .grok) }
-                    notice = CloudModelKey.exists() ? "Nøglen kunne ikke fjernes." : "Nøglen er fjernet."
-                }
+        FadedCard(accent: FadedBrand.pc) {
+            VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                FadedDetailText("Brug en xAI-nøgle til Grok. Chatforbrug kan koste penge.")
+                PhoneAPIKeyForm(fixed: .grok)
             }
-            if let notice { Text(notice).font(.caption) }
-        }
-        .onAppear { hasKey = CloudModelKey.exists() }
-        .onReceive(NotificationCenter.default.publisher(for: CloudModelKey.didChange)) { _ in
-            hasKey = CloudModelKey.exists()
         }
     }
 }

@@ -51,6 +51,70 @@ enum PhoneConnection: String, CaseIterable, Identifiable {
     }
 }
 
+/// A report lives in the view. No account IDs, raw errors or credentials belong in it.
+struct PhoneDiagnostic: Identifiable {
+    enum State: Equatable { case verified, attention, localOnly, optional }
+    enum Route: Equatable {
+        case models, storage, voices, settings, apple, web, pc
+        case provider(PhoneConnection), direct(String)
+    }
+    let title: String
+    let state: State
+    let message: String
+    let route: Route
+    var id: String { title }
+
+    init(_ title: String, _ state: State, _ message: String, _ route: Route) {
+        self.title = title
+        self.state = state
+        self.message = message
+        self.route = route
+    }
+
+    static func pc(status: String, version: String) -> Self {
+        guard status == "ok", version == "1" else {
+            return .init("PC", .attention, "PC’en svarer med en anden status eller version. Kontrollér PC-appen.", .pc)
+        }
+        return .init("PC", .verified, "PC-appen svarer på statustjek. Login og biblioteker er ikke testet.", .pc)
+    }
+
+    static func model(ready: Bool, available: UInt64, required: UInt64, busy: Bool) -> Self {
+        guard ready else {
+            return .init("Lokal chatmodel", .attention, "Den valgte model er ikke klar. Vælg en tilgængelig model, eller hent en ny.", .models)
+        }
+        if busy {
+            return .init("Lokal chatmodel", .localOnly, "Modellen er tilgængelig. Vent med at måle ledig RAM, til den aktuelle opgave er færdig.", .models)
+        }
+        let enough = available >= required
+        let detail = "Anslået ledig RAM er \(available) MiB. Modellen kræver cirka \(required) MiB."
+        return .init("Lokal chatmodel", enough ? .verified : .attention,
+                     enough ? "Modellen er tilgængelig. " + detail : detail + " Prøv en mindre model.", .models)
+    }
+
+    static func login(_ title: String, service: String, exists: Bool, expired: Bool, renewable: Bool) -> Self {
+        guard exists else {
+            return .init(title, .attention, "Den lokale adgang mangler. Forbind tjenesten igen.", .direct(service))
+        }
+        if expired && !renewable {
+            return .init(title, .attention, "Adgangen er udløbet. Log ind igen.", .direct(service))
+        }
+        let detail = expired ? "Adgangen skal fornyes ved næste brug." : "Opsætningen findes på iPhone."
+        return .init(title, .localOnly, detail + " Tjenesten er ikke kontaktet.", .direct(service))
+    }
+
+    static func unavailable(_ service: PhoneConnection, error: Error) -> Self {
+        let detail: String
+        if let network = error as? URLError, network.code == .notConnectedToInternet {
+            detail = "Ingen internetforbindelse. Tjek Wi-Fi eller mobildata, og prøv igen."
+        } else if let network = error as? URLError, network.code == .timedOut {
+            detail = "Tjenesten svarede ikke i tide. Prøv igen, før du skifter nøgle."
+        } else {
+            detail = "Kunne ikke bekræfte adgang. Tjek forbindelsen og den valgte konto."
+        }
+        return .init(service.rawValue, .attention, detail, .provider(service))
+    }
+}
+
 /// A replacement or removal invalidates both ongoing diagnostics and older
 /// operations. A late server response may never recreate credentials.
 @MainActor final class ConnectionLedger {

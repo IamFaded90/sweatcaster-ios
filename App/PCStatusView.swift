@@ -2,12 +2,14 @@
 
 import Foundation
 import SwiftUI
+import UIKit
 
 struct PCStatusView: View {
     let api: LiveAPI?
     let commentaryEnabled: Bool
     @Environment(\.fadedPalette) private var palette
     @State private var refreshCount = 0
+    @State private var reportCopied = false
     @State private var snapshot: Snapshot?
     @State private var setupResult: PCSetupReceipt?
     @State private var samples: [ConnectionSample] = []
@@ -41,10 +43,23 @@ struct PCStatusView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.section) {
                 FadedSignature()
-                ShareLink(item: statusReport) {
+                // S19: delevejen bruger den samme rensede rapport som kopiér-knappen.
+                ShareLink(item: sanitizedErrorReport) {
                     Label("Del fejlstatus", systemImage: "square.and.arrow.up").frame(minHeight: 44)
                 }
+                // 11E (Runde B): kopiér den samme rapport med ét tryk.
+                // Rapporten renses først (se sanitizedErrorReport), så
+                // nøgler, tokens og lange hemmelige strenge aldrig kopieres.
+                Button(reportCopied ? "Fejlrapport kopieret" : "Kopiér fejlrapport",
+                       systemImage: reportCopied ? "checkmark" : "doc.on.doc") {
+                    UIPasteboard.general.string = sanitizedErrorReport
+                    reportCopied = true
+                }
+                .frame(minHeight: 44)
+                Text("Rapporten indeholder kun versioner og status — ingen nøgler eller adgangskoder.")
+                    .font(.caption).foregroundStyle(palette.secondary)
                 if let api {
+                    selectedPCHeader(api)
                     PCLiveMetrics(api: api, refreshCount: refreshCount)
                     PCSetupOverview(api: api, refreshCount: refreshCount, status: $setupResult)
                     if let snapshot, snapshot.request == request {
@@ -68,7 +83,7 @@ struct PCStatusView: View {
         .navigationTitle("PC-status")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button("Tjek opsætning igen", systemImage: "arrow.clockwise") { refreshCount += 1 }
+            Button("Tjek PC'en igen", systemImage: "arrow.clockwise") { refreshCount += 1 }
                 .disabled(api == nil)
         }
         .task(id: request) { await refresh() }
@@ -90,6 +105,49 @@ struct PCStatusView: View {
         lines += (current?.rows ?? []).map { "\($0.feature.title) · \($0.status)" }
         if let setup { lines += setup.reportLines }
         return lines.joined(separator: "\n")
+    }
+
+    /// 11E: statusReport bygges kun af versioner og statustekster, men
+    /// renses alligevel som et ekstra værn, før den kopieres: alt, der
+    /// ligner en nøgle/et token (nøgleord + værdi, Bearer-strenge og lange
+    /// hex/base64-strenge), erstattes med "[skjult]".
+    private var sanitizedErrorReport: String {
+        var text = statusReport
+        let patterns = [
+            #"(?i)(token|nøgle|key|secret|password|adgangskode)\s*[:=]\s*\S+"#,
+            #"(?i)bearer\s+\S+"#,
+            #"\b[0-9a-fA-F]{32,}\b"#,
+            #"\b[A-Za-z0-9_\-]{40,}\b"#
+        ]
+        for pattern in patterns {
+            text = text.replacingOccurrences(of: pattern, with: "[skjult]", options: .regularExpression)
+        }
+        return text
+    }
+
+    // Board 08, screen 01: the selected PC is identified at the top with pairing,
+    // route and the latest measurement. The status badge only turns green from an
+    // actual successful measurement, so a powered-off PC never looks live.
+    private func selectedPCHeader(_ api: LiveAPI) -> some View {
+        let latest = samples.first
+        return FadedCard(size: .standard, accent: palette.cyan) {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                Label("Valgt PC", systemImage: "desktopcomputer").font(FadedTypography.action)
+                Text("Parret PC via \(api.server.profile.route)")
+                    .font(.footnote).foregroundStyle(palette.secondary)
+                if let latest {
+                    FadedBadge(latest.milliseconds == nil ? "Intet svar" : "Forbundet",
+                               tone: latest.milliseconds == nil ? .warning : .success)
+                    Text("Sidste måling \(latest.checkedAt.formatted(date: .omitted, time: .shortened)) · \(latest.status)")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                } else {
+                    FadedBadge("Ikke målt endnu", tone: .info)
+                    Text("Forbindelsen til den valgte PC måles, når siden åbnes.")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func connectionRow(_ latest: ConnectionSample) -> some View {

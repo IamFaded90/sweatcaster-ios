@@ -8,6 +8,7 @@ enum AgentInternetPayload {
         let url: URL
         let text: String
         let readPage: Bool
+        var publishedAt: String? = nil
     }
     struct Mail {
         let id, sender, subject, timestamp: String
@@ -46,7 +47,8 @@ enum AgentInternetPayload {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             return Page(title: String(((row["title"] as? String) ?? url.host ?? "Kilde").prefix(300)),
-                        url: url, text: String(text.prefix(extracted ? 8_000 : 1_400)), readPage: extracted)
+                        url: url, text: String(text.prefix(extracted ? 8_000 : 1_400)), readPage: extracted,
+                        publishedAt: (row["published_date"] ?? row["publishedAt"]) as? String)
         }
         guard !pages.isEmpty else { throw Failure.noSources }
         return Array(pages.prefix(5))
@@ -106,7 +108,8 @@ enum AgentInternetPayload {
                     return clean.isEmpty ? nil : clean
                 }.joined(separator: " · ")
                 guard !excerpt.isEmpty, seen.insert(url).inserted else { continue }
-                pages.append(.init(title: String(header[0].prefix(300)), url: url, text: String(excerpt.prefix(1_400)), readPage: false))
+                pages.append(.init(title: String(header[0].prefix(300)), url: url, text: String(excerpt.prefix(1_400)), readPage: false,
+                                   publishedAt: String(header[2].dropFirst(11).prefix(40))))
                 if pages.count == 5 { return pages }
             }
         }

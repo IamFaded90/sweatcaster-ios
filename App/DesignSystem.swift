@@ -59,6 +59,27 @@ enum FadedAppearance: String, CaseIterable {
     }
 }
 
+// 20E (Plan 5, kort 022): farvenuance som @AppStorage-værdi. Nøglen bor
+// her som en udvidelse, fordi AppStorageKeys.swift ikke er en del af
+// denne gruppes filer; navnet og værdien er den aftalte "appearance.hue".
+extension AppStorageKeys {
+    static var appearanceHue: String { "appearance.hue" }
+}
+
+/// Standarden 0 grader er præcis det nuværende, godkendte blå→lilla-
+/// forløb. Skyderen i Indstillinger forskubber kun nuancen omkring det
+/// udgangspunkt via hueRotation — ingen nye temaer eller farver indføres.
+enum FadedAppearanceHue {
+    static let standard: Double = 0
+    static let range: ClosedRange<Double> = -60...60
+}
+
+// 20A-undtagelse (dokumenteret ved sweepet): Color(red:)-literalerne i
+// FadedColors og FadedBrand HERUNDER er selve de fælles tokens, som alle
+// skærmflader skal bruge — de er definitionerne, ikke skærm-krom, der
+// duplikerer dem. Det samme gælder FadedBackground.Variant.accent og de
+// faste variantflader længere nede: de er variantens identitetsfarver
+// (indhold), ikke baggrunds-krom. Derfor erstattes de ikke med sig selv.
 enum FadedColors {
     static let deep = Color(red: 13 / 255, green: 14 / 255, blue: 18 / 255)
     static let gradientEnd = Color(red: 18 / 255, green: 19 / 255, blue: 26 / 255)
@@ -160,9 +181,12 @@ enum FadedBrand {
     static let pc = Color(red: 129 / 255, green: 190 / 255, blue: 255 / 255)
     static let destructive = Color(red: 255 / 255, green: 114 / 255, blue: 98 / 255)
 
-    static let gradient = LinearGradient(colors: [Color(red: 0.87, green: 0.81, blue: 1),
-                                                  Color(red: 0.77, green: 0.66, blue: 0.98)],
-                                         startPoint: .top, endPoint: .bottom)
+    // Keep existing surfaces stable. New themed controls may provide their own endpoints.
+    static func accentGradient(from start: Color, to end: Color) -> LinearGradient {
+        LinearGradient(colors: [start, end], startPoint: .top, endPoint: .bottom)
+    }
+    static let gradient = accentGradient(from: Color(red: 0.87, green: 0.81, blue: 1),
+                                         to: Color(red: 0.77, green: 0.66, blue: 0.98))
 }
 
 private struct FadedPaletteKey: EnvironmentKey {
@@ -239,9 +263,17 @@ struct FadedBackground: View {
 
     var variant: Variant = .standard
     @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var surfaceContrast
     @Environment(\.fadedPalette) private var palette
     @Environment(\.fadedLookPreset) private var lookPreset
+    // 20E: brugerens farvenuance. Kun .faded-temaets forløb roteres —
+    // Dag og OLED beholder deres faste flader uændret.
+    @AppStorage(AppStorageKeys.appearanceHue) private var appearanceHue = FadedAppearanceHue.standard
+
+    private var hueShift: Double {
+        palette.theme == .faded ? appearanceHue - FadedAppearanceHue.standard : 0
+    }
 
     private var surface: Color {
         switch (palette.theme, variant) {
@@ -259,8 +291,38 @@ struct FadedBackground: View {
         }
     }
 
+    @ViewBuilder private var baseLayer: some View {
+        if opaque {
+            // Plan 4 runde E (20A/20D): ved reduceret gennemsigtighed
+            // erstattes det lagdelte blå→lilla forløb af variantens
+            // faste, ugennemsigtige flade — samme farveidentitet, men
+            // intet indhold skal kunne skinne igennem baggrunden.
+            surface
+        } else if palette.theme == .faded && variant == .standard {
+            // Visuel runde (22.12.2026): boardsenes samlede blå-til-lilla
+            // skærmforløb som fælles baggrund for .faded-temaet. Dag, OLED
+            // og områdevarianterne beholder deres hidtidige flader uændret.
+            FadedBoardTheme.screenGradient
+        } else if palette.theme == .faded {
+            // Færdiggørelsesrunde (22.12.2026): board-forløbet nu også under
+            // områdevarianterne (landsby, terminal, arkade, klip, studie,
+            // samtale, agenter, sider, privat chat) i .faded-temaet.
+            // Variantens egen overfladefarve lægges tonet ovenpå, så hver
+            // variant beholder sin identitet, mens det samlede blå-til-lilla
+            // forløb går igennem. Dag og OLED er bevidst urørte, og
+            // tekstur-, preset- og kontrast-overlagene ovenfor gælder
+            // fortsat uændret.
+            ZStack {
+                FadedBoardTheme.screenGradient
+                surface.opacity(0.62)
+            }
+        } else {
+            surface
+        }
+    }
+
     var body: some View {
-        surface
+        baseLayer
             .overlay {
                 if palette.theme != .oled {
                     LinearGradient(colors: [palette.text.opacity(0.025), .clear],
@@ -278,7 +340,9 @@ struct FadedBackground: View {
             }
             .overlay {
                 // Presets keep their pattern, but must not swallow the motion setting.
-                if palette.theme != .oled && !opaque && surfaceContrast != .increased {
+                // Runde E (20D): systemets reducerede bevægelse gælder også
+                // her — røgen er bevægelse og vises ikke, når den er slået til.
+                if palette.theme != .oled && !opaque && !reduceMotion && surfaceContrast != .increased {
                     FadedBlueWallpaper().opacity(palette.isDark ? 0.21 : 1)
                     if variant != .standard {
                         RadialGradient(colors: [variant.accent.opacity(palette.isDark ? 0.085 : 0.095), .clear],
@@ -292,6 +356,9 @@ struct FadedBackground: View {
                                    startRadius: 14, endRadius: 420)
                 }
             }
+            // 20E: nuanceforskydningen lægges på hele baggrundsforløbet
+            // (0 grader = det godkendte blå→lilla-udgangspunkt).
+            .hueRotation(.degrees(hueShift))
             .ignoresSafeArea()
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -321,9 +388,20 @@ struct FadedBackground: View {
 }
 
 /// The same smoked-glass artwork and motion settings used by Film.
+/// Runde E (20D): røgen er en animeret, gennemsigtig effekt, så den
+/// vises ikke ved systemets reducerede bevægelse eller reducerede
+/// gennemsigtighed — uanset hvilket kaldested der bruger tapetet.
+/// Baggrunden under tapetet (FadedBackground) står tilbage som fast flade.
 struct FadedBlueWallpaper: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
-        BlueGlassSmoke()
+        if reduceMotion || reduceTransparency {
+            Color.clear
+        } else {
+            BlueGlassSmoke()
+        }
     }
 }
 

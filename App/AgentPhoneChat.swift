@@ -92,6 +92,7 @@ import UIKit
     @State var showOfflineSetup = false
     @State var showPhoneConnections = false
     @State var startOfflineAfterSetup = false
+    @State private var showPreparedResults = false
     @State var showEverydayTools = false
     @State var showAgentShortcuts = false
     @State var selectedAgentShortcut: (() -> Void)?
@@ -105,6 +106,8 @@ import UIKit
     @State var pickingTaskFiles = false
     @State var taskFileImport: Task<Void, Never>?
     @State var showTranscript = false
+    let transcriptSessionID: UUID
+    @State var transcriptPauseRevision = 0
     @State var showRecordingTranscript = false
     @State var translating: PrivateChatTurn?
     @State var gmailDraft: PrivateChatTurn?
@@ -127,6 +130,9 @@ import UIKit
     @State var listeningTask: Task<Void, Never>?
     @State var voiceRun = UUID()
     @State var pcVoiceReplyID: UUID?
+    // Runde C (03E/03F): fortryd seneste diktering og fortsæt afbrudt oplæsning.
+    @State var dictationUndo: AgentDictationUndo?
+    @State var voiceResumeTurnID: UUID?
     @State var spokenLanguage = "da-DK"
     @StateObject var speech = SpeechBox()
     @StateObject var kokoro = ChristelPlayer()
@@ -134,7 +140,8 @@ import UIKit
     init(bot: VillageBot, api: LiveAPI? = nil, startsOnPhone: Bool = false, opensAction: UUID? = nil,
          instagramPrompt: String? = nil, instagramPhoto: Data? = nil,
          sharedAttachment: AgentShareAttachment? = nil, sharedPhoto: SharedPhoto? = nil, draftPreview: DraftPreview? = nil,
-         showsVoiceControls: Bool = false) {
+         showsVoiceControls: Bool = false, parentSessionID: UUID? = nil) {
+        self.transcriptSessionID = parentSessionID ?? bot.id
         _showingComposerActions = State(initialValue: showsVoiceControls)
         self.bot = bot
         self.api = api
@@ -204,7 +211,7 @@ import UIKit
         if openRouterCloud.enabled {
             result.append(contentsOf: openRouterCloud.models.map { .init(id: $0, title: OpenRouterCloud.title($0)) })
         }
-        return result
+        return FadedModelRegistry.unique(result)
     }
 
     var sourceModels: [Model] { source == .phone ? models : source == .pc ? pcModels : cloudModels }
@@ -231,6 +238,9 @@ import UIKit
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     AgentSpeakingStage(bot: bot, listening: appleDictation.active || whisper.active, thinking: running != nil, api: api)
+                    if whisper.active, !whisper.livePreview.isEmpty {
+                        Text("Foreløbig tekst · " + whisper.livePreview).font(.callout).foregroundStyle(.secondary)
+                    }
                     if keepHistory {
                         AssistantJobsView(owner: bot.id, api: api,
                                           taskID: source == .phone ? turns.last?.phoneTaskID : nil)
@@ -297,6 +307,13 @@ import UIKit
                 let live = turn.phoneTaskID.flatMap { latest[$0] } == turn.id
                 let record = turn.phoneTaskID.flatMap { records[$0] }
                 agentChatEntry(presentedTurn(turn, task: live ? record : nil), liveAnswer: live)
+                if turn.source == PhoneServiceAccess.statusSource, turn.botID == bot.id, turn.id == turns.last?.id {
+                    GmailStatusActions(owner: bot.id)
+                }
+                if live, let record, record.owner == bot.id, turn.botID == nil || turn.botID == bot.id {
+                    PhoneServiceRepairLink(task: record, activeTurn: turn.id == turns.last?.id)
+                    AgentConnectPrompt(task: record)
+                }
                 if let gmailCheck, gmailCheck.afterTurn == turn.id { gmailCard(gmailCheck) }
             }
         }
@@ -331,6 +348,7 @@ import UIKit
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
+            Button("Forberedt til dig", systemImage: "tray.full") { showPreparedResults = true }
             Button("Hverdagsværktøjer", systemImage: "wrench.and.screwdriver") { showEverydayTools = true }
                 .disabled(running != nil)
         }
@@ -372,6 +390,24 @@ import UIKit
                 tasteChoices
                 Button("Annuller", role: .cancel) {}
             }
+            .sheet(isPresented: $showPreparedResults) {
+                NavigationStack {
+                    ClaudePreparedResultsView(chatSession: transcriptSessionID,
+                        currentBotProvider: ClaudeChatBotProvider(currentBot: .init(id: bot.id, name: bot.name)),
+                        approvalGateway: ClaudeChatReviewGateway(owner:bot.id,session:transcriptSessionID) { id,digest in
+                            guard keepHistory, let live = turns.first(where:{ $0.id == id && $0.botID == bot.id }),
+                                  let action = live.agentAction, action.receipt == nil,
+                                  action.reviewSession == transcriptSessionID, action.reviewDigest == digest,
+                                  let saved = MigratedAppData.shared.regularStudioTurns().first(where:{ $0.id == id && $0.botID == bot.id }),
+                                  saved.prompt == live.prompt, saved.agentAction?.reviewDigest == digest else { return false }
+                            openAgentAction = id
+                            showPreparedResults = false
+                            return true
+                        })
+                        .id(transcriptSessionID)
+                        .toolbar { Button("Luk") { showPreparedResults = false } }
+                }
+            }
             .sheet(isPresented: $showEverydayTools) { everydayToolsSheet }
             .sheet(isPresented: $showRouteSettings, onDismiss: {
                 if showOfflineSetupAfterRouteSettings {
@@ -399,7 +435,28 @@ import UIKit
         case .scanDocument: DocumentScanView(bot: bot, model: selectedModel)
         case .audioJournal: AudioJournalView(bot: bot, model: selectedModel)
         case .capture: CaptureReviewView(bot: bot, model: selectedModel) { receipt in addAgentAction("Fang og følg op", kind: .workflow("Kilde og opfølgning"), receipt: receipt, source: "iPhone") }
-        case .memory(let sources): AgentMemoryView(bot: bot, highlighted: sources)
+        case .memory(let sources): AgentMemoryView(bot: bot, highlighted: sources, sessionID: bot.id, onOpenSource: { turnID in
+            // Plan 5 (18B): luk hukommelsesarket og rul til kildeturnen
+            // via den eksisterende openAgentAction-rulning i
+            // samtalevisningen.
+            // Plan 9 (F023): sessionID er samme nøgle (bot.id), som
+            // afsendelsesvejen bruger til ThreadPause, så visningen kan
+            // vise trådlaget for netop denne samtale.
+            interactiveTool = nil
+            openAgentAction = turnID
+        })
+        case .answerBasis(let turnID): AnswerBasisView(
+            bot: bot,
+            turn: turns.first(where: { $0.id == turnID }),
+            onOpenSource: { sourceTurnID in
+                // Samme mønster som .memory: luk arket og rul til
+                // kildeturnen. Kladden og resten af chatten røres ikke.
+                interactiveTool = nil
+                openAgentAction = sourceTurnID
+            },
+            onOpenMemory: { sources in
+                interactiveTool = .memory(sources)
+            })
         case .linux(let query):
             AgentLocalCodeView(bot: bot, model: selectedModel, initial: query, linux: true) { file in
                 addAgentAction("Linux", kind: .workflow("Linux på iPhone"),
@@ -505,7 +562,7 @@ import UIKit
             NavigationStack {
                 let roster = (try? MigratedAppData.shared.loadBots().get()) ?? []
                 BotComputerView(bot: bot, roster: roster, api: api, initialPrompt: goal)
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { interactiveTool = nil } } }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { interactiveTool = nil } } }
             }
         case .phoneScreen(let prompt):
             AgentScreenShareView(api: api, bot: bot, prompt: prompt) { image, question in
@@ -520,7 +577,7 @@ import UIKit
             if let api {
                 NavigationStack {
                     AgentBuiltTools(api: api, initialBrief: prompt, buildsOnOpen: !prompt.isEmpty)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { interactiveTool = nil } } }
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { interactiveTool = nil } } }
                 }
             }
             else {
@@ -531,7 +588,7 @@ import UIKit
                 }
             }
         case .window(let prompt):
-            AgentWindowHelp(api: api, botName: bot.name, prompt: prompt) { receipt in
+            AgentWindowHelp(api: api, botName: bot.name, bot: bot, prompt: prompt) { receipt in
                 addAgentAction(prompt, kind: .workflow("PC-opgave"), receipt: receipt, source: "PC")
             }
         case .taste(let target, let kind):
@@ -629,9 +686,16 @@ import UIKit
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+                // Runde C (03F): husk beskeden før stop, så oplæsningen kan
+                // fortsættes fra sidste sætning, når opkaldet er slut.
+                let interruptedTurn = pcVoiceReplyID
                 stopVoice()
+                if let interruptedTurn, kokoro.hasResumePoint {
+                    voiceResumeTurnID = interruptedTurn
+                }
             }
-            .onReceive(kokoro.$notice) { if let message = $0 { notice = message } }
+            .onReceive(NotificationCenter.default.publisher(for: SwiftletPack.didChange)) { _ in if running == nil { loadModels() } }
+        .onReceive(kokoro.$notice) { if let message = $0 { notice = message } }
     }
 
     private var persistedConversation: some View {
@@ -696,7 +760,7 @@ import UIKit
         do {
             let catalog = try await api.v2Models()
             try Task.checkCancellation()
-            pcModels = PCModelSelection.installed(in: catalog).filter(PCModelSelection.usable)
+            pcModels = FadedModelRegistry.unique(PCModelSelection.installed(in: catalog).filter(PCModelSelection.usable))
                 .map { Model(id: $0.id, title: $0.label) }
             selectedPCModel = rememberedPCModel.isEmpty ? (pcModels.first?.id ?? "") : rememberedPCModel
             pcCatalogTarget = api.queueTargetID

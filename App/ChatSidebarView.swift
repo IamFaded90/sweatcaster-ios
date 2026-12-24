@@ -7,6 +7,8 @@ import SwiftUI
 struct ChatSidebarView: View {
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @Binding var query: String
     let mascot: String
     let sessions: [SavedAgentSession]
@@ -74,9 +76,11 @@ struct ChatSidebarView: View {
                 } else if showArchive && visible.isEmpty {
                     historyEmptyState(icon: "archivebox", title: "Arkivet er tomt",
                                       detail: "Brug menuen på en samtale for at arkivere den.")
+                        .transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion))
                 } else if visible.isEmpty {
                     historyEmptyState(icon: "bubble.left.and.bubble.right", title: "Ingen samtaler endnu",
                                       detail: "Dine samtaler og kladder kommer frem her.")
+                        .transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion))
                 } else {
                     let groups = grouped(visible)
                     if visible.contains(where: { $0.id == selectedID }) { messageIndex }
@@ -90,6 +94,7 @@ struct ChatSidebarView: View {
             .padding(FadedSpacing.edge)
             .frame(maxWidth: 620)
             .frame(maxWidth: .infinity)
+            .animation(FadedMotion.navigationAnimation(reduceMotion: reduceMotion || calmMotion), value: showArchive)
         }
         .task(id: key) {
             guard !key.text.isEmpty else { found = []; foundFor = nil; return }
@@ -437,7 +442,7 @@ extension ChatView {
         busyPCTurn = nil
         inFlightAutoRoute = nil
         refreshHistorySessions()
-        reloadOutbox()
+        activateOutboxOwner()
         scrollRequest += 1
         return true
     }

@@ -78,6 +78,10 @@ enum BrowserWork {
         var source: URL?
         var proof: Proof?
         var failure: String?
+        /// 16F: tidspunktet, hvor sideteksten faktisk blev hentet i denne
+        /// session. Udgivelsesdato findes ikke i kvitteringen og opfindes
+        /// aldrig — kun hentetidspunktet kender appen selv.
+        var fetchedAt: Date? = nil
         var receipt: String {
             [answer, proof.map { ($0.verified ? "Kontrolleret mod siden: " : "Mangler bekræftelse: ") + $0.reason },
              proof.flatMap { $0.quote.isEmpty ? nil : "Fra siden: “\($0.quote)”" }, source.map { "Kilde: " + $0.absoluteString },

@@ -151,6 +151,14 @@ enum AgentSkillLibrary {
         let steps: [WorkflowStep]
         let occurrences: Int
         let recovered: WorkflowStep?
+        // A recovery can propose a fixed check. The user must choose it
+        // in the review sheet before it becomes part of a portable skill.
+        static func proposedRule(for recovery: WorkflowStep?, selected: Set<WorkflowStep>) -> WorkflowRule? {
+            guard let recovery, selected.contains(recovery),
+                  [.web, .source, .mail, .workspace, .calendar, .reminders].contains(recovery) else { return nil }
+            return WorkflowRule(condition: .evidence, unclear: .flag)
+        }
+
         var lesson: String? {
             if let recovered {
                 return "Hvis et opslag fejler, så kontrollér kilden igen før du går videre. Trin: " + recovered.title

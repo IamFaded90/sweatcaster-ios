@@ -72,6 +72,7 @@ struct FadedProjectsView: View {
                         FadedDetailText(failure)
                         if !loaded { Button("Prøv igen", action: load) }
                     }
+                    if !loaded && failure == nil { ProgressView("Åbner projekter…") }
                     if loaded && projects.isEmpty {
                         FadedEmptyState(icon: "folder", title: "Ingen projekter endnu",
                                         detail: "Gem en idé eller en kladde til senere.",
@@ -181,12 +182,17 @@ private struct FadedProjectEditor: View {
     let isNew: Bool
     let save: (FadedProject) -> Bool
     @State private var failed = false
+    @State private var reviewing = false
+    @State private var accepted = false
+    @State private var previous = false
+    let original: FadedProject
 
     private let maximumContentLength = 10_000
     private var title: String { project.title.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     init(project: FadedProject, isNew: Bool, save: @escaping (FadedProject) -> Bool) {
         _project = State(initialValue: project)
+        original = project
         self.isNew = isNew
         self.save = save
     }
@@ -194,14 +200,27 @@ private struct FadedProjectEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                TextField("Titel", text: $project.title)
-                    .onChange(of: project.title) {
-                        if project.title.count > 120 { project.title = String(project.title.prefix(120)) }
-                    }
-                Section("Indhold") {
+                Section {
+                    TextField("Fx Tale til fødselsdagen", text: $project.title)
+                        .accessibilityLabel("Projekttitel")
+                        .onChange(of: project.title) {
+                            if project.title.count > 120 { project.title = String(project.title.prefix(120)) }
+                        }
+                } header: { Text("Titel") } footer: {
+                    if title.isEmpty { Text("Giv projektet en titel for at beholde kladden. Du kan skrive indholdet senere.") }
+                    else { Text("\(project.title.count) af 120 tegn") }
+                }
+                Section("Indhold · valgfrit") {
                     TextEditor(text: $project.content)
                         .frame(minHeight: 180)
                         .accessibilityLabel("Indhold")
+                        .overlay(alignment: .topLeading) {
+                            if project.content.isEmpty {
+                                Text("Skriv en idé, et udkast eller dine noter her.")
+                                    .foregroundStyle(.secondary).padding(.horizontal, 5).padding(.top, 8)
+                                    .allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
                         .onChange(of: project.content) {
                             if project.content.count > maximumContentLength {
                                 project.content = String(project.content.prefix(maximumContentLength))
@@ -217,12 +236,34 @@ private struct FadedProjectEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Annullér") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Behold kladde") {
-                        project.title = title
-                        project.updatedAt = .now
-                        if save(project) { dismiss() } else { failed = true }
-                    }
+                    Button("Gennemgå") { previous = false; reviewing = true }
                     .disabled(title.isEmpty)
+                }
+            }
+            .sheet(isPresented: $reviewing, onDismiss: { if accepted { dismiss() } }) {
+                LocalSavePreview(title: "Gennemgå kladde",
+                                 scope: isNew ? "Gemmer en ny kladde i Mine projekter på iPhone." : "Erstatter titel og tekst i denne kladde på iPhone.",
+                                 action: isNew ? "Behold kladde" : "Erstat kladde", showingPrevious: previous, approve: {
+                    var draft = project
+                    draft.title = title
+                    draft.updatedAt = .now
+                    guard save(draft) else { failed = true; throw CocoaError(.fileWriteUnknown) }
+                    accepted = true
+                }) {
+                    VStack(spacing: 10) {
+                        if !isNew {
+                            Picker("Sammenlign", selection: $previous) {
+                                Text("Nuværende").tag(true)
+                                Text("Ny version").tag(false)
+                            }.pickerStyle(.segmented).padding(.horizontal)
+                        }
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(verbatim: previous ? original.title : title).font(.title2.bold())
+                                Text(verbatim: previous ? original.content : project.content)
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding().textSelection(.enabled)
+                        }
+                    }
                 }
             }
         }

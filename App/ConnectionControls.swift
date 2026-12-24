@@ -1,4 +1,224 @@
+import Contacts
+import EventKit
 import SwiftUI
+import UIKit
+
+/// Both checks are opt-in. Reports last only for this visit.
+@MainActor struct PhoneConnectionDiagnosticsView: View {
+    var api: LiveAPI? = nil
+    var openPairing: (() -> Void)? = nil
+
+    @State private var report: [PhoneDiagnostic] = []
+    @State private var ticket: UUID?
+    @State private var includeNetwork = false
+    @State private var progress = ""
+    @State private var finished: Date?
+    @State private var showStorage = false
+    @State private var showModels = false
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        List {
+            Section {
+                Button("Kør selvdiagnose", systemImage: "iphone") { start(network: false) }
+                    .disabled(ticket != nil)
+                FadedDetailText("Tjek lokal model, RAM, ledig plads, stemmer, tilladelser og gemte forbindelser uden netværk.")
+                Button("Tjek alle forbindelser", systemImage: "network") { start(network: true) }
+                    .disabled(ticket != nil)
+                FadedDetailText("Kører også selvdiagnosen. Tjekker PC-status og henter nøglestatus eller lister fra cloudtjenester med en gemt nøgle. Ingen chat, søgning eller læsning af private filer og beskeder.")
+                if ticket != nil {
+                    ProgressView(progress)
+                    Button("Stop tjek", role: .cancel) { stop("Tjekket er afbrudt. Listen er ufuldstændig.") }
+                } else if let finished {
+                    let problems = report.filter { $0.state == .attention }.count
+                    Text(problems == 0 ? "Ingen fejl i de udførte tjek" : "Kræver opmærksomhed · \(problems)")
+                        .font(.headline)
+                    FadedDetailText("Seneste tjek her · \(finished.formatted(date: .abbreviated, time: .shortened)). Kør igen efter ændringer.")
+                } else if !progress.isEmpty { FadedDetailText(progress) }
+            } header: { Text("Selvdiagnose og forbindelser") }
+            if !report.isEmpty {
+                group(.attention, "Kræver opmærksomhed")
+                group(.verified, "Kontrolleret")
+                group(.localOnly, "Kun lokal status")
+                group(.optional, "Valgfrit eller ikke sat op")
+            }
+        }
+        .navigationTitle("Forbindelsestjek")
+        .navigationBarTitleDisplayMode(.inline)
+        .scrollContentBackground(.hidden).background { FadedBackground() }
+        .sheet(isPresented: $showModels) { PhoneModelsView(pcAPI: api) }
+        .sheet(isPresented: $showStorage) { PhoneStorageView() }
+        .task(id: ticket) { if let ticket { await run(ticket) } }
+        .onDisappear { if ticket != nil { stop("Tjekket blev afbrudt.") } }
+        .onChange(of: phase) { _, value in
+            if value == .background { invalidate() }
+        }
+        .onChange(of: api?.queueTargetID) { _, _ in invalidate() }
+        .onReceive(NotificationCenter.default.publisher(for: ConnectionLedger.changed)) { _ in
+            if ticket == nil && !report.isEmpty { invalidate() }
+        }
+    }
+
+    private func start(network: Bool) {
+        guard ticket == nil else { return }
+        report = []
+        includeNetwork = network
+        finished = nil
+        progress = "Tjekker iPhone…"
+        ticket = UUID()
+    }
+
+    private func stop(_ message: String) {
+        ticket = nil
+        finished = nil
+        progress = message
+    }
+
+    private func invalidate() {
+        guard ticket != nil || !report.isEmpty else { return }
+        stop("Kør tjekket igen for at se den aktuelle status.")
+        report = []
+    }
+
+    @ViewBuilder private func group(_ state: PhoneDiagnostic.State, _ title: String) -> some View {
+        let rows = report.filter { $0.state == state }
+        if !rows.isEmpty {
+            Section(title) {
+                ForEach(rows) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(item.title, systemImage: state == .attention ? "exclamationmark.triangle" :
+                              state == .verified ? "checkmark.circle" : "info.circle").font(.headline)
+                        FadedDetailText(item.message)
+                        repair(item.route)
+                            .font(.subheadline).disabled(ticket != nil)
+                    }.padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func repair(_ route: PhoneDiagnostic.Route) -> some View {
+        switch route {
+        case .models: Button("Vælg eller hent model") { showModels = true }
+        case .storage: Button("Gennemgå lagerplads") { showStorage = true }
+        case .voices: NavigationLink("Vælg eller hent stemme") { SettingsDownloadedVoices() }
+        case .apple: NavigationLink("Åbn Apple og iPhone") { AppleConnectionsView(onChooseNote: nil, api: api) }
+        case .settings:
+            if let url = URL(string: UIApplication.openSettingsURLString) { Link("Åbn iPhone-indstillinger", destination: url) }
+        case .web:
+            NavigationLink("Vælg websøgning") {
+                ScrollView { PhoneWebSearchSettings().padding(FadedSpacing.edge) }.navigationTitle("Websøgning")
+            }
+        case .provider(let service):
+            NavigationLink("Administrer \(service.rawValue)") { PhoneServiceSetup(service: service, api: api) }
+        case .direct(let id):
+            NavigationLink("Tjek konto eller forbind igen") { PhoneDirectConnectionsView(serviceID: id) }
+        case .pc:
+            if let openPairing { Button("Åbn PC-login", action: openPairing) }
+            else if let api { NavigationLink("Åbn PC-tjenester") { PCServicesView(api: api) } }
+            else { FadedDetailText("Vælg PC-login i appen, og scan QR-koden på computeren.") }
+        }
+    }
+
+    private func run(_ id: UUID) async {
+        await Task.yield()
+        guard ticket == id, !Task.isCancelled else { return }
+        report = Self.localChecks() + PhoneDirectStore.shared.localDiagnostics(now: .now)
+        let network = includeNetwork
+        if let api, network {
+            progress = "Tjekker PC…"
+            let result: PhoneDiagnostic
+            do {
+                let health = try await api.health()
+                result = .pc(status: health.status, version: health.api_version)
+            } catch {
+                result = .init("PC", .attention, "PC’en svarede ikke. Start FadedAI på computeren, og tjek netværk og parring.", .pc)
+            }
+            guard ticket == id, !Task.isCancelled else { return }
+            report.append(result)
+        } else if api == nil {
+            report.append(.init("PC", .optional, "Der er ingen PC til denne session. iPhone kan bruges alene.", .pc))
+        } else {
+            report.append(.init("PC", .localOnly, "Vælg alle forbindelser for at teste, om PC’en svarer.", .pc))
+        }
+        for service in PhoneConnection.allCases {
+            guard ticket == id, !Task.isCancelled else { return }
+            guard service.hasCredential else {
+                report.append(.init(service.rawValue, .optional, "Ingen nøgle gemt. Udbyderen er ikke kontaktet.", .provider(service)))
+                continue
+            }
+            guard network else {
+                report.append(.init(service.rawValue, .localOnly, "Nøgle gemt. Udbyderen er ikke kontaktet.", .provider(service)))
+                continue
+            }
+            progress = "Tjekker \(service.rawValue)…"
+            let result: PhoneDiagnostic
+            do {
+                let detail = try await PhoneAPIKey.diagnose(service)
+                result = .init(service.rawValue, .verified, detail, .provider(service))
+            } catch {
+                result = Self.failure(service, error)
+            }
+            guard ticket == id, !Task.isCancelled else { return }
+            report.append(result)
+        }
+        finished = Date()
+        ticket = nil
+    }
+
+    private static func failure(_ service: PhoneConnection, _ error: Error) -> PhoneDiagnostic {
+        let reason: String
+        switch error {
+        case is CancellationError: reason = "Forbindelsen blev ændret. Tjek igen."
+        case let grok as GrokFailure: reason = grok.message
+        case let cloud as DirectCloudError: reason = cloud.localizedDescription
+        case APIError.http(401, _), APIError.http(403, _): reason = "Udbyderen afviste adgangen. Tjek nøglen."
+        case APIError.http(429, _): reason = "For mange forespørgsler. Vent lidt, og tjek igen."
+        case is ComposioCloudError: reason = "Composio kunne ikke bekræfte værktøjslisten. Tjek nøglen og forbindelsen."
+        default: return .unavailable(service, error: error)
+        }
+        return .init(service.rawValue, .attention, reason, .provider(service))
+    }
+
+    private static func localChecks() -> [PhoneDiagnostic] {
+        let selected = UserDefaults.standard.string(forKey: AppStorageKeys.phoneModel) ?? "apple"
+        var rows: [PhoneDiagnostic] = [
+            .model(ready: PhoneModels.isReady(selected), available: LocalCompute.headroom / 1_048_576,
+                   required: PhoneModels.minimumMemory(for: selected), busy: LocalCompute.isRunning)
+        ]
+        let free = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage
+        if let free, free >= 0 {
+            let text = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+            rows.append(.init("Lagerplads", free == 0 ? .attention : .verified,
+                              "\(text) til rådighed på telefonen. Pladsbehov afhænger af modellen.", .storage))
+        } else {
+            rows.append(.init("Lagerplads", .attention, "Ledig plads kunne ikke måles.", .storage))
+        }
+        let voices = DownloadedAgentVoice.playable.count
+        rows.append(.init("Dansk oplæsning", voices > 0 ? .verified : .optional,
+                          voices > 0 ? "Tilgængelige stemmer på iPhone · \(voices)" : "Ingen lokal dansk stemme er klar.", .voices))
+        for kind in [EKEntityType.event, .reminder] {
+            let name = kind == .event ? "Kalender" : "Påmindelser"
+            switch EKEventStore.authorizationStatus(for: kind) {
+            case .fullAccess: rows.append(.init(name, .verified, "iPhone tillader læsning. Ingen poster er åbnet.", .apple))
+            case .notDetermined: rows.append(.init(name, .optional, "Adgang er ikke valgt endnu.", .apple))
+            case .writeOnly: rows.append(.init(name, .localOnly, "Kun skriveadgang. Giv fuld adgang for at kunne læse.", .settings))
+            default: rows.append(.init(name, .attention, "iPhone tillader ikke adgang. Tjek tilladelserne, hvis du vil bruge tjenesten.", .settings))
+            }
+        }
+        switch CNContactStore.authorizationStatus(for: .contacts) {
+        case .authorized: rows.append(.init("Kontakter", .verified, "Adgang tilladt. Ingen kontakter er åbnet.", .apple))
+        case .limited: rows.append(.init("Kontakter", .localOnly, "Adgang til udvalgte kontakter.", .settings))
+        case .notDetermined: rows.append(.init("Kontakter", .optional, "Adgang er ikke valgt endnu.", .apple))
+        default: rows.append(.init("Kontakter", .attention, "Adgang til kontakter er begrænset af iPhone.", .settings))
+        }
+        let web = AgentInternetTools.webProvider
+        let state: PhoneDiagnostic.State = web == .disabled ? .optional : (AgentInternetTools.phoneWebAvailable ? .localOnly : .attention)
+        rows.append(.init("Websøgning", state, "\(web.title). Ingen søgning er sendt.", .web))
+        return rows
+    }
+}
 
 // Adapted from Kilde/SwiftUI/ServiceConnection.swift. Use the existing palette,
 // provider-specific management screens and real evidence instead of a key flag.
@@ -41,6 +261,22 @@ struct ServiceConnection: View {
                 Label(state.0, systemImage: state.1)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(state.2)
+                // Sidste svar pr. forbindelse (13C). Ukendt vises særskilt
+                // som tekst — aldrig som 0 eller med grøn farve (13A).
+                if configured {
+                    if let last = [evidence.checked, evidence.used].compactMap({ $0 }).max() {
+                        Text("Sidste svar: \(last.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption).foregroundStyle(palette.secondary)
+                    } else {
+                        Text("Sidste svar: Ukendt")
+                            .font(.caption).foregroundStyle(palette.secondary)
+                    }
+                    if let failed = evidence.failed,
+                       failed > ([evidence.checked, evidence.used].compactMap { $0 }.max() ?? .distantPast) {
+                        Text("Seneste tjek fejlede: \(failed.formatted(date: .abbreviated, time: .shortened)). Åbn forbindelsen og brug Prøv igen.")
+                            .font(.caption).foregroundStyle(palette.secondary)
+                    }
+                }
             }
             Spacer(minLength: 0)
             if busy { ProgressView().accessibilityLabel("Arbejder") }
@@ -62,7 +298,7 @@ struct RemoveConnectionButton: View {
                 Button("Annuller", role: .cancel) {}
             } message: {
                 Text(service == .composio
-                     ? "Fjerner nøglen, lokal status, AI’ernes Gmail-læseadgang i iPhone-opgaver og tilladelsen til betalt søgning. Konto, PC, særskilte opfølgninger og gemte svar bevares."
+                     ? "Fjerner nøglen, lokal status, AI-adgang via Composio og tilladelsen til betalt søgning. Konti hos Composio, PC, særskilte opfølgninger og gemte svar bevares."
                      : "Nøglen og forbindelsens lokale status fjernes. Kontoen, tilladelser hos udbyderen, PC’en og dine gemte svar bevares. Du kan forbinde igen med en nøgle.")
             }
     }

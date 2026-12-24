@@ -48,15 +48,15 @@ extension AgentPhoneChat {
                     Button(isDanish ? "Diktér dansk offline" : "Diktér engelsk offline") { dictateWithWhisper() }
                 }
                 if isDanish, !installedModels.contains(.danish) {
-                    Button("Hent dansk offline-model · 264 MB") { installWhisper(.danish) }
+                    Button(whisperInstallTitle(.danish, fresh: "Hent dansk offline-model")) { installWhisper(.danish) }
                         .disabled(whisper.installing)
                 }
                 if !installedModels.contains(.base) {
-                    Button("Hent lille offline-model · 60 MB") { installWhisper(.base) }
+                    Button(whisperInstallTitle(.base, fresh: "Hent lille offline-model")) { installWhisper(.base) }
                         .disabled(whisper.installing)
                 }
                 if isDanish, !installedModels.contains(.small) {
-                    Button("Hent flersproget offline-model · 190 MB") { installWhisper(.small) }
+                    Button(whisperInstallTitle(.small, fresh: "Hent flersproget offline-model")) { installWhisper(.small) }
                         .disabled(whisper.installing)
                 }
                 Button("Diktér med Apple") { dictateWithApple() }
@@ -80,6 +80,13 @@ extension AgentPhoneChat {
                 }
             }
             .disabled(whisper.starting || whisper.active || whisper.processing || appleDictation.active || handsFree || running != nil)
+            if let undo = dictationUndo, undo.canUndo(in: draft) {
+                Button("Fortryd diktering", systemImage: "arrow.uturn.backward") {
+                    draft = undo.applied(to: draft)
+                    dictationUndo = nil
+                }
+                .accessibilityHint("Fjerner kun den seneste diktering. Tekst, du selv har skrevet, bevares.")
+            }
             if handsFree {
                 if waitingForVoice || running != nil {
                     Button("Min tur", systemImage: "mic") { interruptHandsFree() }
@@ -109,8 +116,24 @@ extension AgentPhoneChat {
         ), presenting: whisper.deletionChoice) { model in
             Button("Slet \(model.title)", role: .destructive) { deleteWhisperModel(model) }
         } message: { _ in
-            Text("Modelfilen fjernes fra telefonen og kan hentes igen.")
+            Text("Modelfilen fjernes fra telefonen og kan hentes igen. Dine samtaler, dine skrevne tekster og de andre offline-modeller bevares.")
         }
+    }
+
+    /// Plads, der reelt kræves før start: modellens størrelse plus den
+    /// sikkerhedsmargin, hentningen selv kontrollerer (14E).
+    private func whisperSpace(_ model: AgentWhisper.Model) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(model.bytes) + 100_000_000, countStyle: .file)
+    }
+
+    /// 14B (Plan 5): ligger der genoptagelsesdata fra en afbrudt hentning,
+    /// hedder knappen "Fortsæt hentning" som for de øvrige downloadtyper —
+    /// hentningen fortsætter da, hvor den slap, i stedet for forfra.
+    private func whisperInstallTitle(_ model: AgentWhisper.Model, fresh: String) -> String {
+        let title = AgentWhisper.hasResumeData(for: model)
+            ? fresh.replacingOccurrences(of: "Hent ", with: "Fortsæt hentning af ")
+            : fresh
+        return title + " · kræver ca. \(whisperSpace(model)) ledig plads"
     }
 
     var voiceSettings: some View {
@@ -120,14 +143,25 @@ extension AgentPhoneChat {
 
     func dictateWithApple() {
         MusicPlayer.shared.pause()
-        let prefix = draft.isEmpty ? "" : draft + " "
+        // Ny tale afbryder al oplæsning, også hentede og PC-stemmer (03D).
         speech.stop()
+        kokoro.stop()
+        pcVoiceReplyID = nil
+        // Delteksten flettes ind, så en manuel rettelse under dikteringen
+        // ikke overskrives af næste deltekst (03A), og dikteringen kan
+        // fortrydes uden at fjerne skrevet tekst (03E).
+        let base = draft
+        dictationUndo = AgentDictationUndo(base: base, dictated: "")
         let run = UUID()
         voiceRun = run
         listeningTask = Task {
             await appleDictation.start(language: dictationLanguage, contextualStrings: dictationVocabulary) { text in
                 guard voiceRun == run, phase == .active else { return }
-                draft = String((prefix + text).prefix(web ? 500 : 1_200))
+                let merged = AgentDictationMerge.merged(base: dictationUndo?.base ?? base,
+                                                        lastPartial: dictationUndo?.dictated ?? "",
+                                                        newPartial: text, currentDraft: draft)
+                dictationUndo = AgentDictationUndo(base: dictationUndo?.base ?? base, dictated: text)
+                draft = String(merged.prefix(web ? 500 : 1_200))
             }
             guard voiceRun == run, !Task.isCancelled else { return }
             if let problem = appleDictation.problem { notice = problem + " Du kan også vælge Whisper i stemmemenuen." }
@@ -161,7 +195,10 @@ extension AgentPhoneChat {
 
     func dictateWithWhisper() {
         MusicPlayer.shared.pause()
+        // Ny tale afbryder al oplæsning, også hentede og PC-stemmer (03D).
         speech.stop()
+        kokoro.stop()
+        pcVoiceReplyID = nil
         let run = UUID()
         let language = dictationLanguage
         voiceRun = run
@@ -169,7 +206,12 @@ extension AgentPhoneChat {
             do { try await whisper.start(language: language, whenFull: finishWhisper) }
             catch {
                 guard voiceRun == run, !Task.isCancelled else { return }
-                notice = "Whisper kunne ikke bruge mikrofonen. Tjek iPhone-tilladelser."
+                // En manglende model er ikke en mikrofonfejl: sig det direkte.
+                if AgentWhisper.availableModels(for: language).isEmpty {
+                    notice = "Der er ingen offline-model til det valgte sprog endnu. Hent den i stemmemenuen — dansk kræver ca. \(whisperSpace(.danish)) ledig plads."
+                } else {
+                    notice = "Whisper kunne ikke bruge mikrofonen. Tjek iPhone-tilladelser."
+                }
             }
         }
     }
@@ -189,12 +231,19 @@ extension AgentPhoneChat {
                 }
                 else if draft == prefix {
                     draft = String(([prefix, text].filter { !$0.isEmpty }.joined(separator: " ")).prefix(web ? 500 : 1_200))
+                    dictationUndo = AgentDictationUndo(base: prefix, dictated: text)
                     if handsFreeOffline && handsFree {
                         send()
                     }
                 } else {
+                    // Tekstfeltet blev rettet i hånden under dikteringen:
+                    // behold rettelsen og læg dikteringen til sidst i stedet
+                    // for at kassere den (03A). Håndfri afsendelse sker ikke
+                    // automatisk, når kladden er ændret.
                     if handsFreeOffline { handsFree = false; handsFreeOffline = false }
-                    notice = "Tekstfeltet blev ændret under diktering. Teksten findes under Seneste diktering."
+                    draft = String(ChatWhisperInput.appending(text, to: draft).prefix(web ? 500 : 1_200))
+                    dictationUndo = AgentDictationUndo(base: prefix, dictated: text)
+                    notice = "Din rettelse er bevaret, og dikteringen er lagt til sidst i teksten. Du kan fortryde dikteringen i stemmerækken."
                 }
             } catch is CancellationError {
                 return
@@ -372,6 +421,42 @@ extension AgentPhoneChat {
         }
     }
 
+    /// Pause eller fortsæt oplæsningen ved netop denne besked (03C).
+    func toggleVoicePause(for turn: PrivateChatTurn) {
+        if speech.playback == .reply(turn.id) {
+            if speech.isPaused { speech.resume() } else { speech.pause() }
+        } else if pcVoiceReplyID == turn.id {
+            if kokoro.paused { kokoro.resumePlayback() } else { kokoro.pausePlayback() }
+        }
+    }
+
+    func voicePlaying(for turn: PrivateChatTurn) -> Bool {
+        speech.playback == .reply(turn.id) ||
+            (pcVoiceReplyID == turn.id && (kokoro.playing || kokoro.loading))
+    }
+
+    func voicePaused(for turn: PrivateChatTurn) -> Bool {
+        (speech.playback == .reply(turn.id) && speech.isPaused) ||
+            (pcVoiceReplyID == turn.id && kokoro.paused)
+    }
+
+    /// Fortsæt en afbrudt oplæsning fra sidste sætning ved denne besked (03F).
+    func resumeVoice(for turn: PrivateChatTurn) {
+        if speech.resumeTurnID == turn.id {
+            speech.resumeLast()
+            return
+        }
+        if voiceResumeTurnID == turn.id, kokoro.hasResumePoint {
+            voiceResumeTurnID = nil
+            pcVoiceReplyID = turn.id
+            kokoro.resumeInterrupted()
+        }
+    }
+
+    func voiceResumable(for turn: PrivateChatTurn) -> Bool {
+        speech.resumeTurnID == turn.id || (voiceResumeTurnID == turn.id && kokoro.hasResumePoint)
+    }
+
     func readReply(_ turn: PrivateChatTurn) {
         guard phase == .active, !Task.isCancelled else { return }
         if speech.playback == .reply(turn.id) {
@@ -380,9 +465,11 @@ extension AgentPhoneChat {
         }
         if pcVoiceReplyID == turn.id, kokoro.playing || kokoro.loading {
             kokoro.stop()
+            if kokoro.hasResumePoint { voiceResumeTurnID = turn.id }
             finishPCReading()
             return
         }
+        if voiceResumeTurnID == turn.id { voiceResumeTurnID = nil }
         let text = LocalSpeechVoice.replyText(turn.reply)
         // Short replies often do not contain enough evidence for the language recognizer.
         let identifier = voiceOverride.isEmpty ? bot.voice : voiceOverride

@@ -13,6 +13,8 @@ import SwiftUI
     @State private var playbackNotice: String?
     @AppStorage("fadedai.music.host.enabled.v1") private var host = false
     @AppStorage("fadedai.music.host.voice.v1") private var voice = ""
+    private var missingRequest: Bool { session.draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var missingRevision: Bool { session.draft.revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         NavigationStack {
@@ -65,8 +67,9 @@ import SwiftUI
     private var requestCard: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 14) {
+                Text("Hvad vil du høre?").font(.headline)
                 TextField("Fx glad house, lidt vokal og mere energi til sidst", text: $session.draft.prompt, axis: .vertical)
-                    .textFieldStyle(.plain).lineLimit(3...5).accessibilityLabel("Dit ønske til mixet")
+                    .textFieldStyle(.fadedTask).lineLimit(3...5).accessibilityLabel("Dit ønske til mixet")
                 Divider()
                 Picker("AI på iPhone", selection: $session.draft.modelID) {
                     Text("Auto · lokal AI").tag("auto")
@@ -77,17 +80,19 @@ import SwiftUI
                 }
                 if let model = session.model { Label(model.name, systemImage: "iphone").font(.caption).foregroundStyle(palette.secondary) }
                 Toggle("Kun hentet musik", isOn: $session.draft.offline)
-                Text(session.draft.offline ? "AI og musik bliver på telefonen. Kræver hentede sange og en klar lokal model." : "AI kører på iPhone. Musiksøgning og nye sange bruger internet; PC’en kan være slukket.")
+                Text(session.draft.offline ? "Mixet bruger kun sange, du har hentet på iPhone." : "Musiksøgning og nye sange bruger internet. PC’en kan være slukket.")
                     .font(.caption).foregroundStyle(palette.secondary)
+                if session.model == nil { FadedDetailText("Uden en klar telefonmodel bruges dine ord direkte som søgning.") }
                 seedMenu
                 VStack(alignment: .leading) {
                     Text("Favoritter · \(Int(session.draft.familiar * 100)) %").font(.subheadline)
                     Slider(value: $session.draft.familiar, in: 0...1, step: 0.1).accessibilityLabel("Andel favoritter")
                     HStack { Text("Opdag nyt"); Spacer(); Text("Mere velkendt") }.font(.caption).foregroundStyle(palette.secondary)
                 }
+                if missingRequest { FadedDetailText("Skriv en genre, kunstner eller stemning øverst for at lave et mix.") }
                 FadedPrimaryButton(session.draft.tracks.isEmpty ? "Lav mit mix" : "Lav et nyt forslag", icon: "music.note.list") {
                     session.prepare(revising: false)
-                }
+                }.disabled(missingRequest)
             }.disabled(session.busy)
         }
     }
@@ -124,7 +129,7 @@ import SwiftUI
             VStack(alignment: .leading, spacing: 12) {
                 Text("Justér retningen").font(.headline)
                 TextField("Fx mere house, mindre vokal", text: $session.draft.revision, axis: .vertical)
-                    .textFieldStyle(.plain).lineLimit(2...4).accessibilityLabel("Ændring til dit mix")
+                    .textFieldStyle(.fadedTask).lineLimit(2...4).accessibilityLabel("Ændring til dit mix")
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
                         ForEach(["Mere energi", "Mindre vokal", "Start roligere"], id: \.self) { change in
@@ -132,7 +137,10 @@ import SwiftUI
                         }
                     }
                 }
-                Button("Opdatér forslaget", systemImage: "arrow.triangle.2.circlepath") { session.prepare(revising: true) }.frame(minHeight: 44)
+                if missingRequest { FadedDetailText("Udfyld musikønsket øverst, før du ændrer mixet.") }
+                else if missingRevision { FadedDetailText("Skriv en ændring, eller vælg et af forslagene ovenfor.") }
+                Button("Opdatér forslaget", systemImage: "arrow.triangle.2.circlepath") { session.prepare(revising: true) }
+                    .frame(minHeight: 44).disabled(missingRequest || missingRevision)
             }.disabled(session.busy)
         }
     }

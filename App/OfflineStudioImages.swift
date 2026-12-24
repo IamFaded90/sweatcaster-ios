@@ -369,7 +369,7 @@ extension OfflineStudio {
             if !(privateSession && sessionPreferences.imageRoute == .pc && sessionPreferences.pcImageModel.isFlux) {
                 FadedFieldLabel("Negativ prompt")
                 TextField("Negativ prompt", text: $negativeImagePrompt, axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(1...3).frame(minHeight: 44)
+                    .textFieldStyle(.fadedTask).lineLimit(1...3).frame(minHeight: 44)
                     .accessibilityHint("Motiver og detaljer, der skal undgås")
             }
             HStack(spacing: 10) {

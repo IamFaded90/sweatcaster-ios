@@ -59,6 +59,21 @@ struct AgentShoppingRow: Sendable {
     let title: String
     let marker: String?
     let done: Bool
+    struct Details: Codable, Sendable {
+        let variant: String?
+        let condition: String?
+        let seller: String?
+        let price: Decimal?
+        let currency: String?
+        var display: String {
+            var fields = [variant, condition, seller].compactMap { $0 }.filter { !$0.isEmpty }
+            if let price, price >= 0, let currency, currency.count == 3 {
+                fields.append(price.formatted(.currency(code: currency)))
+            }
+            return fields.joined(separator: " · ")
+        }
+    }
+    var details: Details? = nil
     var isShopping: Bool { marker?.hasPrefix("fadedai://shopping/") == true || title.lowercased().hasPrefix("køb ") }
 }
 

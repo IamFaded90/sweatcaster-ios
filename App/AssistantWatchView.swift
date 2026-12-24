@@ -33,7 +33,7 @@ struct AssistantWatchView: View {
                             }.disabled(AssistantWatchRequest.url(link.trimmingCharacters(in: .whitespacesAndNewlines)) == nil || work != nil)
                         }
                     }
-                    let songJobs = jobs.records.filter { $0.owner == owner && ($0.active || $0.state == .waiting || $0.state == .completed) }
+                    let songJobs = jobs.records.filter { $0.owner == owner && !$0.isVideo && $0.removed != true && ($0.active || $0.state == .waiting || $0.state == .completed) }
                     if !songJobs.isEmpty {
                         Text("Sangopgaver fra chatten").font(.headline)
                         ForEach(songJobs.prefix(6)) { record in
@@ -75,6 +75,10 @@ struct AssistantWatchView: View {
                                 }
                                 Text(watch.pcTarget == nil ? "iPhone" : "PC").font(.caption).foregroundStyle(.secondary)
                                 Text(watch.notice).font(.subheadline)
+                                if !watch.enabled, watch.signature != "completed" {
+                                    Text("På pause · hændelserne nedenfor er bevaret og kontrolleres ikke, før du genoptager.")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                                 if let date = watch.checked { Text(date, style: .relative).font(.caption) }
                                 HStack {
                                     if watch.signature != "completed" {

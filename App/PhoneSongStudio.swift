@@ -6,7 +6,7 @@ import MusicWorkbenchRuntime
 
 @MainActor enum SongTextAssistant {
     static var readyModels: [SongTextPreparation.Model] {
-        PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }
+        FadedModelRegistry.installedText
             .map { .init(id: $0.id, minimumMiB: PhoneModels.minimumMemory(for: $0.id)) }
     }
 
@@ -254,9 +254,17 @@ import MusicWorkbenchRuntime
                 try Task.checkCancellation()
                 let summary = ["Lavet på denne iPhone · \(Int(duration)) sek.", balanceNote,
                                report.findings.last?.evidence].compactMap { $0 }.joined(separator: "\n")
-                let job = SongJob(id: draft.id, title: draft.title, prompt: style, lyrics: draft.lyrics, favorite: draft.favorite,
+                var job = SongJob(id: draft.id, title: draft.title, prompt: style, lyrics: draft.lyrics, favorite: draft.favorite,
                     mode: draft.mode, seconds: duration, instrumental: draft.instrumental, state: "completed",
                     notice: summary, created: Date.now.timeIntervalSince1970)
+                if !draft.instrumental, !draft.lyrics.isEmpty,
+                   AgentWhisper.availableModels(for: draft.language).contains(where: { $0 != .danish }) {
+                    progress = "Finder sangens tidskoder på iPhone…"
+                    job.timedLyrics = try? await AudioJournalNative.songLines(originalVocal ?? finished,
+                        locale: draft.language, duration: duration)
+                    try Task.checkCancellation()
+                    if let size = try? JSONEncoder().encode(job).count, size > 100_000 { job.timedLyrics = nil }
+                }
                 progress = "Gemmer sangen på iPhone…"
                 var track = try SongLibrary().saveFile(finished, job: job)
                 if draft.mode == .remix, let musicReference {

@@ -12,6 +12,9 @@ enum PhoneStorage {
     }
     struct Snapshot: Sendable {
         var bytes: [Kind: Int64] = [:]
+        /// Antal filer pr. kategori, talt med samme inode-fradrag som bytes,
+        /// så en delt fil aldrig tælles to gange (14A/14C).
+        var counts: [Kind: Int] = [:]
         var files = 0
         var logicalBytes: Int64 = 0
         var capacity: Int64?
@@ -73,6 +76,7 @@ enum PhoneStorage {
                 let category = kind(for: Array(file.pathComponents.dropFirst(root.pathComponents.count)))
                 let bytes = Int64(values?.totalFileAllocatedSize ?? values?.fileAllocatedSize ?? length.intValue)
                 result.bytes[category, default: 0] += max(0, bytes)
+                result.counts[category, default: 0] += 1
                 result.files += 1
                 result.logicalBytes += max(0, length.int64Value)
             }

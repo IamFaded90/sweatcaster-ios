@@ -125,6 +125,7 @@ enum AppStorageKeys {
     static let villageMapZoom = "village.map.zoom"
 
     static let chatSessionPrefix = "spaces.chat."
+    static let chatOutboxOwner = "chat.outbox.owner"
 
     static func chatSession(_ session: String) -> String { chatSessionPrefix + session }
     static func chatDraft(_ sessionKey: String) -> String { sessionKey + ".draft" }

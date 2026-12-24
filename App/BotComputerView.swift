@@ -12,6 +12,9 @@ import UniformTypeIdentifiers
     var demo = false
     var startsOnPhone = false
     var offeredDraft = ""
+    var suggestedRecipient: UUID? = nil
+    var transferSummary: String? = nil
+    var clearTransfer: () -> Void = {}
     var onFileShared: (UUID, UUID, UUID) -> Void = { _, _, _ in }
 
     // The identity boundary must surround the state owner, not its ScrollView.
@@ -21,7 +24,7 @@ import UniformTypeIdentifiers
             ContentUnavailableView("Demo", systemImage: "lock", description: Text("Gå tilbage til dine egne AI’er for at åbne deres computere."))
         } else {
             BotComputerDesk(bot: bot, roster: roster, api: api, initialPrompt: initialPrompt,
-                            startsOnPhone: startsOnPhone, offeredDraft: offeredDraft, onFileShared: onFileShared)
+                            startsOnPhone: startsOnPhone, offeredDraft: offeredDraft, suggestedRecipient: suggestedRecipient, transferSummary: transferSummary, clearTransfer: clearTransfer, onFileShared: onFileShared)
                 .id(bot.id)
         }
     }
@@ -34,6 +37,9 @@ import UniformTypeIdentifiers
     let initialPrompt: String
     let startsOnPhone: Bool
     let offeredDraft: String
+    var suggestedRecipient: UUID? = nil
+    var transferSummary: String? = nil
+    var clearTransfer: () -> Void = {}
     let onFileShared: (UUID, UUID, UUID) -> Void
     @Environment(\.scenePhase) var scenePhase
     @Environment(\.fadedPalette) var palette
@@ -69,7 +75,11 @@ import UniformTypeIdentifiers
     @AppStorage("fadedai.phone-job.applied") var appliedPhoneJobs = ""
 
     var client: BotComputerClient? { api.map { BotComputerClient(api: $0, botID: bot.id) } }
-    var otherBots: [VillageBot] { roster.filter { $0.id != bot.id } }
+    var otherBots: [VillageBot] {
+        let eligible = roster.filter { $0.id != bot.id }
+        guard let suggestedRecipient, let first = eligible.first(where: { $0.id == suggestedRecipient }) else { return eligible }
+        return [first] + eligible.filter { $0.id != suggestedRecipient }
+    }
     var cleanPrompt: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var deskID: String { bot.id.uuidString + ":" + (client?.api.queueTargetID ?? "") }
     private var phoneHandoff: Bool {
@@ -86,6 +96,27 @@ import UniformTypeIdentifiers
 
     var body: some View {
         pcServiceSheets
+            .safeAreaInset(edge: .top) {
+                if let transferSummary {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(transferSummary).font(.headline)
+                        Text("Vælg en fil. Du bekræfter modtageren i næste trin.").font(.caption)
+                        HStack {
+                            Menu("Vælg fil til deling") {
+                                ForEach(store.files) { file in
+                                    Button(file.name) {
+                                        sharedFile = file
+                                        showRecipients = true
+                                    }
+                                }
+                            }.disabled(client == nil || store.busy || !store.canSend || store.files.isEmpty || otherBots.isEmpty)
+                            Button("Fjern forslag") { clearTransfer() }
+                        }
+                        if client == nil { Text("Forbind til din PC for at dele.") }
+                        else if store.loadedCatalog && store.files.isEmpty { Text("Ingen filer i dette arbejdsrum.") }
+                    }.padding().background(.regularMaterial)
+                }
+            }
             .confirmationDialog("Slet hos \(bot.name) på PC’en?",
                 isPresented: Binding(get: { removingItem != nil }, set: { if !$0 { removingItem = nil } }),
                 titleVisibility: .visible, presenting: removingItem) { item in
@@ -128,10 +159,11 @@ import UniformTypeIdentifiers
             }
             .confirmationDialog("Del med en anden bot", isPresented: $showRecipients, presenting: sharedFile) { file in
                 ForEach(otherBots) { recipient in
-                        Button("Del med \(recipient.name) · \(recipient.id.uuidString.prefix(6))") {
+                        Button((recipient.id == suggestedRecipient ? "Foreslået · " : "") + "Del med \(recipient.name) · \(recipient.id.uuidString.prefix(6))") {
                         if let client {
                             Task {
                                 if let copy = await store.share(file, with: recipient, client: client) {
+                                    clearTransfer()
                                     onFileShared(bot.id, recipient.id, copy.id)
                                 }
                             }
@@ -293,6 +325,12 @@ import UniformTypeIdentifiers
     var computerContent: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.action) {
             statusCard
+            if showsPC, store.status?.status == .running {
+                // Slutgennemgang punkt 4 (PC-1): bottens eget PC-skrivebord
+                // kører — samme bot og samme bot-scopede status, som resten
+                // af skærmen viser. Boblen forsvinder, når status skifter.
+                FadedStatusBubble(status: "Kører på PC’en", tone: .pc, bot: bot)
+            }
             if showsPC {
                 if let client {
                     pcPower(client)

@@ -34,7 +34,7 @@ extension AgentPhoneChat {
             .frame(minHeight: 44)
             .padding(.horizontal, 12)
             .foregroundStyle(palette.text)
-            .fadedGlassSurface(radius: 22, interactive: true)
+            .fadedGlassSurface(radius: FadedRadius.card, interactive: true)
         }
         .accessibilityLabel("Vælg hvor \(bot.name) svarer")
         .accessibilityValue(routeChipTitle)
@@ -152,7 +152,18 @@ extension AgentPhoneChat {
                     .contextMenu {
                         if keepHistory, turn.agentAction == nil, turn.imageName == nil, sentPhotos[turn.id] == nil, turn.documentSources == nil {
                             Button("Husk det, jeg skrev", systemImage: "brain") {
-                                do { let item = try AgentMemory.Store(botID: bot.id).remember(turn.prompt, sourceTurnID: turn.id); interactiveTool = .memory([item.id]) }
+                                // Plan 5 (18D): er hukommelsen slået fra
+                                // for denne AI, gemmes intet — brugeren får
+                                // en dansk besked i stedet for en tavs
+                                // lagring, der aldrig ville blive brugt.
+                                do {
+                                    let store = AgentMemory.Store(botID: bot.id)
+                                    if try store.load().enabled == false {
+                                        notice = "Hukommelse er slået fra for denne AI — intet blev gemt"
+                                    } else {
+                                        let item = try store.remember(turn.prompt, sourceTurnID: turn.id); interactiveTool = .memory([item.id])
+                                    }
+                                }
                                 catch { notice = error.localizedDescription }
                             }.disabled(running != nil)
                         }
@@ -167,7 +178,9 @@ extension AgentPhoneChat {
                                 title: [bot.name, turn.source, turn.replyModelName].compactMap { $0 }.joined(separator: " · "),
                                 pc: turn.source == "PC") {
                     if turn.imageName != nil { generatedImage(turn) }
-                    if let card = turn.replyCard {
+                    if let id = turn.mediaJobID, keepHistory, turn.botID == bot.id {
+                        ChatMediaResult(id: id, owner: bot.id, thread: transcriptSessionID, api: api).id(id)
+                    } else if let card = turn.replyCard {
                         Text(ChatTranscriptView.inlineText(card.title, allowsLinks: keepHistory)).font(.headline)
                         ForEach(Array(card.items.enumerated()), id: \.offset) { _, item in
                             Text(ChatTranscriptView.inlineText(item, allowsLinks: keepHistory))
@@ -182,14 +195,36 @@ extension AgentPhoneChat {
                     if let clipID = turn.localGamingClipID {
                         AgentLocalClipShare(clipID: clipID)
                     }
+                    if running == nil, !turn.reply.isEmpty, turn.botID == nil || turn.botID == bot.id {
+                        if keepHistory {
+                            ClaudeReactionBarView(messageKey: bot.id.uuidString + "/" + transcriptSessionID.uuidString + "/" + turn.id.uuidString)
+                        }
+                        if turns.last?.id == turn.id, draft.isEmpty, turn.phoneTaskID == nil,
+                           let options = ClaudeChoicePrompt.fromReply(turn.reply, id: turn.id) {
+                            ClaudeChoicePromptView(prompt: options) { value in
+                                guard draft.isEmpty, running == nil, turns.last?.id == turn.id else { return }
+                                draft = value
+                            }.id(turn.id)
+                        }
+                    }
                     if let sources = turn.webSources, !sources.isEmpty {
                         DisclosureGroup("Kilder · \(sources.count)") {
-                            ForEach(sources.filter(\.isWeb)) { source in
+                            let links = sources.filter(\.isWeb)
+                            Text(AgentWebSources.report(links,query:turn.prompt).summary).font(.caption)
+                            ForEach(links) { source in
                                 Link(destination: source.url) {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(source.title)
-                                        Text(source.readPage ? "Side læst" : "Søgeuddrag")
-                                            .font(.caption).foregroundStyle(palette.secondary)
+                                        ClaudeSourceCardView(card: .init(claim: source.title, sourceTitle: source.url.host,
+                                            sourceDetail: source.excerpt, verifiedAt: nil), readPage: source.readPage)
+                                        if let claim = source.claim, !claim.isEmpty, let stance = source.stance,
+                                           ["supports","disputes"].contains(stance) {
+                                            Text((stance == "supports" ? "Understøtter · " : "Modsiger · ") + claim)
+                                            if links.contains(where: { $0.claim == claim && $0.url.host != source.url.host &&
+                                                $0.stance == (stance == "supports" ? "disputes" : "supports") }) {
+                                                Text("Mulig uenighed · se begge uddrag").font(.caption.bold())
+                                            }
+                                        }
+                                        if let date = source.published { Text(date, style: .date) } else { Text("Udgivelsesdato ukendt").font(.caption) }
                                     }
                                 }
                                 .frame(minHeight: 44)
@@ -221,12 +256,24 @@ extension AgentPhoneChat {
                         AgentResultActions(text: turn.reply, contextID: turn.id, botName: bot.name)
                     }
                     if !turn.reply.isEmpty && (running == nil || turns.last?.id != turn.id) { HStack {
-                        let playing = speech.playback == .reply(turn.id) ||
-                            (pcVoiceReplyID == turn.id && (kokoro.playing || kokoro.loading))
+                        let playing = voicePlaying(for: turn)
+                        let pausedHere = voicePaused(for: turn)
                         Button(playing ? "Stop oplæsning" : "Læs op", systemImage: playing ? "stop.circle" : "speaker.wave.2") {
                             readReply(turn)
                         }
                         .frame(minHeight: 44)
+                        if playing {
+                            Button(pausedHere ? "Fortsæt oplæsning" : "Pause", systemImage: pausedHere ? "play.circle" : "pause.circle") {
+                                toggleVoicePause(for: turn)
+                            }
+                            .frame(minHeight: 44)
+                        } else if voiceResumable(for: turn) {
+                            Button("Fortsæt oplæsning", systemImage: "play.circle") {
+                                resumeVoice(for: turn)
+                            }
+                            .frame(minHeight: 44)
+                            .accessibilityHint("Fortsætter fra den sætning, hvor oplæsningen blev afbrudt.")
+                        }
                         Button("Kopiér", systemImage: "doc.on.doc") { UIPasteboard.general.string = turn.reply }
                             .frame(minHeight: 44)
                         Button("Oversæt til dansk", systemImage: "character.bubble") { translating = turn }
@@ -237,8 +284,16 @@ extension AgentPhoneChat {
                                 .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                         }
                     } }
-                    if keepHistory, let sources = turn.memorySources, !sources.isEmpty {
-                        Button("Hukommelse · \(sources.count) kilder", systemImage: "brain") { interactiveTool = .memory(sources) }.font(.caption).frame(minHeight: 44)
+                    // Plan 9 (F006/F009/F098): den eksisterende handling
+                    // under svarboblen er nu "Hvad bygger svaret på?".
+                    // Den vises på alle svar med historik — også uden
+                    // registreret hukommelse, så fraværet af grundlag kan
+                    // meldes ærligt ("Grundlaget er ikke registreret")
+                    // i stedet for at knappen bare mangler. Selve
+                    // hukommelsesvisningen kan stadig åbnes fra
+                    // forklaringen og fra botprofilen.
+                    if keepHistory, !turn.reply.isEmpty {
+                        Button("Hvad bygger svaret på?", systemImage: "questionmark.circle") { interactiveTool = .answerBasis(turn.id) }.font(.caption).frame(minHeight: 44)
                     }
                     if keepHistory, running == nil, turns.last?.id == turn.id, turn.botID == bot.id,
                        !turn.reply.isEmpty, turn.agentAction == nil, turn.documentSources == nil,

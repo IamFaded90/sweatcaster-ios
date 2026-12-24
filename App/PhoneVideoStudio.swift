@@ -87,11 +87,14 @@ import UniformTypeIdentifiers
     func refresh() {
         if let result, !FileManager.default.fileExists(atPath: result.path) { clearResult() }
         modelStorage = (try? PhoneVideoModelStorage.inventory(engine, at: Self.modelLocations)) ?? .init()
+        ready = Self.isInstalled(engine)
+    }
+
+    static func isInstalled(_ engine: Engine) -> Bool {
         if engine == .fastWan {
-            ready = OfflineVideoRuntime.available && OfflineVideoRuntime.installed(at: Self.fastWanRoot)
-            return
+            return OfflineVideoRuntime.available && OfflineVideoRuntime.installed(at: Self.fastWanRoot)
         }
-        ready = MediaGenerationEnvironment.default.externalUrls.contains { root in
+        return MediaGenerationEnvironment.default.externalUrls.contains { root in
             Self.files.allSatisfy { FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path) }
         } && (try? MediaGenerationEnvironment.default.resolveModel(Self.model, offline: true))?.isDownloaded == true
     }
@@ -215,18 +218,23 @@ import UniformTypeIdentifiers
         }
     }
 
-    func generate(prompt: String, length: PhoneVideoLength) {
-        guard !busy, ready, case .success(let text) = PhoneVideoPrompt.validate(prompt) else { return }
+    func generate(prompt: String, length: PhoneVideoLength, using requested: Engine? = nil,
+                  completion: (@MainActor (URL?) -> Void)? = nil) {
+        let selectedEngine = requested ?? engine
+        guard !busy, Self.isInstalled(selectedEngine), case .success(let text) = PhoneVideoPrompt.validate(prompt)
+        else { completion?(nil); return }
         let id = begin("Venter på ledig RAM til video…")
-        let selectedEngine = engine
         let minimumMiB: UInt64 = selectedEngine == .fastWan ? 6_000 : length.baseWanMinimumMiB
         let label = "Video · \(selectedEngine.title) på iPhone"
         let output = outputDirectory
         watchMemory(id)
         task = Task {
-            defer { finish(id) }
             var generated: URL?
             var committed = false
+            defer {
+                finish(id)
+                completion?(committed && operation == id ? result : nil)
+            }
             defer { if !committed, let generated { try? FileManager.default.removeItem(at: generated) } }
             do {
                 let url = try await LocalCompute.run(minimumMiB: minimumMiB, label: label, prepare: {

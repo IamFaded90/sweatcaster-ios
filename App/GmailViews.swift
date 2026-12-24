@@ -15,9 +15,17 @@ import UIKit
     @State private var sent = false
     @State private var notice: String?
     @State private var identifier = UUID()
+    // QoL 17.1: kladden (til/emne/besked) bevares ved lukning af arket og
+    // ryddes først, når mailen er sendt. En kladde givet med ind udefra
+    // (fx et chatsvar) overskriver ikke den gemte nye-mail-kladde.
+    private let persistsDraft: Bool
+    @AppStorage("gmailDraft.new.recipient") private var storedRecipient = ""
+    @AppStorage("gmailDraft.new.subject") private var storedSubject = ""
+    @AppStorage("gmailDraft.new.body") private var storedBody = ""
 
     init(api: LiveAPI, draft: String = "") {
         self.api = api
+        persistsDraft = draft.isEmpty
         _message = State(initialValue: String(draft.prefix(8_000)))
     }
 
@@ -65,6 +73,18 @@ import UIKit
         }
         .interactiveDismissDisabled(sending)
         .privacySensitive()
+        .onAppear {
+            guard persistsDraft else { return }
+            if recipient.isEmpty, !storedRecipient.isEmpty { recipient = storedRecipient }
+            if subject.isEmpty, !storedSubject.isEmpty { subject = storedSubject }
+            if message.isEmpty, !storedBody.isEmpty { message = storedBody }
+        }
+        .onChange(of: recipient) { _, value in if persistsDraft { storedRecipient = value } }
+        .onChange(of: subject) { _, value in if persistsDraft { storedSubject = value } }
+        .onChange(of: message) { _, value in if persistsDraft { storedBody = value } }
+        .onChange(of: sent) { _, isSent in
+            if isSent { storedRecipient = ""; storedSubject = ""; storedBody = "" }
+        }
     }
 
     private var valid: Bool {
@@ -118,7 +138,27 @@ enum GmailReaderData {
                 result.append(Thread(id: key, entries: [message]))
             }
         }
-        return result
+        // QoL 17.3: seneste mail øverst i hver tråd (entries.first er
+        // dermed altid den seneste), og tråde sorteret efter seneste mail.
+        // Mails uden genkendelig dato beholder deres indbyrdes rækkefølge.
+        for index in result.indices {
+            result[index].entries = result[index].entries.enumerated()
+                .sorted { a, b in
+                    let da = date(a.element.timestamp), db = date(b.element.timestamp)
+                    if let da, let db, da != db { return da > db }
+                    if da != nil, db == nil { return true }
+                    if da == nil, db != nil { return false }
+                    return a.offset < b.offset
+                }.map(\.element)
+        }
+        return result.enumerated().sorted { a, b in
+            let da = a.element.entries.first.flatMap { date($0.timestamp) }
+            let db = b.element.entries.first.flatMap { date($0.timestamp) }
+            if let da, let db, da != db { return da > db }
+            if da != nil, db == nil { return true }
+            if da == nil, db != nil { return false }
+            return a.offset < b.offset
+        }.map(\.element)
     }
 
     static func date(_ stamp: String) -> Date? {
@@ -189,6 +229,48 @@ enum GmailReaderData {
         let name = String(sender.prefix { $0 != "<" }).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\"")))
         return name.isEmpty ? (sender.isEmpty ? "Ukendt afsender" : sender) : name
     }
+
+    // Plan 4 runde A (17A/17E): kort grund og næste skridt udledes kun af
+    // mailens egne felter (afsender, emne, uddrag, ulæst) — intet gættes
+    // om indhold, der ikke er vist. En kvittering eller ordrebekræftelse
+    // kræver ikke automatisk et svar.
+    struct Triage {
+        let reason: String
+        let nextStep: String
+        let needsAction: Bool
+        /// S05: ulæst uden indholdstræf er en tredje tilstand — ikke en
+        /// konkret opgave. Kun indholdstræf (betaling/aftale/spørgsmål)
+        /// må sætte needsAction.
+        var unreadUnassessed: Bool = false
+    }
+
+    static func triage(for mail: Mail) -> Triage {
+        let text = (mail.subject + " " + (mail.snippet ?? "")).lowercased()
+        let receiptWords = ["kvittering", "ordrebekræftelse", "ordreconfirmation", "receipt", "din bestilling", "tak for dit køb", "tak for din bestilling"]
+        if receiptWords.contains(where: text.contains) {
+            return Triage(reason: "Kvittering eller ordrebekræftelse fra \(name(mail.sender))",
+                          nextStep: "Ingen handling nødvendig · kun til orientering", needsAction: false)
+        }
+        if text.contains("forfalden") || text.contains("betal nu") || text.contains("rykker") {
+            return Triage(reason: "Handler om en betaling fra \(name(mail.sender))",
+                          nextStep: "Næste skridt · Åbn mailen og tjek beløb og frist", needsAction: true)
+        }
+        if text.contains("møde") || text.contains("aftale") || text.contains("invitation") {
+            return Triage(reason: "Handler om en aftale eller et møde fra \(name(mail.sender))",
+                          nextStep: "Næste skridt · Åbn mailen og se tidspunktet", needsAction: true)
+        }
+        if (mail.snippet ?? "").contains("?") {
+            return Triage(reason: "Afsenderen stiller et spørgsmål i uddraget",
+                          nextStep: "Næste skridt · Åbn mailen og svar", needsAction: true)
+        }
+        if mail.unread == true {
+            return Triage(reason: "Ulæst · ikke vurderet — mail fra \(name(mail.sender))",
+                          nextStep: "Næste skridt · Åbn mailen og se, om den kræver svar", needsAction: false,
+                          unreadUnassessed: true)
+        }
+        return Triage(reason: "Mail fra \(name(mail.sender))",
+                      nextStep: "Ingen konkret opgave fundet i uddraget", needsAction: false)
+    }
 }
 
 private struct GmailAvatar: View {
@@ -225,8 +307,13 @@ private struct GmailRow: View {
                     }
                 }
                 Text(item.subject.isEmpty ? "Uden emne" : item.subject).font(.subheadline.weight(.medium)).lineLimit(2)
+                // The model's only excerpt field is `snippet`; there is no
+                // summary field, so the snippet is shown as the short preview.
+                // Plan 4 runde A (17B): uddraget mærkes som uddrag, så det
+                // aldrig forveksles med den åbnede mail.
                 if let snippet = item.snippet, !snippet.isEmpty {
-                    Text(snippet).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(snippet).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    Text("Uddrag · tryk for at åbne hele mailen").font(.caption2).foregroundStyle(.secondary)
                 }
             }
         }
@@ -257,23 +344,47 @@ private struct GmailRow: View {
     @State private var nextPage: String?
     @State private var cursors = Set<String>()
     @State private var expanded = Set<String>()
+    // "Vigtigt" is not defined locally: it is Gmail's own importance marking,
+    // applied server-side through the `is:important` search operator. The app
+    // never computes or overrides importance itself.
     private enum MailFolder: String, CaseIterable, Identifiable {
-        case inbox = "Alle", unread = "Ulæste", sent = "Sendt"
+        case inbox = "Alle", important = "Vigtigt", importantUnread = "Vigtige ulæste", unread = "Ulæste", sent = "Sendt"
         var id: Self { self }
         var query: String {
             switch self {
             case .inbox: "in:inbox"
+            case .important: "in:inbox is:important"
+            case .importantUnread: "in:inbox is:important is:unread"
             case .unread: "in:inbox is:unread"
             case .sent: "in:sent"
             }
         }
     }
 
+    // 17D: arkivering med fortrydelsesvindue. Rækken fjernes lokalt med
+    // det samme; selve arkivér-kaldet (kun telefonruten, via
+    // AgentPhoneMailClient.inboxArchiver()) udskydes 6 sekunder, så
+    // "Fortryd arkivering" kan annullere det, før noget ændres i Gmail.
+    // Der tilbydes ingen slet-handling: ingen fortrydelsesunderstøttet
+    // sletterute findes.
+    @State private var pendingArchive: BotMailMessages.Message?
+    @State private var pendingArchiveIndex = 0
+    @State private var archiveTask: Task<Void, Never>?
+    @State private var archiveNotice: String?
+
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+        // 17D: ScrollView+LazyVStack er lagt om til List med
+        // DisclosureGroup pr. tråd, så rækkerne har ægte swipeActions.
+        // Alle tidligere rækker/handlinger er bevaret (se mailRow:
+        // åbn + kopiér afsender i kontekstmenuen, åbn-knap på trådlabel).
+        List {
+            Section {
                 header
-                if !messages.isEmpty {
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            if !messages.isEmpty {
+                Section {
                     Button { overview = true } label: {
                         HStack(spacing: 14) {
                             Image(systemName: "sparkles").font(.title2).foregroundStyle(palette.iris)
@@ -285,8 +396,13 @@ private struct GmailRow: View {
                             Image(systemName: "chevron.right")
                         }.padding(16).background(palette.iris.opacity(0.16), in: RoundedRectangle(cornerRadius: 18))
                             .fadedGlassSurface(radius: 18)
-                    }.padding(.vertical, 14)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
+            }
+            Section {
                 ForEach(GmailReaderData.grouped(messages)) { group in
                     if let first = group.entries.first {
                         if group.entries.count > 1 {
@@ -294,15 +410,31 @@ private struct GmailRow: View {
                                 if value { _ = expanded.insert(group.id) } else { _ = expanded.remove(group.id) }
                             })) {
                                 ForEach(group.entries) { item in
-                                    Button { selected = item } label: { GmailRow(item: item) }
+                                    mailRow(item)
                                 }
-                            } label: { GmailRow(item: first, count: group.entries.count) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 8) {
+                                    GmailRow(item: first, count: group.entries.count)
+                                    // One tap opens the thread's first mail directly,
+                                    // without having to expand the thread first.
+                                    Button { selected = first } label: {
+                                        Image(systemName: "envelope.open").font(.subheadline).foregroundStyle(.secondary)
+                                            .frame(width: 36, height: 36)
+                                    }.accessibilityLabel("Åbn mailen")
+                                }
+                                // QoL 17.3: first er nu trådens seneste mail (se grouped()).
+                                Text("Senest: " + GmailReaderData.name(first.sender))
+                                    .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                         } else {
-                            Button { selected = first } label: { GmailRow(item: first) }
+                            mailRow(first)
                         }
-                        Divider()
                     }
                 }
+            }
+            Section {
                 if loading { ProgressView("Læser Gmail…").padding() }
                 else if let notice {
                     FadedDetailText(notice).padding(.vertical)
@@ -312,8 +444,12 @@ private struct GmailRow: View {
                 } else if messages.isEmpty {
                     FadedEmptyState(icon: "tray", title: "Ingen mails", detail: "Prøv en anden søgning eller postkasse.")
                 }
-            }.buttonStyle(.plain).padding(FadedSpacing.edge).frame(maxWidth: 640).frame(maxWidth: .infinity)
+            }
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .background { FadedBackground() }.scrollDismissesKeyboard(.interactively)
         .navigationTitle("Gmail").navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -326,6 +462,22 @@ private struct GmailRow: View {
             }
         }
         .privacySensitive()
+        .safeAreaInset(edge: .bottom) {
+            if let pendingArchive {
+                HStack(spacing: 12) {
+                    Text(pendingArchive.subject.isEmpty ? "Mailen arkiveres om få sekunder" : "”\(pendingArchive.subject)” arkiveres om få sekunder")
+                        .font(.subheadline).lineLimit(2)
+                    Spacer()
+                    Button("Fortryd arkivering") { undoArchive() }.font(.subheadline.bold())
+                }.padding().fadedGlassSurface().padding(.horizontal)
+            } else if let archiveNotice {
+                HStack(spacing: 12) {
+                    Text(archiveNotice).font(.subheadline).lineLimit(2)
+                    Spacer()
+                    Button("Luk") { archiveNotice = nil }
+                }.padding().fadedGlassSurface().padding(.horizontal)
+            }
+        }
         .onChange(of: folder) { _, _ in submit() }
         .task(id: refreshID) { await search() }
         .refreshable { await search() }
@@ -340,15 +492,97 @@ private struct GmailRow: View {
         }
     }
 
+    /// Én mailrække med de handlinger, der fandtes før List-omlægningen
+    /// (åbn hele mailen + kopiér afsender i kontekstmenuen) plus 17D's
+    /// strygehandlinger. "Arkivér" vises KUN på telefonruten
+    /// (phone != nil) — PC-ruten har ingen enkeltbesked-arkivvej.
+    @ViewBuilder private func mailRow(_ item: BotMailMessages.Message) -> some View {
+        Button { selected = item } label: { GmailRow(item: item) }
+            .buttonStyle(.plain)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button("Åbn hele mailen", systemImage: "envelope.open") { selected = item }
+                if phone != nil {
+                    Button("Arkivér", systemImage: "archivebox") { startArchive(item) }
+                        .tint(palette.iris)
+                }
+            }
+            .contextMenu {
+                Button("Åbn hele mailen", systemImage: "envelope.open") { selected = item }
+                Button("Kopiér afsender", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = item.sender
+                }
+                if phone != nil {
+                    Button("Arkivér", systemImage: "archivebox") { startArchive(item) }
+                }
+            }
+    }
+
+    private func startArchive(_ item: BotMailMessages.Message) {
+        // En allerede ventende arkivering udføres med det samme, så der
+        // altid kun er ét fortrydelsesvindue ad gangen.
+        if let pending = pendingArchive, pending.id != item.id {
+            archiveTask?.cancel()
+            pendingArchive = nil
+            Task { await performArchive(pending) }
+        }
+        guard pendingArchive?.id != item.id,
+              let index = messages.firstIndex(where: { $0.id == item.id }) else { return }
+        pendingArchiveIndex = index
+        messages.remove(at: index)
+        pendingArchive = item
+        archiveNotice = nil
+        archiveTask = Task {
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            guard !Task.isCancelled else { return }
+            await performArchive(item)
+        }
+    }
+
+    private func undoArchive() {
+        archiveTask?.cancel()
+        archiveTask = nil
+        guard let item = pendingArchive else { return }
+        pendingArchive = nil
+        messages.insert(item, at: min(pendingArchiveIndex, messages.count))
+    }
+
+    private func performArchive(_ item: BotMailMessages.Message) async {
+        if pendingArchive?.id == item.id {
+            pendingArchive = nil
+            archiveTask = nil
+        }
+        do {
+            guard let phone else { throw AgentPhoneMail.Failure.account }
+            let archiver = try await phone.inboxArchiver()
+            try await archiver(item.id)
+            archiveNotice = "Mailen er arkiveret."
+        } catch {
+            archiveNotice = "Arkiveringen fejlede — listen genindlæses."
+            await search()
+        }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(folder == .inbox ? "Indbakke" : folder.rawValue).font(.largeTitle.bold())
+                // Unread badge only where it is meaningful: in "Ulæste" the list
+                // itself is the count, and in "Sendt" an unread count misleads.
+                // Note: it counts fetched messages with unread == true; messages
+                // whose unread state is unknown (nil) are not counted.
                 let count = messages.filter { $0.unread == true }.count
-                if count > 0 {
+                if count > 0, folder != .unread, folder != .sent {
                     Text("\(count)").font(.headline).padding(8).background(.blue.opacity(0.25), in: Capsule())
                         .accessibilityLabel("\(count) ulæste blandt de hentede mails")
                 }
+            }
+            // Ekstra friktion (17): arbejdsbyrden kan ses med det samme —
+            // antallet af mails med en konkret opgave (GmailReaderData.
+            // triage) står i overskriften uden et eneste ekstra tryk.
+            let actionCount = messages.filter { GmailReaderData.triage(for: $0).needsAction }.count
+            if actionCount > 0 {
+                Text(actionCount == 1 ? "1 af de hentede mails kan kræve handling ifølge uddraget" : "\(actionCount) af de hentede mails kan kræve handling ifølge uddraget")
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -366,10 +600,21 @@ private struct GmailRow: View {
             Picker("Postkasse", selection: $folder) {
                 ForEach(MailFolder.allCases) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
+            if folder == .important || folder == .importantUnread {
+                Text("Vigtigt er Gmails egen markering (is:important). Appen beregner det ikke selv.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
         }
     }
 
     private func submit() {
+        // En ventende arkivering udføres med det samme ved et listeskift,
+        // så fortrydelsesvinduet aldrig efterlader en usynlig handling.
+        if let pending = pendingArchive {
+            archiveTask?.cancel()
+            pendingArchive = nil
+            Task { await performArchive(pending) }
+        }
         submitted = query
         messages = []; nextPage = nil; expanded = []; notice = nil
         activeSearch = UUID(); refreshID = UUID()
@@ -442,11 +687,14 @@ private struct GmailRow: View {
     @State private var answer = ""
     @State private var request: String?
     @State private var active = false
+    // Plan 4 runde A (17E): vis kun mails med en konkret opgave.
+    @State private var onlyAction = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 Text("Mailoverblik").font(.largeTitle.bold())
+                Toggle("Vis kun mails med en konkret opgave", isOn: $onlyAction).frame(minHeight: 44)
                 Text(Date.now, format: .dateTime.weekday(.wide).day().month(.wide)).foregroundStyle(.secondary)
                 FadedCard(accent: palette.iris) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -455,15 +703,35 @@ private struct GmailRow: View {
                         if !answer.isEmpty { Text(answer).textSelection(.enabled) }
                         if active { ProgressView("Læser uddrag…") }
                         else {
-                            Button("Find det, der kræver svar") { request = "Hvilke mails kræver sandsynligvis svar og hvorfor? Nævn afsender og emne." }
+                            // Plan 4 runde A (17A): ingen hårdkodede
+                            // spørgsmål til modellen. Hvad der kræver
+                            // handling, afgøres i stedet direkte i listen
+                            // nedenfor ud fra mailenes egne felter
+                            // (GmailReaderData.triage) — samme svar hver
+                            // gang og uden at sende uddrag til en model.
+                            Button(onlyAction ? "Vis alle mails igen" : "Vis kun dem med en konkret opgave") { onlyAction.toggle() }
                         }
                     }
                 }
                 Text("Mails i overblikket").font(.title3.bold())
-                ForEach(messages.prefix(10)) { mail in
+                // 17A + 17E: hver mail viser hvem, hvorfor den er med, og
+                // hvad næste skridt er (GmailReaderData.triage). Med
+                // filteret slået til vises kun mails med en konkret
+                // opgave — kvitteringer falder fra af sig selv.
+                let shown = Array(messages.prefix(10)).filter { !onlyAction || GmailReaderData.triage(for: $0).needsAction }
+                if shown.isEmpty { Text("Ingen af de viste mails har en konkret opgave.").foregroundStyle(.secondary) }
+                ForEach(shown) { mail in
                     NavigationLink {
                         GmailReader(item: mail, api: api, phone: phone, onUse: onUse)
-                    } label: { GmailRow(item: mail) }.buttonStyle(.plain)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            GmailRow(item: mail)
+                            let triage = GmailReaderData.triage(for: mail)
+                            Text(triage.reason).font(.caption).foregroundStyle(.secondary)
+                            Text(triage.nextStep).font(.caption).foregroundStyle(.secondary)
+                            Text("Kun uddrag læst · åbn mailen for hele indholdet").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }.buttonStyle(.plain)
                     Divider()
                 }
             }.padding(FadedSpacing.edge)
@@ -520,6 +788,55 @@ private struct GmailRow: View {
     @State private var pcDraft: AgentGmailReply.StoredDraft?
     @State private var loadingID = UUID()
     @State private var generating = false
+    // Plan 4 runde A (17C/17F): konflikttekst og ledigt-tid-forslag til
+    // aftaleudkastet. Forslaget gemmes aldrig — det vises kun.
+    @State private var conflictText: String?
+    @State private var freeSlot: Date?
+
+    // Overlap mod rigtige EventKit-aftaler i det foreslåede tidsrum
+    // (1 time fra det fundne tidspunkt). Uden kalenderadgang siges det
+    // direkte i stedet for at lade som om, der er tjekket.
+    static func conflictSummary(store: EKEventStore, start: Date) -> String {
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
+            return "Kalenderen kunne ikke tjekkes for overlap (ingen adgang)."
+        }
+        let end = start.addingTimeInterval(3_600)
+        let hits = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: nil))
+            .filter { $0.status != .canceled && $0.availability != .free }
+        guard let first = hits.first else { return "Ingen overlap fundet i kalenderen på det tidspunkt." }
+        return "Overlap · der ligger allerede ”\(first.title ?? "Aftale")” på det tidspunkt."
+    }
+
+    // Første ledige time inden for 7 dage fra forslaget. Ren beregning på
+    // allerede tilladte kalenderdata — der oprettes eller gemmes intet.
+    static func nextFreeSlot(store: EKEventStore, from start: Date) -> Date? {
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return nil }
+        // S21: kun rimelige mødetider kl. 07–21 (forslaget + 1 time skal
+        // ligge inden for vinduet). Uden for vinduet springes der til
+        // næste dags kl. 07 i stedet for at træde 30 min. frem om natten.
+        let calendar = Calendar.current
+        func clampedToWindow(_ value: Date) -> Date {
+            let hour = calendar.component(.hour, from: value)
+            if hour < 7 {
+                return calendar.date(bySettingHour: 7, minute: 0, second: 0, of: value) ?? value
+            }
+            if hour >= 20 {
+                let nextDay = calendar.date(byAdding: .day, value: 1, to: value) ?? value
+                return calendar.date(bySettingHour: 7, minute: 0, second: 0, of: nextDay) ?? nextDay
+            }
+            return value
+        }
+        var candidate = clampedToWindow(max(start, Date.now))
+        let limit = start.addingTimeInterval(7 * 86_400)
+        while candidate < limit {
+            let end = candidate.addingTimeInterval(3_600)
+            let hits = store.events(matching: store.predicateForEvents(withStart: candidate, end: end, calendars: nil))
+                .filter { $0.status != .canceled && $0.availability != .free }
+            if hits.isEmpty { return candidate }
+            candidate = clampedToWindow(candidate.addingTimeInterval(1_800))
+        }
+        return nil
+    }
     private var gmailLink: URL? {
         guard let id = AgentInternetPayload.identifier(item.id) else { return nil }
         return URL(string: "https://mail.google.com/mail/u/0/#all/" + id)
@@ -541,6 +858,11 @@ private struct GmailRow: View {
                 }
                 Divider()
                 if let content {
+                    // 17B: det skal kunne ses, om man læser hele mailen
+                    // eller kun et uddrag.
+                    Label(content.truncated == true ? "Kun et uddrag af mailen er hentet" : "Hele mailen er åbnet",
+                          systemImage: content.truncated == true ? "doc.text.magnifyingglass" : "envelope.open")
+                        .font(.caption).foregroundStyle(.secondary)
                     Text(content.text.isEmpty ? "Ingen læsbar tekst i mailen." : content.text)
                         .lineSpacing(5).textSelection(.enabled)
                     if content.truncated == true { FadedDetailText("Kun et uddrag er tilgængeligt. Åbn hele mailen i Gmail.") }
@@ -559,9 +881,31 @@ private struct GmailRow: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 Label("Mulig aftale", systemImage: "sparkles").font(.headline)
                                 Text(date.formatted(date: .long, time: .shortened))
+                                // 17C: tidszone vises altid ved forslaget.
+                                Text("Tidszone · \(TimeZone.current.identifier)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                // 17C: overlap kontrolleres mod den rigtige
+                                // kalender, før noget åbnes i editoren.
+                                if let conflictText {
+                                    Label(conflictText, systemImage: conflictText.hasPrefix("Ingen overlap")
+                                          ? "checkmark.circle" : "exclamationmark.triangle")
+                                        .font(.subheadline)
+                                }
+                                Text("Aftalen oprettes først, når du selv trykker Gem i kalendereditoren. Afviser du der, ændres hverken mail eller kalender.")
+                                    .font(.caption).foregroundStyle(.secondary)
                                 Button("Gennemse i Kalender", systemImage: "calendar.badge.plus") { calendar = true }
+                                // 17F: næste ledige tid foreslås kun —
+                                // den gemmes ikke nogen steder.
+                                Button("Foreslå næste ledige tid", systemImage: "clock.badge.checkmark") {
+                                    freeSlot = Self.nextFreeSlot(store: store, from: date)
+                                }
+                                if let freeSlot {
+                                    Text("Forslag · næste ledige tid: " + freeSlot.formatted(date: .long, time: .shortened) + " · ikke gemt")
+                                        .font(.subheadline)
+                                }
                             }
                         }
+                        .task(id: date) { conflictText = Self.conflictSummary(store: store, start: date) }
                     }
                     if let onUse, !content.text.isEmpty {
                         Button("Brug i denne opgave", systemImage: "paperclip") {

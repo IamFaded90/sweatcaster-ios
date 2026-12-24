@@ -241,6 +241,16 @@ private struct PhoneDirectCloudStore: DirectCloudCredentialStore {
         try await install(provider, key: credential.key)
     }
 
+    /// Fetch metadata without reinstalling the credential or changing model choices.
+    func diagnose(_ provider: DirectCloudProvider) async throws -> Int {
+        guard let credential = store.load(provider) else { throw APIError.input }
+        let request = try provider.request(key: credential.key)
+        let response = try await perform(request, provider: provider)
+        try Task.checkCancellation()
+        guard store.load(provider)?.key == credential.key else { throw CancellationError() }
+        return try provider.catalog(response).count
+    }
+
     func reply(provider: DirectCloudProvider, model: String, messages: [[String: String]]) async throws -> DirectCloudReply {
         guard let credential = store.load(provider), credential.models.contains(model) else {
             throw DirectCloudError.message("Vælg en tilsluttet model fra \(provider.title) under Cloud.")

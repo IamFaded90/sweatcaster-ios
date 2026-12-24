@@ -432,6 +432,24 @@ struct AgentWebSources: Decodable, Sendable {
         let title: String
         let url: URL
         let readPage: Bool
+        var excerpt: String? = nil
+        var publishedAt: String? = nil
+        var published: Date? {
+            guard let raw = publishedAt, raw.count <= 40 else { return nil }
+            let iso = ISO8601DateFormatter()
+            if let date = iso.date(from: raw) { return date }
+            iso.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
+            if let date = iso.date(from: raw) { return date }
+            guard raw.count == 10 else { return nil }
+            let day = DateFormatter()
+            day.locale = Locale(identifier:"en_US_POSIX")
+            day.dateFormat = "yyyy-MM-dd"
+            day.isLenient = false
+            guard let date = day.date(from: raw), day.string(from: date) == raw else { return nil }
+            return date
+        }
+        var claim: String? = nil
+        var stance: String? = nil
         var id: URL { url }
 
         var isWeb: Bool {
@@ -443,10 +461,75 @@ struct AgentWebSources: Decodable, Sendable {
     var indexedExcerpts: Bool?
 }
 
+struct PCBotToolScope: Equatable, Sendable {
+    let owner: UUID
+    let target: String
+    struct Disabled: LocalizedError {
+        var errorDescription: String? { "Værktøjet er slået fra for denne bot. Slå det til under PC-værktøjer." }
+    }
+    static let titles = ["read_repository_file":"Læs kodefil", "search_repository":"Søg i kode",
+        "generate_image":"Lav billede", "create_video":"Lav video", "studio_video_status":"Hent videostatus",
+        "studio_video_models":"Vis videomodeller", "create_code_proposal":"Lav kodeforslag"]
+    private func key(_ name: String) -> String {
+        "FadedAI.pc.disabled." + owner.uuidString + "." + Data(target.utf8).base64EncodedString() + "." + name
+    }
+    func allowed(_ name: String, store: UserDefaults = .standard) -> Bool {
+        Self.titles[name] != nil && !store.bool(forKey:key(name))
+    }
+    func set(_ enabled: Bool, _ name: String, store: UserDefaults = .standard) {
+        if enabled { store.removeObject(forKey:key(name)) } else { store.set(true, forKey:key(name)) }
+    }
+    func require(_ name: String, on pc: String) throws {
+        guard target == pc, allowed(name) else { throw Disabled() }
+    }
+}
+private enum PCBotScopeKey: EnvironmentKey {
+    static let defaultValue: PCBotToolScope? = nil
+}
+extension EnvironmentValues {
+    var pcBotTools: PCBotToolScope? {
+        get { self[PCBotScopeKey.self] }
+        set { self[PCBotScopeKey.self] = newValue }
+    }
+}
+
 @MainActor struct AgentPCToolsView: View {
     let api: LiveAPI
     let botID: UUID
     @Environment(\.dismiss) private var dismiss
+
+    private var scope: PCBotToolScope { .init(owner: botID, target: api.queueTargetID) }
+    @State private var disabled = Set<String>()
+    private struct Discovery: Decodable {
+        struct Server: Decodable { let server: String; let available: Bool; let tools: [String] }
+        let botID: UUID
+        let servers: [Server]
+    }
+    @State private var discoveryError: ClaudeGuidedError?
+    @State private var servers: [Discovery.Server] = []
+    @State private var notice = ""
+    @State private var loading = false
+    private func discover() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        servers = []
+        discoveryError = nil
+        notice = "Leder efter værktøjer …"
+        do {
+            let response: Discovery = try await api.moduleJSON("phone/tools", timeout: 10,
+                query: [URLQueryItem(name:"botID", value:botID.uuidString)])
+            guard response.botID == botID, !Task.isCancelled else { throw CancellationError() }
+            disabled = Set(response.servers.flatMap(\.tools).filter { !scope.allowed($0) })
+            servers = response.servers
+            notice = "Tjekket kl. " + Date().formatted(date:.omitted, time:.standard)
+        } catch {
+            guard !Task.isCancelled else { return }
+            discoveryError = ClaudeGuidedError(whatHappened: "Listen fra din PC kunne ikke hentes.",
+                whatItMeans: "Parringen er bevaret. Du kan stadig bruge værktøjerne på din iPhone.",
+                whatYouCanDo: "Tjek PC-forbindelsen og hent listen igen")
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -463,11 +546,35 @@ struct AgentWebSources: Decodable, Sendable {
                 NavigationLink {
                     BatchReviewView(api: api)
                 } label: { Label("Kodeforslag", systemImage: "curlybraces") }
+                Section("Fundet på din PC") {
+                    Text("Valget gælder denne bot på denne PC. Samme værktøj i flere grupper deler indstilling.").font(.caption)
+                    ForEach(servers, id: \.server) { item in
+                        DisclosureGroup {
+                            if !item.available { Text("Tjenesten svarer ikke") }
+                            else if item.tools.isEmpty { Text("Ingen værktøjer fundet") }
+                            ForEach(item.tools, id: \.self) { name in
+                                if let title = PCBotToolScope.titles[name] {
+                                    Toggle(title, isOn: Binding(get: { !disabled.contains(name) }, set: { enabled in
+                                        scope.set(enabled,name)
+                                        if enabled { disabled.remove(name) } else { disabled.insert(name) }
+                                    }))
+                                } else { Text(name + " · ikke tilkoblet").foregroundStyle(.secondary) }
+                            }
+                        } label: { Text(item.server == "pc" ? "PC" : "Kodeprojekter") }
+                    }
+                    if let discoveryError {
+                        ClaudeGuidedErrorView(error: discoveryError, onAction: { Task { await discover() } })
+                    } else {
+                        Text(notice).font(.caption)
+                        Button("Tjek igen") { Task { await discover() } }.disabled(loading)
+                    }
+                }
             }
+            .task(id: botID) { await discover() }
             .navigationTitle("Agentens PC-værktøjer")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
-        }
+        }.environment(\.pcBotTools, scope)
     }
 }
 
@@ -528,6 +635,7 @@ struct AgentWebSources: Decodable, Sendable {
         running = Task {
             defer { running = nil }
             do {
+                try PCBotToolScope(owner: botID, target: api.queueTargetID).require("generate_image", on: api.queueTargetID)
                 let data = try await api.v2GenerateImage(prompt: input)
                 try Task.checkCancellation()
                 guard let generated = UIImage(data: data) else { throw APIError.malformed }
@@ -539,5 +647,183 @@ struct AgentWebSources: Decodable, Sendable {
                 else { notice = "Billedet kunne ikke laves. Tjek PC-forbindelsen og billedmodellen." }
             }
         }
+    }
+}
+
+extension AgentWebSources {
+    static func report(_ sources:[Source], query:String = "") -> FadedEvidence.Report {
+        FadedEvidence.assess(sources.prefix(12).map { .init(url:$0.url,text:$0.excerpt ?? "",read:$0.readPage,published:$0.published) },query:query)
+    }
+    func comparingEvidence(query:String = "") -> Self {
+        var result = sources
+        let report = Self.report(sources,query:query)
+        for (i,j,claim) in report.conflicts where result[i].stance == nil && result[j].stance == nil {
+            result[i].claim = claim
+            result[i].stance = "supports"
+            result[j].claim = claim
+            result[j].stance = "disputes"
+        }
+        let note = sources.isEmpty || context.isEmpty ? "" : "Kildekontrol af op til 12 uddrag. " + report.summary + "\n"
+        return Self(context:note + context, sources:result, indexedExcerpts:indexedExcerpts)
+    }
+}
+
+enum FadedEvidence {
+    struct Input {
+        let url: URL
+        let text: String
+        let read: Bool
+        var published: Date? = nil
+    }
+    struct Report {
+        var unique = 0
+        var copies = 0
+        var similar = 0
+        var pricePairs = [(Int,Int)]()
+        var weakMatch = false
+        var timeSensitive = false
+        var recent = false
+        var hosts = Set<String>()
+        var repeatedClaim = false
+        var differentPrices = false
+        var conflicts = [(Int,Int,String)]()
+        var summary: String {
+            if unique == 0 { return "Kun søgeresultater eller manglende tekst. Ingen læst passage kan bekræfte svaret." }
+            var note = unique == 1 ? "Kun én særskilt læst tekst." : "\(unique) forskellige læste tekster. Enighed er ikke bekræftet."
+            if hosts.count == 1 && unique > 1 { note += " Kun ét værtsnavn." }
+            if repeatedClaim && conflicts.isEmpty { note += " Samme udsagn findes flere steder. Kilderne kan have fælles ophav." }
+            if copies > 0 { note += " Gentagne uddrag tæller kun én gang." }
+            if similar > 0 { note += " Næsten ens tekster tæller ikke som uafhængige kilder." }
+            if !conflicts.isEmpty { note = "Mulig uenighed mellem kilder. Sammenlign uddragene. " + note }
+            if differentPrices { note += " Forskellige priser for samme betegnelse. Tjek variant, dato og forhandler." }
+            if weakMatch { note += " Ingen direkte træffere på søgeordene i de læste uddrag." }
+            if timeSensitive && !recent { note += " Aktualitet er ikke bekræftet. Undlad at kalde oplysningerne aktuelle." }
+            return note
+        }
+    }
+    // Compare only bounded, actually read passages. Do not equate different
+    // prices, units, dates or negations merely because the boilerplate matches.
+    private struct Passage {
+        let phrases: Set<String>
+        let anchors: [String]
+        init(_ text: String) {
+            let tokens = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            let guards: Set<String> = ["ikke","ingen","aldrig","uden","kun","nej","not","never","no","without","only","kr","dkk","usd","eur","gb","tb","mg","kg"]
+            anchors = tokens.filter { guards.contains($0) || $0.contains(where: \.isNumber) }
+            phrases = tokens.count < 16 ? [] : Set((0..<(tokens.count - 3)).map {
+                tokens[$0...($0 + 3)].joined(separator: " ")
+            })
+        }
+        func resembles(_ other: Passage) -> Bool {
+            guard anchors == other.anchors, phrases.count >= 10, other.phrases.count >= 10 else { return false }
+            let common = phrases.intersection(other.phrases).count
+            return common * 100 >= 85 * max(phrases.count, other.phrases.count)
+        }
+    }
+
+    static func assess(_ sources: [Input], query:String = "", now:Date = Date()) -> Report {
+        var report = Report()
+        func words(_ value:String) -> Set<String> {
+            Set(value.lowercased().split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init))
+        }
+        let terms = words(String(query.prefix(700)))
+        let topics = terms.filter { $0.count >= 3 }.subtracting(["hvad","hvilke","hvor","hvordan","koster","prisen","find","pris","lige","aktuelle","nyeste","seneste","med","for","kan","jeg","den","det","til","der","som","vil","har","mig","dag","the","price","latest","today","current","what","and","for"])
+        var seen = Set<String>()
+        var match = false
+        report.timeSensitive = !terms.isDisjoint(with:["koster","pris","prisen","priser","seneste","nyeste","aktuel","aktuelle","now","today","latest","current","price"]) || query.lowercased().contains("i dag")
+        func related(_ a:String,_ b:String) -> Bool {
+            a == b || a.hasSuffix("." + b) || b.hasSuffix("." + a)
+        }
+        struct Evidence {
+            let index: Int
+            let host: String
+            let sentence: String
+            let positive: String
+            let negative: Bool
+        }
+        var rows: [Evidence] = []
+        var prices = [String:[(String,Int,Int)]]()
+        var passages = [Passage]()
+        let pricePattern = try? NSRegularExpression(pattern: #"^([\p{L}\d][\p{L}\d +_-]{3,88}) (koster|costs) ([1-9]\d{0,6}(?:[.,]\d{2})?|[1-9]\d{0,2}(?:\.\d{3}){1,2}(?:,\d{2})?) (kr|dkk|eur|usd|nok|sek)\.?$"#)
+        func cents(_ raw:String, danish:Bool) -> Int? {
+            let decimal: Character = danish ? "," : "."
+            if !danish && raw.contains(",") { return nil }
+            let pieces = raw.split(separator:decimal)
+            guard (1...2).contains(pieces.count), pieces.count == 1 || pieces[1].count == 2 else { return nil }
+            let groups = pieces[0].split(separator:".")
+            guard groups.dropFirst().allSatisfy({ $0.count == 3 }),
+                  let whole = Int(groups.joined()), whole <= 999999999 else { return nil }
+            return whole * 100 + (pieces.count == 2 ? Int(pieces[1]) ?? 0 : 0)
+        }
+        // Keep original indices for comparison links. A search snippet cannot
+        // consume one of the twelve slots for pages actually read.
+        for (i, source) in sources.enumerated().lazy.filter({ $0.element.read }).prefix(12) {
+            guard var host = source.url.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".")),
+                  !host.isEmpty, source.url.user == nil, source.url.password == nil,
+                  ["https","http"].contains(source.url.scheme?.lowercased() ?? "") else { continue }
+            let excerpt = String(source.text.prefix(350))
+            let key = excerpt.lowercased().split(whereSeparator:\.isWhitespace).joined(separator:" ")
+            guard key.contains(where: \.isLetter) else { continue }
+            guard seen.insert(key).inserted else { report.copies += 1; continue }
+            let passage = Passage(excerpt)
+            let similar = passages.contains { passage.resembles($0) }
+            if similar { report.similar += 1 }
+            else { passages.append(passage); report.unique += 1 }
+            if topics.isEmpty || !words(excerpt).isDisjoint(with:topics) {
+                match = true
+                if !similar, let date = source.published, (0...86400).contains(now.timeIntervalSince(date)) { report.recent = true }
+            }
+            if host.hasPrefix("www.") { host.removeFirst(4) }
+            if !similar { report.hosts.insert(host) }
+            guard !excerpt.contains("?"), !excerpt.contains("“"), !excerpt.contains("\"") else { continue }
+            for segment in excerpt.components(separatedBy:"\n") {
+                let text = segment.lowercased().split(whereSeparator:\.isWhitespace).joined(separator:" ")
+                let value = text as NSString
+                guard let match = pricePattern?.firstMatch(in:text,range:NSRange(location:0,length:value.length)),
+                      let amount = cents(value.substring(with:match.range(at:3)),danish:value.substring(with:match.range(at:2)) == "koster") else { continue }
+                let subject = value.substring(with:match.range(at:1))
+                guard subject.split(separator:" ").count >= 2 else { continue }
+                let currency = value.substring(with:match.range(at:4))
+                let key = subject + "|" + (currency == "kr" ? "dkk" : currency)
+                if let other = prices[key]?.first(where:{ !related($0.0,host) && $0.1 != amount }) {
+                    report.pricePairs.append((other.2,i))
+                    report.differentPrices = true
+                }
+                prices[key,default:[]].append((host,amount,i))
+            }
+            let lines = String(excerpt.prefix(350)).components(separatedBy: CharacterSet(charactersIn: ".!\n"))
+            for line in lines.dropLast() {
+                let sentence = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                let words = sentence.lowercased().split(whereSeparator:\.isWhitespace).map(String.init)
+                guard (4...22).contains(words.count), sentence.count < 240,
+                      !sentence.contains(where: { ",:;’\"“”".contains($0) }),
+                      words.allSatisfy({ $0.allSatisfy(\.isLetter) }),
+                      let verb = words.firstIndex(where: { ["er","is","are","har","has"].contains($0) }),
+                      verb > 0, verb + 1 < words.count,
+                      words.filter({ ["er","is","are","har","has"].contains($0) }).count == 1,
+                      Set(words).isDisjoint(with: ["hvis","if","måske","possibly","kun","only","but","men","eller","or","aldrig","never"]) else { continue }
+                let negative = ["ikke","not"].contains(words[verb+1])
+                guard words.filter({ $0 == "ikke" || $0 == "not" }).count == (negative ? 1 : 0) else { continue }
+                var canonical = words
+                if negative { canonical.remove(at:verb+1) }
+                guard canonical.count >= 4 else { continue }
+                rows.append(Evidence(index:i, host:host, sentence:sentence, positive:canonical.joined(separator:" "), negative:negative))
+            }
+        }
+        report.weakMatch = !match && !topics.isEmpty
+        report.repeatedClaim = rows.contains { left in
+            rows.contains { right in
+                left.positive == right.positive && left.negative == right.negative && !related(left.host,right.host)
+            }
+        }
+        for left in rows where !left.negative {
+            guard let right = rows.first(where: { $0.negative && !related($0.host,left.host) && $0.positive == left.positive }),
+                  !rows.contains(where: { $0.positive == left.positive && ((related($0.host,left.host) && $0.negative) || (related($0.host,right.host) && !$0.negative)) })
+            else { continue }
+            if !report.conflicts.contains(where: { $0.0 == left.index && $0.1 == right.index }) {
+                report.conflicts.append((left.index,right.index,left.sentence))
+            }
+        }
+        return report
     }
 }

@@ -71,7 +71,10 @@ struct ArcadeGame: Codable, Identifiable, Equatable, Sendable {
     var headerIdentity: ArcadeHeaderIdentity?
     var controllerLayout: ArcadeControllerLayout?
 
-    var resolvedLayout: ArcadeControllerLayout { controllerLayout ?? .standard }
+    // Plan 5 (06C/S02): spil uden eget layout bruger konsollens profil, så
+    // det valg, brugeren laver i konsolkortet, faktisk når afspilleren
+    // (ArcadePlayer bruger record.resolvedLayout).
+    var resolvedLayout: ArcadeControllerLayout { controllerLayout ?? ArcadeConsoleProfiles.layout(for: console) }
 
     var safeCoverFileName: String? {
         guard let coverFileName, coverFileName.hasPrefix("cover-"), coverFileName.hasSuffix(".jpg"),
@@ -215,6 +218,45 @@ enum ArcadeControllerLayout: String, Codable, CaseIterable, Identifiable, Sendab
         if standardButton == "a" { return "b" }
         if standardButton == "b" { return "a" }
         return standardButton
+    }
+}
+
+/// Runde D (06C/06F): controllerprofil pr. konsol, adskilt fra det enkelte
+/// spils eget layout (ArcadeGame.controllerLayout). Nulstilling sætter kun
+/// konsollens profil tilbage til standard og rører aldrig spillets egne valg.
+enum ArcadeConsoleProfiles {
+    /// Plan 5 (S02-note): stabil nøgle pr. konsolnavn i stedet for den gamle
+    /// positionsbaserede nøgle (allCases-indeks), så en fremtidig omrokering
+    /// af ArcadeConsole.allCases ikke flytter profiler til forkerte konsoller.
+    /// Gamle nøgler læses fortsat som fallback, så eksisterende profiler
+    /// ikke går tabt ved skiftet.
+    static func stableName(for console: ArcadeConsole) -> String {
+        switch console {
+        case .gameBoy: "gameBoy"
+        case .gameBoyColor: "gameBoyColor"
+        case .gameBoyAdvance: "gameBoyAdvance"
+        case .nes: "nes"
+        case .snes: "snes"
+        case .n64: "n64"
+        case .ds: "ds"
+        }
+    }
+    private static func key(_ console: ArcadeConsole) -> String {
+        "fadedai.arcade.console-profile." + stableName(for: console)
+    }
+    private static func legacyKey(_ console: ArcadeConsole) -> String {
+        "fadedai.arcade.console-profile." + String(ArcadeConsole.allCases.firstIndex(of: console) ?? 0)
+    }
+    static func layout(for console: ArcadeConsole, defaults: UserDefaults = .standard) -> ArcadeControllerLayout {
+        defaults.string(forKey: key(console)).flatMap(ArcadeControllerLayout.init(rawValue:))
+            ?? defaults.string(forKey: legacyKey(console)).flatMap(ArcadeControllerLayout.init(rawValue:))
+            ?? .standard
+    }
+    static func set(_ layout: ArcadeControllerLayout, for console: ArcadeConsole, defaults: UserDefaults = .standard) {
+        defaults.set(layout.rawValue, forKey: key(console))
+    }
+    static func reset(_ console: ArcadeConsole, defaults: UserDefaults = .standard) {
+        defaults.set(ArcadeControllerLayout.standard.rawValue, forKey: key(console))
     }
 }
 

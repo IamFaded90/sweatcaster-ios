@@ -203,6 +203,85 @@ struct PersonalVoiceSettings: View {
     }
 }
 
+/// Runde E (20E): udseendevalg i Indstillinger gælder med det samme i
+/// hele appen (samme AppStorage-nøgler som Home selv bruger), så de ses
+/// live — også i forhåndsvisningen øverst på udseendesiden. Denne række
+/// husker valgene, som de var, da udseendesiden blev åbnet, og viser en
+/// Fortryd-knap, så snart et af dem ændres, så et farve-/tekstskift kan
+/// gøres om med ét tryk uden at finde de gamle valg frem igen.
+private struct AppearanceChangeUndo: View {
+    @AppStorage(AppStorageKeys.appearanceTheme) private var theme = FadedTheme.faded
+    @AppStorage(AppStorageKeys.appearanceMode) private var appearanceMode = FadedAppearance.system
+    @AppStorage(AppStorageKeys.appTextScale) private var textScale = 0.0
+    @AppStorage(AppStorageKeys.spacesFont) private var font = "Standard"
+    // 20E (Plan 5): farvenuancen indgår i snapshotet på lige fod med de
+    // øvrige udseendevalg, så Fortryd også gendanner farven.
+    @AppStorage(AppStorageKeys.appearanceHue) private var appearanceHue = FadedAppearanceHue.standard
+    @State private var snapshot: Snapshot?
+
+    private struct Snapshot: Equatable {
+        var theme: FadedTheme
+        var mode: FadedAppearance
+        var textScale: Double
+        var font: String
+        var hue: Double
+    }
+
+    private var current: Snapshot {
+        Snapshot(theme: theme, mode: appearanceMode, textScale: textScale, font: font, hue: appearanceHue)
+    }
+
+    var body: some View {
+        Group {
+            if let snapshot, snapshot != current {
+                VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                    FadedDetailText("Udseendet er ændret på denne side, og ændringerne gælder allerede i hele appen.")
+                    Button("Fortryd udseendeændringer", systemImage: "arrow.uturn.backward") {
+                        theme = snapshot.theme
+                        appearanceMode = snapshot.mode
+                        textScale = snapshot.textScale
+                        font = snapshot.font
+                        appearanceHue = snapshot.hue
+                    }
+                    .frame(minHeight: 44)
+                }
+            }
+        }
+        .onAppear { if snapshot == nil { snapshot = current } }
+    }
+}
+
+/// 20E (Plan 5): "Farve"-skyderen til udseendet. Den bor i sin egen lille
+/// visning med @AppStorage (samme mønster som AppearanceChangeUndo), fordi
+/// udseendeafsnittet ligger i en Home-udvidelse uden egne gemte felter.
+/// Skyderen ændrer kun nuancen via hueRotation omkring det godkendte
+/// blå→lilla-udgangspunkt (0 grader = standard).
+private struct AppearanceHueSetting: View {
+    @AppStorage(AppStorageKeys.appearanceHue) private var appearanceHue = FadedAppearanceHue.standard
+    @Environment(\.fadedPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Farve").font(.body)
+            Text(appearanceHue == FadedAppearanceHue.standard
+                 ? "Blå til lilla (standard)"
+                 : "Nuancen er forskudt \(Int(appearanceHue.rounded())) grader fra standard")
+                .font(.subheadline).foregroundStyle(palette.secondary)
+            Slider(value: $appearanceHue, in: FadedAppearanceHue.range, step: 1)
+                .accessibilityLabel("Farvenuance")
+                .accessibilityValue(appearanceHue == FadedAppearanceHue.standard
+                                    ? "Blå til lilla, standard"
+                                    : "Forskudt \(Int(appearanceHue.rounded())) grader")
+            if appearanceHue != FadedAppearanceHue.standard {
+                Button("Nulstil farve", systemImage: "arrow.counterclockwise") {
+                    appearanceHue = FadedAppearanceHue.standard
+                }
+                .frame(minHeight: 44)
+            }
+        }.padding(.vertical, 4)
+    }
+}
+
 extension Home {
     private var connectionIndicator: some View {
         let latency = model.latencyMs
@@ -213,6 +292,11 @@ extension Home {
                   systemImage: model.connected ? "checkmark.circle" : "exclamationmark.circle")
             if let latency { Text("\(latency) ms").foregroundStyle(.secondary) }
         }.font(.subheadline)
+            // Runde E (20D): rute, status og svartid læses af VoiceOver
+            // som én samlet status i stedet for tre løse bidder.
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(model.activeProfile.route) · \(model.connected ? "Forbundet" : "Ikke forbundet")"
+                                + (latency.map { " · \($0) ms" } ?? ""))
     }
 
     var settingsSheet: some View {
@@ -232,7 +316,7 @@ extension Home {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Luk") { showSettings = false } }
+                ToolbarItem(placement: .cancellationAction) { Button("Luk") { showSettings = false } }
             }
             .navigationDestination(for: SettingsCategory.self) { settingsPage($0) }
         }
@@ -353,7 +437,10 @@ extension Home {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { Button("Luk") { showSettings = false } }
+            // Slutgennemgang punkt 3 (P3-4): undersidens knap lukker hele
+            // arket (tilbage-chevronen går kun ét niveau tilbage) — navnet
+            // siger nu præcis det, så de to ikke forveksles.
+            ToolbarItem(placement: .cancellationAction) { Button("Luk indstillinger") { showSettings = false } }
         }
     }
 
@@ -403,7 +490,8 @@ extension Home {
                     }
                 }
                 .padding(4)
-                .fadedGlassSurface(radius: 24)
+                // UX S10: nærmeste FadedRadius-token i stedet for løs værdi.
+                .fadedGlassSurface(radius: FadedRadius.hero)
                 .accessibilityHidden(true)
                 FadedDetailText("Tekst og baggrund opdateres, mens du vælger.")
             }
@@ -416,6 +504,11 @@ extension Home {
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
         }
+        // Runde E (20E): Fortryd-rækken vises kun, når tema, lys/mørke,
+        // tekststørrelse eller skrift faktisk er ændret på denne side.
+        // Den står uden for en sektion, fordi dens Group er tom (og
+        // dermed uden rækker), så længe intet er ændret.
+        AppearanceChangeUndo().listRowBackground(palette.card)
         Section("Tema og tekst") {
             Picker("Lys og mørke", selection: $appearanceMode) {
                 ForEach(FadedAppearance.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
@@ -428,6 +521,8 @@ extension Home {
             Picker("Skrift", selection: $font) {
                 ForEach(["Standard", "Afrundet", "Monospace"], id: \.self) { Text($0) }
             }
+            // 20E: farveskyderen står ved siden af de øvrige udseendevalg.
+            AppearanceHueSetting()
         }.listRowBackground(palette.card)
         Section("Bevægelse og navigation") {
             Toggle("Bevægelse i baggrunden", isOn: $motion)

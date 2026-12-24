@@ -31,7 +31,7 @@ import UIKit
 
     static func schedule(using api: LiveAPI?) {
         guard !isSuspended else { return }
-        let queued = api.map { PCChatOutbox().pendingCount(for: $0.server.address, targetID: $0.queueTargetID) > 0 } ?? false
+        let queued = api.map { PCChatOutbox().pendingCount(for: $0.server.address, targetID: $0.queueTargetID, handoffsOnly: true) > 0 } ?? false
         guard queued || AssistantWatches.shared.hasPending else { return }
         submit()
     }
@@ -74,7 +74,7 @@ import UIKit
                 submit()
                 return
             }
-            let pending = api.map { PCChatOutbox().pendingCount(for: $0.server.address, targetID: $0.queueTargetID) } ?? 0
+            let pending = api.map { PCChatOutbox().pendingCount(for: $0.server.address, targetID: $0.queueTargetID, handoffsOnly: true) } ?? 0
             if pending > 0 || AssistantWatches.shared.hasPending { submit() }
             completed = pending == 0
         }

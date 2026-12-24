@@ -52,8 +52,8 @@ enum AudioJournalNative {
         }
         try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
-    @MainActor static func transcribe(_ initial: AudioTranscript.Recording, progress: (AudioTranscript.Recording) throws -> Void) async throws -> AudioTranscript.Recording {
-        guard let model = AgentWhisper.availableModels(for: "da-DK").first else { throw PhoneModelError.unavailable }
+    @MainActor static func transcribe(_ initial: AudioTranscript.Recording, locale: String = "da-DK", requireTiming: Bool = false, progress: (AudioTranscript.Recording) throws -> Void) async throws -> AudioTranscript.Recording {
+        guard let model = AgentWhisper.availableModels(for: locale).first(where: { !requireTiming || $0 != .danish }) else { throw PhoneModelError.unavailable }
         await AgentVoiceDownload.releaseSynthesisResources()
         var recording = initial
         let file = try AVAudioFile(forReading: audio(initial.id)), duration = Double(file.length) / 16_000
@@ -73,7 +73,7 @@ enum AudioJournalNative {
                         guard let values = buffer.floatChannelData?[0] else { throw AudioTranscript.Failure.invalid }
                         guard AgentWhisper.hasMicrophoneSignal(UnsafeBufferPointer(start: values, count: Int(buffer.frameLength))) else { return [] }
                         let response = withExtendedLifetime(buffer) {
-                            LocalWhisperEngine.transcribeSegments(modelPath: model.file.path, samples: values, count: Int32(buffer.frameLength), language: "da", timestamped: model != .danish, cancellation: cancel)
+                            LocalWhisperEngine.transcribeSegments(modelPath: model.file.path, samples: values, count: Int32(buffer.frameLength), language: AgentWhisper.languageCode(locale), timestamped: model != .danish, cancellation: cancel)
                         }
                         try cancel.checkCancellation()
                         guard let response else { throw AgentWhisper.Failure.inference }
@@ -128,5 +128,21 @@ enum AudioJournalNative {
         revision = UUID(); recorder?.stop(); recorder = nil; active = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         defer { file = nil }; return file
+    }
+}
+
+extension AudioJournalNative {
+    @MainActor static func songLines(_ url: URL, locale: String, duration: Double) async throws -> [SongJob.TimedLine]? {
+        let scratch = AudioTranscript.Recording(title: "Sang")
+        defer { try? FileManager.default.removeItem(at: audio(scratch.id)) }
+        try await importFile(url, id: scratch.id)
+        try Task.checkCancellation()
+        let result = try await transcribe(scratch, locale: locale, requireTiming: true) { _ in }
+        let lines: [SongJob.TimedLine] = result.segments.compactMap { part in
+            guard part.start.isFinite, part.end.isFinite, part.start >= 0,
+                  part.start < min(duration, part.end), !part.text.isEmpty else { return nil }
+            return .init(start: part.start, end: min(duration, part.end), text: part.text)
+        }
+        return lines.isEmpty ? nil : lines
     }
 }

@@ -106,7 +106,7 @@ extension ChatView {
             pcHint = modelsError
         }
         return ChatModelSelectionButton(
-            showing: $choosingChatModel, location: routeChoice.location, title: currentModelTitle,
+            showing: $choosingChatModel, effort: $chatEffort, location: routeChoice.location, title: currentModelTitle,
             source: effectiveReplySource, selectedModelID: resolvedRoute.modelID, options: scopedModelOptions,
             blocked: task != nil, automatic: routeChoice.usesAuto,
             pcHint: pcHint,

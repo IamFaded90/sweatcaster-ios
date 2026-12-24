@@ -41,6 +41,9 @@ private struct PCBrowserTab: Decodable, Identifiable {
 struct AgentWindowHelp: View {
     let api: LiveAPI?
     let botName: String
+    // Slutgennemgang punkt 4 (PC-2): selve botten føres med (ikke kun navnet),
+    // så fjernskrivebordets statusboble kan vise bottens egen figur.
+    let bot: VillageBot
     let prompt: String
     var onResult: (String) -> Void = { _ in }
 
@@ -169,7 +172,7 @@ struct AgentWindowHelp: View {
         }
         .privacySensitive()
         .fullScreenCover(isPresented: $showLivePC) {
-            if let api { AgentRemoteDesktop(api: api, botName: botName) }
+            if let api { AgentRemoteDesktop(api: api, botName: botName, bot: bot).id(bot.id) }
         }
         .onAppear { if api != nil { refresh() } }
         .task(id: "\(choice?.id ?? ""):\(livePreview):\(phase == .active)") {

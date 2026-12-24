@@ -44,6 +44,7 @@ import UIKit
 }
 
 @MainActor private struct PCVideoGenerationSession: View {
+    @Environment(\.pcBotTools) private var pcBotTools
     let api: LiveAPI?
     @Binding var prompt: String
     @Binding var requestedPhotos: Int?
@@ -482,6 +483,7 @@ import UIKit
         if let receipt { await checkExactJob(receipt.wireID, to: api) }
         guard !Task.isCancelled, reloadID == request else { return }
         do {
+            try pcBotTools?.require("studio_video_models", on: api.queueTargetID)
             let current: PCStudioVideoCatalog = try await api.moduleJSON("studio-video", timeout: 45)
             try Task.checkCancellation()
             guard reloadID == request else { return }
@@ -525,6 +527,10 @@ import UIKit
     }
 
     private func submit() {
+        if let scope = pcBotTools, !scope.allowed("create_video") || !scope.allowed("studio_video_status") {
+            notice = "Slå både video og videostatus til for denne bot først."
+            return
+        }
         guard canSubmit, let api, let mode else { return }
         editing = false
         let next = PCStudioVideoReceipt(id: UUID(), prompt: idea, started: .now, preview: usesQuickPreview ? true : nil)
@@ -549,6 +555,7 @@ import UIKit
         submitting = Task {
             defer { submitting = nil }
             do {
+                try pcBotTools?.require("create_video", on: api.queueTargetID)
                 let created: PCStudioVideoJob = try await api.moduleJSON("studio-video",
                     upload: JSONEncoder().encode(input), timeout: 80, maximumBytes: 8_000)
                 try Task.checkCancellation()
@@ -590,6 +597,10 @@ import UIKit
     /// Returns true only for a terminal job, a cancelled lookup, or a confirmed missing job ID.
     private func checkExactJob(_ id: String, to api: LiveAPI) async -> Bool {
         do {
+            if let scope = pcBotTools, !scope.allowed("studio_video_status") || scope.target != api.queueTargetID {
+                jobStatusNotice = "Videostatus er slået fra for denne bot."
+                return true
+            }
             let result = try await api.studioVideo(id)
             try Task.checkCancellation()
             if let receipt, receipt.wireID != id { return true }
@@ -838,7 +849,7 @@ import UIKit
 }
 
 extension LiveAPI {
-    fileprivate func removeStudioResult(_ route: String, id: String) async throws {
+    func removeStudioResult(_ route: String, id: String) async throws {
         guard let id = UUID(uuidString: id) else { throw APIError.input }
         struct Receipt: Decodable { let ok: Bool }
         let receipt: Receipt = try await moduleJSON("\(route)/\(id.uuidString.lowercased())/remove",
@@ -846,14 +857,14 @@ extension LiveAPI {
         guard receipt.ok else { throw APIError.malformed }
     }
 
-    fileprivate func studioVideo(_ id: String) async throws -> PCStudioVideoJob {
+    func studioVideo(_ id: String) async throws -> PCStudioVideoJob {
         guard let requested = UUID(uuidString: id) else { throw APIError.input }
         let job: PCStudioVideoJob = try await moduleJSON("studio-video/\(id)", timeout: 18, maximumBytes: 8_000)
         guard UUID(uuidString: job.id) == requested else { throw APIError.malformed }
         return job
     }
 
-    fileprivate func studioVideoFile(_ id: String) async throws -> URL {
+    func studioVideoFile(_ id: String) async throws -> URL {
         guard UUID(uuidString: id) != nil else { throw APIError.input }
         let url = server.origin.appending(path: "api/modules/v1/studio-video/\(id)/file")
         return try await downloadVideo(at: url)

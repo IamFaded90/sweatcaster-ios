@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
     @State private var pendingRemoval: AudioTranscript.Recording?
     @State private var selected: AudioTranscript.Recording?
     @State private var recorder = LongAudioRecorder()
-    @State private var player: AVAudioPlayer?
+    @StateObject private var player = RecordingPreview()
     @State private var picker = false
     @State private var busy = false
     @State private var operation: Task<Void, Never>?
@@ -30,7 +30,7 @@ import UniformTypeIdentifiers
             List {
                 Section {
                     Text("Danske optagelser med tidskoder, rettelser og opfølgning. Lyden behandles lokalt med din hentede Whisper-model. Bliv i appen, mens den arbejder.").font(.subheadline).foregroundStyle(.secondary)
-                    Button("Importér lydfil", systemImage: "waveform.badge.plus") { picker = true }.frame(minHeight: 44).disabled(busy || recorder.active)
+                    Button("Importér lydfil", systemImage: "waveform.badge.plus") { player.stop(); picker = true }.frame(minHeight: 44).disabled(busy || recorder.active)
                     Button(recorder.active ? "Stop og gem optagelsen" : "Optag en samtale", systemImage: recorder.active ? "stop.fill" : "mic") { record() }.frame(minHeight: 44).disabled(busy)
                     Text("Højst 30 minutter pr. fil. Baggrundsskift stopper mikrofonen og gemmer det optagne stykke.").font(.caption)
                     if busy { ProgressView("Arbejder…"); Button("Stop behandlingen") { operation?.cancel() }.frame(minHeight: 44) }
@@ -38,6 +38,10 @@ import UniformTypeIdentifiers
                 }
                 if let selected {
                     Section(selected.title) {
+                        Button(player.playing ? "Stop afspilning" : "Hør optagelsen",
+                               systemImage: player.playing ? "stop.circle" : "play.circle") {
+                            if player.playing { player.stop() } else { play(0) }
+                        }.frame(minHeight: 44).disabled(!player.playing && (busy || recorder.active))
                         Text(selected.complete ? "Transskription færdig" : "Delvist behandlet · \(AudioTranscript.clock(selected.processedThrough ?? 0))").font(.caption)
                         if !selected.complete {
                             Button(selected.segments.isEmpty ? "Skriv lyden på dansk" : "Fortsæt fra sidste stykke", systemImage: "text.badge.waveform") { transcribe() }
@@ -46,6 +50,7 @@ import UniformTypeIdentifiers
                         if AgentWhisper.availableModels(for: "da-DK").isEmpty { Text("Hent dansk diktering i Offline-indstillinger først.").font(.caption) }
                         if speakerReady {
                             Button("Foreslå talere", systemImage: "person.2.wave.2") { speakers() }.frame(minHeight: 44).disabled(busy || recorder.active || selected.segments.isEmpty)
+                            if selected.segments.isEmpty { FadedDetailText("Skriv først lyden på dansk. Så kan du få forslag til, hvem der taler.") }
                         } else {
                             Button("Hent modeller til taleropdeling", systemImage: "arrow.down.circle") { installSpeakers() }.frame(minHeight: 44).disabled(busy || recorder.active)
                         }
@@ -54,18 +59,23 @@ import UniformTypeIdentifiers
                         if hasEdits { Button("Gem rettelser", systemImage: "checkmark") { _ = saveEdits() }.frame(minHeight: 44).disabled(busy) }
                         ForEach(selected.segments) { segment in
                             VStack(alignment: .leading, spacing: 8) {
-                                Button("\(AudioTranscript.clock(segment.start))–\(AudioTranscript.clock(segment.end)) · Afspil", systemImage: "play.circle") { play(segment.start) }.frame(minHeight: 44)
-                                TextField("Taler (valgfrit)", text: Binding(get: { self.selected?.segments.first(where: { $0.id == segment.id })?.speaker ?? "" }, set: { name in edit(segment.id) { $0.speaker = name.isEmpty ? nil : String(name.prefix(60)); $0.speakerEstimated = false } })).disabled(busy)
-                                TextField("Transskription", text: Binding(get: { self.selected?.segments.first(where: { $0.id == segment.id })?.text ?? "" }, set: { text in edit(segment.id) { $0.text = String(text.prefix(6_000)) } }), axis: .vertical).disabled(busy)
+                                Button("Afspil fra \(AudioTranscript.clock(segment.start))", systemImage: "play.circle") { play(segment.start) }
+                                    .frame(minHeight: 44).disabled(busy || recorder.active)
+                                FadedFieldLabel("Taler · valgfrit")
+                                TextField("Taler (valgfrit)", text: Binding(get: { self.selected?.segments.first(where: { $0.id == segment.id })?.speaker ?? "" }, set: { name in edit(segment.id) { $0.speaker = name.isEmpty ? nil : String(name.prefix(60)); $0.speakerEstimated = false } }))
+                                    .textFieldStyle(.fadedTask).disabled(busy)
+                                FadedFieldLabel("Transskription · \(AudioTranscript.clock(segment.start))–\(AudioTranscript.clock(segment.end))")
+                                TextField("Transskription", text: Binding(get: { self.selected?.segments.first(where: { $0.id == segment.id })?.text ?? "" }, set: { text in edit(segment.id) { $0.text = String(text.prefix(6_000)) } }), axis: .vertical)
+                                    .textFieldStyle(.fadedTask).disabled(busy)
                                 if segment.speakerEstimated { Text("Taler foreslået af modellen").font(.caption).foregroundStyle(.secondary) }
                                 Button("Noter og opfølgning fra uddrag", systemImage: "square.and.pencil") { followUp = segment }.frame(minHeight: 44).disabled(busy)
-                            }.padding(.vertical, 5)
+                            }.buttonStyle(.borderless).padding(.vertical, 5)
                         }
                     }
                 }
                 Section("Gemte optagelser") {
                     ForEach(recordings) { recording in
-                        Button(recording.title) { guard saveEdits() else { return }; player?.stop(); selected = recordings.first { $0.id == recording.id } ?? recording }.frame(minHeight: 44).disabled(busy || recorder.active)
+                        Button(recording.title) { guard saveEdits() else { return }; player.stop(); selected = recordings.first { $0.id == recording.id } ?? recording }.frame(minHeight: 44).disabled(busy || recorder.active)
                             .swipeActions { Button("Slet lyd og tekst", role: .destructive) { remove(recording) }.disabled(busy || recorder.active) }
                     }
                 }
@@ -85,6 +95,12 @@ import UniformTypeIdentifiers
                 if speakerReady { Button("Slet talermodeller", role: .destructive) { operation = Task { do { try await SpeakerRuntime.shared.remove(); speakerReady = false } catch { notice = error.localizedDescription } } }.disabled(busy || recorder.active) }
             }.scrollContentBackground(.hidden).background { FadedBackground() }
                 .navigationTitle("Optagelser · \(bot.name)").navigationBarTitleDisplayMode(.inline)
+                .safeAreaInset(edge: .bottom) {
+                    if player.playing {
+                        Button("Stop afspilning", systemImage: "stop.circle.fill") { player.stop() }
+                            .frame(maxWidth: .infinity, minHeight: 52).background(.regularMaterial)
+                    }
+                }
                 .toolbar { Button("Luk") { dismiss() } }
                 .onAppear { reload(); reloadPending(); if selected == nil, let initialRecordingID { selected = recordings.first { $0.id == initialRecordingID } } }
                 .task(id: recorder.active) {
@@ -94,8 +110,8 @@ import UniformTypeIdentifiers
                         if !recorder.isRecording { finishRecording(); return }
                     }
                 }
-                .onChange(of: phase) { _, value in if value != .active { player?.stop(); if recorder.active { finishRecording(process: false) } } }
-                .onDisappear { operation?.cancel(); player?.stop(); if recorder.active { finishRecording(process: false) } else { _ = recorder.finish() }; _ = saveEdits() }
+                .onChange(of: phase) { _, value in if value != .active { player.stop(); if recorder.active { finishRecording(process: false) } } }
+                .onDisappear { operation?.cancel(); player.stop(); if recorder.active { finishRecording(process: false) } else { _ = recorder.finish() }; _ = saveEdits() }
                 .confirmationDialog("Slet den bevarede lydfil?", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }), titleVisibility: .visible) {
                     Button("Slet lydfilen", role: .destructive) { if let pendingRemoval { do { try recovery.remove(pendingRemoval.id); reloadPending() } catch { notice = error.localizedDescription } }; pendingRemoval = nil }
                     Button("Annuller", role: .cancel) { pendingRemoval = nil }
@@ -139,6 +155,7 @@ import UniformTypeIdentifiers
     }
     private func record() {
         if recorder.active { finishRecording(); return }
+        player.stop()
         guard saveEdits() else { return }
         busy = true
         operation = Task { defer { busy = false }; do {
@@ -202,15 +219,12 @@ import UniformTypeIdentifiers
     }
     private func play(_ time: Double) {
         guard let selected, !busy, !recorder.active else { return }
-        do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            try AVAudioSession.sharedInstance().setActive(true)
-            player?.stop(); player = try AVAudioPlayer(contentsOf: AudioJournalNative.audio(selected.id)); player?.currentTime = time; player?.play()
-        } catch { notice = "Lydkopien kunne ikke afspilles. Teksten er stadig bevaret." }
+        do { try player.play(AudioJournalNative.audio(selected.id), from: time) }
+        catch { notice = "Lydkopien kunne ikke afspilles. Teksten er stadig bevaret." }
     }
     private func remove(_ recording: AudioTranscript.Recording) {
         do {
-            player?.stop()
+            player.stop()
             let file = AudioJournalNative.audio(recording.id)
             if FileManager.default.fileExists(atPath: file.path) { try LocalFileStore(root: AudioJournalNative.root).delete(file) }
             try store.remove(recording.id); if selected?.id == recording.id { selected = nil; hasEdits = false }; reload()

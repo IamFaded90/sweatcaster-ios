@@ -145,11 +145,19 @@ struct VillageBotActivity: Decodable, Sendable {
 struct CodeBatchList: Decodable, Sendable {
     struct Job: Decodable, Identifiable, Sendable {
         let id, repo, goal, status: String
+        var createdAt: String? = nil
+        var created: Double? = nil
     }
     let jobs: [Job]
 }
 
 struct CodeBatchDetail: Decodable {
+    var createdAt: String? = nil
+    var updatedAt: String? = nil
+    var updated: Double? = nil
+    var created: Double? = nil
+    var started: Double? = nil
+    var finished: Double? = nil
     struct Proposal: Decodable {
         let diff, branch, reason: String?
         let tests, checks: [String]?

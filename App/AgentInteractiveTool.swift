@@ -15,6 +15,8 @@ enum AgentInteractiveTool: Identifiable {
     case localCode(String)
     case linux(String)
     case memory([UUID])
+    /// Plan 9 (F006/F009/F098): "Hvad bygger svaret på?" for én turn.
+    case answerBasis(UUID)
     case capture
     case audioJournal
     case scanDocument
@@ -52,6 +54,7 @@ enum AgentInteractiveTool: Identifiable {
         case .localCode: return "local-code"
         case .linux: return "local-linux"
         case .memory: return "agent-memory"
+        case .answerBasis(let turnID): return "answer-basis-" + turnID.uuidString
         case .capture: return "capture-review"
         case .audioJournal: return "audio-journal"
         case .scanDocument: return "scan-document"

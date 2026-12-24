@@ -86,6 +86,8 @@ struct SettingsOverview<Destination: View>: View {
     let category: (Home.SettingsCategory) -> Destination
     let api: LiveAPI?
     let openNavigation: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @Environment(\.fadedPalette) private var palette
     @FocusState private var searchFocused: Bool
     @State private var query = ""
@@ -95,7 +97,7 @@ struct SettingsOverview<Destination: View>: View {
     var body: some View {
         let matchingShortcuts = PhoneShortcut.allCases.filter { matchesText(shortcutSearchText($0)) }
         let matchingCategories = Home.SettingsCategory.allCases.filter(matches)
-        let navigationMatch = matchesText("Navigation hjul faner fastgør bundmenu")
+        let navigationMatch = matchesText("Navigation hjul faner fastgør bundmenu genveje skjul vis bundbjælke hjem")
         let resultCount = matchingShortcuts.count + matchingCategories.count + (navigationMatch ? 1 : 0)
         let searching = !searchWords.isEmpty
 
@@ -108,13 +110,14 @@ struct SettingsOverview<Destination: View>: View {
                 FadedEmptyState(icon: "magnifyingglass", title: "Ingen indstillinger fundet",
                                 detail: "Prøv et andet ord, fx stemmer, modeller eller tema.",
                                 actionTitle: "Ryd søgning", action: clearSearch)
+                    .transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion))
             } else if searching {
                 FadedSectionLabel(resultCount == 1 ? "1 resultat" : "\(resultCount) resultater")
             }
             if navigationMatch {
                 Button(action: openNavigation) {
                     FadedCard(size: .compact) {
-                        FadedNavigationRow(title: "Navigation", detail: "Uendeligt hjul eller faste faner", icon: "rectangle.bottomthird.inset.filled")
+                        FadedNavigationRow(title: "Navigation og genveje", detail: "Tilpas hjulet, eller vis og skjul bundbjælken", icon: "rectangle.bottomthird.inset.filled")
                     }
                 }.buttonStyle(.plain)
             }
@@ -126,6 +129,7 @@ struct SettingsOverview<Destination: View>: View {
                 }
             }
         }
+        .animation(FadedMotion.navigationAnimation(reduceMotion: reduceMotion || calmMotion), value: resultCount == 0)
         .sheet(item: $presentedShortcut) { shortcut in
             switch shortcut {
             case .backgroundWork: FadedBackgroundSettings()

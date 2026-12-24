@@ -445,6 +445,12 @@ private struct ConnectorPhoto: Transferable {
     private var connectionCenter: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.action) {
             Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+            centerLink("Tilføj API-nøgle", detail: "Gem eller udskift en nøgle på denne iPhone", symbol: "key") {
+                PhoneAPIKeyView()
+            }
+            centerLink("Selvdiagnose og forbindelsestjek", detail: "Tjek telefonen, cloudtjenester og PC", symbol: "stethoscope") {
+                PhoneConnectionDiagnosticsView(api: pcAPI, openPairing: pairingDisabled ? nil : openPairing)
+            }
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary)
                 TextField("Find en tjeneste", text: $connectionQuery).autocorrectionDisabled()
@@ -452,9 +458,12 @@ private struct ConnectorPhoto: Transferable {
                     Button("Ryd", systemImage: "xmark.circle.fill") { connectionQuery = "" }.labelStyle(.iconOnly)
                 }
             }.frame(minHeight: 46).padding(.horizontal).fadedGlassSurface(radius: 16)
-            if !connectionQuery.isEmpty {
-                NavigationLink("Søg i hele kataloget") {
-                    FadedServiceCatalogView(initialQuery: connectionQuery) { route in destination(route) }
+            FadedCard(accent: palette.iris) {
+                centerLink(connectionQuery.isEmpty ? "Find en tjeneste" : "Søg i hele kataloget",
+                           detail: "Forbind konti, test adgang og vælg, hvad dine AI’er må læse",
+                           symbol: "square.grid.2x2") {
+                    FadedServiceCatalogView(initialQuery: connectionQuery, pcAPI: pcAPI,
+                                            providers: providers, pcConnected: pcConnected) { route in destination(route) }
                 }
             }
             Picker("Adgang", selection: $statusFilter) {
@@ -467,10 +476,6 @@ private struct ConnectorPhoto: Transferable {
             FadedCard(accent: palette.iris) {
                 VStack(alignment: .leading, spacing: 4) {
                     centerLink("Adgang og aktivitet", detail: "Vælg, hvad hver AI må læse", symbol: "person.badge.key") { PhoneServiceAccessView() }
-                    Divider()
-                    centerLink("Find en tjeneste", detail: "Se hele kataloget og hvad der kan åbnes", symbol: "square.grid.2x2") {
-                        FadedServiceCatalogView(initialQuery: connectionQuery) { route in destination(route) }
-                    }
                     Divider()
                     centerLink("Apple og iPhone", detail: "Beskeder, kladder og flere værktøjer", symbol: "iphone") { destination(.apple) }
                     centerLink("Gmail og søgning", detail: "Web og konti med PC’en slukket", symbol: "globe") {
@@ -501,6 +506,7 @@ private struct ConnectorPhoto: Transferable {
         case .huggingFace: GGUFModelsView()
         case .pc: PCServicesView(api: pcAPI)
         case .composio(let id): ComposioLibraryView(api: pcAPI, onUse: nil, focus: id)
+        case .direct(let id): PhoneDirectConnectionsView(serviceID: id)
         }
     }
 

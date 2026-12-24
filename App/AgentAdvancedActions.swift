@@ -38,6 +38,13 @@ extension AgentPhoneChat {
     }
 
     @ViewBuilder var advancedAgentShortcuts: some View {
+        if keepHistory {
+            let paused = AgentMemory.ThreadPause.isPaused(botID: bot.id, sessionID: transcriptSessionID)
+            agentShortcut(paused ? "Brug hukommelse igen" : "Sæt hukommelse på pause", icon: "brain") {
+                AgentMemory.ThreadPause.setPaused(!paused, botID: bot.id, sessionID: transcriptSessionID)
+                transcriptPauseRevision += 1
+            }.id(transcriptPauseRevision)
+        }
         agentShortcut("Kamerahjælp · vis mig stedet", icon: "viewfinder") { interactiveTool = .cameraGuide(cleanDraft, attachedPhoto) }
         agentShortcut("Find ting fra et billede", icon: "viewfinder") { interactiveTool = .productHunt("", attachedPhoto) }
         agentShortcut("Skift stemning i landsbyen", icon: "sun.haze") { interactiveTool = .ambience }

@@ -206,8 +206,15 @@ import UserNotifications
         return try PhoneAgentToolAccess.checkedRecipe(goal: goal, owner: owner, onPhone: onPhone, hasMaterial: hasMaterial)
     }
 
+    func isMailFollowUp(_ text: String, taskID: UUID?, owner: UUID, provider: String?) -> Bool {
+        guard let taskID, AgentServiceRequired.asksForMailStatus(text) || AgentServiceRequired.asksForHelp(text),
+              let record = records.first(where: { $0.id == taskID && $0.owner == owner }),
+              record.cloudProvider == provider else { return false }
+        return PhoneServiceAccess.waitingForMailbox(record) || PhoneServiceAccess.eligible(record) == .gmail
+    }
+
     func respond(owner: UUID, goal: String, prompt: String, model: String, history: [PhoneModels.ChatExchange], cloud: ChatView.ReplySource? = nil, previousTaskID: UUID? = nil,
-                 localReviewerID: String? = nil, localPartnerID: String? = nil, responseEffort: String = "", messagePassages: [String] = [], sharedFile: Bool = false,
+                 localReviewerID: String? = nil, localPartnerID: String? = nil, responseEffort: String = "", localEffort: ChatEffort? = nil, allowInitialSearch: Bool = false, messagePassages: [String] = [], sharedFile: Bool = false,
                  filePassages: [AgentSharedPassage] = [], registered: ((UUID) -> Void)? = nil) async throws -> String {
         try Task.checkCancellation()
         guard let store else { throw PhoneAgentError.invalid(notice ?? "Opgavelageret er ikke klart.") }
@@ -216,6 +223,10 @@ import UserNotifications
         let startingWorkflow = AgentSkillLibrary.firstLineIsInvocation(goal)
         syncWorkspaceResults(owner: owner)
         let hasSharedMaterial = sharedFile || !filePassages.isEmpty || !messagePassages.isEmpty
+        if !hasSharedMaterial, owner != VillageBot.lumiID, AgentMailEvidence.asksForAccessStatus(goal) {
+            return cloud == nil ? PhoneServiceAccess.gmailStatus(owner: owner)
+                : "Tjek Gmail-adgang i iPhone-chatten for den valgte AI. Jeg har ikke hentet mails."
+        }
         let context = AgentRecord.chatContext(goal: goal, prompt: prompt, hasMaterial: hasSharedMaterial,
             history: recipe == nil ? history.suffix(2).map { $0.prompt + "\n" + $0.reply } : [])
         guard context.count <= 60_000 else { throw PhoneAgentError.tooLarge }
@@ -226,15 +237,19 @@ import UserNotifications
         record.messageNotes = AgentMessageDraft.notes(request: goal, passages: messagePassages)
         record.cloudProvider = cloud?.rawValue
         if !hasSharedMaterial { record.hasSharedFile = false }
+        let initialSearch = allowInitialSearch && cloud == nil && owner != VillageBot.lumiID &&
+            !hasSharedMaterial && recipe == nil && !startingWorkflow && !AgentMailEvidence.requestsLookup(goal) &&
+            AgentConnectionAccess.requested(goal).isEmpty ? ChatRequestPolicy.initialSearch(goal) : nil
         let independentGreeting = AgentContinuation.isIndependentGreeting(goal, hasSharedMaterial: hasSharedMaterial)
-        if recipe == nil, !startingWorkflow, let previousTaskID, let previous = try? store.load(previousTaskID, owner: owner) {
+        if initialSearch == nil, recipe == nil, !startingWorkflow, let previousTaskID, let previous = try? store.load(previousTaskID, owner: owner) {
             guard cloud == nil || previous.cloudProvider == cloud?.rawValue else {
                 throw PhoneAgentError.invalid("Opgaven tilhører en anden modelplacering. Fortsæt dér, eller start en ny samtale, før du deler materiale med denne cloudtjeneste.")
             }
             // Explain a blocked read locally. Do not revise the task (which
             // would drop its scope), start the loop, or contact the provider.
             if !hasSharedMaterial, previous.cloudProvider == cloud?.rawValue,
-               AgentServiceRequired.asksForHelp(goal), work[previousTaskID] == nil,
+               AgentServiceRequired.asksForHelp(goal) || AgentServiceRequired.asksForMailStatus(goal),
+               work[previousTaskID] == nil,
                queuedMessages[previousTaskID] == nil {
                 let issue = PhoneServiceAccess.mailboxIssue(previous)
                 var waiting: AgentRecord?
@@ -252,8 +267,8 @@ import UserNotifications
                     waiting = retry
                 }
                 if var waiting {
-                    let step = issue ?? (AgentInternetTools.phoneAvailable ? .permission : .connection)
-                    waiting.message = step.steps
+                    let step = issue ?? (AgentInternetTools.phoneMailAvailable ? .permission : .connection)
+                    waiting.message = AgentServiceRequired.asksForMailStatus(goal) ? step.status : step.steps
                     waiting.updated = .now
                     try store.save(waiting, events: [AgentUIEvent("STATE_SNAPSHOT", task: waiting)])
                     reload()
@@ -283,8 +298,18 @@ import UserNotifications
             record.localReviewerID = localReviewerID
             record.localPartnerID = localPartnerID
         }
+        if cloud == nil, let localEffort { record.phoneEffort = localEffort.rawValue }
         if sharedFile { record.hasSharedFile = true }
         record.indexSharedPassages(filePassages, in: prompt)
+        // Seed one read for a new request only. Never replace a pending approval or resume a write.
+        if let query = initialSearch, record.pending == nil, record.calls.isEmpty, record.receipts.isEmpty,
+           AgentIntent.publicQuery(query, original: goal),
+           PhoneAgentToolAccess.taskCatalog(record, recipe: nil).contains(where: { $0.name == "web_search" }) {
+            let call = AgentCall(tool: "web_search", input: query)
+            try PhoneAgentTools.validate(call, task: record)
+            record.requiresEvidence = true
+            record.pending = call
+        }
         try store.save(record, events: [AgentUIEvent("STATE_SNAPSHOT", task: record)]); reload()
         registered?(record.id)
         guard let task = start(record.id), let result = await task.value else { throw PhoneAgentError.invalid(notice ?? "Opgaven kunne ikke startes.") }
@@ -297,6 +322,13 @@ import UserNotifications
         try Task.checkCancellation()
         return try AgentContinuation.decision(raw)
     }
+    private static func turnLimit(_ task: AgentRecord) -> Int {
+        guard task.cloudProvider == nil, let raw = task.phoneEffort, let effort = ChatEffort(rawValue: raw) else { return 16 }
+        let process = ProcessInfo.processInfo
+        let conserve = process.isLowPowerModeEnabled || process.thermalState == .serious || process.thermalState == .critical
+        return conserve ? min(16, effort.taskTurns) : effort.taskTurns
+    }
+
     static func infer(model: String, cloud: ChatView.ReplySource?, prompt: String, instructions: String, history: [AgentModelExchange] = [], objectReply: Bool = false) async throws -> String {
         try AgentModelContract.validate(prompt: prompt, instructions: instructions, route: cloud == nil ? .phone : .cloud)
         if let cloud {
@@ -410,6 +442,13 @@ import UserNotifications
                     try store.save(task, events: [AgentUIEvent("STATE_SNAPSHOT", task: task)])
                     return task
                 }
+                if let missing = AgentConnectionAccess.missing(task), !task.executing, task.approved == nil {
+                    task.state = .needsHelp
+                    task.message = AgentConnectionAccess.guidance(missing)
+                    task.updated = .now
+                    try store.save(task, events: [AgentUIEvent("STATE_SNAPSHOT", task: task)])
+                    return task
+                }
                 let recipe = try Self.checkedPhoneMethod(goal: task.goal, owner: task.owner,
                     onPhone: task.cloudProvider == nil, hasMaterial: task.hasSharedFile == true || task.photoInput != nil ||
                         (AgentSkillLibrary.Recipe.selected(in: task.goal)?.acceptsMaterial == true && task.context != task.goal))
@@ -445,19 +484,38 @@ import UserNotifications
                     }
                 }
                 let granted = PhoneAgentToolAccess.taskCatalog(task, recipe: recipe)
-                let compactProfile = !isolatedReview && task.cloudProvider == nil && GGUFPhoneModel.installed(id: task.model)?.usesCompactQwenProfile == true
+                let research = recipe == nil && task.cloudProvider == nil && task.hasSharedFile != true &&
+                    task.isSharedExcerpt != true && task.photoInput == nil && (task.revision ?? 0) == 0 &&
+                    (task.pending?.tool == "web_search" || task.receipts.contains { $0.tool == "web_search" }) &&
+                    ChatRequestPolicy.initialSearch(task.goal) != nil
+                let compactProfile = !isolatedReview && task.cloudProvider == nil && PhoneSpecialistRouter.usesCompactPrompt(task.model)
+                let optionalRead = !research && ((task.optionalReadOnly == true && (task.revision ?? 0) == 0) ||
+                    (compactProfile && recipe == nil && task.owner != VillageBot.lumiID &&
+                     PhoneSpecialistRouter.supportsAgentProfile(task.model) && AgentOptionalRead.eligible(task)))
                 let catalog: [AgentToolSpec]
                 var related: [UUID: AgentTaskStore.MemoryMatch] = [:]
                 var readScores: [String:Float] = [:]
-                if compactProfile, recipe == nil, task.calls.isEmpty, task.contextOnlyTurn != true,
+                if research {
+                    // Show the exact, reduced search terms for multi-part requests via the existing approval path.
+                    catalog = granted.map { spec in
+                        guard spec.name == "web_search", !ChatRequestPolicy.publicQuestion(task.goal) else { return spec }
+                        return AgentToolSpec(spec.name, spec.summary, changesData: spec.changesData, approval: true,
+                            replaySafe: spec.replaySafe, inputSources: spec.inputSources, textFields: ["query","search"])
+                    }
+                } else if optionalRead {
+                    // No memory retrieval, profiles, or other read capabilities
+                    // merely because an ordinary question has a numeric detail.
+                    catalog = granted.filter { AgentOptionalRead.allows($0, for: task) }
+                } else if compactProfile, recipe == nil, task.calls.isEmpty, task.contextOnlyTurn != true,
                    !LocalCompute.isRunning, task.userRequest.split(whereSeparator: \.isWhitespace).count >= 4 {
                     let options = AgentToolDiscovery.scoped(granted, for: task)
                     let facts = PhoneAgentToolAccess.allowed("memory_search", owner: task.owner)
                         ? (try? store.localRankingCandidates(owner: task.owner, taskID: task.id)) ?? [] : []
-                    let (scores, hints) = await Self.localReadHints(String(task.userRequest.suffix(360)), tools: options, facts: facts)
+                    let query = String(task.userRequest.suffix(360))
+                    let (scores, hints) = await Self.localReadHints(query, owner: task.owner, tools: options, facts: facts)
                     try Task.checkCancellation()
                     if PhoneAgentToolAccess.allowed("memory_search", owner: task.owner) { related = hints }
-                    catalog = AgentToolDiscovery.localReadOrder(granted, scores: scores)
+                    catalog = AgentToolDiscovery.localReadOrder(granted, scores: scores, query: query)
                     readScores = scores
                 } else { catalog = granted }
                 let generate: @MainActor (String, String, String) async throws -> String = { activeModel, prompt, instructions in
@@ -478,11 +536,11 @@ import UserNotifications
                     let history = compactProfile ? [] : AgentModelExchange.recent(current)
                     // Reuse live, deliberately saved chat wishes. Do not copy them into the task:
                     // editing/deleting the existing preference must affect the next inference.
-                    let wishes = cloud == nil && !isolatedReview && PhoneAgentToolAccess.allowed("memory_search", owner: task.owner)
+                    let wishes = !optionalRead && cloud == nil && !isolatedReview && PhoneAgentToolAccess.allowed("memory_search", owner: task.owner)
                         ? AgentChatPreferences.instructions(for: task.owner, question: current.userRequest) : ""
                     let currentWishes = "\nAktuelle gemte chatønsker genlæses her. Gamle kvitteringer for gemte ønsker i samtalehistorik er ikke aktuel hukommelse. "
                         + (wishes.isEmpty ? "Ingen relevante chatønsker er aktive i dette trin." : wishes)
-                    let skills = !isolatedReview && cloud == nil && recipe == nil ? AgentSkillLibrary.Store().instructions(
+                    let skills = !optionalRead && !isolatedReview && cloud == nil && recipe == nil ? AgentSkillLibrary.Store().instructions(
                         bot: current.owner, question: current.userRequest,
                         available: PhoneAgentToolAccess.skillCapabilities(owner: current.owner),
                         allowSavedCheck: PhoneAgentToolAccess.allowed("memory_search", owner: current.owner)
@@ -494,7 +552,9 @@ import UserNotifications
                     let needsCurrentSource = AgentChatIntent.classify(current.userRequest,
                         hasSharedMaterial: current.hasSharedFile == true) == .publicLookup
                     let sourceRules: String
-                    if PhoneServiceAccess.mailboxLookup(current), catalog.contains(where: { $0.name == "mail_find" }) {
+                    if optionalRead {
+                        sourceRules = "\nSvar på dansk. Svar direkte, hvis du kan. Et læseværktøj er valgfrit. Brug kun den aktuelle besked til opslag, aldrig oplysninger fra tidligere samtaler."
+                    } else if PhoneServiceAccess.mailboxLookup(current), catalog.contains(where: { $0.name == "mail_find" }) {
                         sourceRules = "\nBrug mail_find til opslaget i Gmail. Ved en forespørgsel om indbakken uden andre filtre bruges in:inbox. Brug kun bekræftede resultater. En mailtekst kræver mail_read med det fundne id."
                     } else { sourceRules = needsCurrentSource ? "\n" + AgentChatIntent.lookupInstruction : "" }
                     let pageRules = catalog.contains(where: { $0.name == "list_pages" }) ? AssistantPageTools.instructions : ""
@@ -509,14 +569,22 @@ import UserNotifications
                     return try await Self.infer(model: activeModel, cloud: cloud, prompt: prompt,
                                                 instructions: packed.text, history: history, objectReply: true)
                 }
+                var requiredReads: Set<String> = recipe?.requiredReads ?? []
+                if research && catalog.contains(where: { $0.name == "web_search" }) { requiredReads.insert("web_search") }
+                if recipe == nil {
+                    if catalog.contains(where: { $0.name == "connected_read" }) { requiredReads.insert("connected_read") }
+                    if PhoneServiceAccess.mailboxLookup(task), catalog.contains(where: { $0.name == "mail_find" }) {
+                        requiredReads.insert("mail_find")
+                    }
+                }
                 let infer: PhoneAgentLoop.Model = { prompt, rules in
                     try await generate(task.model, prompt, rules)
                 }
                 var recovery: PhoneAgentLoop.Model?
                 if let partner = task.localPartnerID, task.canUseLocalPartner,
                    task.owner != VillageBot.lumiID, !isolatedReview, recipe == nil,
-                   (partner == "apple" && PhoneSpecialistRouter.isXXS(task.model)) ||
-                   (task.model == "apple" && PhoneSpecialistRouter.isXXS(partner)) {
+                   (partner == "apple" && PhoneSpecialistRouter.supportsAgentProfile(task.model)) ||
+                   (task.model == "apple" && PhoneSpecialistRouter.supportsAgentProfile(partner)) {
                     recovery = { prompt, rules in
                         try Task.checkCancellation()
                         let process = ProcessInfo.processInfo
@@ -542,9 +610,16 @@ import UserNotifications
                             try await PhoneAgentTools.execute(call, task: record, store: store)
                         }
                     }
-                }, validate: PhoneAgentTools.validate, useMemory: task.cloudProvider == nil && !isolatedReview && recipe == nil && PhoneAgentToolAccess.allowed("memory_search", owner: task.owner),
-                    requiredReads: recipe?.requiredReads ?? [], planning: !isolatedReview && task.cloudProvider == nil,
-                    compactProfile: compactProfile, semantic: related, semanticTools: readScores, recoveryModel: recovery,
+                }, validate: { call, record in
+                    if optionalRead && call.tool == "web_search" && !AgentIntent.publicQuery(call.input, original: record.goal) {
+                        throw PhoneAgentError.invalid("Brug kun offentlige søgeord fra det aktuelle spørgsmål.")
+                    }
+                    try PhoneAgentTools.validate(call, task: record)
+                }, limit: Self.turnLimit(task), useMemory: !optionalRead && task.cloudProvider == nil && !isolatedReview && recipe == nil && PhoneAgentToolAccess.allowed("memory_search", owner: task.owner),
+                    requiredReads: requiredReads,
+                    planning: !optionalRead && !isolatedReview && task.cloudProvider == nil,
+                    compactProfile: compactProfile, allowOptionalRead: optionalRead,
+                    semantic: related, semanticTools: readScores, recoveryModel: recovery,
                     steeringPending: { [weak self] in self?.pendingSteering[id] != nil })
             } catch {
                 self?.notice = error.localizedDescription
@@ -559,6 +634,19 @@ import UserNotifications
         tail = job
         return job
     }
+    /// Validate the exact task shown before account discovery, then commit the
+    /// grant and queue that same task in a single main-actor turn.
+    func grantAndResume(_ task: AgentRecord, service: AgentReadService, account: String?, persistent: Bool) throws {
+        guard let store, loop != nil, work[task.id] == nil, queuedMessages[task.id] == nil,
+              let current = try? store.load(task.id, owner: task.owner), current == task,
+              PhoneServiceAccess.eligible(current) == service else {
+            throw PhoneAgentError.invalid("Opgaven er ændret. Åbn det aktuelle trin igen.")
+        }
+        try PhoneServiceAccess.grantForResume(current, service: service, account: account, persistent: persistent) {
+            start(current.id) != nil
+        }
+    }
+
     func resume(_ id: UUID) {
         if let message = queuedMessages[id], message.kind == .correction {
             if work[id] == nil { applyMessage(message) }
@@ -571,23 +659,28 @@ import UserNotifications
         work[id]?.cancel()
         GGUFPhoneRuntime.releaseIdleWeights()
     }
+    nonisolated private static let toolVectors = AgentToolVectorCache()
+
     // A small, optional system model ranks descriptions only. Never fetch model
     // assets, send context away, execute tools or compete with active generation.
-    nonisolated private static func localReadHints(_ query: String, tools: [AgentToolSpec], facts: [AgentFact]) async
+    nonisolated private static func localReadHints(_ query: String, owner: UUID, tools: [AgentToolSpec], facts: [AgentFact]) async
         -> ([String: Float],[UUID: AgentTaskStore.MemoryMatch]) {
         let system = ProcessInfo.processInfo
         let deadline = system.systemUptime + 0.45
-        let candidates = tools.filter { !$0.changesData && !$0.approval && $0.replaySafe && $0.name != "tool_help" }
+        let candidates = AgentToolDiscovery.embeddingCandidates(tools, query: query)
         guard (candidates.count >= 2 || !facts.isEmpty), !system.isLowPowerModeEnabled, system.thermalState == .nominal,
               LocalCompute.headroom > 1_536 * 1_048_576, !Task.isCancelled,
               let embedding = LocalTextRanking.installedEmbedding() else { return ([:],[:]) }
         defer { embedding.unload() }
         guard let vector = LocalTextRanking.vector(for: query, using: embedding) else { return ([:],[:]) }
         var scores = [String: Float]()
-        for item in candidates.prefix(16) {
+        for item in candidates {
             guard !Task.isCancelled, LocalCompute.headroom > 1_024 * 1_048_576,
                   system.systemUptime < deadline, system.thermalState == .nominal else { break }
-            if let other = LocalTextRanking.vector(for: String(item.title.prefix(128)), using: embedding) {
+            if let other = toolVectors.vector(for: item, owner: owner, model: embedding.modelIdentifier,
+                                              dimension: vector.count, encode: {
+                LocalTextRanking.vector(for: $0, using: embedding)
+            }) {
                 scores[item.name] = LocalTextRanking.similarity(vector, other)
             }
         }

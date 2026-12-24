@@ -303,6 +303,7 @@ struct FadedSectionHeader: View {
 }
 
 struct ChatWorkStatus: View {
+    @State private var visibleSince = Date.now
     let title: String
     let detail: String
     let stop: () -> Void
@@ -312,6 +313,9 @@ struct ChatWorkStatus: View {
                 ProgressView().accessibilityLabel(title)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.updatesFrequently)
+                    Text(visibleSince, style: .timer)
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .accessibilityLabel("Tid med denne status på skærmen")
                     if !detail.isEmpty { FadedDetailText(detail) }
                 }
                 Spacer(minLength: 0)
@@ -383,7 +387,7 @@ struct FadedButtonStyle: ButtonStyle {
             }
             .contentShape(shape)
             .scaleEffect(enabled && configuration.isPressed && !reduceMotion && !calmMotion ? 0.98 : 1)
-            .animation(reduceMotion || calmMotion ? nil : .easeOut(duration: 0.1), value: configuration.isPressed)
+            .animation(reduceMotion || calmMotion ? nil : .easeOut(duration: FadedMotion.pressDuration), value: configuration.isPressed)
             .sensoryFeedback(.impact(weight: primary ? .medium : .light), trigger: configuration.isPressed) { _, pressed in
                 haptics && enabled && pressed
             }

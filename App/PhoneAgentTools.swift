@@ -7,6 +7,7 @@ import UserNotifications
 @MainActor enum PhoneAgentTools {
     static let specs: [AgentToolSpec] = [
         AgentToolDiscovery.spec,
+        .init("connected_read", "Læs en oversigt hos en tilsluttet tjeneste. Kun med den valgte kontos læseadgang til denne AI."),
         .init("date", "Dato/klokkeslæt. input: helt antal dage fra nu, fx 0 eller 1."),
         AgentToolSpec.calculator,
         AgentSourceAccess.listSpec, AgentSourceAccess.readSpec, AgentSourceAccess.sourceSpec, AgentSharedDocumentSearch.spec,
@@ -36,6 +37,7 @@ import UserNotifications
         guard PhoneAgentToolAccess.allowed(call.tool, owner: task.owner) else { throw PhoneAgentError.invalid("Dette værktøj er slået fra for denne bot. Ret adgangen i dens iPhone-computer.") }
         if AssistantPageTools.names.contains(call.tool) { try AssistantPageTools.validate(call, task: task); return }
         switch call.tool {
+        case "connected_read": _ = try AgentConnectionAccess.validate(call,task:task)
         case "source_search":
             _ = try AgentSharedDocumentSearch.Request.decode(call.input)
         case "document_create":
@@ -74,7 +76,7 @@ import UserNotifications
         case "card_sales":
             _ = try CardSaleEvidence.validatedRequest(call.input, task: task)
         case "mail_find", "mail_read":
-            guard AgentMailEvidence.permitsMailboxAccess(task) else {
+            guard !PhoneConnectionRules.outlookOnly(task.userRequest), AgentMailEvidence.permitsMailboxAccess(task) else {
                 throw PhoneAgentError.invalid("Brug de kilder, der er delt i opgaven. Der er ikke bedt om opslag i mailkontoen.")
             }
             if call.tool == "mail_read" {
@@ -98,6 +100,7 @@ import UserNotifications
             .init(call: call, output: text, verified: checked, changesData: specs.first { $0.name == call.tool }?.changesData ?? false)
         }
         switch call.tool {
+        case "connected_read": return receipt(try await AgentConnectionAccess.read(call,task:task))
         case "tool_help":
             let recipe = AgentSkillLibrary.Recipe.selected(in: task.goal)
             let available = PhoneAgentToolAccess.taskCatalog(task, recipe: recipe)
@@ -213,8 +216,13 @@ import UserNotifications
                 "\(contact.givenName) \(contact.familyName)\n" + contact.phoneNumbers.prefix(2).map { $0.value.stringValue }.joined(separator: ", ") + "\n" + contact.emailAddresses.prefix(2).map { String($0.value) }.joined(separator: ", ")
             }.joined(separator: "\n\n"))
         case "mail_find":
-            let found = try await AgentInternetTools.phoneAgentMailSearch(query: String(call.input.prefix(500)), accountID: PhoneServiceAccess.mailbox(task))
+            let query = PhoneConnectionRules.inboxQuery(String(call.input.prefix(500)), request: task.userRequest)
+            let review = AgentMailEvidence.inboxReviewQuery(task.goal) == query
+            let previews = review && PhoneAgentToolAccess.allowed("mail_read", owner: task.owner)
+            let found = try await AgentInternetTools.phoneAgentMailSearch(query: query, accountID: PhoneServiceAccess.mailbox(task), previews: previews)
             try Task.checkCancellation()
+            try PhoneServiceAccess.require(call, task: task)
+            guard try PhoneServiceAccess.mailbox(task) == found.accountID else { throw AgentPhoneMail.Failure.changed }
             let messages = Array(found.messages.messages.prefix(8))
             guard Set(messages.map(\.id)).count == messages.count else {
                 throw PhoneAgentError.invalid("Flere søgeresultater har samme mail-ID. Gentag søgningen.")
@@ -226,6 +234,12 @@ import UserNotifications
                 }.joined(separator: "\n\n").prefix(6_000)), threadIDs: Array(Set(messages.compactMap(\.threadID))).sorted(),
                 messageThreads: Dictionary(uniqueKeysWithValues: messages.compactMap { message in message.threadID.map { (message.id, $0) } }))
             result.confirmPair(in: task, headers: messages.map { ($0.id, $0.sender, $0.subject) })
+            if review {
+                let includeSnippets = previews && PhoneAgentToolAccess.allowed("mail_read", owner: task.owner)
+                result.previewHeaders = messages.map {
+                    .init(id: $0.id, sender: $0.sender, subject: $0.subject, snippet: includeSnippets ? $0.snippet : nil)
+                }
+            }
             return receipt(String(decoding: try JSONEncoder().encode(result), as: UTF8.self))
         case "mail_read":
             let selected = try AgentMailEvidence.selection(for: call.input, task: task)
@@ -506,14 +520,20 @@ import UserNotifications
     static func taskCatalog(_ task: AgentRecord, recipe: AgentSkillLibrary.Recipe?) -> [AgentToolSpec] {
         let pageTask = AgentIntent.requestsPage(task.goal) || AgentIntent.requestsPage(task.userRequest)
             || task.calls.contains { AssistantPageTools.names.contains($0.tool) }
-        return catalog(owner: task.owner).filter { spec in
+        let selected = catalog(owner: task.owner).filter { spec in
             guard task.permitsMemoryRoute(spec.name) else { return false }
+            if (spec.name == "mail_find" || spec.name == "mail_read"), PhoneConnectionRules.outlookOnly(task.userRequest) { return false }
             if let recipe { return recipe.permittedTools.contains(spec.name) }
             return !AssistantPageTools.names.contains(spec.name) || (pageTask && task.cloudProvider == nil)
+        }
+        return selected.compactMap { spec in
+            spec.name == "connected_read" ? AgentConnectionAccess.scoped(task) : spec
         }
     }
     static func catalog(owner: UUID) -> [AgentToolSpec] {
         policy(owner: owner).catalog(PhoneAgentTools.specs, web: AgentInternetTools.phoneWebAvailable,
-                                     mail: AgentInternetTools.phoneAvailable)
+                                     mail: AgentInternetTools.phoneMailAvailable).filter { spec in
+            AgentInternetTools.phoneAvailable || !["parcel_status", "parcel_follow"].contains(spec.name)
+        }
     }
 }

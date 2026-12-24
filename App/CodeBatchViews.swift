@@ -17,11 +17,13 @@ struct BatchReviewSheet: View {
 }
 
 struct BatchReviewView: View {
+    @Environment(\.pcBotTools) private var pcBotTools
     @Environment(\.fadedPalette) private var palette
 
     private struct ProposalRoute: Hashable {
         let id: String
         let goal: String?
+        let repo: String
     }
 
     private enum Work: Equatable {
@@ -91,7 +93,7 @@ struct BatchReviewView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationDestination(for: ProposalRoute.self) { proposal in
-            BatchProposalView(api: api, id: proposal.id, goal: proposal.goal)
+            BatchProposalView(api: api, id: proposal.id, goal: proposal.goal, repo: proposal.repo)
         }
         .sheet(isPresented: $showRepositorySearch) {
             CodeRepositorySearchView(api: api, repository: projectName, onSelect: addPath)
@@ -223,13 +225,19 @@ struct BatchReviewView: View {
     }
 
     private func jobLink(_ job: CodeBatchList.Job) -> some View {
-        NavigationLink(value: ProposalRoute(id: job.id, goal: job.goal)) {
+        NavigationLink(value: ProposalRoute(id: job.id, goal: job.goal, repo: job.repo)) {
             HStack(spacing: FadedSpacing.m) {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .foregroundStyle(palette.secondary).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(job.goal).font(FadedTypography.action).lineLimit(2)
-                    FadedDetailText(job.repo + " · " + batchStatus(job.status))
+                    FadedDetailText(job.repo)
+                    if let created = job.created {
+                        Text(Date(timeIntervalSince1970: created), format: .dateTime.day().month().hour().minute()).font(.caption)
+                    }
+                    // Card 006: each job's own result is visible in the list
+                    // itself, with the same tone as the report screen.
+                    FadedBadge(batchStatus(job.status), tone: batchTone(job.status))
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold))
@@ -265,6 +273,7 @@ struct BatchReviewView: View {
         notice = nil
         defer { work = nil }
         do {
+            try pcBotTools?.require("create_code_proposal", on: api.queueTargetID)
             try await api.enqueueCodeBatch(repo: projectName, goal: taskGoal, files: batchFiles, highPriority: highPriority)
             goal = ""
             highPriority = false
@@ -394,11 +403,136 @@ private func batchTone(_ status: String) -> FadedStatusTone {
     }
 }
 
+/// Én linje i en diff med gamle/nye linjenumre og en tekstmarkør, så
+/// tilføjet/fjernet kan skelnes uden farve alene (11B, Runde B).
+struct FadedDiffLine: Identifiable {
+    let id: Int
+    enum Kind { case header, context, added, removed, note }
+    let kind: Kind
+    let oldNumber: Int?
+    let newNumber: Int?
+    let text: String
+    var marker: String {
+        switch kind {
+        case .added: "Tilføjet"
+        case .removed: "Fjernet"
+        default: ""
+        }
+    }
+}
+
+enum FadedDiffParser {
+    /// Beregner linjenumre ud fra @@-stykkerne i en almindelig unified diff.
+    /// Linjer uden for et stykke (filhoveder m.m.) får ingen numre.
+    static func lines(_ diff: String) -> [FadedDiffLine] {
+        var result: [FadedDiffLine] = []
+        var oldLine: Int?
+        var newLine: Int?
+        for (index, raw) in diff.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            let line = String(raw)
+            if line.hasPrefix("@@ ") {
+                let fields = line.split(separator: " ")
+                if fields.count >= 4, let oldStart = hunkStart(fields[1]), let newStart = hunkStart(fields[2]) {
+                    oldLine = oldStart
+                    newLine = newStart
+                } else {
+                    oldLine = nil
+                    newLine = nil
+                }
+                result.append(.init(id: index, kind: .header, oldNumber: nil, newNumber: nil, text: line))
+            } else if line.hasPrefix("+") && !line.hasPrefix("+++") {
+                result.append(.init(id: index, kind: .added, oldNumber: nil, newNumber: newLine, text: line))
+                if newLine != nil { newLine! += 1 }
+            } else if line.hasPrefix("-") && !line.hasPrefix("---") {
+                result.append(.init(id: index, kind: .removed, oldNumber: oldLine, newNumber: nil, text: line))
+                if oldLine != nil { oldLine! += 1 }
+            } else if line.hasPrefix("\\") {
+                result.append(.init(id: index, kind: .note, oldNumber: nil, newNumber: nil, text: line))
+            } else if line.hasPrefix(" ") || line.isEmpty {
+                let isContext = oldLine != nil
+                result.append(.init(id: index, kind: isContext ? .context : .header,
+                                    oldNumber: isContext ? oldLine : nil,
+                                    newNumber: isContext ? newLine : nil, text: line))
+                if isContext { oldLine! += 1; newLine! += 1 }
+            } else {
+                result.append(.init(id: index, kind: .header, oldNumber: nil, newNumber: nil, text: line))
+            }
+        }
+        return result
+    }
+
+    private static func hunkStart(_ field: Substring) -> Int? {
+        guard let first = field.dropFirst().split(separator: ",").first, let value = Int(first), value >= 0 else { return nil }
+        return value
+    }
+}
+
+/// Diff-visning med linjenumre og tekstmarkører (11B). Erstatter ikke
+/// FadedDiff andre steder; bruges, hvor linjenumre gør en reel forskel.
+/// Ekstra friktion (Runde B, område 11): "Kun ændringer" skjuler
+/// kontekstlinjer i lange filer, så man kan gennemgå uden at rulle
+/// gennem uændret kode — uden ekstra menuer.
+struct FadedNumberedDiff: View {
+    let diff: String
+    @State private var onlyChanges = false
+    @Environment(\.fadedPalette) private var palette
+
+    private var lines: [FadedDiffLine] {
+        let parsed = FadedDiffParser.lines(diff)
+        guard onlyChanges else { return parsed }
+        // Med "Kun ændringer" beholdes tilføjede/fjernede linjer plus
+        // filhovederne, så man stadig kan se, hvilken fil man er i.
+        return parsed.filter { line in
+            switch line.kind {
+            case .added, .removed: true
+            case .header: line.text.hasPrefix("diff ") || line.text.hasPrefix("--- ") || line.text.hasPrefix("+++ ")
+            case .context, .note: false
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Kun ændringer", isOn: $onlyChanges)
+                .font(.footnote)
+            ScrollView([.horizontal, .vertical]) {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(lines) { line in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(line.oldNumber.map(String.init) ?? "")
+                                .frame(width: 36, alignment: .trailing)
+                            Text(line.newNumber.map(String.init) ?? "")
+                                .frame(width: 36, alignment: .trailing)
+                            Text(line.marker)
+                                .frame(width: 52, alignment: .leading)
+                                .fontWeight(.semibold)
+                            Text(line.text.isEmpty ? " " : line.text)
+                        }
+                        .font(FadedTypography.code)
+                        .foregroundStyle(line.kind == .added ? FadedColors.green
+                            : line.kind == .removed ? FadedColors.coral : palette.secondary)
+                        .textSelection(.enabled)
+                    }
+                }
+                .padding(12)
+            }
+            .frame(minHeight: 100, maxHeight: 300)
+            .background(FadedColors.terminal, in: RoundedRectangle(cornerRadius: FadedRadius.small))
+            .overlay { RoundedRectangle(cornerRadius: FadedRadius.small).strokeBorder(FadedColors.border).allowsHitTesting(false) }
+        }
+    }
+}
+
 struct BatchProposalView: View {
     @Environment(\.fadedPalette) private var palette
+    @Environment(\.scenePhase) private var scenePhase
+    // UX S15: withAnimation skal respektere reduceret bevægelse som resten af appen.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     let api: LiveAPI
     let id: String
     let goal: String?
+    let repo: String?
     @State private var detail: CodeBatchDetail?
     @State private var fileDiffs: [CodeBatchDiff] = []
     @State private var confirm = false
@@ -409,19 +543,24 @@ struct BatchProposalView: View {
     @State private var failure: String?
     @State private var notice: String?
 
-    init(api: LiveAPI, id: String, goal: String? = nil) {
+    init(api: LiveAPI, id: String, goal: String? = nil, repo: String? = nil) {
         self.api = api
         self.id = id
         self.goal = goal
+        self.repo = repo
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FadedSpacing.edge) {
                 if let detail {
-                    proposalSummary(detail)
-                    if let result = detail.result, detail.status == "review" || detail.status == "applied" {
-                        evidence(result)
+                    proposalSummary(detail, scrollProxy: proxy)
+                    if let result = detail.result, detail.status == "review" || detail.status == "applied"
+                        || !["queued", "running", "review", "applied", "declined", "rejected"].contains(detail.status) {
+                        // 11F: også fejlede jobs viser resultat-/testkortet,
+                        // så "batchResult" altid findes som rullemål ved fejl.
+                        evidence(result, jobFailed: !["queued", "running", "review", "applied", "declined", "rejected"].contains(detail.status))
                     }
                 }
                 if detail == nil && failure == nil {
@@ -440,15 +579,20 @@ struct BatchProposalView: View {
                                     Label { Text(verbatim: path) } icon: { Image(systemName: "doc.text") }
                                         .font(FadedTypography.code.weight(.semibold))
                                 }
-                                FadedDiff(diff: file.diff)
+                                // 11B: linjenumre + tekstmarkører i stedet
+                                // for kun farver (FadedDiff er urørt andre
+                                // steder).
+                                FadedNumberedDiff(diff: file.diff)
                             }
                         }
+                        .id(file.id == fileDiffs.first?.id ? "batchFirstDiff" : "batchDiff-\(file.id)")
                     }
                 }
             }
             .padding(FadedSpacing.edge)
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
+        }
         }
         .background { FadedBackground(variant: .terminal) }
         .foregroundStyle(palette.text)
@@ -467,12 +611,22 @@ struct BatchProposalView: View {
         .interactiveDismissDisabled(busy)
         .task { await reload() }
         .refreshable { await reload() }
+        // 11D: Når appen kommer tilbage i forgrunden (fx efter tabt
+        // forbindelse), hentes status for SAMME job-ID igen. Der startes
+        // aldrig en ny kørsel herfra — reload() læser kun codeBatch(id).
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await reload() } }
+        }
         .confirmationDialog("Gem ændringerne på PC’en?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Gem på en separat gren") { Task { await approve() } }
             Button("Annuller", role: .cancel) { }
         } message: {
+            // 11C: selve godkendelsen viser de påvirkede filer ved navn,
+            // ikke kun et antal, før brugeren bekræfter.
             if let changedPaths {
-                Text("\(fileScope(changedPaths.count)). Forslaget gemmes på en separat gren i Agent Workspace på PC’en.")
+                Text("\(fileScope(changedPaths.count)): " + changedPaths.prefix(5).joined(separator: ", ")
+                    + (changedPaths.count > 5 ? " …" : "")
+                    + ". Forslaget gemmes på en separat gren i Agent Workspace på PC’en.")
             } else {
                 Text("Forslaget gemmes på en separat gren i Agent Workspace på PC’en.")
             }
@@ -493,11 +647,46 @@ struct BatchProposalView: View {
         count == 1 ? "1 fil ændres" : "\(count) filer ændres"
     }
 
-    private func proposalSummary(_ detail: CodeBatchDetail) -> some View {
+    private func proposalSummary(_ detail: CodeBatchDetail, scrollProxy: ScrollViewProxy) -> some View {
         let tone = batchTone(detail.status)
+        // 11A/11F: et job regnes som fejlet, når statusen ikke er en af de
+        // kendte gode/kørende tilstande — samme regel som batchStatus'
+        // standardgren ("Jobbet stoppede"). Den fejlede del er PC'ens egen
+        // reason-tekst; der findes intet tidsfelt i nyttelasten (se rapport).
+        let jobFailed = !["queued", "running", "review", "applied", "declined", "rejected"].contains(detail.status)
+        // S09/11F: knappen vises KUN ved reelt fejlet job med et reelt mål (diff eller batchResult).
+        let hasFailureTarget = jobFailed && (!fileDiffs.isEmpty || detail.result != nil)
         return FadedCard(accent: tone.color(in: palette)) {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
                 FadedBadge(batchStatus(detail.status), tone: tone)
+                if let updated = detail.updated {
+                    Text("Opdateret " + Date(timeIntervalSince1970: updated).formatted(date: .abbreviated, time: .shortened)).font(.caption)
+                }
+                if let start = detail.started, let end = detail.finished, end >= start, end - start < 1e12 {
+                    Text("Kørsel · \(Int(end - start)) sek.").font(.caption.monospacedDigit())
+                }
+                if let created = detail.created, let start = detail.started, start >= created, start - created < 1e12 {
+                    Text("I kø · \(Int(start - created)) sek.").font(.caption.monospacedDigit())
+                }
+                // 11A + 11D: job-ID og aktuelt trin står altid øverst, så
+                // man efter en genforbindelse kan se, at det er samme job.
+                FadedDetailText("Job-ID \(id) · Trin nu: \(batchStatus(detail.status))")
+                if hasFailureTarget {
+                    // 11F: ét tryk ruller direkte til den fejlede del
+                    // (PC'ens begrundelse og første diff nedenfor).
+                    Button("Gå til fejlen", systemImage: "exclamationmark.triangle") {
+                        let target = fileDiffs.isEmpty ? "batchResult" : "batchFirstDiff"
+                        if reduceMotion || calmMotion { scrollProxy.scrollTo(target, anchor: .top) }
+                        else { withAnimation { scrollProxy.scrollTo(target, anchor: .top) } }
+                    }
+                    .frame(minHeight: 44)
+                }
+                // Card 006: the report header names the job it belongs to.
+                // Only data from the selected job is shown; links in this
+                // screen come from that job's own detail payload.
+                if let repo, !repo.isEmpty {
+                    Text(verbatim: repo).font(FadedTypography.code).foregroundStyle(palette.secondary)
+                }
                 if let goal, !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     FadedSectionLabel(goal)
                 }
@@ -508,6 +697,7 @@ struct BatchProposalView: View {
                     ProgressView("Henter aktuel status…").accessibilityAddTraits(.updatesFrequently)
                 }
                 if let reason = detail.result?.reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if jobFailed { FadedSectionLabel("Fejlet del · besked fra PC’en") }
                     FadedDetailText(reason)
                 }
                 if let changedPaths {
@@ -531,7 +721,8 @@ struct BatchProposalView: View {
         }
     }
 
-    private func evidence(_ result: CodeBatchDetail.Proposal) -> some View {
+    private func evidence(_ result: CodeBatchDetail.Proposal, jobFailed: Bool = false) -> some View {
+        // 11F: resultat-/testkortet er rullemål ("batchResult") ved fejl uden diff; første linje fremhæves ved fejl.
         FadedCard {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
                 FadedSectionLabel("Kontroller på PC’en")
@@ -539,6 +730,8 @@ struct BatchProposalView: View {
                     ForEach(Array(checks.enumerated()), id: \.offset) { entry in
                         Label { Text(verbatim: entry.element) } icon: { Image(systemName: "checkmark.circle") }
                             .font(.subheadline)
+                            .fontWeight(jobFailed && entry.offset == 0 ? .bold : .regular)
+                            .foregroundStyle(jobFailed && entry.offset == 0 ? palette.coral : palette.text)
                     }
                 } else {
                     FadedDetailText("Der er ingen kørte kontroller i denne rapport.")
@@ -548,10 +741,13 @@ struct BatchProposalView: View {
                     FadedSectionHeader("Foreslået testplan", detail: "Punkterne viser, hvad du kan teste.")
                     ForEach(Array(tests.enumerated()), id: \.offset) { entry in
                         Text(verbatim: entry.element).font(.subheadline)
+                            .fontWeight(jobFailed && (result.checks?.isEmpty ?? true) && entry.offset == 0 ? .bold : .regular)
+                            .foregroundStyle(jobFailed && (result.checks?.isEmpty ?? true) && entry.offset == 0 ? palette.coral : palette.text)
                     }
                 }
             }
         }
+        .id("batchResult")
     }
 
     private var approvalBlocker: String? {

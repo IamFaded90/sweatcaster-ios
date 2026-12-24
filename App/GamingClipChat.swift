@@ -19,6 +19,10 @@ struct GamingClipChat: View {
     @State private var listening: Task<Void, Never>?
     @State private var playsOriginal = false
     @State private var sourceRange: CMTimeRange?
+    @State private var clipFrameRate: Float = 0
+    // Plan 5 (07B): klippets kapitler, redigeret i tidslinjekontrollen og
+    // gemt på selve klippet via GamingClipLibrary.
+    @State private var chapters: [GamingClip.Chapter] = []
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -45,7 +49,15 @@ struct GamingClipChat: View {
                         Text(playsOriginal ? "Viser klippet før ændringen" : "Viser nyeste gemte version").font(.caption).foregroundStyle(.secondary)
                     }
                     if let range = sourceRange {
-                        ClipTimelineControls(duration: range.duration.seconds, plan: editor.plan) { start, end in
+                        ClipTimelineControls(duration: range.duration.seconds, plan: editor.plan,
+                                             source: GamingClipStorage.shared.playback(clip),
+                                             frameRate: clipFrameRate,
+                                             chapters: chapters,
+                                             highlights: editor.highlightScan?.options ?? [],
+                                             onChaptersChange: { updated in
+                                                 chapters = updated
+                                                 Task { await GamingClipLibrary.shared.setChapters(updated, for: clip) }
+                                             }) { start, end in
                             pauseClipPlayback()
                             audio.stopPreview()
                             editor.trim(from: start, to: end, duration: range.duration.seconds, mix: audio.mix)
@@ -108,9 +120,11 @@ struct GamingClipChat: View {
                   let range = try? await track.load(.timeRange),
                   range.start.seconds.isFinite, range.duration.seconds.isFinite,
                   range.duration.seconds >= 0.1, !Task.isCancelled else { return }
+            clipFrameRate = (try? await track.load(.nominalFrameRate)) ?? 0
             sourceRange = range
         }
         .onAppear {
+            chapters = clip.chapters ?? []
             if player == nil { player = AVPlayer(url: GamingClipStorage.shared.playback(clip)) }
             if !initialInstruction.isEmpty, editor.draft.isEmpty, editor.history.isEmpty {
                 editor.draft = initialInstruction; editor.propose(for: clip, soundtrack: audio)
@@ -197,8 +211,11 @@ struct GamingClipChat: View {
                     else { Text(editor.highlightStatus).font(.subheadline) }
                 }
                 if let scan = editor.highlightScan {
-                    Text("\(scan.sampleCount) billedprøver · \(scan.model)")
+                    // QoL 07-3 (Plan 5): dansk hovedtekst, modellen kun som detalje.
+                    Text("Undersøgte \(scan.sampleCount) billeder fra klippet")
                         .font(.caption).foregroundStyle(.secondary)
+                    Text("Model: \(scan.model)")
+                        .font(.caption2).foregroundStyle(.secondary)
                     ForEach(scan.options) { option in
                         VStack(alignment: .leading, spacing: 5) {
                             Text(option.timeLabel).font(.subheadline.weight(.semibold)).monospacedDigit()
@@ -256,9 +273,22 @@ struct GamingClipChat: View {
 private struct ClipTimelineControls: View {
     let duration: Double
     let plan: GamingEditPlan?
+    var source: URL? = nil
+    var frameRate: Float = 0
+    // Plan 5 (07B): kapitler er valgfrie — uden callback vises sektionen ikke.
+    var chapters: [GamingClip.Chapter] = []
+    var highlights: [GamingHighlight] = []
+    var onChaptersChange: (([GamingClip.Chapter]) -> Void)? = nil
     let apply: (Double, Double) -> Void
+    @Environment(\.fadedPalette) private var palette
     @State private var start = 0.0
     @State private var end = 0.0
+    // Runde D (07A): rigtige billedprøver fra klippet selv, ikke dekoration.
+    @State private var frames: [UIImage] = []
+    // Plan 5 (07B): lydtoppe fra klippets eget lydspor; tom = intet lydspor.
+    @State private var peaks: [Float] = []
+    // QoL 07-2 (Plan 5): sidst brugte udsnitslængde som genvej.
+    @AppStorage("fadedai.clips.lastTrimLength") private var lastTrimLength = 0.0
 
     var body: some View {
         let minimum = min(duration, max(0.11, plan?.slowLast ?? 0))
@@ -267,11 +297,65 @@ private struct ClipTimelineControls: View {
                 GeometryReader { area in
                     ZStack(alignment: .leading) {
                         Capsule().fill(.secondary.opacity(0.24))
-                        Capsule().fill(Color.accentColor)
+                        // UX S8 (Plan 5): palette-token i stedet for Color.accentColor.
+                        Capsule().fill(palette.cyan)
                             .frame(width: area.size.width * CGFloat(max(0, end - start) / duration))
                             .offset(x: area.size.width * CGFloat(start / duration))
                     }
                 }.frame(height: 12).accessibilityHidden(true)
+                if !frames.isEmpty {
+                    HStack(spacing: 3) {
+                        ForEach(Array(frames.enumerated()), id: \.offset) { _, image in
+                            Image(uiImage: image).resizable().scaledToFill()
+                                .frame(height: 38).frame(maxWidth: .infinity).clipped()
+                                .clipShape(.rect(cornerRadius: 4))
+                        }
+                    }.accessibilityLabel("Billedstrimmel fra klippet")
+                }
+                // Plan 5 (07B): lydbølge fra klippets eget lydspor — kun
+                // når sporet findes og gav toppe; ellers vises ingenting.
+                if !peaks.isEmpty {
+                    HStack(alignment: .center, spacing: 2) {
+                        ForEach(Array(peaks.enumerated()), id: \.offset) { _, peak in
+                            RoundedRectangle(cornerRadius: 1).fill(palette.cyan.opacity(0.7))
+                                .frame(maxWidth: .infinity).frame(height: max(2, CGFloat(peak) * 18))
+                        }
+                    }.frame(height: 20).accessibilityLabel("Lydbølge fra klippet")
+                }
+                // Plan 5 (07B): kapitelrække under billedstrimlen. Spring
+                // sætter udsnittets start til kapitlets rigtige tidskode.
+                if let onChaptersChange {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Kapitler").font(.subheadline.weight(.semibold))
+                        ForEach(Array(chapters.enumerated()), id: \.offset) { index, chapter in
+                            HStack(spacing: 8) {
+                                Button {
+                                    start = min(max(0, chapter.time), max(0, duration - minimum))
+                                    end = min(duration, max(end, start + minimum))
+                                } label: {
+                                    Text(AudioTranscript.clock(chapter.time)).font(.caption.monospacedDigit())
+                                }.frame(minHeight: 44)
+                                TextField("Kapitelnavn", text: Binding(
+                                    get: { chapter.name },
+                                    set: { value in
+                                        var updated = chapters
+                                        updated[index].name = String(value.prefix(120))
+                                        onChaptersChange(updated)
+                                    })).font(.subheadline)
+                                Button("Slet kapitel", systemImage: "trash") {
+                                    var updated = chapters
+                                    updated.remove(at: index)
+                                    onChaptersChange(updated)
+                                }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                            }
+                        }
+                        Button("Tilføj kapitel ved aktuel start", systemImage: "bookmark") {
+                            let nearest = highlights.min { abs($0.frameTime - start) < abs($1.frameTime - start) }
+                            let suggested = nearest.map { String($0.observation.prefix(120)) } ?? "Kapitel \(chapters.count + 1)"
+                            onChaptersChange(chapters + [.init(time: start, name: suggested)])
+                        }.frame(minHeight: 44)
+                    }
+                }
                 Text(String(format: "Fra %.1f til %.1f sek. · %.1f sek. valgt", start, end, max(0, end - start)))
                     .font(.subheadline.monospacedDigit())
                 Slider(value: Binding(get: { start }, set: { start = max(0, min($0, end - minimum)) }),
@@ -284,10 +368,33 @@ private struct ClipTimelineControls: View {
                     Text("Udsnittet skal være langt nok til den valgte slowmotion.").font(.caption)
                 }
                 Text("Vælg tiden i klippet før ændringerne. En ny markering erstatter kun dit forslag.").font(.footnote)
+                // Runde D (07E): flyt klippepunktet ét rigtigt billede ad gangen
+                // (trin = 1 / klippets egen billedhastighed fra videosporet).
+                if frameRate > 0 {
+                    let step = 1.0 / Double(frameRate)
+                    HStack(spacing: 12) {
+                        // Plan 5 (S15): brug skydernes rigtige minimum i
+                        // stedet for den hårdkodede 0,1-grænse.
+                        Button("Start −1 billede") { start = max(0, start - step) }
+                        Button("Start +1 billede") { start = min(end - minimum, start + step) }
+                        Spacer()
+                        Button("Slut −1 billede") { end = max(start + minimum, end - step) }
+                        Button("Slut +1 billede") { end = min(duration, end + step) }
+                    }.font(.caption.weight(.semibold)).frame(minHeight: 44)
+                }
                 HStack {
                     Button("Hele klippet") { start = 0; end = duration }
+                    // Ekstra friktion (07): ét tryk vælger et 10-sekunders
+                    // udsnit fra den aktuelle start i stedet for to skydere.
+                    if duration > 15 {
+                        Button("Vælg 10 sek.") { end = min(duration, start + 10) }
+                    }
+                    // QoL 07-2 (Plan 5): sidst brugte længde som første genvej.
+                    if lastTrimLength > 0, abs(lastTrimLength - 10) > 0.5, duration > lastTrimLength {
+                        Button("Vælg \(Int(lastTrimLength.rounded())) sek.") { end = min(duration, start + lastTrimLength) }
+                    }
                     Spacer()
-                    Button("Brug udsnit") { apply(start, end) }
+                    Button("Brug udsnit") { lastTrimLength = end - start; apply(start, end) }
                         .buttonStyle(.borderedProminent)
                         .disabled(end - start < 0.1 || (plan?.trimStart == start && plan?.trimEnd == end))
                 }.frame(minHeight: 44)
@@ -300,6 +407,29 @@ private struct ClipTimelineControls: View {
         .onChange(of: plan, initial: true) { _, next in
             start = min(duration, max(0, next?.trimStart ?? 0))
             end = min(duration, next?.trimEnd ?? duration)
+        }
+        .task(id: source) {
+            // Plan 5 (07B): lydtoppe caches i hukommelsen pr. fil (klip) i
+            // LocalAudioPeaks; intet lydspor giver en tom liste = ingen bølge.
+            peaks = []
+            if let source { peaks = await LocalAudioPeaks.peaks(file: source, count: 48) }
+            frames = []
+            guard let source, duration >= 0.5 else { return }
+            let asset = AVURLAsset(url: source)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 160, height: 160)
+            generator.requestedTimeToleranceBefore = CMTime(seconds: 0.2, preferredTimescale: 600)
+            generator.requestedTimeToleranceAfter = CMTime(seconds: 0.2, preferredTimescale: 600)
+            var found: [UIImage] = []
+            for index in 0..<6 {
+                if Task.isCancelled { return }
+                let time = duration * (Double(index) + 0.5) / 6
+                if let frame = try? await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)) {
+                    found.append(UIImage(cgImage: frame.image))
+                }
+            }
+            if !Task.isCancelled { frames = found }
         }
     }
 }

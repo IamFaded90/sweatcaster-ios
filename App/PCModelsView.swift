@@ -24,7 +24,8 @@ enum PCModelSelection {
     }
 
     static func usable(_ entry: V2Models.Entry) -> Bool {
-        entry.available && entry.capabilities.contains("chat") && !entry.requiresImageForChat
+        FadedModelRegistry.supportsPCText(available: entry.available, capabilities: entry.capabilities,
+                                           requiresImage: entry.requiresImageForChat)
     }
 
     static func preferredVision(in catalog: V2Models) -> V2Models.Entry? {
@@ -296,8 +297,16 @@ struct ChatModelOption: Identifiable {
     var isAdultRoleplay: Bool { source == .pc && PCModelSelection.isAdultRoleplayModel(modelID) }
     var detail: String? { source == .nvidia ? modelID.flatMap(NvidiaCloud.modelDetail) : nil }
 
+    var providerTitle: String {
+        switch source {
+        case .anthropic: "Anthropic · Claude"
+        case .grok: "xAI · Grok"
+        default: source.rawValue
+        }
+    }
+
     func matches(_ query: String) -> Bool {
-        var terms = [title, source.rawValue, modelID ?? "", detail ?? ""]
+        var terms = [title, providerTitle, source.rawValue, modelID ?? "", detail ?? ""]
         if isAdultRoleplay { terms.append(PCModelSelection.adultRoleplayLabel) }
         let key = terms.joined(separator: " ")
         return query.prefix(120).split(whereSeparator: \.isWhitespace)
@@ -309,7 +318,9 @@ struct ChatModelSelectionButton: View {
     private enum Setup { case phone, pc, cloud }
 
     @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var showing: Bool
+    @Binding var effort: ChatEffort
     @State private var query = ""
     @State private var setupAfterDismiss: Setup?
     let location: ChatComputeLocation
@@ -328,6 +339,21 @@ struct ChatModelSelectionButton: View {
     let onPCSetup: (() -> Void)?
     let onCloudSetup: () -> Void
 
+    // The cloud route has a fallback provider even before a user picks a
+    // model. Display a provider only for an exact match in the active catalog.
+    private var selectedOption: ChatModelOption? {
+        options.first { $0.source == source && $0.modelID == selectedModelID }
+    }
+
+    private var heading: String {
+        if location == .cloud { return selectedOption?.providerTitle ?? location.rawValue }
+        return automatic ? location.rawValue + " · Auto" : location.rawValue
+    }
+
+    private var modelName: String {
+        selectedOption?.title ?? (automatic ? "Automatisk valg" : title)
+    }
+
     var body: some View {
         Button {
             onOpen()
@@ -335,7 +361,11 @@ struct ChatModelSelectionButton: View {
         } label: {
             HStack(spacing: FadedSpacing.xs) {
                 Image(systemName: automatic ? "brain.head.profile" : source.icon)
-                Text(title).lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(heading).font(.caption2.weight(.medium)).foregroundStyle(palette.secondary)
+                    Text(modelName).truncationMode(.middle)
+                }
+                .lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }
             .font(.caption.bold())
@@ -344,8 +374,9 @@ struct ChatModelSelectionButton: View {
         }
         .buttonStyle(.plain)
         .disabled(blocked)
-        .accessibilityLabel("Model til samtalen")
-        .accessibilityValue(location.rawValue + " · " + title)
+        .accessibilityLabel("Model og svarniveau")
+        .accessibilityValue(heading + " · " + modelName + " · Svarniveau " + effort.title)
+        .accessibilityHint("Åbn for at se eller ændre valget til næste besked.")
         .onChange(of: showing) { if showing { query = "" } }
         .sheet(isPresented: $showing, onDismiss: finishSetup) { selectionSheet }
     }
@@ -354,6 +385,7 @@ struct ChatModelSelectionButton: View {
         let results = options.filter { $0.matches(query) }
         return NavigationStack {
             List {
+                if query.isEmpty { currentSelection }
                 if location != .cloud && query.isEmpty {
                     Button {
                         onAuto()
@@ -380,8 +412,8 @@ struct ChatModelSelectionButton: View {
                 }
                 ForEach(ChatView.ReplySource.allCases, id: \.self) { provider in
                     let rows = results.filter { $0.source == provider }
-                    if !rows.isEmpty {
-                        Section(location == .cloud ? provider.rawValue : "Klar på " + location.rawValue) {
+                    if let first = rows.first {
+                        Section(location == .cloud ? first.providerTitle : "Klar på " + location.rawValue) {
                             ForEach(rows) { row in optionRow(row) }
                         }
                     }
@@ -399,10 +431,50 @@ struct ChatModelSelectionButton: View {
             .background { FadedBackground() }
             .navigationTitle(location.rawValue + " · Modeller")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: "Søg modeller")
+            .searchable(text: $query, prompt: location == .cloud ? "Søg udbyder eller model" : "Søg modeller")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { showing = false } } }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private var currentSelection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: FadedSpacing.xs) {
+                Label(heading, systemImage: automatic ? "brain.head.profile" : source.icon)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(palette.secondary)
+                Text(modelName).font(.headline)
+                if let id = selectedOption?.modelID, !id.isEmpty, id != modelName {
+                    Text(verbatim: id).font(.caption.monospaced()).foregroundStyle(palette.secondary)
+                        .textSelection(.enabled)
+                }
+                if automatic, selectedOption != nil {
+                    FadedDetailText("Auto kan vælge en anden model, når du ændrer beskeden.")
+                }
+            }
+            .lineLimit(nil)
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                if typeSize.isAccessibilitySize {
+                    effortPicker.pickerStyle(.menu)
+                } else {
+                    Text("Svarniveau").font(.subheadline.weight(.semibold))
+                    effortPicker.pickerStyle(.segmented)
+                }
+                FadedDetailText(effort.hint)
+            }
+            .lineLimit(nil)
+        } header: {
+            Text("Næste besked")
+        } footer: {
+            Text("Svarniveauet ændrer ikke dine tilladelser til værktøjer.").foregroundStyle(palette.secondary)
+        }.listRowBackground(palette.card)
+    }
+
+    private var effortPicker: some View {
+        Picker("Svarniveau", selection: $effort) {
+            ForEach(ChatEffort.allCases, id: \.self) { mode in
+                Text(mode.title).tag(mode)
+            }
+        }.disabled(blocked)
     }
 
     private func optionRow(_ row: ChatModelOption) -> some View {

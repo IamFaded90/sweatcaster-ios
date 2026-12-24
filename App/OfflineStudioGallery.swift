@@ -8,6 +8,46 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+@MainActor private struct StudioPhotoSaveButton: View {
+    let file: URL
+    let saving: Bool
+    let unlocked: Bool
+    let confirm: (Data) throws -> Void
+    private struct Preview: Identifiable {
+        let id = UUID()
+        let data: Data
+        let image: UIImage
+    }
+    @State private var preview: Preview?
+    @State private var failed = false
+
+    var body: some View {
+        Button(saving ? "Gemmer…" : "Gem", systemImage: "square.and.arrow.down") {
+            guard unlocked, file.deletingLastPathComponent() == StudioImageFiles.library,
+                  let data = try? LocalFileStore.readBytes(from: file, maximumBytes: 64_000_000),
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1_800
+                  ] as CFDictionary) else { failed = true; return }
+            preview = Preview(data: data, image: UIImage(cgImage: image))
+        }
+        .frame(minHeight: 44)
+        .accessibilityLabel("Se billede før du gemmer i Fotos")
+        .disabled(saving || !unlocked)
+        .alert("Billedet kunne ikke åbnes", isPresented: $failed) { Button("OK") {} }
+        .onChange(of: unlocked) { _, available in if !available { preview = nil } }
+        .sheet(item: $preview) { item in
+            LocalSavePreview(title: "Gennemgå billede", scope: "Gemmer en kopi i Fotos. Originalen bevares i FadedAI.",
+                             action: "Gem i Fotos", approve: { try confirm(item.data) }) {
+                Image(uiImage: item.image).resizable().scaledToFit()
+                    .accessibilityLabel("Billedet der gemmes i Fotos")
+            }
+        }
+    }
+}
+
 struct StudioGalleryIndex: Sendable {
     var files: [URL] = []
     var dates: [URL: Date] = [:]
@@ -380,12 +420,9 @@ extension OfflineStudio {
     }
 
     @ViewBuilder func publicImageActions(_ file: URL) -> some View {
-        Button(photosSaving.contains(file) ? "Gemmer…" : "Gem", systemImage: "square.and.arrow.down") {
-            saveImageToPhotos(file)
+        StudioPhotoSaveButton(file: file, saving: photosSaving.contains(file), unlocked: sessionUnlocked && !privateSession) { data in
+            try saveImageToPhotos(file, reviewed: data)
         }
-        .frame(minHeight: 44)
-        .accessibilityLabel("Gem billede i Fotos")
-        .disabled(photosSaving.contains(file))
         ShareLink(item: file) { Label("Del", systemImage: "square.and.arrow.up").frame(minHeight: 44) }
     }
 
@@ -543,11 +580,12 @@ extension OfflineStudio {
         privateImages[file] = data
     }
 
-    private func saveImageToPhotos(_ file: URL) {
-        guard !privateSession, file.deletingLastPathComponent() == historyFolder, photosSaving.insert(file).inserted else { return }
+    private func saveImageToPhotos(_ file: URL, reviewed: Data) throws {
+        guard sessionUnlocked, !privateSession, file.deletingLastPathComponent() == historyFolder,
+              photosSaving.insert(file).inserted else { throw CreativeProject.ReviewError.changed }
         Task {
             defer { photosSaving.remove(file) }
-            let saved = await saveStudioPhoto(file, requiresAutoSave: false)
+            let saved = await saveStudioPhoto(file, requiresAutoSave: false, reviewed: reviewed)
             status = saved ? "Billedet er gemt i Fotos." : "Kunne ikke gemme. Tjek FadedAI’s adgang til Fotos."
         }
     }
@@ -605,7 +643,7 @@ extension OfflineStudio {
         privateSession && loaded && sessionUnlocked && !sessionExpired && id == temporaryImagesID
     }
 
-    func saveStudioPhoto(_ file: URL, requiresAutoSave: Bool = true) async -> Bool {
+    func saveStudioPhoto(_ file: URL, requiresAutoSave: Bool = true, reviewed: Data? = nil) async -> Bool {
         let existing = PHPhotoLibrary.authorizationStatus(for: .addOnly)
         let access: PHAuthorizationStatus
         if existing == .notDetermined {
@@ -615,9 +653,15 @@ extension OfflineStudio {
         }
         guard (access == .authorized || access == .limited), !Task.isCancelled,
               sessionUnlocked, !privateSession, !requiresAutoSave || autoSaveStudioPhotos else { return false }
+        if let reviewed {
+            guard file.deletingLastPathComponent() == historyFolder,
+                  (try? LocalFileStore.readBytes(from: file, maximumBytes: 64_000_000)) == reviewed else { return false }
+        }
         do {
             try await PHPhotoLibrary.shared().performChanges {
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: file, options: nil)
+                let request = PHAssetCreationRequest.forAsset()
+                if let reviewed { request.addResource(with: .photo, data: reviewed, options: nil) }
+                else { request.addResource(with: .photo, fileURL: file, options: nil) }
             }
             return true
         } catch { AppDiagnostics.record(error); return false }

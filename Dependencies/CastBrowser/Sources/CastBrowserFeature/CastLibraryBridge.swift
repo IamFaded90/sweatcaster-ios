@@ -1,5 +1,6 @@
 import Foundation
 import GoogleCast
+import CryptoKit
 
 /// Host access to saved pages. Media URLs with expiring signatures are never exported.
 @MainActor public enum CastLibraryBridge {
@@ -21,7 +22,40 @@ import GoogleCast
         NotificationCenter.default.post(name: playRequested, object: nil)
     }
     static func takePlay() -> FilmPlaybackRequest? { defer { pendingPlay = nil }; return pendingPlay }
+    public struct Track: Identifiable {
+        public let id: Int64
+        public let subtitle: Bool
+        public let label: String
+        public let active: Bool?
+    }
+    private static func receiverTracks(_ model: CastAppModel) -> [Track]? {
+        guard model.confirmedMediaRoute != nil,
+              let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus,
+              let tracks = media.mediaInformation?.mediaTracks else { return nil }
+        return tracks.compactMap { track -> Track? in
+            guard track.type == .text || track.type == .audio else { return nil }
+            let title = [track.name, track.languageCode].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            return Track(id: Int64(track.identifier), subtitle: track.type == .text,
+                         label: title.isEmpty ? "Spor " + String(track.identifier) : title,
+                         active: media.activeTrackIDs?.contains(NSNumber(value: track.identifier)))
+        }
+    }
+    private static func episodeKey(_ model: CastAppModel) -> String? {
+        guard model.confirmedMediaRoute != nil,
+              let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus,
+              let tags = media.mediaInformation?.customData as? [String: Any],
+              let episode = tags["episodeID"] as? String ?? tags["episodeId"] as? String,
+              !episode.isEmpty, episode.utf8.count <= 512 else { return nil }
+        let series = tags["seriesID"] as? String ?? tags["seriesId"] as? String ?? ""
+        let parent = series.isEmpty ? model.nowPlayingTitle : series
+        guard !parent.isEmpty else { return nil }
+        let value = String(parent.utf8.count) + ":" + parent + episode
+        return SHA256.hash(data: Data(value.utf8)).map { String(format:"%02x",$0) }.joined()
+    }
     public struct Playback {
+        public let episodeID: String?
+        public let resumeID: String
+        public let tracks: [Track]?
         public let id: String
         public let title: String
         public let position: Double
@@ -90,7 +124,10 @@ import GoogleCast
         activeModel = model
         updateActivity(model)
         let playbackID = model.filmFrame.map(identity(for:)) ?? model.nowPlayingTitle
-        nowPlaying = model.hasActiveMedia ? Playback(id: playbackID, title: model.nowPlayingTitle,
+        let episode = episodeKey(model)
+        let resumeID = Self.resumeKey(episode: episode, content: model.filmFrame?.source.contentID,
+                                      title: model.nowPlayingTitle, fallback: playbackID)
+        nowPlaying = model.hasActiveMedia ? Playback(episodeID: episode, resumeID: resumeID, tracks: receiverTracks(model), id: playbackID, title: model.nowPlayingTitle,
             position: model.playbackPosition.isFinite ? max(0, model.playbackPosition) : 0,
             duration: model.playbackDuration.isFinite ? max(0, model.playbackDuration) : 0, playing: model.isPlaying, route: model.connectionTitle) : nil
         NotificationCenter.default.post(name: playbackChanged, object: nil)
@@ -167,6 +204,14 @@ import GoogleCast
             }
             return true
         } catch { return false }
+    }
+
+    private static func resumeKey(episode: String?, content: String?, title: String, fallback: String) -> String {
+        if let episode { return "episode-" + episode }
+        guard let content, !content.isEmpty, content.utf8.count <= 8192 else { return fallback }
+        // Never persist streaming URLs or authentication parameters.
+        let key = String(title.utf8.count) + ":" + title + content
+        return "media-" + SHA256.hash(data: Data(key.utf8)).map { String(format:"%02x",$0) }.joined()
     }
 
     private static func identity(for frame: FilmReceiverFrame) -> String {

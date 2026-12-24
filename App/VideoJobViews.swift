@@ -6,6 +6,22 @@ import AVFoundation
 import AVKit
 import Foundation
 
+enum SavedVideoLabel {
+    static func title(_ file: URL) -> String {
+        let name = file.deletingPathExtension().lastPathComponent
+        let generatedOnPhone = UUID(uuidString: name) != nil
+        let generatedOnPC = name.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z-[a-fA-F0-9]{6}$"#,
+                                       options: .regularExpression) != nil
+        guard generatedOnPhone || generatedOnPC else { return name }
+        let origin = generatedOnPhone ? "iPhone-video" : "PC-video"
+        let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        guard let date = values?.creationDate ?? values?.contentModificationDate else {
+            return origin + " · " + String(name.suffix(6))
+        }
+        return origin + " · " + date.formatted(date: .abbreviated, time: .standard)
+    }
+}
+
 private struct VideoStartBlock {
     enum Action {
         case clips, jobs, connection, refresh, resetROI
@@ -559,9 +575,10 @@ extension Home {
                     }.listRowBackground(Color.clear)
                 }
                 ForEach(savedVideos, id: \.self) { file in
+                    let title = SavedVideoLabel.title(file)
                     HStack(spacing: 8) {
                         NavigationLink(value: file) {
-                            Label(file.deletingPathExtension().lastPathComponent, systemImage: "film")
+                            Label(title, systemImage: "film")
                                 .frame(minHeight: 44)
                         }
                         Button(role: .destructive) {
@@ -571,7 +588,7 @@ extension Home {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
-                        .accessibilityLabel("Slet \(file.deletingPathExtension().lastPathComponent) fra telefonen")
+                        .accessibilityLabel("Slet \(title) fra telefonen")
                     }
                     .swipeActions(allowsFullSwipe: false) {
                         Button("Slet fra telefonen", role: .destructive) { pendingLocalDeletion = file }

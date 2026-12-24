@@ -19,6 +19,15 @@ import UIKit
     @Published private(set) var playlistID: UUID?
     @Published var notice: String?
     @Published private(set) var sleepUntil: Date?
+    /// Runde D (04E): senest fjernede kønummer, så fjernelse kan fortrydes.
+    @Published private(set) var lastRemoved: (track: MusicTrack, index: Int)?
+    /// Runde D (04F): stop når det aktuelle nummer slutter.
+    @Published private(set) var sleepAfterCurrentTrack = false
+    /// Runde D (04F): det senest valgte sovetimer-valg huskes på enheden.
+    static var rememberedSleepMinutes: Int? {
+        get { let v = UserDefaults.standard.integer(forKey: "fadedai.music.sleepMinutes"); return v > 0 ? v : nil }
+        set { if let newValue, newValue > 0 { UserDefaults.standard.set(newValue, forKey: "fadedai.music.sleepMinutes") } }
+    }
     @Published private(set) var miniPlayerDismissed = false
     let player = AVPlayer()
     private var operation: Task<Void, Never>?
@@ -187,6 +196,7 @@ import UIKit
     }
     func remove(at selected: Int) {
         guard queue.indices.contains(selected) else { return }
+        lastRemoved = (queue[selected], selected)
         let wasCurrent = selected == index
         if wasCurrent { restoreAt = nil }
         queue.remove(at: selected)
@@ -203,6 +213,23 @@ import UIKit
                 }
             }
         }
+        prepareNextTrack()
+        savePlayback()
+    }
+    /// Runde D (04E): sæt det senest fjernede nummer tilbage på sin gamle plads.
+    /// Spiller det ikke automatisk, medmindre køen var tom.
+    func restoreRemoved() {
+        guard let removed = lastRemoved else { return }
+        // Plan 5 (S20): ryd først fortrydelsesdata, når gendannelsen faktisk
+        // sker — ellers forsvinder Fortryd-knappen uden at noget er gendannet,
+        // hvis nummeret i mellemtiden er kommet tilbage i køen ad anden vej.
+        guard !queue.contains(where: { $0.id == removed.track.id }) else { return }
+        let target = min(removed.index, queue.count)
+        let wasEmpty = queue.isEmpty
+        queue.insert(removed.track, at: target)
+        lastRemoved = nil
+        if wasEmpty { index = 0; duration = removed.track.duration }
+        else if target <= index { index += 1 }
         prepareNextTrack()
         savePlayback()
     }
@@ -259,6 +286,12 @@ import UIKit
     func playbackDidEnd(_ item: AVPlayerItem) {
         // A queued notification must not undo Pause, the sleep timer or a new selection.
         guard canPause, item === player.currentItem else { return }
+        // Runde D (04F): "stop efter nummeret" har forrang for køens næste nummer.
+        if sleepAfterCurrentTrack {
+            sleepAfterCurrentTrack = false
+            pause()
+            return
+        }
         next(recordSkip: false)
     }
 
@@ -365,7 +398,10 @@ import UIKit
         notice = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
+    /// Runde D (04F): slå stop-efter-nummeret til eller fra uden at røre sovetimeren.
+    func setSleepAfterCurrentTrack(_ enabled: Bool) { sleepAfterCurrentTrack = enabled }
     func setSleep(minutes: Int?) {
+        if let minutes, minutes > 0 { Self.rememberedSleepMinutes = minutes }
         sleep?.cancel()
         sleep = nil
         sleepUntil = minutes.map { Date().addingTimeInterval(Double($0) * 60) }

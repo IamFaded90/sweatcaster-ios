@@ -28,6 +28,8 @@ import AVFAudio
     @State private var showRooms = false
     @State private var showLibrary = false
     @State private var showVersions = false
+    @State private var review: CreativeReview?
+    @State private var restoring: CreativeProject.Revision?
     @State private var versions: [CreativeProject.Revision] = []
     @State private var confirmDelete = false
     @State private var pendingAsset: URL?
@@ -42,6 +44,35 @@ import AVFAudio
     }
     private var writer: VillageBot { crew.first { $0.id == writerID } ?? bot }
     private var designer: VillageBot { crew.first { $0.id == designerID } ?? bot }
+    private var missingText: Bool { project.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var missingTitle: Bool { project.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var briefHint: String? {
+        if project.brief.count > 2_000 { return "Forkort idéen til højst 2.000 tegn for at få et forslag." }
+        if project.brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Beskriv din idé for at få et forslag, eller skriv selv teksten nedenfor."
+        }
+        return nil
+    }
+    private var storageHint: String? {
+        if project.title.count > 160 { return "Forkort titlen til højst 160 tegn." }
+        if project.text.count > 12_000 { return "Forkort teksten til højst 12.000 tegn." }
+        if project.brief.count > 2_000 { return "Forkort idéen til højst 2.000 tegn." }
+        if project.imagePrompt.count > 1_000 { return "Forkort billedbeskrivelsen til højst 1.000 tegn." }
+        return nil
+    }
+    private var voiceHint: String? {
+        if missingText { return "Skriv den tekst, stemmen skal læse op." }
+        if project.text.count > 1_500 { return "En lydhilsen kan højst være 1.500 tegn. Du kan stadig bruge hele teksten i PDF’en." }
+        if DownloadedAgentVoice.selected(voiceID) == nil { return "Vælg en hentet fortællerstemme." }
+        return nil
+    }
+    private var pdfHint: String? {
+        if let storageHint { return storageHint }
+        if missingTitle && missingText { return "Skriv titel og tekst for at lave en PDF. Billedet er valgfrit." }
+        if missingTitle { return "Tilføj en titel for at lave en PDF." }
+        if missingText { return "Skriv en tekst for at lave en PDF." }
+        return nil
+    }
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -51,10 +82,14 @@ import AVFAudio
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             Picker("Det vil jeg lave", selection: $project.kind) { ForEach(CreativeProject.Kind.allCases) { Text($0.rawValue).tag($0) } }.disabled(busy)
-                            TextField("Beskriv din idé og de vigtige detaljer", text: $project.brief, axis: .vertical).lineLimit(3...8).disabled(busy)
+                            Text("Din idé").font(.headline)
+                            TextField("Hvad skal det handle om, og hvem er det til?", text: $project.brief, axis: .vertical)
+                                .lineLimit(3...8).textFieldStyle(.fadedTask).accessibilityLabel("Din idé").disabled(busy)
+                            if let briefHint { FadedDetailText(briefHint) }
                             Picker("Tekstforfatter", selection: $writerID) { ForEach(crew) { Text($0.name).tag($0.id) } }.disabled(busy)
                             Picker("Billedskaber", selection: $designerID) { ForEach(crew) { Text($0.name).tag($0.id) } }.disabled(busy)
-                            FadedPrimaryButton("Lav det første forslag", icon: "sparkles") { draft() }.disabled(busy || project.brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            FadedPrimaryButton(project.text.isEmpty ? "Lav det første forslag" : "Lav et nyt forslag", icon: "sparkles") { draft() }
+                                .disabled(busy || briefHint != nil || storageHint != nil)
                         }
                     }
                     FadedCard {
@@ -63,15 +98,29 @@ import AVFAudio
                             TextField("Titel", text: $project.title).textFieldStyle(.fadedTask).disabled(busy)
                             TextEditor(text: $project.text).scrollContentBackground(.hidden).padding(10)
                                 .frame(minHeight: 160).fadedGlassSurface(radius: 16).disabled(busy)
-                            TextField("Billedbeskrivelse", text: $project.imagePrompt, axis: .vertical).lineLimit(2...6).disabled(busy)
-                            Button("Gem tekst og idé", systemImage: "square.and.arrow.down") { if save() { saveText() } }.frame(minHeight: 44)
+                                .accessibilityLabel("Projekttekst")
+                                .overlay(alignment: .topLeading) {
+                                    if project.text.isEmpty {
+                                        Text("Skriv selv, eller ret holdets forslag her.").foregroundStyle(.secondary)
+                                            .padding(.horizontal, 15).padding(.top, 18).allowsHitTesting(false).accessibilityHidden(true)
+                                    }
+                                }
+                            Text("Billedbeskrivelse").font(.subheadline.bold())
+                            TextField("Beskriv motivet, farverne og stilen", text: $project.imagePrompt, axis: .vertical)
+                                .lineLimit(2...6).textFieldStyle(.fadedTask).accessibilityLabel("Billedbeskrivelse").disabled(busy)
+                            FadedDetailText("\(project.imagePrompt.count) af 1.000 tegn")
+                            if let storageHint { FadedDetailText(storageHint) }
+                            Button("Gennemgå tekst og idé", systemImage: "doc.text.magnifyingglass") { reviewText() }.frame(minHeight: 44)
+                                .disabled(busy || storageHint != nil)
                             Button("Tidligere versioner", systemImage: "clock.arrow.circlepath") {
-                                save()
+                                guard save() else { return }
                                 do { versions = try storage.revisions(project.id); showVersions = true }
                                 catch { notice = "Versionerne kunne ikke åbnes." }
                             }.frame(minHeight: 44).disabled(busy)
-                            FadedSecondaryButton(project.imageName == nil ? "Lav billedet" : "Arbejd videre med billedet", icon: "photo.badge.plus") { save(); showImages = true }
-                                .disabled(busy || project.imagePrompt.isEmpty || project.imagePrompt.count > 1_000)
+                            let missingPrompt = project.imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            if missingPrompt { FadedDetailText("Beskriv motivet for at arbejde med billedet.") }
+                            FadedSecondaryButton(project.imageName == nil ? "Lav billedet" : "Arbejd videre med billedet", icon: "photo.badge.plus") { if save() { showImages = true } }
+                                .disabled(busy || missingPrompt || storageHint != nil)
                         }
                     }
                     if let name = project.imageName, let url = StudioImageFiles.savedImage(name), let image = UIImage(contentsOfFile: url.path) {
@@ -83,7 +132,8 @@ import AVFAudio
                                     Button("Slet billede", systemImage: "trash", role: .destructive) { pendingAsset = url }.disabled(busy)
                                 }.buttonStyle(.bordered)
                                 if project.kind == .room {
-                                    FadedPrimaryButton("Gem som illustreret agentrum", icon: "house.lodge") { publishRoom() }.disabled(busy)
+                                    FadedPrimaryButton("Se rummet før udgivelse", icon: "house.lodge") { reviewRoom() }
+                                        .disabled(busy || storageHint != nil)
                                     if project.publishedRoomID != nil { Button("Åbn mine agentrum") { showRooms = true }.frame(minHeight: 44) }
                                 }
                             }
@@ -94,7 +144,8 @@ import AVFAudio
                             Text("Lydhilsen og færdig fil").font(.headline)
                             if !DownloadedAgentVoice.playable.isEmpty {
                                 Picker("Fortællerstemme", selection: $voiceID) { ForEach(DownloadedAgentVoice.playable) { Text($0.name).tag($0.id) } }
-                                Button("Lav lydhilsenen", systemImage: "waveform") { makeVoice() }.frame(minHeight: 44).disabled(busy || project.text.isEmpty)
+                                if let hint = voiceHint ?? storageHint { FadedDetailText(hint) }
+                                Button("Lav lydprøve", systemImage: "waveform") { makeVoice() }.frame(minHeight: 44).disabled(busy || voiceHint != nil || storageHint != nil)
                             } else { Button("Hent eller vælg stemmer") { showVoices = true }.frame(minHeight: 44) }
                             if project.hasVoice, let url = storage.asset(project.id, name: "narration.wav") {
                                 HStack {
@@ -103,7 +154,8 @@ import AVFAudio
                                     Button("Slet lyd", systemImage: "trash", role: .destructive) { pendingAsset = url }.disabled(busy)
                                 }.buttonStyle(.bordered)
                             }
-                            FadedPrimaryButton("Lav PDF med tekst og billede", icon: "doc.richtext") { exportPDF() }.disabled(busy || project.title.isEmpty || project.text.isEmpty)
+                            if let pdfHint { FadedDetailText(pdfHint) }
+                            FadedPrimaryButton("Se PDF før du gemmer", icon: "doc.richtext") { reviewPDF() }.disabled(busy || pdfHint != nil)
                             if project.hasPDF, let url = storage.asset(project.id, name: "project.pdf") {
                                 HStack {
                                     ShareLink(item: url) { Label("Del PDF", systemImage: "square.and.arrow.up") }
@@ -116,6 +168,9 @@ import AVFAudio
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                 }.padding()
             }.background { FadedBackground() }.navigationTitle("Dit kreative hold")
+                .sheet(item: $review) { item in
+                    CreativeReviewSheet(review: item) { try confirm(item) }
+                }
                 .sheet(isPresented: $showVersions) {
                     NavigationStack {
                         List {
@@ -127,19 +182,15 @@ import AVFAudio
                                     Text(version.project.title.isEmpty ? "Uden titel" : version.project.title).font(.headline)
                                     Text(version.savedAt.formatted()).font(.caption)
                                     Text(version.project.text).lineLimit(5)
-                                    Button("Brug denne version", systemImage: "arrow.uturn.backward") {
-                                        var restored = version.project
-                                        restored.updated = .now; restored.hasVoice = false; restored.hasPDF = false
-                                        do {
-                                            try storage.save(restored); project = restored
-                                            showVersions = false
-                                            notice = "Versionen er hentet frem. Lav lyd og PDF igen, hvis de skal passe til teksten."
-                                        } catch { notice = "Versionen kunne ikke gendannes." }
-                                    }
+                                    Button("Se hele versionen", systemImage: "doc.text.magnifyingglass") { restoring = version }
                                 }.padding(.vertical, 4)
                             }
                         }.navigationTitle("Tidligere versioner")
                             .toolbar { Button("Luk") { showVersions = false } }
+                            .sheet(item: $restoring) { version in
+                                let item = CreativeReview(original: project, action: .proposal(version.project, restoring: true))
+                                CreativeReviewSheet(review: item) { try confirm(item) }
+                            }
                     }
                 }
                 .toolbar {
@@ -198,7 +249,9 @@ import AVFAudio
                     if let name = project.imageName, StudioImageFiles.savedImage(name) == url {
                         Text("Billedet fjernes også fra galleriet og tilknyttede billedposter. Andre projekter, der bruger samme fil, mister adgangen. Kopier i Fotos bevares.")
                     } else {
-                        Text("Kun \(url.lastPathComponent) fjernes fra dette forløb. Eksporterede kopier bevares.")
+                        Text(url.lastPathComponent == "narration.wav"
+                             ? "Kun lydhilsenen fjernes fra dette forløb. Eksporterede kopier bevares."
+                             : "Kun PDF’en fjernes fra dette forløb. Eksporterede kopier bevares.")
                     }
                 }
                 .confirmationDialog("Slet dette kreative forløb?", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -231,38 +284,41 @@ import AVFAudio
                     instructions: identity + "\nLav et forslag til \(kind.rawValue). Svar kun med JSON {\"title\":\"kort titel\",\"text\":\"færdig dansk tekst\",\"imagePrompt\":\"engelsk motivbeskrivelse højst 800 tegn\"}. Brug de oplyste detaljer. Opfind ikke dato, adresse eller fakta om brugeren. Manglende detaljer skrives [udfyld]. Ved agentrum: beskriv et illustreret isometrisk rum uden personer og med gulvplads til figurer foran.",
                     history: [], usesTools: false, showsPartialText: false) { _ in }
                 try Task.checkCancellation(); let draft = try CreativeProject.draft(response)
-                project.title = draft.title; project.text = draft.text; project.imagePrompt = draft.imagePrompt; captureMusic(); save()
+                var proposal = project
+                proposal.title = draft.title; proposal.text = draft.text; proposal.imagePrompt = draft.imagePrompt
                 if designer.id != writer.id {
                     do {
                         let visualIdentity = AgentPersonality.instructions(name: designer.name, personality: designer.personality, traits: designer.traits, settings: AgentPersonality.load(designer.id))
                         let refinement = try await driver.respond(to: "Brugerens idé: " + brief + "\nFørste billedidé: " + draft.imagePrompt, original: brief,
                             instructions: visualIdentity + "\nDu har billedopgaven i holdet. Lever kun en engelsk billedbeskrivelse på højst 800 tegn. Bevar brugerens detaljer. Ved agentrum: isometrisk illustreret rum uden personer, med ledig gulvplads foran. Ingen JSON eller indledning.", history: [], usesTools: false, showsPartialText: false) { _ in }
                         try Task.checkCancellation()
-                        if !refinement.isEmpty, refinement.count <= 1_000 { project.imagePrompt = refinement; save() }
-                    } catch { if Task.isCancelled { return }; notice = "Teksten er gemt. Billedskaberens ekstra forslag blev ikke klar; du kan fortsætte med den første billedidé."; return }
+                        if !refinement.isEmpty, refinement.count <= 1_000 { proposal.imagePrompt = refinement }
+                    } catch { if Task.isCancelled { return }; notice = "Billedskaberens ekstra forslag blev ikke klart. Den første billedidé er med i forhåndsvisningen." }
                 }
-                notice = "Teksten og billedidéen er klar. Ret gerne detaljerne, og lav billedet, når du er tilfreds."
+                try Task.checkCancellation()
+                review = CreativeReview(original: project, action: .proposal(proposal, restoring: false))
             } catch { if !Task.isCancelled { notice = error.localizedDescription } }
         }
     }
-    private func saveText() {
+    private func reviewText() {
         do {
-            var values = try FadedProjectStore.load(); values.removeAll { $0.id == project.id }
-            values.append(.init(id: project.id, title: project.title, content: project.text, updatedAt: project.updated)); try FadedProjectStore.save(values)
-            notice = "Teksten er også gemt i Mine projekter."
-        } catch { notice = "Teksten kunne ikke gemmes i Mine projekter." }
+            let previous = try FadedProjectStore.load().first { $0.id == project.id }
+            review = CreativeReview(original: project, action: .text(previous))
+        } catch { notice = "Mine projekter kunne ikke åbnes. Teksten er uændret." }
     }
     private func makeVoice() {
         guard !busy, let voice = DownloadedAgentVoice.selected(voiceID) else { return }
         guard project.text.count <= 1_500 else { notice = "Forkort lydhilsenen til 1.500 tegn. Den fulde tekst kan stadig komme i PDF’en."; return }
-        busy = true; notice = nil; speech.stop(); MusicPlayer.shared.pause(); save()
+        busy = true; notice = nil; speech.stop(); audio?.stop(); MusicPlayer.shared.pause()
+        let original = project
         operation = Task {
             defer { busy = false }
             do {
-                let bytes = try await AgentVoiceDownload.audio(project.text, voice: voice, language: "da-DK", rate: 1)
+                let bytes = try await AgentVoiceDownload.audio(original.text, voice: voice, language: "da-DK", rate: 1)
                 try Task.checkCancellation()
-                guard let file = storage.asset(project.id, name: "narration.wav") else { throw CreativeProject.Failure.invalid }
-                try bytes.write(to: file, options: .atomic); project.hasVoice = true; save(); notice = "Lydhilsenen er klar til deling."
+                guard original == project else { throw CreativeProject.ReviewError.changed }
+                let file = try storage.review(original.id, kind: .audio, data: bytes)
+                review = CreativeReview(original: original, action: .file(file))
             } catch { if !Task.isCancelled { notice = error.localizedDescription } }
         }
     }
@@ -275,8 +331,12 @@ import AVFAudio
             audio = try AVAudioPlayer(contentsOf: file); audio?.play()
         } catch { notice = "Lydhilsenen kunne ikke afspilles." }
     }
-    private func exportPDF() {
-        do { _ = try CreativeProjectExport.pdf(project, store: storage); project.hasPDF = true; save(); notice = "PDF’en er klar til deling." }
+    private func reviewPDF() {
+        do {
+            let bytes = try CreativeProjectExport.pdfData(project)
+            let file = try storage.review(project.id, kind: .pdf, data: bytes)
+            review = CreativeReview(original: project, action: .file(file))
+        }
         catch { notice = "PDF’en kunne ikke laves. " + error.localizedDescription }
     }
     private func deleteAsset(_ name: String) {
@@ -294,8 +354,230 @@ import AVFAudio
             project.imageName = nil; save()
         } catch { notice = "Billedet kunne ikke slettes helt." }
     }
-    private func publishRoom() {
-        do { project.publishedRoomID = try CreativeProjectExport.publishRoom(project, bot: designer); save(); notice = "Det illustrerede rum er gemt i Mine agentrum på telefonen." }
-        catch { notice = "Rummet kunne ikke gemmes. " + error.localizedDescription }
+    private func reviewRoom() {
+        do {
+            let prepared = try CreativeProjectExport.prepareRoom(project, bot: designer)
+            review = CreativeReview(original: project, action: .room(prepared))
+        } catch { notice = "Rummet kunne ikke vises. " + error.localizedDescription }
+    }
+
+    private func confirm(_ item: CreativeReview) throws {
+        guard !busy, item.original == project else { throw CreativeProject.ReviewError.changed }
+        var updated = project
+        if !voiceID.isEmpty { updated.voiceID = voiceID }
+        updated.updated = .now
+        switch item.action {
+        case .text(let previous):
+            var values = try FadedProjectStore.load()
+            guard values.first(where: { $0.id == project.id }) == previous else { throw CreativeProject.ReviewError.changed }
+            values.removeAll { $0.id == project.id }
+            values.append(.init(id: project.id, title: project.title, content: project.text, updatedAt: updated.updated))
+            try storage.save(updated)
+            try FadedProjectStore.save(values)
+            project = updated
+            notice = "Teksten er også gemt i Mine projekter."
+        case .file(let file):
+            audio?.stop()
+            project = try storage.commit(file, to: updated)
+            notice = file.kind == .pdf ? "PDF’en er klar til deling." : "Lydhilsenen er klar til deling."
+        case .proposal(let candidate, let restoring):
+            var proposal = candidate
+            guard proposal.id == project.id, proposal.botID == project.botID else { throw CreativeProject.Failure.invalid }
+            if restoring {
+                proposal.hasPDF = false; proposal.hasVoice = false
+            } else {
+                proposal.voiceID = updated.voiceID
+                if MusicPlayer.shared.playing, let track = MusicPlayer.shared.current {
+                    proposal.musicID = track.id; proposal.musicTitle = track.title; proposal.musicArtist = track.artist
+                }
+                // Preserve manual edits as a version before accepting a new proposal.
+                try storage.save(updated)
+            }
+            proposal.updated = .now
+            try storage.save(proposal)
+            project = proposal
+            if restoring { showVersions = false }
+            notice = "Versionen er gemt. Lav lyd og PDF igen, hvis de skal passe til den nye tekst."
+        case .room(let prepared):
+            try prepared.publish()
+            updated.publishedRoomID = prepared.room.id
+            project = updated
+            do { try storage.save(updated); notice = "Rummet er gemt i Mine agentrum på telefonen." }
+            catch { notice = "Rummet er gemt i Mine agentrum, men forløbet kunne ikke opdateres." }
+        }
+    }
+}
+
+/// Saving is explicit. Cancelling, including interactive dismissal, never invokes approve.
+@MainActor struct LocalSavePreview<Content: View>: View {
+    let title: String
+    let scope: String
+    let action: String
+    var showingPrevious = false
+    let approve: () throws -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var failure: String?
+    @State private var submitted = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 10) {
+                content().frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider()
+                VStack(alignment: .leading, spacing: 10) {
+                    FadedDetailText(showingPrevious ? "Vælg Ny version for at fortsætte." : scope)
+                    if let failure { Text(failure).font(.footnote).foregroundStyle(.red) }
+                    FadedPrimaryButton(action, icon: "checkmark") {
+                        guard !submitted && !showingPrevious else { return }
+                        submitted = true
+                        do { try approve(); dismiss() }
+                        catch {
+                            submitted = false
+                            failure = (error as? CreativeProject.ReviewError)?.errorDescription
+                                ?? "Kunne ikke gemme. Gå tilbage, og kontrollér indholdet og den ledige plads."
+                        }
+                    }
+                    .disabled(submitted || showingPrevious)
+                    .accessibilityIdentifier("preview.approve")
+                }.padding(.horizontal).padding(.bottom, 8)
+            }
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Tilbage") { dismiss() } } }
+            .background { FadedBackground() }
+        }
+        .privacySensitive()
+    }
+}
+
+private struct CreativeReview: Identifiable {
+    enum Action {
+        case proposal(CreativeProject, restoring: Bool)
+        case text(FadedProject?)
+        case file(CreativeProject.FileReview)
+        case room(CreativeProjectExport.RoomReview)
+    }
+    let id = UUID()
+    let original: CreativeProject
+    let action: Action
+
+    var replaces: Bool {
+        switch action {
+        case .proposal(_, let restoring):
+            return restoring || !original.title.isEmpty || !original.text.isEmpty || !original.imagePrompt.isEmpty
+        case .text(let old): return old != nil
+        case .file(let file): return file.previous != nil
+        case .room(let prepared): return prepared.previous != nil
+        }
+    }
+
+    var labels: (title: String, scope: String, action: String) {
+        switch action {
+        case .proposal(_, let restoring):
+            if restoring {
+                return ("Tidligere version", "Erstatter det aktuelle forløb. Din nuværende version bevares i historikken. Lyd og PDF skal laves igen.", "Gendan denne version")
+            }
+            return ("Tekst og billedidé", replaces ? "Titel, tekst og billedidé erstattes. Den nuværende version gemmes i historikken." : "Forslaget gemmes i dette forløb på iPhone. Du kan redigere det bagefter.", "Brug forslaget")
+        case .text:
+            return ("Mine projekter", replaces ? "Denne titel og tekst erstatter kopien i Mine projekter. Idéen gemmes i dit kreative forløb." : "Titel og tekst kopieres til Mine projekter. Idéen gemmes i dit kreative forløb.", replaces ? "Erstat projektteksten" : "Gem tekst og idé")
+        case .file(let file):
+            let name = file.kind == .pdf ? "PDF" : "lydhilsen"
+            return (file.kind == .pdf ? "PDF" : "Lydhilsen", replaces ? "Den tidligere \(name) i forløbet erstattes. Eksporterede kopier bevares." : "Gemmer en \(name) i dette forløb på iPhone.", (replaces ? "Erstat " : "Gem ") + name)
+        case .room:
+            return ("Illustreret rum", replaces ? "Opdaterer det eksisterende rum i Mine agentrum på denne iPhone." : "Rummet bliver synligt under Mine agentrum på denne iPhone.", replaces ? "Opdater rum" : "Udgiv på iPhone")
+        }
+    }
+}
+
+@MainActor private struct CreativeReviewSheet: View {
+    let review: CreativeReview
+    let approve: () throws -> Void
+    @State private var previous = false
+    @State private var playbackFailed = false
+    @StateObject private var playback = RecordingPreview()
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        let labels = review.labels
+        LocalSavePreview(title: labels.title, scope: labels.scope, action: labels.action,
+                         showingPrevious: previous, approve: { playback.stop(); try approve() }) {
+            VStack(spacing: 10) {
+                if review.replaces {
+                    Picker("Sammenlign", selection: $previous) {
+                        Text("Nuværende").tag(true)
+                        Text("Ny version").tag(false)
+                    }
+                    .pickerStyle(.segmented).padding(.horizontal)
+                }
+                preview
+            }
+        }
+        .onChange(of: previous) { _, _ in playback.stop(); playbackFailed = false }
+        .onChange(of: phase) { _, next in if next != .active { playback.stop() } }
+        .onDisappear { playback.stop() }
+    }
+
+    @ViewBuilder private var preview: some View {
+        switch review.action {
+        case .file(let file):
+            let data = previous ? (file.previous ?? file.data) : file.data
+            if file.kind == .pdf {
+                AssistantPDFPreview(data: data).id(previous)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label(previous ? "Gemt lydhilsen" : "Ny lydhilsen", systemImage: "waveform").font(.headline)
+                        FadedSecondaryButton(playback.playing ? "Stop afspilning" : "Hør lydhilsenen",
+                                             icon: playback.playing ? "stop.circle" : "play.circle") {
+                            if playback.playing { playback.stop(); return }
+                            MusicPlayer.shared.pause()
+                            do { try playback.play(data: data); playbackFailed = false }
+                            catch { playbackFailed = true }
+                        }
+                        if playbackFailed { FadedDetailText("Lydhilsenen kunne ikke afspilles. Prøv igen.") }
+                        if !previous { Text(verbatim: review.original.text).textSelection(.enabled) }
+                    }.padding()
+                }
+            }
+        case .room(let prepared):
+            let room = previous ? prepared.previous ?? prepared.room : prepared.room
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: room.title).font(.title2.bold())
+                    if let version = room.published {
+                        let data = previous ? AgentRoomCache.artwork(version.artwork) : prepared.artwork
+                        if let data, let image = UIImage(data: data) {
+                            AgentRoomCanvas(version: version, artwork: image).id(previous)
+                        } else { FadedDetailText("Det tidligere rumbillede er ikke længere tilgængeligt.") }
+                        if let owner = version.figures.first { FadedDetailText("Figur i rummet · " + owner.name) }
+                    }
+                    Text(verbatim: room.brief)
+                }.padding()
+            }
+        case .proposal(let proposal, _):
+            let project = previous ? review.original : proposal
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: project.title).font(.title2.bold())
+                    if let name = project.imageName, let url = StudioImageFiles.savedImage(name), let image = UIImage(contentsOfFile: url.path) {
+                        Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Projektets billede")
+                    }
+                    Text(verbatim: project.text)
+                    if !project.brief.isEmpty { Text("Idé").font(.headline); Text(verbatim: project.brief) }
+                    if !project.imagePrompt.isEmpty { Text("Billedbeskrivelse").font(.headline); Text(verbatim: project.imagePrompt) }
+                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding()
+            }
+        case .text(let old):
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: previous ? old?.title ?? "" : review.original.title).font(.title2.bold())
+                    Text(verbatim: previous ? old?.content ?? "" : review.original.text)
+                    if !previous && !review.original.brief.isEmpty {
+                        Text("Idé i forløbet").font(.headline)
+                        Text(verbatim: review.original.brief)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding()
+            }
+        }
     }
 }

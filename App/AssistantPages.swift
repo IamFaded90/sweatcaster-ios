@@ -106,6 +106,11 @@ struct AssistantPage: Identifiable, Codable, Equatable, Sendable {
         let version: Int
         let summary: String
         let kpis: [KPI]
+        // 09C (Plan 5): det fulde indhold gemmes med snapshotet, så en
+        // version kan gendannes. Feltet er bevidst valgfrit: journals fra
+        // før Plan 5 har det ikke, og de skal stadig kunne afkodes — de
+        // gamle snapshots kan bare ikke gendannes (kun resuméet er bevaret).
+        var content: Content? = nil
     }
 
     /// One local comparison for the last accepted content change. The agent
@@ -372,7 +377,7 @@ struct AssistantPage: Identifiable, Codable, Equatable, Sendable {
     private(set) var instanceId = UUID()
     var instanceID: UUID { instanceId }
 
-    var snapshot: Snapshot { Snapshot(timestamp: updatedAt, version: version, summary: content.summary, kpis: content.kpis) }
+    var snapshot: Snapshot { Snapshot(timestamp: updatedAt, version: version, summary: content.summary, kpis: content.kpis, content: content) }
 
     var nextRunAt: Date? { schedule?.nextRunAt(since: updatedAt) }
 
@@ -407,11 +412,12 @@ actor AssistantPageStore {
         .appendingPathComponent("FadedAI/Assistant/pages.json")
 
     enum Failure: LocalizedError {
-        case missing, duplicate, stale, invalid, tooLarge, full, interrupted, readOnly
+        case missing, duplicate, stale, invalid, tooLarge, full, interrupted, readOnly, unrestorable
 
         var errorDescription: String? {
             switch self {
             case .missing: "Siden findes ikke i dette arbejdsrum."
+            case .unrestorable: "Kun resumé er bevaret for denne version — den kan ikke gendannes."
             case .duplicate: "Der findes allerede en side med dette navn eller id. Åbn den eksisterende side."
             case .stale: "Siden blev ændret. Hent dens seneste version, og prøv igen."
             case .invalid: "Sidens felter, datagrænser eller opdateringsplan er ugyldige."
@@ -495,6 +501,20 @@ actor AssistantPageStore {
         record(operationID, page: page, kind: .update, in: &journal)
         try save(journal)
         return journal.pages[position]
+    }
+
+    /// 09C (Plan 5): gendan en tidligere version som en NY version.
+    /// Indholdet hentes fra historikkens snapshot og skrives gennem den
+    /// eksisterende update-sti, så gendannelsen selv får en historikpost,
+    /// en sammenligning og et versionsnummer — intet overskrives tavst.
+    /// Snapshots uden gemt indhold (fra før Plan 5) afvises ærligt.
+    @discardableResult
+    func restore(id: String, owner: UUID, version: Int, now: Date = .now) throws -> AssistantPage {
+        let page = try get(id: id, owner: owner)
+        guard let snapshot = page.history.first(where: { $0.version == version }),
+              let content = snapshot.content else { throw Failure.unrestorable }
+        return try update(id: id, owner: owner, expectedVersion: page.version, content: content,
+                          expectedInstanceID: page.instanceID, now: now)
     }
 
     func delete(id: String, owner: UUID, expectedVersion: Int, expectedInstanceID: UUID? = nil) throws {
@@ -800,7 +820,7 @@ actor AssistantPageStore {
         return ![".local", ".internal", ".localhost", ".home.arpa"].contains(where: host.hasSuffix)
     }
 
-    private static func validate(_ content: AssistantPage.Content) throws {
+    static func validate(_ content: AssistantPage.Content) throws {
         guard !content.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               content.summary.utf8.count <= 6_000, content.kpis.count <= 20, content.charts.count <= 12,
               content.tables.count <= 12, Set(content.charts.map(\.id)).count == content.charts.count else { throw Failure.invalid }

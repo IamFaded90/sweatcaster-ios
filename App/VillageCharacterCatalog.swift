@@ -25,9 +25,30 @@ enum VillageCharacterCatalog {
     // Keep the original ordering for legacy UUID assignments.
     private static let legacy = ["adam", "eva", "atlas", "luna", "milo", "iris", "noah", "nova", "saga", "theo"]
 
+    /// Maskotintegration (FadedAI 1.0): de tre nye figurer fra mediepakken.
+    /// Nøglen er mappenavnet i pakken og i app-bundlens Mascots-mappe.
+    /// De står bevidst UDEN for `all`: `initial` og `availableDefault`
+    /// tildeler dem derfor aldrig automatisk til en bot — en maskotfigur
+    /// findes kun på en bot, når brugeren selv har valgt den i galleriet.
+    static let mascots: [Character] = [
+        .init(id: "twists-mand", name: "Twists-manden", detail: "Snoede lokker · hue · cowboyjakke", female: false),
+        .init(id: "hestehale-dame", name: "Hestehale-damen", detail: "Høj hestehale · grå hættetrøje", female: true),
+        .init(id: "space-buns-dame", name: "Space buns-damen", detail: "To knolde i håret · hvide striber · camojakke", female: true)
+    ]
+
+    static func isMascot(_ value: String) -> Bool { mascots.contains(where: { $0.id == value }) }
+
+    /// Vist navn for en figur-nøgle. Slutgennemgang punkt 1 (P1-4/P1-5):
+    /// profil- og redigeringstekster slog før den rå nøgle op med
+    /// `.capitalized`, så maskotterne stod som "Twists-mand" i stedet for
+    /// "Twists-manden". Slå altid navnet op her i stedet.
+    static func displayName(forID id: String) -> String? {
+        (all + mascots + [lumi]).first(where: { $0.id == id })?.name
+    }
+
     static func valid(_ value: String?, for id: UUID? = nil) -> String? {
         if id == VillageBot.lumiID, value == lumi.id { return value }
-        guard let value, all.contains(where: { $0.id == value }) else { return nil }
+        guard let value, all.contains(where: { $0.id == value }) || isMascot(value) else { return nil }
         return value
     }
 
@@ -94,11 +115,19 @@ struct VillageFigurePicker: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text("Din bot, din figur").font(.largeTitle.bold())
-                Text("Vælg mellem 5 mænd og 5 kvinder. Figuren bliver den samme, når du skifter navn eller profilbillede.")
+                Text("Vælg mellem landsbyens 10 figurer eller de tre nye maskotter. Figuren bliver den samme, når du skifter navn eller profilbillede.")
                     .foregroundStyle(palette.secondary)
                 if includeLumi { choice(VillageCharacterCatalog.lumi) }
                 group("Mænd", female: false)
                 group("Kvinder", female: true)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Maskotter").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 240 : 145))], spacing: 12) {
+                        ForEach(VillageCharacterCatalog.mascots) { character in
+                            choice(character)
+                        }
+                    }
+                }
             }
             .padding(FadedSpacing.edge)
             .frame(maxWidth: 640).frame(maxWidth: .infinity)
@@ -119,16 +148,28 @@ struct VillageFigurePicker: View {
         }
     }
 
+    /// Maskotfigurer vises med deres eget portræt fra Mascots-mappen i
+    /// bundlen; landsbyfigurer som hidtil med produktionskunstens still.
+    /// Mangler en fil, viser kortet ingen figur — aldrig en anden figur.
+    @ViewBuilder private func figureImage(_ character: VillageCharacterCatalog.Character) -> some View {
+        if VillageCharacterCatalog.isMascot(character.id) {
+            if let image = FadedMascotFigure.portraitImage(character.id) {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(height: 112).frame(maxWidth: .infinity).clipped()
+            }
+        } else if let image = VillageProductionArt.still(character: character.id) {
+            Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
+                .frame(height: 112)
+        }
+    }
+
     private func choice(_ character: VillageCharacterCatalog.Character) -> some View {
         let selected = selection == character.id
         let used = occupied.contains(character.id)
         let selectionInk = palette.isDark ? palette.lime : Color(red: 0.04, green: 0.39, blue: 0.31)
         return Button { selection = character.id } label: {
             VStack(spacing: 8) {
-                if let image = VillageProductionArt.still(character: character.id) {
-                    Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
-                        .frame(height: 112)
-                }
+                figureImage(character)
                 HStack(spacing: 6) {
                     Text(character.name).font(.headline)
                     if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(selectionInk) }

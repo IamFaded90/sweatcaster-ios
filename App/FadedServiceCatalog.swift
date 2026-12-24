@@ -2,7 +2,7 @@ import Foundation
 
 // A destination is always an app-owned screen. External metadata never grants rights or selects a route.
 enum FadedCatalogRoute: Hashable {
-    case apple, cloud, pc, huggingFace, composio(String)
+    case apple, cloud, pc, huggingFace, composio(String), direct(String)
 
     var label: String {
         switch self {
@@ -10,6 +10,7 @@ enum FadedCatalogRoute: Hashable {
         case .cloud: "Cloud på iPhone"
         case .pc: "PC"
         case .huggingFace: "Modelcenter på iPhone"
+        case .direct: "Direkte på iPhone"
         case .composio("gmail"): "Composio på iPhone eller PC"
         case .composio: "Composio på PC"
         }
@@ -63,19 +64,89 @@ struct FadedServiceCatalog: Identifiable {
         self.route = route
         self.example = example
         self.connection = connection
-        terms = Self.fold([id, name, category.title, summary, route?.label ?? "", example ?? ""].joined(separator: " "))
+        terms = Self.fold([id, name, category.title, summary, route?.label ?? "", example ?? "",
+                           Self.aliases[id] ?? ""].joined(separator: " "))
     }
 
     private static func fold(_ text: String) -> String {
         text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "da_DK"))
     }
 
-    static func results(_ query: String, category: Category?, integrated: Bool) -> [Self] {
-        let words = fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
-        return (integrated ? services : suggestions).filter { row in
+    private static let aliases = [
+        "gmail": "google mail indbakke email e-mail",
+        "googlecalendar": "kalender møde aftale",
+        "googledrive": "fildeling drev mapper",
+        "googlesheets": "excel regneark tabel",
+        "outlook": "microsoft indbakke email e-mail",
+        "canva": "lave grafik opslag præsentation",
+        "cartesia": "oplæsning tekst til tale lyd",
+        "elevenlabs": "oplæsning tekst til tale lyd",
+        "fal": "fal.ai generere billeder video",
+        "figma": "skitser brugerflader",
+        "excalidraw": "tegne flowchart diagram",
+        "cloudinary": "upload gemme billeder video",
+        "github": "kode issues pull requests",
+        "exa": "internet nettet web søgning"
+    ]
+
+    static func results(_ query: String, category: Category?, in entries: [Self]) -> [Self] {
+        let ignore: Set<String> = ["i", "på", "og", "at", "en", "et", "min", "mine", "mit", "find", "vis", "hent", "med", "til"]
+        let tokens = fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
+        let significant = tokens.filter { !ignore.contains($0) }
+        let words = significant.isEmpty ? tokens : significant
+        return entries.filter { row in
             (category == nil || row.category == category) && words.allSatisfy { row.terms.contains($0) }
         }
     }
+
+    static func extra(toolkit: String, name: String) -> Self {
+        Self("composio:" + toolkit, name, .other, "Tjeneste fra Composio", nil, nil)
+    }
+
+    var directID: String? {
+        if case .direct(let id) = route { return id }
+        return ["gmail", "googlecalendar", "googledrive", "googlesheets"].contains(id) ? id : nil
+    }
+
+    var usesPC: Bool {
+        switch route {
+        case .composio, .pc: true
+        default: false
+        }
+    }
+
+    // Reviewed provider URLs only. They prefill the setup screen and confer no access or tool permissions.
+    struct Server {
+        let url: String
+        let note: String
+        init(_ url: String, _ note: String) { self.url = url; self.note = note }
+    }
+    var server: Server? { Self.servers[id] }
+    private static let servers: [String: Server] = [
+        "canva": .init("https://api.canva.com/connect/v1/mcp", "Canva kræver en registreret app. Login kan kræve godkendelse fra Canva."),
+        "cartesia": .init("https://mcp.cartesia.ai/mcp", "Brug din Cartesia-konto. Tale og transskription kan koste credits."),
+        "cloudinary": .init("https://asset-management.mcp.cloudinary.com/mcp", "Serveren bruges til mediebiblioteker. Din Cloudinary-hemmelighed er ikke et Bearer-token."),
+        "elevenlabs": .init("https://api.elevenlabs.io/v1/mcp", "Lyd kan bruge credits fra dit arbejdsområde. Den almindelige API-nøgle er ikke et MCP-token."),
+        "excalidraw": .init("https://api.excalidraw.com/api/v1/mcp", "Kræver et Excalidraw+ arbejdsområde med API-adgang."),
+        "fal": .init("https://mcp.fal.ai/mcp-relay", "Brug din fal-konto. Generering koster credits."),
+        "figma": .init("https://mcp.figma.com/mcp", "Figma tillader kun godkendte apps. FadedAI har ingen bekræftet godkendelse."),
+        "higgsfield": .init("https://mcp.higgsfield.ai/mcp", "Medier via MCP bruger credits, også på abonnementer med fri brug på nettet."),
+        "invideo": .init("https://mcp.invideo.io/mcp", "invideo bruger normalt browserlogin. Direkte adgang kræver et kompatibelt token."),
+        "magicpatterns": .init("https://mcp.magicpatterns.com/mcp", "Brug en personlig API-nøgle fra Magic Patterns. Adgang afhænger af abonnementet."),
+        "magnific": .init("https://mcp.magnific.com", "Kræver betalt abonnement og credits."),
+        "miro": .init("https://mcp.miro.com/", "Adgang er knyttet til dit Miro-team. Din administrator kan begrænse den."),
+        "mobbin": .init("https://api.mobbin.com/mcp", "Kræver Pro, Team eller Enterprise."),
+        "mural": .init("https://mcp-canvas.mural.co/mcp", "Mural kan kræve godkendelse af appen og din administrator."),
+        "omneky": .init("https://mcp.omneky.com/mcp", "Tjek om din konto har adgang til det valgte annonceprojekt."),
+        "openart": .init("https://mcp.openart.ai/mcp", "Generering bruger credits fra dit arbejdsområde."),
+        "opusclip": .init("https://mcp.opus.pro/mcp", "Klip bruger credits. OpusClips REST-nøgle er adskilt fra MCP-login."),
+        "picsart": .init("https://api.picsart.com/gen-ai/mcp", "Serveren er til AI-generering. Brug af modeller kan koste credits."),
+        "refero": .init("https://api.refero.design/mcp", "Kræver Refero Pro."),
+        "riverside": .init("https://mcp.riverside.com/mcp", "Kræver Grow, Webinar eller Business. Nye apps skal godkendes af Riverside."),
+        "runway": .init("https://mcp.runwayml.com/mcp", "Generering bruger credits fra din Runway-konto."),
+        "videogen": .init("https://mcp.videogen.io/mcp", "Serveren accepterer en VideoGen-nøgle som Bearer-token. Forbruget afregnes på dit team."),
+        "webflow": .init("https://mcp.webflow.com/mcp", "CMS kan nås på nettet. Visse designfunktioner kræver Webflow Designer åben.")
+    ]
 
     // Only list routes that already have dedicated views and supported readers.
     static let services: [Self] = [
@@ -87,7 +158,7 @@ struct FadedServiceCatalog: Identifiable {
               "Find GGUF-modeller, og sammenlign deres størrelse inden download."),
         .init("pc", "PC-tjenester", .research, "YouTube, websøgning og PC-måler", .pc,
               "Tjek hvilke søgemuligheder din PC tilbyder."),
-        .init("composio", "Composio", .automation, "Konti og værktøjer på din PC", .composio(""),
+        .init("composio", "Composio", .automation, "Konti og værktøjer på iPhone og PC", .composio(""),
               "Se hvilke af dine forbindelser der kan bruges i FadedAI."),
         .init("gmail", "Gmail", .productivity, "Søg i mail og læs tråde", .composio("gmail"),
               "Find ordrebekræftelsen i indbakken, og åbn mailtråden."),
@@ -101,6 +172,15 @@ struct FadedServiceCatalog: Identifiable {
               "Find en delt projektside, og åbn noterne."),
         .init("github", "GitHub", .coding, "Kodeprojekter og opgaver", .composio("github"),
               "Find et projekt, og se dets åbne opgaver."),
+        .init("googledocs", "Google Docs", .documents, "Dokumenter og tekst", .direct("googledocs"), "Find et tekstdokument."),
+        .init("googleslides", "Google Slides", .documents, "Præsentationer", .direct("googleslides"), "Find en præsentation."),
+        .init("googlecontacts", "Google Kontakter", .productivity, "Navne og adresser", .direct("googlecontacts"), "Find en kontakt."),
+        .init("googletasks", "Google Tasks", .productivity, "Opgaver og lister", .direct("googletasks"), "Se opgavelister."),
+        .init("googlechat", "Google Chat", .productivity, "Samtaler og rum", .direct("googlechat"), "Se chatrum."),
+        .init("outlook", "Microsoft Outlook", .productivity, "Mail og beskeder", .direct("outlook"), "Se mail i indbakken."),
+        .init("onedrive", "Microsoft OneDrive", .documents, "Filer og mapper", .direct("onedrive"), "Se filer i dit drev."),
+        .init("microsoftcalendar", "Microsoft Kalender", .productivity, "Outlook-aftaler og møder", .direct("microsoftcalendar"), "Se kalenderaftaler."),
+        .init("mcp", "Egen MCP-server", .automation, "Tilføj en tjeneste med en HTTPS-adresse", .direct("mcp"), "Tjek hvilke værktøjer serveren tilbyder."),
         .init("youtube", "YouTube", .design, "Dine kanaler", .composio("youtube"),
               "Se hvilke kanaler der er knyttet til din konto.")
     ]

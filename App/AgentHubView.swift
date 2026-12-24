@@ -44,7 +44,18 @@ import PhoneAgentCore
     @State private var demoVillage = false
     @State private var creatorVisit: VillageCreatorVisit?
     @State private var requestedVillageRoom: VillageZoneID?
+    // Startside foran landsbyen (Muse, 22. december 2026): ved indgangen
+    // via Landsbyen (villageOnly) vises VillageStartView først; sat til
+    // true af startsidens knapper, nulstillet ved faneskift nedenfor.
+    @State private var villageEntered = false
     @State private var villageRosterReady = false
+    /// 10E (Runde B): filtrér beboerlisten til agenter, der venter på
+    /// brugeren (køstatus eller en iPhone-opgave i awaitingApproval).
+    @State private var villageWaitingOnly = false
+    /// 10D (Runde B): valgt modtager i overdragelses-forhåndsvisningen.
+    @State private var handoverRecipientID: String?
+    @State private var handoverPreview: String?
+    @State private var handoverTarget: UUID?
     // Decode profile photos on roster changes, never on every simulation tick.
     // Re-read the live roster before a private workspace opens.
     @State private var renderedBots: [VillageBot] = []
@@ -125,6 +136,8 @@ import PhoneAgentCore
                         Button("Prøv igen") { simulation.handle(.active) }
                         Button("Åbn demo") { demoVillage = true }
                     }
+                } else if !villageEntered && !demoVillage {
+                    villageStartPage
                 } else {
                     villageScene
                 }
@@ -200,9 +213,12 @@ import PhoneAgentCore
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     if !showingVillageDemo {
-                        NavigationLink {
-                            EverydayToolsView(api: api, showAppleApps: true)
-                        } label: {
+                        // UX S1: kun én vej til Hverdagsværktøjer —
+                        // knappen bruger den eksisterende
+                        // navigationDestination(isPresented:
+                        // $showEverydayTools) ovenfor i stedet for en
+                        // parallel NavigationLink med anden tilbage-adfærd.
+                        Button { showEverydayTools = true } label: {
                             Label("Hverdagsværktøjer", systemImage: "wrench.and.screwdriver")
                         }
                     }
@@ -278,6 +294,8 @@ import PhoneAgentCore
             showVillagePanel = false; showEverydayTools = false
             requestedVillageRoom = nil
             showVillageSettings = false; showBuilding = false; creatorVisit = nil; residentsVisit = nil
+            // Næste indgang via Landsbyen skal igen starte på startsiden.
+            villageEntered = false
         }
         .onChange(of: villagePause, initial: true) { _, paused in
             if !demoVillage { life.setPaused(paused) }
@@ -304,7 +322,7 @@ import PhoneAgentCore
                             Button("Ryd", systemImage: "xmark.circle.fill") { agentQuery = "" }
                                 .labelStyle(.iconOnly).frame(width: 44, height: 44)
                         }
-                    }.frame(minHeight: 48).padding(.horizontal, 14).fadedGlassSurface(radius: 18)
+                    }.frame(minHeight: 48).padding(.horizontal, 14).fadedGlassSurface(radius: FadedRadius.card)
                 }
                 if !agentQuery.isEmpty {
                     agentSelector(bots: bots.filter { $0.name.localizedStandardContains(agentQuery) },
@@ -361,7 +379,7 @@ import PhoneAgentCore
                 HStack(spacing: FadedSpacing.s) { agentUtilities(bot) }
                 VStack(alignment: .leading, spacing: FadedSpacing.s) { agentUtilities(bot) }
             }
-        }.padding(16).fadedGlassSurface(radius: 24)
+        }.padding(16).fadedGlassSurface(radius: FadedRadius.hero)
     }
 
     @ViewBuilder private func agentUtilities(_ bot: VillageBot) -> some View {
@@ -416,6 +434,39 @@ import PhoneAgentCore
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // Startsiden bundet til hubbens egne indgange (Muse, 22. december
+    // 2026): "Gå ind i landsbyen" afslører kortet; en zone bruger samme
+    // selectedBuilding + showBuilding som kortets eget bygningstryk;
+    // kontoret bruger samme showOffice som "Kontor"-knappen på kortet.
+    // Destinationerne ($showBuilding/$showOffice) sidder på stakken
+    // ovenfor, så de virker, mens startsiden vises.
+    // PRIORITET 2: lukningerne er påkrævede i VillageStartView — ingen
+    // tomme standardhandlinger — og denne binding er det eneste
+    // kaldested i kopien og binder alle tre. Beboerlisten læser
+    // startsiden selv reaktivt fra MigratedAppData.shared.villageBots.
+    private var villageStartPage: some View {
+        VillageStartView(
+            onEnterVillage: { villageEntered = true },
+            onOpenZone: { zone in
+                villageEntered = true
+                selectedBuilding = zone
+                showBuilding = true
+            },
+            onOpenOffice: {
+                villageEntered = true
+                showOffice = true
+            },
+            // 10C (Runde B): beboerrækken åbner præcis denne bot i
+            // landsbyen via hubbens eksisterende localBot-ark — samme vej
+            // som landsbyens egne profilåbninger. Rumvalget bevares,
+            // fordi hverken selectedBuilding eller showOffice røres.
+            onOpenBot: { bot in
+                villageEntered = true
+                localBot = bot
+            }
+        )
     }
 
     private var villageScene: some View {
@@ -555,6 +606,11 @@ import PhoneAgentCore
                                                     openProfile: { localBot = $0 }, openWork: onExperimentalAction)
                         }
                         if offline {
+                            // Færdiggørelsesrunde (22.12.2026): statusboblen
+                            // forbundet til hubbens eksisterende offline-tilstand
+                            // — samme `offline`-bool som teksten herunder og
+                            // agentkortenes .offline-status. Ingen ny måling.
+                            FadedStatusBubble(status: "Offline", tone: .offline)
                             Label("Forbindelsen til PC’en er afbrudt.", systemImage: "cloud.rain")
                                 .font(.subheadline).foregroundStyle(palette.secondary)
                         }
@@ -745,8 +801,62 @@ import PhoneAgentCore
     private func lifeBotInspector(_ bot: VillageLifeBot) -> some View {
         NavigationStack {
             List {
-                Text(bot.poseLabel)
-                Text(bot.zoneID.title)
+                Section("Status") {
+                    LabeledContent("Aktuel opgave", value: bot.poseLabel)
+                    LabeledContent("Rum", value: (bot.destinationZoneID ?? bot.zoneID).title)
+                    LabeledContent("Status opdateret", value: bot.updatedAt.formatted(date: .omitted, time: .shortened))
+                    // 10F: årsagen bag statusen vises med det samme, fra
+                    // bottens egne felter — taleanledning, ventende
+                    // telefonopgave eller medbragt deling. Ingen gæt.
+                    if let speech = VillageCopy.speech(bot.speechHint) {
+                        LabeledContent("Årsag", value: speech)
+                    }
+                    if let phoneLabel = bot.phoneTaskLabel {
+                        LabeledContent("Telefonopgave", value: phoneLabel)
+                    }
+                    if bot.pcJobQueued {
+                        LabeledContent("Årsag", value: "En PC-opgave venter i køen")
+                    }
+                }
+                Section("Overdragelse") {
+                    // 10D: forhåndsvisningen viser præcis, hvad der deles
+                    // (aktuel opgave, rum og evt. medbragt fil/klip), og
+                    // hvem der modtager det — før noget deles. Selve
+                    // delingen sker fortsat på bottens computer, hvor
+                    // filen vælges; her sendes intet.
+                    LabeledContent("Aktuel opgave", value: bot.poseLabel)
+                    LabeledContent("Fra rum", value: bot.zoneID.title)
+                    if let carrying = bot.carrying {
+                        LabeledContent("Tidligere aktivitet", value: carrying.label)
+                    }
+                    Picker("Modtager", selection: $handoverRecipientID) {
+                        Text("Vælg modtager").tag(String?.none)
+                        ForEach(life.bots.filter { $0.id != bot.id }) { other in
+                            Text(other.displayName).tag(String?.some(other.id))
+                        }
+                    }
+                    if let recipientID = handoverRecipientID,
+                       let recipient = life.bots.first(where: { $0.id == recipientID }) {
+                        // Selvgennemgang S10 (tekstvarianten): den
+                        // tidligere tekst lovede en konkret deling til
+                        // den valgte modtager, men knappen sender intet
+                        // videre — den åbner kun bottens computer. Teksten
+                        // siger nu præcis det.
+                        Text("Du har valgt \(recipient.displayName) som modtager. Vælg en fil på bottens computer og bekræft modtageren, før en kopi deles.")
+                            .font(.footnote).foregroundStyle(palette.secondary)
+                        if let local = matchedLocalBot(bot) {
+                            Button("Åbn bottens computer") {
+                                inspectedLifeBot = nil
+                                let context = [recipient.displayName, bot.poseLabel, bot.carrying?.label].compactMap { $0 }.joined(separator: " · ")
+                                openBotComputer(local, preview: context, target: matchedLocalBot(recipient)?.id)
+                            }
+                            .frame(minHeight: 44)
+                        }
+                    } else {
+                        Text("Vælg en modtager for at se forhåndsvisningen. Intet deles, før du selv gennemfører det på bottens computer.")
+                            .font(.footnote).foregroundStyle(palette.secondary)
+                    }
+                }
             }
             .navigationTitle(bot.displayName)
             .toolbar { Button("Luk") { inspectedLifeBot = nil } }
@@ -766,10 +876,35 @@ import PhoneAgentCore
                 if let botStatusNotice {
                     FadedDetailText(botStatusNotice)
                 }
+                // 10E: ét tryk filtrerer til agenter, der venter på dig —
+                // ingen ny menu, filteret bor i selve aktivitetskortet.
+                Toggle("Vis kun agenter, der venter på mig", isOn: $villageWaitingOnly)
+                    .font(.subheadline)
                 villageBotRows
                 FadedSecondaryButton("Mine bots", icon: "person.2") { showBuilder = true }
             }
         }
+    }
+
+    /// 10E: sand, når botten reelt venter på brugeren — enten med en
+    /// PC-opgave i kø eller med en iPhone-opgave, der afventer godkendelse.
+    /// Kun eksisterende tilstande bruges; der gættes ingen ventestatus.
+    private func villageBotWaitsForUser(_ bot: VillageBot) -> Bool {
+        if residentActivity(bot.id) == .queued { return true }
+        return phoneAgent.records.contains {
+            $0.owner == bot.id && $0.state == .awaitingApproval
+        }
+    }
+
+    /// 10B: tre adskilte tilstande med hver sin tekst — aktuel opgave fra
+    /// simulatorens poseLabel, sidst opdateret fra VillageLifeBot.updatedAt,
+    /// og en udtrykkelig "Status ukendt", når der ingen levende data er.
+    /// Der vises aldrig en opfundet aktivitet for en bot uden livsdata.
+    private func villageLifeStatusLine(for bot: VillageBot) -> String {
+        guard let lifeBot = life.bots.first(where: { $0.id == bot.id.uuidString }) else {
+            return "Status ukendt · Ingen levende data for denne agent endnu"
+        }
+        return "\(lifeBot.poseLabel) · Status opdateret \(lifeBot.updatedAt.formatted(date: .omitted, time: .shortened))"
     }
 
     @ViewBuilder private var villageBotRows: some View {
@@ -777,7 +912,12 @@ import PhoneAgentCore
             Text("Opret en bot under Mine bots, så kan du følge dens hverdag her.")
                 .font(.subheadline).foregroundStyle(palette.secondary)
         }
-        ForEach(renderedBots) { bot in
+        let visibleBots = villageWaitingOnly ? renderedBots.filter(villageBotWaitsForUser) : renderedBots
+        if villageWaitingOnly && visibleBots.isEmpty {
+            Text("Ingen agenter venter på dig lige nu.")
+                .font(.subheadline).foregroundStyle(palette.secondary)
+        }
+        ForEach(visibleBots) { bot in
             let activity = residentActivity(bot.id)
             let state = simulation.states[bot.id]
             Divider().overlay(palette.border)
@@ -786,8 +926,18 @@ import PhoneAgentCore
                     VillageBotAvatar(bot: bot, size: 44, radius: FadedRadius.small)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(VillageDeskIdentity.title(for: bot, in: renderedBots)).font(FadedTypography.section)
-                        Label(activity.title, systemImage: activity.symbol)
-                            .font(.subheadline).foregroundStyle(palette.secondary)
+                        // Ekstra friktion (Runde B, område 10): selve
+                        // statuslinjen er trykbar og går direkte til den
+                        // præcise opgave på bottens computer — årsag og
+                        // opgave nås uden først at åbne en menu (10F).
+                        Button { openBotComputer(bot) } label: {
+                            Label(activity.title, systemImage: activity.symbol)
+                                .font(.subheadline).foregroundStyle(palette.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Se opgaven for \(bot.name): \(activity.title)")
+                        Text(villageLifeStatusLine(for: bot))
+                            .font(.caption).foregroundStyle(palette.secondary)
                     }
                 }
                 if let state {
@@ -933,11 +1083,15 @@ import PhoneAgentCore
         }
     }
 
-    func openBotComputer(_ bot: VillageBot) {
+    func openBotComputer(_ bot: VillageBot) { openBotComputer(bot, preview: nil) }
+
+    private func openBotComputer(_ bot: VillageBot, preview: String?, target: UUID? = nil) {
         guard !showingVillageDemo, let saved = VillageDeskIdentity.profile(bot.id, in: localVillageBots) else {
             botStatusNotice = "Botten er ikke tilgængelig. Intet andet arbejdsrum blev åbnet."
             return
         }
+        handoverTarget = target
+        handoverPreview = preview
         computerBot = saved
     }
 
@@ -946,7 +1100,7 @@ import PhoneAgentCore
             let roster = localVillageBots
             Group {
                 if !showingVillageDemo, let saved = VillageDeskIdentity.profile(bot.id, in: roster) {
-                    BotComputerView(bot: saved, roster: roster, api: api, onFileShared: recordFileShare)
+                    BotComputerView(bot: saved, roster: roster, api: api, suggestedRecipient: handoverTarget, transferSummary: handoverPreview, clearTransfer: { handoverPreview = nil; handoverTarget = nil }, onFileShared: recordFileShare)
                 } else {
                     ContentUnavailableView("Botten er ikke tilgængelig", systemImage: "lock")
                 }

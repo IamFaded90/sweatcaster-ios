@@ -41,6 +41,12 @@ import SwiftUI
     @State private var index = DeskWorkspaceIndex()
     @State private var indexRevision = UUID()
     @State private var showAllDone = false
+    // Plan 5 (05A/05B/05F): film-genoptagelse, Fortsæt-kø og lokalt skjulte
+    // Fortsæt-poster på denne skærm.
+    @State private var filmResumePoint: PhoneFilmResume.Point?
+    @State private var filmQueue: [String] = []
+    @State private var hiddenContinue: Set<String> = []
+    @State private var lastHiddenContinue: (id: String, title: String)?
     @State private var showSearch = false
     @State private var query = ""
     @FocusState private var searchFocused: Bool
@@ -108,7 +114,17 @@ import SwiftUI
 
     private var legacyPresentations: some View {
         Color.clear.frame(width: 0, height: 0)
-                .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playbackChanged)) { _ in cast = CastLibraryBridge.nowPlaying }
+                .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playbackChanged)) { _ in
+                    cast = CastLibraryBridge.nowPlaying
+                    // Plan 5 (05A): gem bekræftet genoptagelsespunkt også
+                    // her på den egentlige Fortsæt-flade, ikke kun i filmvennen.
+                    if let playing = CastLibraryBridge.nowPlaying {
+                        PhoneFilmResume.remember(.init(filmID: playing.resumeID, title: playing.title,
+                            episodeID: playing.episodeID, playerID: playing.route, position: playing.position,
+                            confirmed: true, updated: .now))
+                        filmResumePoint = PhoneFilmResume.latest(filmID: playing.resumeID, episodeID: playing.episodeID)
+                    }
+                }
                 .sheet(item: $plannerBot, onDismiss: refresh) { bot in DayPlanView(bot: bot) }
                 .sheet(item: $chat, onDismiss: { attachment = nil; refresh() }) { AgentPhoneChat(bot: $0, api: api, sharedAttachment: attachment) }
                 .sheet(item: $workspace, onDismiss: {
@@ -478,8 +494,20 @@ import SwiftUI
         SongActivityLink(api: api, includeFinished: true)
         GamingContinuations()
         if let cast {
+            // Færdiggørelsesrunde (22.12.2026): statusboblen med filmtonen
+            // forbundet til den eksisterende cast-tilstand på denne skærm
+            // (@State cast, opdateret via CastLibraryBridge.playbackChanged).
+            // Vises kun, mens noget faktisk spiller på TV'et.
+            FadedStatusBubble(status: cast.title, tone: .film)
             row(cast.title, detail: cast.route + " · " + AudioTranscript.clock(cast.position), icon: "tv") {
                 CastLibraryBridge.showControls(); open(.film)
+            }
+        }
+        // Plan 5 (05A): genoptagelseskortet øverst i Fortsæt-listen, når
+        // intet spiller lige nu, men et bekræftet punkt findes.
+        if cast == nil, let point = filmResumePoint {
+            row(point.title, detail: "Fortsæt ved " + AudioTranscript.clock(point.position) + " · på " + point.playerID, icon: "play.tv") {
+                open(.film)
             }
         }
         DeskMusicContinuation(open: open)
@@ -487,9 +515,77 @@ import SwiftUI
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 FadedSectionLabel("Film og serier")
                 ForEach(pages.prefix(6)) { page in
-                    row(page.title, detail: "Åbn filmsiden", icon: "play.tv") {
-                        CastLibraryBridge.open(page.page); open(.film)
+                    VStack(alignment: .leading, spacing: 4) {
+                        row(page.title, detail: "Åbn filmsiden", icon: "play.tv") {
+                            CastLibraryBridge.open(page.page); open(.film)
+                        }
+                        HStack(spacing: 12) {
+                            // Plan 5 (05B): læg titlen i Fortsæt-køen.
+                            Button("Læg i kø", systemImage: "text.badge.plus") {
+                                PhoneFilmResume.enqueue(page.id)
+                                filmQueue = PhoneFilmResume.queue()
+                            }.frame(minHeight: 44)
+                            // Plan 5 (05F): skjul kun lokalt — pakkens liste
+                            // hos tjenesten ændres ikke.
+                            Button("Fjern fra Fortsæt", systemImage: "eye.slash") {
+                                PhoneFilmResume.hideContinue(page.id)
+                                hiddenContinue = PhoneFilmResume.hiddenContinueIDs()
+                                lastHiddenContinue = (page.id, page.title)
+                                refresh()
+                            }.frame(minHeight: 44)
+                        }.font(.subheadline)
                     }
+                }
+            }
+        }
+        // Fortryd-rækken står uden for pages-blokken, så den også virker,
+        // når den skjulte titel var den eneste på listen.
+        if let hidden = lastHiddenContinue {
+            HStack(spacing: 8) {
+                Text("«\(hidden.title)» er skjult på denne iPhone.")
+                    .font(.caption).foregroundStyle(palette.secondary)
+                Button("Fortryd") {
+                    PhoneFilmResume.unhideContinue(hidden.id)
+                    hiddenContinue = PhoneFilmResume.hiddenContinueIDs()
+                    lastHiddenContinue = nil
+                    refresh()
+                }.frame(minHeight: 44)
+            }
+        }
+        // Plan 5 (05B): Fortsæt-køen. Rækker slås op i pages; titler, der
+        // ikke længere findes i biblioteket, kan stadig fjernes fra køen.
+        // ContinueView er en ScrollView (ikke List), så flytning sker med
+        // op/ned-knapper, der kalder samme PhoneFilmResume.move(from:to:).
+        if !filmQueue.isEmpty {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                FadedSectionLabel("I kø til Fortsæt")
+                ForEach(Array(filmQueue.enumerated()), id: \.element) { offset, filmID in
+                    let page = pages.first { $0.id == filmID }
+                    HStack(spacing: 8) {
+                        Text(page?.title ?? filmID).font(.subheadline).lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button("Flyt op", systemImage: "chevron.up") {
+                            PhoneFilmResume.move(from: offset, to: offset - 1)
+                            filmQueue = PhoneFilmResume.queue()
+                        }.labelStyle(.iconOnly).frame(width: 44, height: 44).disabled(offset == 0)
+                        Button("Flyt ned", systemImage: "chevron.down") {
+                            // move fjerner først og indsætter derefter, så
+                            // offset + 1 bytter med næste række.
+                            PhoneFilmResume.move(from: offset, to: offset + 1)
+                            filmQueue = PhoneFilmResume.queue()
+                        }.labelStyle(.iconOnly).frame(width: 44, height: 44).disabled(offset + 1 >= filmQueue.count)
+                        Button("Fjern fra kø", systemImage: "xmark") {
+                            PhoneFilmResume.dequeue(filmID)
+                            filmQueue = PhoneFilmResume.queue()
+                        }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    }
+                }
+                if let nextID = filmQueue.first, let next = pages.first(where: { $0.id == nextID }) {
+                    Button("Afspil næste", systemImage: "play.fill") {
+                        PhoneFilmResume.dequeue(nextID)
+                        filmQueue = PhoneFilmResume.queue()
+                        CastLibraryBridge.open(next.page); open(.film)
+                    }.frame(minHeight: 44)
                 }
             }
         }
@@ -571,7 +667,11 @@ import SwiftUI
         bots = ((try? MigratedAppData.shared.loadBots().get()) ?? []).filter { $0.id != VillageBot.lumiID }
         let visible = Set(bots.map(\.id))
         turns = MigratedAppData.shared.regularStudioTurns().filter { $0.botID.map(visible.contains) ?? false }
-        pages = CastLibraryBridge.items().filter { !$0.isSource }
+        // Plan 5 (05F): lokalt skjulte Fortsæt-poster filtreres fra her.
+        hiddenContinue = PhoneFilmResume.hiddenContinueIDs()
+        pages = CastLibraryBridge.items().filter { !$0.isSource && !hiddenContinue.contains($0.id) }
+        filmResumePoint = PhoneFilmResume.latestOverall()
+        filmQueue = PhoneFilmResume.queue()
         indexRevision = UUID(); journeys = [:]; trackedCases = [:]; notice = nil
         for bot in bots {
             do { trackedCases[bot.id] = try CaseTracker.Store(botID: bot.id).list().filter { $0.botID == bot.id } }

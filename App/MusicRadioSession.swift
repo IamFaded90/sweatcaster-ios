@@ -16,7 +16,7 @@ import SwiftUI
         draft = UserDefaults.standard.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(MusicRadioDraft.self, from: $0) } ?? MusicRadioDraft()
         draft.familiar = draft.familiar.isFinite ? min(1, max(0, draft.familiar)) : 0.5
     }
-    var readyModels: [PhoneModels.TextOption] { PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) } }
+    var readyModels: [PhoneModels.TextOption] { FadedModelRegistry.installedText }
     var model: PhoneModels.TextOption? {
         if draft.modelID != "auto" { return readyModels.first { $0.id == draft.modelID } }
         let selected = PhoneModels.selectionID(for: UserDefaults.standard.string(forKey: PhoneModels.selectionKey) ?? "apple")

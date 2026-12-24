@@ -2,6 +2,7 @@ import SwiftUI
 import PhoneAgentCore
 import EventKit
 import Contacts
+import LocalAuthentication
 import UIKit
 
 /// Management from the user's connections center. An individual computer
@@ -10,9 +11,51 @@ import UIKit
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
     private let data = MigratedAppData.shared
     @State private var owners: Set<UUID> = []
+    /// 19C (Runde B): frivillig biometrisk lås for adgangssiden. Slået
+    /// fra som standard; når den er til, skjules listen, indtil Face ID /
+    /// Touch ID har låst op, og siden låser igen i baggrunden.
+    @AppStorage("privacy.accessView.biometricLock") private var biometricLockEnabled = false
+    @State private var biometricUnlocked = false
+    @State private var biometricError: String?
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var isLocked: Bool { biometricLockEnabled && !biometricUnlocked }
+
+    /// S01 (selvgennemgang, KRITISK): til/fra-knappen må ikke kunne slå
+    /// låsen FRA uden biometri — ellers kan enhver med telefonen i hånden
+    /// åbne siden ved blot at slå knappen fra. Bindingen autentificerer
+    /// derfor ved fravalg: `biometricLockEnabled` sættes først til false,
+    /// når unlockWithBiometrics-stien er lykkedes. Fejler eller afbrydes
+    /// oplåsningen, bliver værdien stående på true, og knappen viser
+    /// fortsat låsen som slået til (tilbage rulning via get-værdien).
+    private var biometricLockBinding: Binding<Bool> {
+        Binding(get: { biometricLockEnabled }, set: { newValue in
+            if newValue {
+                biometricLockEnabled = true
+            } else {
+                disableBiometricLock()
+            }
+        })
+    }
 
     var body: some View {
         List {
+            Section("Lås") {
+                Toggle("Kræv Face ID eller Touch ID for denne side", isOn: biometricLockBinding)
+                if isLocked {
+                    Text("Siden er låst. Oplås for at se adgang pr. AI.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if let biometricError { Text(biometricError).font(.footnote).foregroundStyle(.secondary) }
+                    Button("Lås op med Face ID eller Touch ID", systemImage: "faceid") { unlockWithBiometrics() }
+                        .frame(minHeight: 44)
+                } else if biometricLockEnabled {
+                    // QoL 19.3: låsestatus som tekst, ikke kun som ikon/tilstand.
+                    Text("Låst op med Face ID eller Touch ID. Siden låser igen, når appen går i baggrunden.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if let biometricError { Text(biometricError).font(.footnote).foregroundStyle(.secondary) }
+                }
+            }
+            if !isLocked {
             Section {
                 link(ChatView.mainPreferenceOwnerID, "FadedAI", "Almindelig chat")
             } footer: {
@@ -28,11 +71,58 @@ import UIKit
                     link(id, "Arkiveret AI", "Fjern gemt adgang · " + id.uuidString.prefix(8))
                 }
             }
+            }
         }
         .scrollContentBackground(.hidden)
         .background { FadedBackground() }
         .navigationTitle("Adgang pr. AI")
         .onAppear { owners = PhoneServiceAccess.owners }
+        // 19C: genlås, så snart appen ikke er aktiv.
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { biometricUnlocked = false; biometricError = nil }
+        }
+    }
+
+    /// Delt biometri-tjek for oplåsning og for fravalg af låsen (S01).
+    /// Returnerer kun true ved en vellykket systemoplåsning; ved fejl
+    /// sættes en dansk fejltekst, og kalderen ændrer ingen tilstand.
+    private func authenticateWithBiometrics(reason: String) async -> Bool {
+        let context = LAContext()
+        var authError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) else {
+            biometricError = "Face ID eller Touch ID er ikke sat op på denne iPhone. Låsen forbliver slået til, indtil biometri er sat op i iPhones Indstillinger."
+            return false
+        }
+        do {
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                                                      localizedReason: reason)
+            if !ok { biometricError = "Oplåsningen blev ikke gennemført." }
+            return ok
+        } catch {
+            biometricError = "Oplåsningen blev afbrudt. Prøv igen."
+            return false
+        }
+    }
+
+    private func unlockWithBiometrics() {
+        Task {
+            if await authenticateWithBiometrics(reason: "Se adgang og tilladelser pr. AI.") {
+                biometricUnlocked = true
+                biometricError = nil
+            }
+        }
+    }
+
+    /// S01: låsen kan kun slås fra efter samme vellykkede biometri som
+    /// ved oplåsning. Lykkes den ikke, forbliver låsen slået til.
+    private func disableBiometricLock() {
+        Task {
+            if await authenticateWithBiometrics(reason: "Slå Face ID- eller Touch ID-låsen fra for adgangssiden.") {
+                biometricLockEnabled = false
+                biometricUnlocked = false
+                biometricError = nil
+            }
+        }
     }
 
     private func link(_ owner: UUID, _ name: String, _ detail: String) -> some View {
@@ -56,6 +146,14 @@ import UIKit
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
     @State private var removing: AgentReadService?
     @State private var refreshID = 0
+    /// Ekstra friktion (Runde B, område 19): fjern al adgang på én gang.
+    @State private var confirmRevokeAll = false
+
+    private var grantedServices: [AgentReadService] {
+        AgentReadService.allCases.filter {
+            PhoneServiceAccess.saved(owner, $0) != nil || PhoneServiceAccess.hasTemporary(owner, $0)
+        }
+    }
 
     private var tasks: [AgentRecord] {
         agent.records.filter { $0.owner == owner && $0.isSharedExcerpt != true }.sorted { $0.updated > $1.updated }
@@ -65,6 +163,9 @@ import UIKit
         List {
             Section("iPhone-opgaver") {
                 NavigationLink("Værktøjer og adgang") { PhoneToolPermissionsView(owner: owner) }
+                NavigationLink("Andre tilsluttede konti") {
+                    AgentConnectionPermissionsView().environment(\.connectionOwner, owner)
+                }
                 Text("Vælg en tjeneste i den opgave, hvor du skal bruge den. Telefonens egne tilladelser og dine valg for hvert værktøj gælder stadig.")
                     .font(.footnote).foregroundStyle(.secondary)
                 ForEach(AgentReadService.allCases, id: \.self) { service in
@@ -80,6 +181,11 @@ import UIKit
                 }
             }
             Section("Aktivitet i opgaver") {
+                // 19B: historikken skelner mellem TILLADT (en adgang, du
+                // har givet — se tjenesterne ovenfor) og UDFØRT (et kald,
+                // opgaven faktisk har lavet, med eget udfald herunder).
+                Text("Tilladt og udført er to forskellige ting: »Tilladt« er adgangen ovenfor. Herunder ser du kun det, der faktisk er udført, og om resultatet kunne bekræftes.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 let activity = tasks.filter { !results($0).isEmpty }
                 if activity.isEmpty { Text("Ingen registrerede tjenestekald.").foregroundStyle(.secondary) }
                 ForEach(activity) { task in
@@ -91,7 +197,7 @@ import UIKit
                             Text("Opgave opdateret " + task.updated.formatted()).font(.caption)
                             ForEach(results(task)) { receipt in
                                 let title = PhoneAgentTools.specs.first { $0.name == receipt.tool }?.title ?? receipt.tool
-                                Label(title + (receipt.verified ? " · bekræftet" : " · ubekræftet"),
+                                Label(title + (receipt.verified ? " · udført og bekræftet" : " · udført, ikke bekræftet"),
                                       systemImage: receipt.verified ? "checkmark.circle" : "exclamationmark.circle")
                                     .font(.footnote)
                             }
@@ -100,6 +206,20 @@ import UIKit
                             }
                         }
                     }
+                }
+                // 19F: en tilladelse kan tilbagekaldes direkte her fra
+                // historikken — man skal ikke først finde tjenesten i
+                // listen ovenfor. Samme bekræftelse og samme revoke-sti.
+                ForEach(grantedServices, id: \.self) { service in
+                    Button("Fjern adgang til \(service.title) herfra", role: .destructive) { removing = service }
+                        .frame(minHeight: 44)
+                }
+                // Ekstra friktion (område 19): al adgang kan fjernes med
+                // ét bekræftet tryk i stedet for én tjeneste ad gangen.
+                // Samtykket bevares: dialogen nævner præcis, hvad der fjernes.
+                if grantedServices.count > 1 {
+                    Button("Fjern al adgang for \(name)", role: .destructive) { confirmRevokeAll = true }
+                        .frame(minHeight: 44)
                 }
                 Text("Aktivitet hentes fra de oprindelige opgaver. Åbn en opgave for at se eller slette den.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -120,11 +240,21 @@ import UIKit
         } message: { service in
             Text("Fjerner gemt og midlertidig adgang til \(service.title) for \(name) i iPhone-opgaver. Igangværende opslag hos denne tjeneste stoppes. Konto, færdige trin, særskilte opfølgninger og iOS-tilladelser bevares. Du kan give adgang igen i næste opgave.")
         }
+        .confirmationDialog("Fjern al adgang for \(name)?", isPresented: $confirmRevokeAll, titleVisibility: .visible) {
+            Button("Fjern al adgang", role: .destructive) {
+                for service in grantedServices { PhoneServiceAccess.revoke(owner, service) }
+                refreshID += 1
+            }
+            Button("Annuller", role: .cancel) {}
+        } message: {
+            Text("Fjerner gemt og midlertidig adgang til " + grantedServices.map(\.title).joined(separator: ", ")
+                + " for \(name). Igangværende opslag stoppes. Konti, færdige trin og iOS-tilladelser bevares.")
+        }
     }
 
     private func results(_ task: AgentRecord) -> [AgentReceipt] {
         task.receipts.filter {
-            !task.deletedResults.contains($0.id) && ["Kalender", "Påmindelser", "Kontakter", "Mail", "Web"]
+            !task.deletedResults.contains($0.id) && ["Kalender", "Påmindelser", "Kontakter", "Mail", "Web", "Forbindelser"]
                 .contains(AgentToolPolicy.group($0.tool) ?? "")
         }
     }
@@ -149,8 +279,29 @@ import UIKit
     }
 }
 
+@MainActor struct GmailStatusActions: View {
+    let owner: UUID
+    @State private var setup = false
+    @State private var permissions = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(AgentInternetTools.phoneMailAvailable ? "Se Gmail-konti" : "Forbind Gmail",
+                   systemImage: "envelope") { setup = true }
+                .sheet(isPresented: $setup) { AgentConnectSheet(toolkit: "gmail") }
+            Button("Værktøjer og adgang", systemImage: "key") { permissions = true }
+                .sheet(isPresented: $permissions) {
+                    NavigationStack {
+                        PhoneServiceOwnerView(owner: owner, name: "Denne AI")
+                            .toolbar { Button("Luk") { permissions = false } }
+                    }
+                }
+        }.buttonStyle(.bordered)
+    }
+}
+
 @MainActor struct PhoneServiceRepairLink: View {
     let task: AgentRecord
+    var activeTurn = true
     @State private var show = false
     var body: some View {
         if PhoneServiceAccess.waitingForMailbox(task), PhoneServiceAccess.mailboxIssue(task) == .tools {
@@ -163,9 +314,11 @@ import UIKit
                             .toolbar { Button("Luk") { show = false } }
                     }
                 }
+        } else if PhoneServiceAccess.eligible(task) == .gmail {
+            GmailReadConsent(task: task, active: activeTurn)
+                .id(task.updated)
         } else if let service = PhoneServiceAccess.eligible(task) {
-            let setup = service == .gmail && !AgentInternetTools.phoneAvailable
-            Button(setup ? PhoneServiceAccess.MailboxIssue.connection.title : "Giv adgang til " + service.title, systemImage: "key") { show = true }
+            Button("Giv adgang til " + service.title, systemImage: "key") { show = true }
                 .buttonStyle(.borderedProminent)
                 .frame(minHeight: 44)
                 .sheet(isPresented: $show) {
@@ -175,17 +328,251 @@ import UIKit
     }
 }
 
+/// Only inspect connection metadata for the active turn. A grant always
+/// requires an explicit tap on a named account, even after first sign-in.
+@MainActor private struct GmailReadConsent: View {
+    let task: AgentRecord
+    let active: Bool
+    @StateObject private var session = CatalogSession()
+    @ObservedObject private var direct = PhoneDirectStore.shared
+    @ObservedObject private var connection = ComposioCloudAccount.shared
+    @Environment(\.scenePhase) private var phase
+    @State private var showOptions = false
+    @State private var selected: String?
+    @State private var verified: String?
+    @State private var checking = false
+    @State private var approving = false
+    @State private var problem: String?
+    @State private var attempt: Task<Void, Never>?
+
+    private var accounts: [PhoneDirectAccount] {
+        task.pending?.tool == "parcel_status" ? [] : direct.gmailAccounts
+    }
+
+    private var owner: String {
+        if task.owner == ChatView.mainPreferenceOwnerID { return "FadedAI" }
+        let profile = VillageBot.list(from: MigratedAppData.shared.villageBots).first { $0.id == task.owner }
+        return (profile?.name ?? "Arkiveret AI") + " · " + task.owner.uuidString.prefix(8)
+    }
+
+    private var choices: [String] {
+        var ids = accounts.map(\.id)
+        if connection.enabled, let verified { ids.append(verified) }
+        return ids
+    }
+
+    private var current: String? {
+        // A disappearing choice must never turn a one-task grant into access
+        // for the remaining account. Re-select explicitly in that case.
+        if let selected { return choices.contains(selected) ? selected : nil }
+        return choices.count == 1 && !checking ? choices.first : nil
+    }
+
+    private func label(_ id: String) -> String {
+        if let profile = accounts.first(where: { $0.id == id }) {
+            return "Google · " + profile.label
+        }
+        if let account = connection.accounts["gmail"]?.first(where: { $0.id == id && $0.active }) {
+            return "Composio · " + account.label + " · …" + String(id.suffix(6))
+        }
+        return "Composio · …" + String(id.suffix(6))
+    }
+
+    private var disclosure: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(owner + (showOptions ? "" : " · Kun denne opgave")).font(.subheadline.bold())
+            Text(task.goal).font(.footnote)
+            if AgentMailEvidence.inboxReviewQuery(task.goal) != nil {
+                let previews = PhoneAgentToolAccess.allowed("mail_read", owner: task.owner)
+                Text(previews ? "Højst 8 mails. Jeg bruger afsender, emne og korte uddrag, når de findes."
+                    : "Højst 8 mails. Jeg bruger kun afsender og emne.")
+            }
+            if let provider = task.cloudProvider {
+                Label("Mailresultater deles med \(provider).", systemImage: "icloud")
+            } else {
+                Label("Modellen kører på iPhone.", systemImage: "iphone")
+            }
+            Text("Kun læsning. Ingen mails sendes eller ændres.")
+        }.font(.footnote)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            disclosure
+            if checking { ProgressView("Kontrollerer Gmail-konto …") }
+            if approving { ProgressView("Bekræfter adgang …") }
+            if let current, active {
+                Label(label(current), systemImage: "envelope").font(.subheadline)
+                allowButton(current, persistent: false)
+            } else if active, !checking, current == nil, !choices.isEmpty {
+                Label(selected == nil ? "Vælg hvilken konto jeg må læse." : "Den valgte konto er ændret. Vælg konto igen.",
+                      systemImage: "person.crop.circle.badge.questionmark").font(.footnote)
+            }
+            if let problem { Text(problem).font(.footnote).foregroundStyle(.secondary) }
+            Button(accounts.isEmpty && !connection.enabled ? "Forbind Gmail" : "Vælg konto og adgang",
+                   systemImage: "person.crop.circle") { showOptions = true }
+                .buttonStyle(.bordered).frame(minHeight: 44).disabled(approving)
+        }
+        .privacySensitive()
+        .sheet(isPresented: $showOptions, onDismiss: cancelAttempt) {
+            NavigationStack {
+                List {
+                    Section("Læs Gmail") {
+                        disclosure
+                        if let pending = task.pending { Text(pending.input).font(.footnote) }
+                    }
+                    Section {
+                        ForEach(choices, id: \.self) { id in
+                            Button {
+                                selected = id
+                                problem = nil
+                            } label: {
+                                Label(label(id), systemImage: current == id ? "checkmark.circle.fill" : "circle")
+                            }.disabled(approving)
+                        }
+                        if checking { ProgressView("Kontrollerer Gmail-konto …") }
+                        if approving { ProgressView("Bekræfter adgang …") }
+                        if let problem { Text(problem).font(.footnote).foregroundStyle(.secondary) }
+                        if let current {
+                            allowButton(current, persistent: false)
+                            if task.cloudProvider == nil { allowButton(current, persistent: true) }
+                        }
+                    } header: {
+                        Text("Konto")
+                    } footer: {
+                        Text("Midlertidig adgang udløber ved afslutning, en ny revision eller genstart. Fjern fast adgang i Forbindelser → Adgang og aktivitet.")
+                    }
+                    Section("Forbindelser") {
+                        if task.pending?.tool != "parcel_status" {
+                            NavigationLink("Forbind eller skift Google-konto") {
+                                PhoneDirectConnectionsView(serviceID: "gmail")
+                            }
+                        }
+                        NavigationLink("Forbind eller skift Gmail via Composio") {
+                            ScrollView {
+                                CatalogAccounts(toolkit: "gmail", title: "Gmail", api: nil, session: session).padding()
+                            }
+                            .navigationTitle("Gmail via Composio")
+                            .onDisappear {
+                                if showOptions && phase == .active && connection.enabled && !approving {
+                                    checkComposio()
+                                }
+                            }
+                        }
+                        if connection.enabled {
+                            Button("Kontrollér Composio-konto igen") { checkComposio() }.disabled(checking)
+                        }
+                    }.disabled(approving)
+                }
+                .privacySensitive()
+                .navigationTitle("Gmail")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) {
+                    Button("Luk") { cancelAttempt(); showOptions = false }
+                } }
+            }
+        }
+        .task(id: inspectComposio) {
+            if inspectComposio && !approving {
+                checkComposio()
+            } else if !connection.enabled { verified = nil }
+        }
+        .onChange(of: connection.generation) { _, _ in
+            verified = nil
+            cancelAttempt()
+            if inspectComposio { checkComposio() }
+        }
+        .onChange(of: phase) { _, value in if value != .active { cancelAttempt() } }
+        .onDisappear(perform: cancelAttempt)
+    }
+
+    private var inspectComposio: Bool {
+        phase == .active && connection.enabled &&
+            (showOptions || (active && (accounts.isEmpty || connection.allows("gmail"))))
+    }
+
+    private func allowButton(_ id: String, persistent: Bool) -> some View {
+        Button(persistent ? "Tillad fremover på iPhone · fortsæt" : "Læs Gmail og fortsæt",
+               systemImage: persistent ? "key" : "envelope.open") { approve(id, persistent: persistent) }
+            .buttonStyle(.borderedProminent)
+            .frame(minHeight: 44)
+            .disabled(approving || checking)
+            .accessibilityHint(persistent ? "Giver denne AI fast læseadgang til " + label(id) :
+                "Giver denne AI læseadgang til " + label(id) + " i den viste opgave og fortsætter fra det gemte trin.")
+    }
+
+    private func cancelAttempt() {
+        attempt?.cancel()
+        attempt = nil
+        checking = false
+        approving = false
+    }
+
+    private func checkComposio() {
+        cancelAttempt()
+        checking = true
+        verified = nil
+        problem = nil
+        attempt = Task {
+            defer { if !Task.isCancelled { checking = false } }
+            do {
+                let id = try await composioID()
+                try Task.checkCancellation()
+                verified = id
+            } catch {
+                guard !Task.isCancelled else { return }
+                if accounts.isEmpty || showOptions {
+                    problem = "Kunne ikke bekræfte én aktiv Gmail-konto i Composio. Tjek forbindelsen og den valgte konto."
+                }
+            }
+        }
+    }
+
+    private func composioID() async throws -> String {
+        let version = connection.generation
+        let generation = ConnectionLedger.shared.generation(.composio)
+        let client = try await AgentPhoneMailClient.connect()
+        try ConnectionLedger.shared.validate(.composio, generation)
+        guard connection.enabled, connection.generation == version else { throw AgentPhoneMail.Failure.changed }
+        return client.accountID
+    }
+
+    private func approve(_ id: String, persistent: Bool) {
+        guard !approving, !checking, current == id, phase == .active else { return }
+        approving = true
+        problem = nil
+        attempt = Task {
+            defer { if !Task.isCancelled { approving = false } }
+            do {
+                try PhoneServiceAccess.checkSource(task, account: id)
+                if id.hasPrefix("google-") {
+                    try await direct.verifyGmail(id)
+                } else {
+                    guard try await composioID() == id else { throw AgentPhoneMail.Failure.changed }
+                }
+                try Task.checkCancellation()
+                guard phase == .active, current == id else { throw AgentPhoneMail.Failure.changed }
+                try PhoneAgentCoordinator.shared.grantAndResume(task, service: .gmail, account: id, persistent: persistent)
+                showOptions = false
+            } catch let error as PhoneAgentError {
+                guard !Task.isCancelled else { return }
+                problem = error.localizedDescription
+            } catch {
+                guard !Task.isCancelled else { return }
+                if !id.hasPrefix("google-") { verified = nil }
+                problem = "Kunne ikke fortsætte med denne konto. Kontrollér forbindelsen, og vælg den oprindelige konto igen."
+            }
+        }
+    }
+}
+
 @MainActor private struct PhoneServiceRequest: View {
     let task: AgentRecord
     let service: AgentReadService
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
-    @ObservedObject private var connection = ComposioCloudAccount.shared
     @Environment(\.dismiss) private var dismiss
-    @State private var account: String?
-    @State private var checking = false
     @State private var problem: String?
 
-    private var ready: Bool { service != .gmail || (connection.enabled && account != nil) }
     private var ownerName: String {
         if task.owner == ChatView.mainPreferenceOwnerID { return "FadedAI" }
         let profile = VillageBot.list(from: MigratedAppData.shared.villageBots).first { $0.id == task.owner }
@@ -205,35 +592,24 @@ import UIKit
                     Label("Resultatet indgår i samtalen med \(provider).", systemImage: "icloud")
                 } else { Label("Modellen kører på iPhone", systemImage: "iphone") }
             }
-            if service != .gmail {
-                Section("Adgang i iOS") { ServiceSystemPermission(service: service) }
-            }
-            if service == .gmail {
-                Section("Gmail via Composio") {
-                    if !connection.enabled {
-                        Text("Åbn »Brug Composio-nøgle«, indtast din nøgle her, og tryk på »Forbind«. Tilslut Gmail i Composio, og kontrollér derefter kontoen her.")
-                        ComposioCloudSetup(api: nil)
-                    }
-                    Text("Kontoen kontrolleres uden at læse beskeder. Kun én aktiv Gmail-forbindelse kan bruges.")
-                    Button(checking ? "Kontrollerer …" : "Kontrollér konto", action: checkAccount)
-                        .disabled(checking || !connection.enabled)
-                    if let account { Label("Konto · …" + account.suffix(6), systemImage: "checkmark.circle") }
-                    if connection.enabled {
-                        NavigationLink("Administrer Composio") {
-                            ScrollView { ComposioCloudSetup(api: nil).padding() }
-                                .navigationTitle("Composio").onAppear { account = nil }
-                        }.disabled(checking)
-                    }
+            // 19A + 19E (Runde B): præcis hvad der kan forlade telefonen,
+            // vist FØR der gives samtykke — ikke først bagefter.
+            Section("Hvad der kan forlade telefonen") {
+                if let provider = task.cloudProvider {
+                    Text("Opgavens tekst og de \(service.title)-resultater, der bruges i svaret, indgår i samtalen med \(provider) i skyen.")
+                    Text("Selve læsningen sker på iPhone. Der sendes ingen mails, og intet ændres ved en læsning.")
+                } else {
+                    Text("Intet forlader telefonen ved denne adgang. Modellen kører på iPhone, og \(service.title) læses kun på telefonen.")
+                    Text("Der sendes ingen mails, og intet ændres ved en læsning.")
                 }
             }
+            Section("Adgang i iOS") { ServiceSystemPermission(service: service) }
             Section {
                 Text("Denne AI kan læse \(service.title) via dine tilladte værktøjer. En ændring kræver stadig særskilt godkendelse.")
                 if let problem { Text(problem).foregroundStyle(.secondary) }
                 Button("Kun denne opgave · fortsæt") { allow(false) }
-                    .disabled(!ready || checking)
                 if task.cloudProvider == nil {
                     Button("Tillad fremover på iPhone · fortsæt") { allow(true) }
-                        .disabled(!ready || checking)
                 }
             } header: {
                 Text("Læsning i iPhone-opgaver")
@@ -248,28 +624,10 @@ import UIKit
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } } }
     }
 
-    private func checkAccount() {
-        checking = true; problem = nil; account = nil
-        Task {
-            defer { checking = false }
-            do {
-                let client = try await AgentPhoneMailClient.connect()
-                try PhoneServiceAccess.checkSource(task, account: client.accountID)
-                account = client.accountID
-            } catch { problem = error.localizedDescription }
-        }
-    }
-
     private func allow(_ persistent: Bool) {
         do {
-            guard let store = agent.store, let current = try? store.load(task.id, owner: task.owner),
-                  current == task, PhoneServiceAccess.eligible(current) == service,
-                  agent.queuedMessages[task.id] == nil else {
-                throw PhoneAgentError.invalid("Opgaven er ændret. Åbn det aktuelle trin igen.")
-            }
-            try PhoneServiceAccess.grant(current, service: service, account: account, persistent: persistent)
+            try agent.grantAndResume(task, service: service, account: nil, persistent: persistent)
             dismiss()
-            agent.resume(current.id)
         } catch { problem = error.localizedDescription }
     }
 }

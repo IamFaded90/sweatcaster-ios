@@ -57,6 +57,7 @@ private enum ExaPublicSearch {
 
 @MainActor enum AgentInternetTools {
     static var phoneAvailable: Bool { ComposioPhoneKey.exists() }
+    static var phoneMailAvailable: Bool { phoneAvailable || !PhoneDirectStore.shared.gmailAccounts.isEmpty }
     enum WebProvider: String, CaseIterable {
         case exa, composio, disabled
 
@@ -73,6 +74,14 @@ private enum ExaPublicSearch {
     static var webProvider: WebProvider {
         UserDefaults.standard.string(forKey: webProviderKey).flatMap(WebProvider.init(rawValue:)) ?? .exa
     }
+    static func webStatus(owner: UUID) -> String {
+        guard PhoneAgentToolAccess.allowed("web_search", owner: owner) else {
+            return "Websøgning er slået fra for denne AI. Du kan give adgang i AI’ens indstillinger."
+        }
+        guard phoneWebAvailable else { return "Websøgning er ikke sat op på din iPhone endnu." }
+        return "Jeg kan søge på nettet fra din iPhone. Jeg tjekker forbindelsen, når du beder mig slå noget op."
+    }
+
     static var phoneWebAvailable: Bool {
         webProvider == .exa || (webProvider == .composio && phoneAvailable)
     }
@@ -121,8 +130,8 @@ private enum ExaPublicSearch {
             }
             if let phoneOwner { try PhoneAgentToolAccess.require(phoneTool, owner: phoneOwner) }
             return AgentWebSources(context: pages.map { "\($0.title)\n\($0.url.absoluteString)\n\($0.text)" }.joined(separator: "\n\n"),
-                sources: pages.map { .init(title: $0.title, url: $0.url, readPage: $0.readPage) },
-                indexedExcerpts: provider == .exa && !isLink)
+                sources: pages.map { .init(title: $0.title, url: $0.url, readPage: $0.readPage, excerpt: String($0.text.prefix(350)), publishedAt: $0.publishedAt) },
+                indexedExcerpts: provider == .exa && !isLink).comparingEvidence(query:query)
         }
     }
 
@@ -153,17 +162,40 @@ private enum ExaPublicSearch {
 
     /// Phone-agent reads keep the exact connected account from search through read.
     /// Other existing mail screens retain their routes and permissions.
-    static func phoneAgentMailSearch(query: String, accountID: String? = nil) async throws -> (accountID: String, messages: BotMailMessages) {
+    static func phoneAgentMailSearch(query: String, accountID: String? = nil, previews: Bool = false) async throws -> (accountID: String, messages: BotMailMessages) {
+        if let accountID, accountID.hasPrefix("google-") {
+            let google = PhoneDirectStore.shared
+            let result = try await google.gmail(accountID, path: "messages", params: ["q":query, "maxResults":"8", "includeSpamTrash":"false"])
+            if result["messages"] == nil, result["resultSizeEstimate"] as? Int == 0 {
+                return (accountID, BotMailMessages(messages: []))
+            }
+            guard let rows = result["messages"] as? [[String:Any]] else { throw DirectError.rejected }
+            var headers = [[String:Any]]()
+            for row in rows.prefix(8) {
+                guard let id = AgentInternetPayload.identifier(row["id"]) else { throw DirectError.rejected }
+                let message = try await google.gmail(accountID, path: "messages/" + id, params: ["format":"metadata"])
+                guard (message["id"] as? String) == id else { throw DirectError.changed }
+                headers.append(message)
+            }
+            return (accountID, try mailMessages(["messages":headers], previews: previews))
+        }
         let client = try await AgentPhoneMailClient.connect()
         if let accountID, client.accountID != accountID {
             throw ComposioCloudError.unavailable("Mailkontoen er ændret. Genforbind den oprindelige konto, eller start en ny opgave med den ønskede konto.")
         }
-        let output = try await client.call("GMAIL_FETCH_EMAILS", gmailSearchArguments(query), pinAccount: true)
-        return (client.accountID, try mailMessages(output))
+        var arguments = gmailSearchArguments(query)
+        arguments["max_results"] = 8
+        let output = try await client.call("GMAIL_FETCH_EMAILS", arguments, pinAccount: true)
+        return (client.accountID, try mailMessages(output, previews: previews))
     }
 
     static func phoneAgentMailRead(id: String, accountID: String) async throws -> BotMailContent {
         guard AgentInternetPayload.identifier(id) != nil else { throw APIError.input }
+        if accountID.hasPrefix("google-") {
+            let raw = try await PhoneDirectStore.shared.gmail(accountID, path: "messages/" + id, params: ["format":"full"])
+            let mail = try AgentInternetPayload.message(raw, expectedID: id)
+            return BotMailContent(text: mail.text, messageID: mail.id, threadID: mail.threadID, truncated: !mail.complete)
+        }
         let client = try await AgentPhoneMailClient.connect()
         guard client.accountID == accountID else {
             throw ComposioCloudError.unavailable("Mailkontoen er ændret siden søgningen. Genforbind den oprindelige konto, eller start en ny opgave med den ønskede konto.")
@@ -176,6 +208,10 @@ private enum ExaPublicSearch {
 
     static func phoneAgentThreadRead(id: String, accountID: String) async throws -> (text: String, complete: Bool) {
         guard AgentInternetPayload.identifier(id) != nil else { throw APIError.input }
+        if accountID.hasPrefix("google-") {
+            let raw = try await PhoneDirectStore.shared.gmail(accountID, path: "threads/" + id, params: ["format":"full"])
+            return try AgentInternetPayload.thread(raw, expectedID: id)
+        }
         let client = try await AgentPhoneMailClient.connect()
         guard client.accountID == accountID else { throw ComposioCloudError.unavailable("Mailkontoen er ændret. Genforbind den oprindelige konto for at læse tråden.") }
         let output = try await client.call("GMAIL_FETCH_MESSAGE_BY_THREAD_ID",
@@ -239,10 +275,14 @@ private enum ExaPublicSearch {
         ]
     }
 
-    private static func mailMessages(_ output: [String: Any]) throws -> BotMailMessages {
+    private static func mailMessages(_ output: [String: Any], previews: Bool = false) throws -> BotMailMessages {
         do {
-            return BotMailMessages(messages: try AgentInternetPayload.mails(output).map {
-                .init(id: $0.id, sender: $0.sender, subject: $0.subject, timestamp: $0.timestamp, threadID: $0.threadID)
+            let rows = previews ? AgentInternetPayload.object(output)["messages"] as? [[String: Any]] : nil
+            return BotMailMessages(messages: try AgentInternetPayload.mails(output).map { message in
+                let row = rows?.prefix(40).first { AgentInternetPayload.identifier($0["messageId"] ?? $0["id"]) == message.id }
+                return .init(id: message.id, sender: message.sender, subject: message.subject,
+                             timestamp: message.timestamp, threadID: message.threadID,
+                             snippet: (row?["snippet"] as? String).map { String($0.prefix(200)) })
             })
         } catch { throw ComposioCloudError.invalidResponse }
     }

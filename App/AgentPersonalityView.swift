@@ -252,7 +252,7 @@ private struct AgentPrivateKnowledgeStore {
                     Image(systemName: "photo").accessibilityLabel("Tilføj foto")
                 }.disabled(work != nil || readingPhoto)
                 TextField("Skriv til \(bot.name)", text: $draft, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.fadedTask)
                     .lineLimit(1...4)
                 if work == nil {
                     Button("Send", action: send)

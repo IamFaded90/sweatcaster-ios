@@ -208,3 +208,50 @@ enum TeamRound {
         }
     }
 }
+
+// Build 19 rules shared by both chat surfaces. Only the current message is eligible.
+enum ChatRequestPolicy {
+    static func asksAboutWeb(_ text: String) -> Bool {
+        guard text.utf8.count <= 160 else { return false }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).range(
+            of: #"(?i)^(?:har du (?:adgang til (?:internettet|internet|nettet|web)|internetadgang)|kan du (?:søge|slå op) på (?:internettet|nettet|web)|er du online|do you have internet access|can you search the web)\s*[?!.]*$"#,
+            options: .regularExpression) != nil
+    }
+
+    static func publicQuestion(_ text:String) -> Bool {
+        guard text.count <= 160, !text.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) else { return false }
+        let s = text.lowercased()
+        func matches(_ pattern:String) -> Bool { s.range(of:pattern,options:.regularExpression) != nil }
+        guard !matches(#"\b(min|mit|mine|vores|mig|jeg|din|hjem|hjemme|arbejde|adresse|konto|privat|personlig|password|kode|nøgle|token|cpr|mail|gmail|telefon|hemmelig|uden|aldrig|ikke|offline|my|me|secret|private|without|never|don't)\b|sk-|\d{5,}"#) else { return false }
+        return matches(#"^(?:hvor langt er der|hvad er afstanden|hvor lang tid tager det at køre|afstand|køreafstand) fra [\p{L} -]{2,45} til [\p{L} -]{2,45}\??$"#)
+            || matches(#"^(?:hvad koster|hvad er prisen på|pris på) [\p{L}\d -]{2,65}\??$"#)
+            || matches(#"^(?:hvordan er vejret i|vejret i) [\p{L} -]{2,45}\??$"#)
+    }
+    static func researchTerms(_ text: String) -> String? {
+        let lower = text.lowercased()
+        guard lower.range(of:#"\b(dokument\w*|rapport\w*|pdf|kilder|budget\w*)\b"#, options:.regularExpression) != nil,
+              lower.range(of:#"\b(pris\w*|overnatning\w*|undersøg|sammenlign|aktuelle|tilbud|research)\b"#, options:.regularExpression) != nil,
+              lower.range(of:#"@|://|\b(uden|ikke|aldrig|privat|offline|kode|konto|gmail|mail|cpr|adresse|password|token)\b"#, options:.regularExpression) == nil else { return nil }
+        let ignore = Set("det kan sig for mig med til lav hele jeg hente giv dine din mine samt der har hvad meget som skal dem den undersøg bedst betale købe eller sammenlign find forklar fordele ulemper almindeligt dansk anbefaling dokument kilder samlet samle saml samlede budget weekendtur planlæg pakke pakkeliste beregn foreslå lokale hvordan hvorfor".split(separator:" "))
+        let words = lower.split { !$0.isLetter && !$0.isNumber }.filter {
+            ($0.count >= 3 || $0 == "ai") && $0.count <= 30 && !ignore.contains($0) && $0.contains(where: { $0.isLetter })
+        }
+        let result = words.prefix(14).joined(separator:" ")
+        return result.isEmpty ? nil : result
+    }
+
+    static func initialSearch(_ input: String) -> String? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count <= 1200, !text.contains("@"), !text.contains("://"),
+              text.range(of: #"(?i)\b(?:cpr|adresse|password|token|nøgle|mail|gmail|telefon|hemmelig|uden|aldrig|ikke|offline|privat|konto|hemmeligt|secret|private|without|never|don't)\b|sk-|\d{5,}|[«»“”"]"#,
+                         options: .regularExpression) == nil else { return nil }
+        if publicQuestion(text) { return text }
+        return researchTerms(text).map { String($0.prefix(180)) }
+    }
+
+    static func personalPreference(_ input: String) -> Bool {
+        input.range(of: #"(?i)^\s*(?:min(?:e)?\s+(?:favorit\s*|yndlings)[\p{L}]+\s+er\s+[\p{L} -]{1,36}|[\p{L} -]{1,32}\s+er\s+min\s+(?:favorit\s*|yndlings)[\p{L}]+)\s*[.!]?\s*$"#,
+                    options: .regularExpression) != nil &&
+        input.range(of: #"(?i)\b(og|men|gem|husk|slet|send|søg|find|køb|lav|vis|tjek|spørg|bestil)\b"#, options: .regularExpression) == nil
+    }
+}

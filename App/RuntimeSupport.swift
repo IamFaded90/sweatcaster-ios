@@ -656,7 +656,10 @@ struct ResourceMonitor: View {
         let manager = FileManager.default
         let roots = [
             (documents, ["Models"]),
-            (support, ["FadedAI", "ImportedPhoneModels", LumiSceneLibrary.directoryName, "PCChatOutbox", "SavedVideos", "StudioImages",
+            // Slutgennemgang punkt 5 (P5-8): "FadedMusic" (musikbibliotekets
+            // egen rodmappe med alle hentede sange) stod ikke på listen og
+            // overlevede derfor en fuld nulstilling.
+            (support, ["FadedAI", "FadedMusic", "ImportedPhoneModels", LumiSceneLibrary.directoryName, "PCChatOutbox", "SavedVideos", "StudioImages",
                        "StudioLoRAPreviews", "VideoStudio", DolphinPhoneRuntime.storageRoot.lastPathComponent,
                        GGUFPhoneModel.root.lastPathComponent, AgentWhisper.folder.lastPathComponent]),
             (temporary, ["FadedAI-diagnostics", BackupService.exportDirectory])

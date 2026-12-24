@@ -116,6 +116,8 @@ struct AgentTraderaItem: Decodable, Identifiable {
     let lastChecked, alertedAt: Double?
     let source: AgentTraderaSource?
     let priceAt: Double?
+    struct Change: Decodable { let price: Double; let currency: String; let at: Double }
+    let priceHistory: [Change]?
 
     static func money(_ value: Double, _ code: String) -> String {
         value.formatted(.number.locale(Locale(identifier: "da_DK")).precision(.fractionLength(0...2))) + " " + code
@@ -131,6 +133,7 @@ struct AgentTraderaItem: Decodable, Identifiable {
 
     var stateLabel: String {
         switch state {
+        case "paused": "På pause"
         case "waitingMail": "Venter på en mail med en pris på annoncen"
         case "watching": source == .traderaMail ? "Følger priser fra Tradera-mails" : "Holder øje"
         case "triggered": source == .traderaMail ? "Tradera skrev en pris under din grænse" : "Prisen kom under din grænse"
@@ -381,6 +384,20 @@ extension View {
             if row.emailStatus == "sent" { Label("Besked sendt til din Gmail", systemImage: "envelope") }
             if row.emailStatus == "unavailable" { FadedDetailText("Mailen kunne ikke sendes. Tjek din Gmail-forbindelse.") }
             if row.emailStatus == "uncertain" { FadedDetailText("Gmail har endnu ikke bekræftet afsendelsen.") }
+            if let history = row.priceHistory, history.count > 1 {
+                DisclosureGroup("Prishistorik") {
+                    ForEach(history.indices.reversed(), id: \.self) { i in
+                        let change = history[i]
+                        LabeledContent(Date(timeIntervalSince1970: change.at).formatted(date: .abbreviated, time: .shortened),
+                                       value: AgentTraderaItem.money(change.price, change.currency))
+                    }
+                }
+            }
+            if row.priceHistory != nil, ["paused","waitingMail","watching","error","currencyMismatch"].contains(row.state) {
+                Button(row.state == "paused" ? "Genoptag prisvagt" : "Sæt prisvagt på pause") {
+                    run { try await pauseWatch(row) }
+                }.disabled(busy)
+            }
             if row.state != "cancelled" {
                 Button("Fjern prisvagt", systemImage: "trash", role: .destructive) { cancelID = row.id }.disabled(busy)
             }
@@ -433,6 +450,14 @@ extension View {
         watches = [watch] + watches.filter { $0.id != watch.id }
         AgentPriceAlerts.shared.track(id: watch.id, bot: bot.id, target: api.queueTargetID)
         version += 1
+    }
+
+    private func pauseWatch(_ row: AgentTraderaItem) async throws {
+        guard let api else { return }
+        let resume = row.state == "paused"
+        let updated: AgentTraderaItem = try await api.moduleJSON("tradera/watches/" + row.id.uuidString + (resume ? "/resume" : "/pause"), upload: Data("{}".utf8), query: scope)
+        guard updated.id == row.id, (updated.state == "paused") != resume else { throw APIError.malformed }
+        await reload()
     }
 
     private func stop(_ watch: UUID) async throws {

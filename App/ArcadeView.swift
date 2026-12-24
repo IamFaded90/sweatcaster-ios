@@ -2,6 +2,13 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
+/// Runde D (06D): en import, der afventer svar om mulig dublet.
+private struct PendingImport: Identifiable {
+    let url: URL
+    let name: String
+    var id: String { url.path + "|" + name }
+}
+
 struct ArcadeView: View {
     let onBack: () -> Void
     @Environment(\.fadedPalette) private var palette
@@ -13,12 +20,16 @@ struct ArcadeView: View {
     @State private var details: ArcadeGame?
     @State private var playAfterDetails: ArcadeGame?
     @State private var query = ""
-    @State private var favoritesOnly = false
+    // QoL 06-2 (Plan 5): favoritfilteret huskes mellem besøg.
+    @AppStorage("fadedai.arcade.favoritesOnly") private var favoritesOnly = false
     @State private var selectedConsole: ArcadeConsole?
     @State private var showCredits = false
     @State private var loadingLibrary = true
     @State private var missingGame: ArcadeGame?
     @State private var deletingGame: ArcadeGame?
+    // Runde D (06D): import, der venter på brugerens svar ved mulig dublet.
+    @State private var pendingImport: PendingImport?
+    @State private var consoleLayout: ArcadeControllerLayout = .standard
     @State private var savedPosition: (gameID: UUID, info: ArcadeStorage.SaveInfo)?
 
     private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -46,12 +57,14 @@ struct ArcadeView: View {
                         FadedSecondaryButton("Importér spil", icon: "folder") { showImport = true }
                     }.disabled(library.importing)
                     libraryStatus
+                    if !loadingLibrary && library.games.isEmpty { importInfo }
                     if searchTerm.isEmpty {
                         arcadeHero
                         consoleShelf
                     }
                     gameShelf
                     if !searchTerm.isEmpty { consoleShelf }
+                    if let selectedConsole { consoleProfileCard(selectedConsole) }
                 }
                 .frame(maxWidth: 740)
                 .padding(FadedSpacing.edge)
@@ -67,7 +80,16 @@ struct ArcadeView: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Om Arkade", systemImage: "info.circle") { showCredits = true } }
             }
         }
-        .task { await refreshLibrary() }
+        .task {
+            // QoL 06-2 (Plan 5): gendan sidst valgte konsol (gemt på titel,
+            // som er stabil pr. konsol) før biblioteket vises.
+            if selectedConsole == nil,
+               let saved = UserDefaults.standard.string(forKey: "fadedai.arcade.selectedConsole"),
+               let restored = ArcadeConsole.allCases.first(where: { $0.title == saved }) {
+                selectedConsole = restored
+            }
+            await refreshLibrary()
+        }
         .task(id: playing == nil ? currentGame?.id : nil) {
             savedPosition = nil
             guard playing == nil, let game = currentGame,
@@ -101,9 +123,25 @@ struct ArcadeView: View {
         }
         .fileImporter(isPresented: $showImport, allowedContentTypes: [.data, .zip]) { result in
             switch result {
-            case .success(let url): Task { await library.importGame(url) }
+            case .success(let url): checkBeforeImport(url)
             case .failure(let error): library.notice = error.localizedDescription
             }
+        }
+        // Runde D (06D): dublet vises FØR importen sker, ikke bagefter.
+        .confirmationDialog("Mulig dublet", isPresented: Binding(
+            get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
+            titleVisibility: .visible, presenting: pendingImport) { pending in
+            // QoL 06-3 (Plan 5): de to reelle valg som klare knaptekster.
+            Button("Importér som kopi") { Task { await library.importGame(pending.url) } }
+            Button("Behold det eksisterende", role: .cancel) {}
+        } message: { pending in
+            Text("Et spil med samme navn og konsol findes allerede: \(pending.name). Dit eksisterende spil og dets gemte positioner ændres ikke af en ny import.")
+        }
+        .onChange(of: selectedConsole) { _, console in
+            consoleLayout = console.map { ArcadeConsoleProfiles.layout(for: $0) } ?? .standard
+            // QoL 06-2 (Plan 5): husk valget til næste besøg.
+            if let console { UserDefaults.standard.set(console.title, forKey: "fadedai.arcade.selectedConsole") }
+            else { UserDefaults.standard.removeObject(forKey: "fadedai.arcade.selectedConsole") }
         }
         .sheet(isPresented: $showBrowser) { ArcadeBrowser() }
         .sheet(isPresented: $showCredits) { ArcadeCredits() }
@@ -155,8 +193,9 @@ struct ArcadeView: View {
                 }
             }
             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(LinearGradient(colors: [palette.iris.opacity(0.32), palette.card, palette.cyan.opacity(0.15)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))
-            .fadedGlassSurface(radius: 24, border: palette.iris.opacity(0.32))
+            // UX S10 (Plan 5): hjørneradius som FadedRadius-token i stedet for 24.
+            .background(LinearGradient(colors: [palette.iris.opacity(0.32), palette.card, palette.cyan.opacity(0.15)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: FadedRadius.hero))
+            .fadedGlassSurface(radius: FadedRadius.hero, border: palette.iris.opacity(0.32))
         }
     }
 
@@ -233,11 +272,28 @@ struct ArcadeView: View {
         }
     }
 
+    private var supportedFormatsText: String {
+        ArcadeConsole.allCases.flatMap(\.fileTypes).map { "." + $0 }.joined(separator: " ")
+    }
+
+    private var importInfo: some View {
+        FadedCard(size: .compact) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Importér dine egne spilfiler", systemImage: "square.and.arrow.down")
+                    .font(.subheadline.weight(.semibold))
+                Text("Understøttede formater: \(supportedFormatsText) eller en ZIP med ét spil.")
+                    .font(.caption).foregroundStyle(palette.secondary)
+                Text("Filerne importeres lokalt på din iPhone. Originalfilen i Filer bevares, også hvis du sletter spillet her.")
+                    .font(.caption).foregroundStyle(palette.secondary)
+            }
+        }
+    }
+
     private var consoleShelf: some View {
         let counts = library.games.reduce(into: [ArcadeConsole: Int]()) { $0[$1.console, default: 0] += 1 }
         return VStack(alignment: .leading, spacing: 10) {
             FadedSectionLabel("Spillemaskiner")
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 2 : 3), spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2), spacing: 10) {
                 ForEach(ArcadeConsole.allCases, id: \.self) { console in
                     consoleButton(console, count: counts[console, default: 0])
                 }
@@ -263,6 +319,7 @@ struct ArcadeView: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 23, alignment: .top)
+                Text("\(count) spil").font(.caption).foregroundStyle(palette.secondary)
             }
             .padding(.horizontal, 4).padding(.vertical, 7)
             .frame(maxWidth: .infinity)
@@ -345,6 +402,12 @@ struct ArcadeView: View {
                         .accessibilityHidden(true)
                     Text(game.title).font(.headline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     Text(game.console.title).font(.caption).foregroundStyle(palette.secondary)
+                    if let played = game.lastPlayed {
+                        Text("Sidst spillet " + played.formatted(date: .abbreviated, time: .omitted))
+                            .font(.caption2).foregroundStyle(palette.secondary)
+                    }
+                    // QoL 06-4 (Plan 5): dato for seneste gemte position på kortet.
+                    ArcadeSaveDateLabel(gameID: game.id)
                     if let identity = game.headerIdentity {
                         if let name = identity.title, name.localizedCaseInsensitiveCompare(game.title) != .orderedSame {
                             Text(name).font(.caption).lineLimit(1).accessibilityLabel("Titel fra spilfilen: \(name)")
@@ -383,6 +446,78 @@ struct ArcadeView: View {
             Button("Slet spil", systemImage: "trash", role: .destructive) { deletingGame = game }
                 .labelStyle(.iconOnly).frame(width: 44, height: 44)
                 .accessibilityLabel("Slet \(game.title)").disabled(library.importing || playing != nil)
+        }
+    }
+
+    /// Runde D (06D) + Plan 5 (06D/S16): tjek dublet og ledig plads, før
+    /// filen kopieres — nu også for ZIP via ArcadeStorage.peekImport, og
+    /// pladsen måles på appens eget dokumentvolumen (ArcadeStorage.root),
+    /// ikke på kildefilens volumen.
+    private func appVolumeCapacity() -> Int64? {
+        (try? ArcadeStorage.shared.root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage) ?? nil
+    }
+    private func lacksSpace(bytes: Int) -> Bool {
+        guard let capacity = appVolumeCapacity() else { return false }
+        return Int64(bytes) > capacity
+    }
+    private func checkBeforeImport(_ url: URL) {
+        let name = url.lastPathComponent
+        if url.pathExtension.lowercased() == "zip" {
+            Task {
+                do {
+                    let peek = try await ArcadeStorage.shared.peekImport(url)
+                    if lacksSpace(bytes: peek.bytes) {
+                        library.notice = "Der er ikke plads nok på iPhone til denne spilfil. Frigør plads, og prøv igen."
+                        return
+                    }
+                    // peekImport returnerer system (ikke konsol), så dublet
+                    // for ZIP afgøres af titel + system.
+                    if library.games.contains(where: { $0.system == peek.system && $0.title.localizedCaseInsensitiveCompare(peek.title) == .orderedSame }) {
+                        pendingImport = PendingImport(url: url, name: peek.title)
+                    } else {
+                        await library.importGame(url)
+                    }
+                } catch { library.notice = error.localizedDescription }
+            }
+            return
+        }
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, let size, lacksSpace(bytes: size) {
+            library.notice = "Der er ikke plads nok på iPhone til denne spilfil. Frigør plads, og prøv igen."
+            return
+        }
+        guard let system = ArcadeSystem.matching(name) else {
+            Task { await library.importGame(url) }
+            return
+        }
+        let title = ArcadeFilePolicy.readableTitle(name)
+        let console = ArcadeGame(id: UUID(), title: title, system: system,
+                                 fileName: "game." + url.pathExtension.lowercased(), imported: Date(), headerIdentity: nil).console
+        if library.games.contains(where: { $0.console == console && $0.title.localizedCaseInsensitiveCompare(title) == .orderedSame }) {
+            pendingImport = PendingImport(url: url, name: title)
+        } else {
+            Task { await library.importGame(url) }
+        }
+    }
+
+    /// Runde D (06C/06F): vælg profil for den valgte konsol, eller nulstil
+    /// kun konsollen til standard. Spillenes egne profiler bevares.
+    private func consoleProfileCard(_ console: ArcadeConsole) -> some View {
+        FadedCard(size: .compact) {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Controller til " + console.title, systemImage: "gamecontroller").font(.subheadline.weight(.semibold))
+                Picker("Controllerprofil", selection: Binding(
+                    get: { consoleLayout },
+                    set: { layout in consoleLayout = layout; ArcadeConsoleProfiles.set(layout, for: console) }
+                )) { ForEach(ArcadeControllerLayout.allCases) { Text($0.title).tag($0) } }
+                    .pickerStyle(.segmented)
+                Button("Nulstil til standardknapper", systemImage: "arrow.counterclockwise") {
+                    ArcadeConsoleProfiles.reset(console)
+                    consoleLayout = .standard
+                }.frame(minHeight: 44)
+                Text("Nulstilling gælder kun denne konsol. Dine egne profiler på de enkelte spil bevares.")
+                    .font(.caption).foregroundStyle(palette.secondary)
+            }
         }
     }
 
@@ -521,6 +656,28 @@ private struct ArcadeConsoleArt: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// QoL 06-4 (Plan 5): viser datoen for spillets seneste gemte position
+/// (resume-pladsen) på bibliotekskortet, når en sådan findes.
+private struct ArcadeSaveDateLabel: View {
+    let gameID: UUID
+    @Environment(\.fadedPalette) private var palette
+    @State private var savedAt: Date?
+    var body: some View {
+        Group {
+            if let savedAt {
+                Text("Seneste position gemt " + savedAt.formatted(date: .abbreviated, time: .omitted))
+                    .font(.caption2).foregroundStyle(palette.secondary)
+            }
+        }
+        .task(id: gameID) {
+            savedAt = nil
+            guard let saves = try? await ArcadeStorage.shared.saves(gameID),
+                  let resume = saves.first(where: { $0.slot == .resume }), !Task.isCancelled else { return }
+            savedAt = resume.date
+        }
     }
 }
 

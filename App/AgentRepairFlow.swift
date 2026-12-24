@@ -253,7 +253,7 @@ import UniformTypeIdentifiers
 
     private func diffDetails(_ diff: String) -> some View {
         DisclosureGroup("Se ændringer i koden") {
-            FadedDiff(diff: diff)
+            FadedNumberedDiff(diff: diff)
                 .padding(.top, FadedSpacing.s)
         }.frame(minHeight: 44)
     }

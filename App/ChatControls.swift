@@ -53,6 +53,7 @@ extension ChatView {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Hvor skal svaret laves?")
         .accessibilityIdentifier("chat-compute-location")
+        .animation(FadedMotion.navigationAnimation(reduceMotion: reduceMotion || calmMotion), value: routeChoice.location)
         .disabled(task != nil)
     }
 
@@ -154,11 +155,10 @@ extension ChatView {
     private func scanPhoneCandidates() -> [ModelRouter.Candidate] {
         let favorites = PhoneModels.favoriteIDs(from: phoneFavorites)
         let preferred = PhoneModels.effectiveModelID(phoneModel)
-        let entries = PhoneModels.textOptions
+        let entries = FadedModelRegistry.installedText
         let vision = Set(PhoneModels.readyVisionModelIDs)
-        return entries.compactMap { entry in
+        return entries.map { entry in
             let (id, name) = (entry.id, entry.name)
-            guard PhoneModels.isReady(id) else { return nil }
             return ModelRouter.candidate(id: id, name: name, location: .phone, ready: true,
                                          capabilities: PhoneModels.routingCapabilities(for: id),
                                          imageReady: vision.contains(id), favorite: favorites.contains(id), defaultChoice: id == preferred)
@@ -171,7 +171,7 @@ extension ChatView {
             return [.init(id: "", name: "PC’ens standardmodel (v1)", location: .pc, ready: true, defaultChoice: true)]
         }
         let favorite = PCModelSelection.saved(for: live)
-        return models.map { entry in
+        return FadedModelRegistry.unique(models).map { entry in
             ModelRouter.candidate(id: entry.id, name: entry.label, location: .pc, ready: PCModelSelection.usable(entry),
                                   capabilities: entry.capabilities, favorite: entry.id == favorite,
                                   defaultChoice: entry.id == pcDefaultModelID || entry.loaded)
@@ -229,7 +229,7 @@ extension ChatView {
         case .phone: nil
         case .pc:
             api != nil ? nil : canQueuePC
-                ? "PC’en kan ikke nås. Udbakken sender automatisk, når denne PC er tilbage."
+                ? "PC’en kan ikke nås. Vælg Send ventende i udbakken, når PC’en er tilbage."
                 : "Forbind til PC’en for at sende."
         case .grok, .openrouter, .nvidia, .composio, .openAI, .anthropic: nil
         }
@@ -262,6 +262,15 @@ extension ChatView {
     var canQueuePC: Bool {
         api == nil && !demo && pcTargetAddress != nil && pcQueueTargetID != nil
             && PCChatOutbox.confirmedOffline(pcConnectionError)
+    }
+
+    var outboxOwnerID: UUID? { ownerNeedsSelection ? nil : preferenceOwnerID }
+
+    func activateOutboxOwner() {
+        guard chatVisible, !demo, loaded else { return }
+        outboxRetryID = nil
+        PCChatOutbox().selectChatOwner(outboxOwnerID)
+        reloadOutbox()
     }
 
     private func matchesQueueTarget(_ entry: PCChatOutbox.Entry) -> Bool {
@@ -301,7 +310,8 @@ extension ChatView {
                     FadedSecondaryButton("Tjek forbindelse", icon: "arrow.clockwise", action: reconnectPC)
                 } else if let live = api as? LiveAPI, sections[.waiting] != nil {
                     FadedSecondaryButton("Send ventende", icon: "paperplane") {
-                        Task { await PCChatOutbox().deliverReady(using: live) }
+                        guard let owner = outboxOwnerID else { return }
+                        Task { await PCChatOutbox().deliverReady(using: live, requestedOwner: owner) }
                     }.disabled(!activeOutboxIDs.isEmpty || task != nil)
                 }
             }
@@ -340,12 +350,14 @@ extension ChatView {
     }
 
     private func retryOutbox(_ id: UUID) {
-        guard let address = pcTargetAddress, let target = pcQueueTargetID else { return }
+        guard let owner = outboxOwnerID, let address = pcTargetAddress, let target = pcQueueTargetID,
+              outboxEntries.contains(where: { $0.id == id && ($0.agentOwnerID ?? Self.mainPreferenceOwnerID) == owner })
+        else { return }
         do {
             let outbox = PCChatOutbox()
-            guard try outbox.retry(id, for: address, targetID: target) else { reloadOutbox(); return }
+            guard outbox.activeChatOwner == owner, try outbox.retry(id, for: address, targetID: target) else { reloadOutbox(); return }
             if let live = api as? LiveAPI, live.queueTargetID == target {
-                Task { await outbox.deliverReady(using: live) }
+                Task { await outbox.deliverReady(using: live, requestedOwner: owner, retryID: id) }
             }
         } catch { AppDiagnostics.record(error); chatNotice = "Beskeden kunne ikke lægges tilbage i udbakken." }
     }
@@ -353,17 +365,17 @@ extension ChatView {
     private func outboxStatus(_ entry: PCChatOutbox.Entry, inFlight: Bool) -> String {
         if inFlight { return "PC-beskeden behandles…" }
         if !matchesQueueTarget(entry) { return "PC-forbindelsen er ændret. Beskeden sendes ikke." }
-        if entry.state == .waiting { return api is LiveAPI ? "Klar til afsendelse." : "Sendes, når denne PC er tilbage." }
+        if entry.state == .waiting { return api is LiveAPI ? "Klar til afsendelse." : "Venter på PC’en og dit tryk på Send ventende." }
         return "Kræver gennemgang. Vælg Send igen eller fjern beskeden."
     }
 
     func reloadOutbox() {
-        guard !demo, let address = pcTargetAddress else {
+        let outbox = PCChatOutbox()
+        guard !demo, let address = pcTargetAddress, let owner = outboxOwnerID, outbox.activeChatOwner == owner else {
             outboxEntries = []
             activeOutboxIDs = []
             return
         }
-        let outbox = PCChatOutbox()
         do {
             let stored = try outbox.entries(for: address)
             outboxEntries = stored.filter { $0.state != .completed || !matchesQueueTarget($0) }
@@ -375,7 +387,7 @@ extension ChatView {
             for entry in outboxEntries where entry.sessionID == sessionID {
                 let status = entry.state == .waiting && matchesQueueTarget(entry)
                     ? "Venter på PC" : outboxStatus(entry, inFlight: activeOutboxIDs.contains(entry.id))
-                let turn = ChatTurn(id: entry.id, prompt: entry.prompt, notice: status, source: "PC", createdAt: entry.createdAt)
+                let turn = entry.chatTurn(notice: status)
                 if turns.first(where: { $0.id == entry.id })?.notice != status {
                     ChatTurn.upsertOutbox(turn, in: &turns)
                     changed = true
@@ -383,11 +395,10 @@ extension ChatView {
             }
             for entry in completed {
                 let reply = safeText(entry.reply ?? "", complete: true)
-                let turn = ChatTurn(id: entry.id, prompt: entry.prompt, reply: reply,
-                                    notice: reply.isEmpty ? "PC’en afsluttede beskeden uden svartekst." : nil,
-                                    source: "PC", createdAt: entry.createdAt, replyModelID: entry.replyModelID)
+                let turn = entry.chatTurn(reply: reply,
+                                          notice: reply.isEmpty ? "PC’en afsluttede beskeden uden svartekst." : nil)
                 if entry.sessionID == sessionID {
-                    ChatTurn.upsertOutbox(turn, in: &turns)
+                    guard ChatTurn.upsertOutbox(turn, in: &turns) else { continue }
                     changed = true
                     imported.insert(entry.id)
                 } else if ChatArchive.appendOutboxTurn(turn, to: entry.sessionID) {
@@ -397,11 +408,19 @@ extension ChatView {
             if changed, !save() { return }
             try outbox.remove(imported, for: address)
             if !imported.isEmpty { refreshHistorySessions() }
-        } catch { AppDiagnostics.record(error); chatNotice = "Udbakken kunne ikke læses eller opdateres." }
+        } catch {
+            outboxEntries = []
+            activeOutboxIDs = []
+            AppDiagnostics.record(error)
+            chatNotice = "Udbakken kunne ikke læses eller opdateres."
+        }
     }
 
     private func removeFromOutbox(_ entry: PCChatOutbox.Entry) {
-        guard !PCChatOutbox.isDelivering(entry.id) else { reloadOutbox(); return }
+        let outbox = PCChatOutbox()
+        guard let owner = outboxOwnerID, entry.address == pcTargetAddress,
+              outbox.permitsDelivery(entry, requestedOwner: owner),
+              !PCChatOutbox.isDelivering(entry.id) else { reloadOutbox(); return }
         do {
             let removedNotice = "Fjernet fra udbakken."
             if entry.sessionID != sessionID,
@@ -410,7 +429,7 @@ extension ChatView {
                 turn.notice = removedNotice
                 guard ChatArchive.appendOutboxTurn(turn, to: entry.sessionID) else { throw APIError.storage }
             }
-            try PCChatOutbox().remove([entry.id], for: entry.address)
+            try outbox.remove([entry.id], for: entry.address)
             if let index = turns.firstIndex(where: { $0.id == entry.id }), entry.sessionID == sessionID {
                 turns[index].notice = removedNotice
                 save()
@@ -584,7 +603,7 @@ extension ChatView {
             DisclosureGroup("Tilføj en lokal note") {
                 VStack(alignment: .leading, spacing: 8) {
                     TextField("Skriv en kort note…", text: $newNote, axis: .vertical)
-                        .lineLimit(2...5).textFieldStyle(.roundedBorder)
+                        .lineLimit(2...5).textFieldStyle(.fadedTask)
                     Button("Gem note på telefonen", action: saveNote)
                         .frame(minHeight: 44)
                         .disabled(newNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || newNote.count > 600)

@@ -6,6 +6,7 @@ extension AgentPhoneChat {
         guard keepHistory else { return false }
         return AssistantParcelWatch.Intent.parse(cleanDraft) != nil || PersonalHubRecall.command(cleanDraft) != nil
             || FilmPlaybackRequest.parse(cleanDraft) != nil
+            || (!web && !answerAsCard && nextDocument == nil && ChatMediaKind.detect(cleanDraft) != nil)
             || SongDraft.request(cleanDraft) != nil
             || ProductHunt.command(cleanDraft)
             || VillageAmbience.command(cleanDraft)

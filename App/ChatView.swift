@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import PhotosUI
+import PhoneAgentCore
 
 struct ChatView: View {
     struct RemovedTurn {
@@ -52,6 +53,8 @@ struct ChatView: View {
     private let preferPhone: Bool
     private let embedded: Bool
     @Binding private var focusRequest: Bool
+    private let homeEntry: HomeChatEntry?
+    @State private var confirmHomeDraft = false
     private let newConversationRequest: UUID?
     private let onConsumeNewConversation: (() -> Void)?
     let openBots: (() -> Void)?
@@ -90,6 +93,17 @@ struct ChatView: View {
     @State var sessionID = UUID()
     @State var phonePromptCache = PhonePromptCache()
     @State var draft = ""
+    // Plan 4 runde A (02E): kladden gemmes pr. bot og pr. tråd. savedDraft
+    // er fortsat den levende spejling i visningen, men den varige kopi
+    // nøgles på (ejer, session) i UserDefaults, så et bot- eller trådskift
+    // ved en afbrydelse aldrig blander eller mister kladder.
+    @State var activeDraftKey = ""
+    // Plan 5 (18F): afspejler AgentMemory.ThreadPause for den åbne
+    // tråd, så chatmenuens kontakt viser den rigtige tilstand.
+    @State var threadMemoryPaused = false
+    // Plan 5 (QoL 02.1): sand, når den aktuelle kladdetekst er skrevet
+    // til den scoped kladdenøgle af debounce-gemningen herunder.
+    @State var draftSavedIndicator = false
     @State var dayPlanRequest: DayPlan.Request?
     @State var instagramRequest: ChatInstagramHandoff?
     @AppStorage var savedDraft: String
@@ -121,6 +135,10 @@ struct ChatView: View {
     @State var activePCReplyTarget: String?
     @State var pcEngineOffline = false
     @State var completedReplies = 0
+    /// Slutgennemgang punkt 4 (R-1): den `completedReplies`-værdi, der senest
+    /// udløste den korte "Færdig"-boble. 0 = ingen puls. Nulstilles af
+    /// tidsopgaven i `chatStatusBubble`, så boblen ikke bliver stående.
+    @State var readyPulse = 0
     @AppStorage(AppStorageKeys.phoneModel) var phoneModel = "apple"
     @State var phoneCatalog = ChatCatalogSnapshot<[ModelRouter.Candidate]>()
     @AppStorage(AppStorageKeys.offlineStudioImageModel) var chatImageModel = StudioImageModel.stableDiffusion.id
@@ -213,6 +231,60 @@ struct ChatView: View {
         "FadedChatPortraitIllustrated"
     ]
     var chatPortraitName: String { Self.chatPortraits[chatPortraitIndex] }
+    /// Én delt aktivitetskilde for chatten: sidemenuens `isBusy` og
+    /// statusboblen i overskriften læser præcis dette udtryk, så de aldrig
+    /// kan vise hver sin sandhed. Alle veje, der sætter `task`, nulstiller
+    /// den igen i en `defer` (send, billedgenerering, fotosvar og
+    /// artefaktrevision i ChatTransport/ChatUtilitySheets/
+    /// AssistantArtifactChat), og tråd- og botskift er spærret med
+    /// `guard task == nil`, så `task` kan ikke blive hængende som aktiv
+    /// efter færdig, fejl, annullering eller skift. Diktering er
+    /// brugeraktivitet, ikke svararbejde — boblen skelner derfor på
+    /// `task` alene for teksten "Arbejder…", se `chatStatusBubble`.
+    var chatIsBusy: Bool { task != nil || dictation.active }
+    /// Den faktisk valgte bot til statusboblen. Hovedbotten (FadedAI)
+    /// bruger chattens eget portræt ovenfor — samme figur som
+    /// brandmærket og sidemenuens maskot — så her returneres kun en
+    /// anden valgt bot, hvis figur boblen viser med VillageBotAvatar.
+    /// Er ejeren ikke afklaret (ownerNeedsSelection), er der ingen
+    /// valgt bot at vise, og der kan heller ikke køre en opgave.
+    var statusBubbleBot: VillageBot? {
+        guard !ownerNeedsSelection,
+              let bot = chatOwners.first(where: { $0.id == preferenceOwnerID }),
+              bot.id != Self.mainPreferenceOwnerID else { return nil }
+        return bot
+    }
+    /// Statusboblen til overskriften. "Arbejder…" vises KUN, mens en
+    /// svartask reelt kører (`task != nil`); diktering alene får sin
+    /// egen sandfærdige tekst og aldrig arbejdsteksten. Boblen står
+    /// bevidst uden for overskriftens `!composerFocused`-port, så den
+    /// ikke forsvinder, når tastaturet åbnes midt i et svar.
+    @ViewBuilder var chatStatusBubble: some View {
+        Group {
+            if task != nil {
+                FadedStatusBubble(status: status ?? "Arbejder…", tone: .working,
+                                  portraitName: chatPortraitName, bot: statusBubbleBot)
+            } else if readyPulse != 0, readyPulse == completedReplies {
+                // Slutgennemgang punkt 4 (R-1): et netop afsluttet, verificeret
+                // svar vises kort som "Færdig". `completedReplies` øges kun på
+                // succesvejene i ChatTransport/ChatUtilitySheets og er i forvejen
+                // sandhedskilden for succes-haptikken (samme fil, linje ~745).
+                FadedStatusBubble(status: "Færdig", tone: .ready,
+                                  portraitName: chatPortraitName, bot: statusBubbleBot)
+            } else if dictation.active {
+                FadedStatusBubble(status: "Dikterer…", tone: .waiting,
+                                  portraitName: chatPortraitName, bot: statusBubbleBot)
+            }
+        }
+        .onChange(of: completedReplies) { _, newValue in
+            guard newValue > 0 else { return }
+            readyPulse = newValue
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(6))
+                if readyPulse == newValue { readyPulse = 0 }
+            }
+        }
+    }
     private var rotatesChatPortrait: Bool {
         chatVisible && showHistory && chatSearch.isEmpty && !composerFocused && task == nil &&
         chatScenePhase == .active && !reduceMotion && !calmMotion
@@ -224,6 +296,7 @@ struct ChatView: View {
          pcConnectionError: APIError? = nil, reconnectPC: (() -> Void)? = nil,
          initialSearch: String = "", openPrivateStudio: (() -> Void)? = nil, preferPhone: Bool = false,
          embedded: Bool = false, focusRequest: Binding<Bool> = .constant(false),
+         homeEntry: HomeChatEntry? = nil,
          newConversationRequest: UUID? = nil, onConsumeNewConversation: (() -> Void)? = nil,
          openBots: (() -> Void)? = nil, onConsumeSearch: (() -> Void)? = nil, onConsumePhonePreference: (() -> Void)? = nil,
          onComposerFocusChange: ((Bool) -> Void)? = nil,
@@ -245,6 +318,7 @@ struct ChatView: View {
         self.preferPhone = preferPhone
         self.embedded = embedded
         _focusRequest = focusRequest
+        self.homeEntry = homeEntry
         self.newConversationRequest = newConversationRequest
         self.onConsumeNewConversation = onConsumeNewConversation
         self.openBots = openBots
@@ -300,8 +374,11 @@ struct ChatView: View {
             }
         }
         .sheet(isPresented: $showConversationAgents, onDismiss: openRequestedVoiceChat) { conversationAgentPicker }
-        .sheet(item: $voiceConversationBot) { bot in
-            AgentPhoneChat(bot: bot, api: api as? LiveAPI, startsOnPhone: true, showsVoiceControls: true)
+        .sheet(item: $voiceConversationBot, onDismiss: {
+            threadMemoryPaused = AgentMemory.ThreadPause.isPaused(botID: preferenceOwnerID, sessionID: sessionID)
+        }) { bot in
+            AgentPhoneChat(bot: bot, api: api as? LiveAPI, startsOnPhone: true, showsVoiceControls: true,
+                           parentSessionID: bot.id == preferenceOwnerID ? sessionID : nil)
         }
         .sheet(isPresented: $showContextBudget) { historyBudgetSheet }
         .sheet(isPresented: $showCloudConnections) {
@@ -376,7 +453,7 @@ struct ChatView: View {
                 .background { FadedBackground() }
                 .clipShape(.rect(bottomTrailingRadius: 26, topTrailingRadius: 26))
                 .shadow(color: .black.opacity(0.2), radius: 24, x: 8)
-                .transition(.move(edge: .leading))
+                .transition(reduceMotion || calmMotion ? .identity : .move(edge: .leading))
                 .gesture(DragGesture(minimumDistance: 25).onEnded { value in
                     if value.translation.width < -60 && abs(value.translation.width) > abs(value.translation.height) {
                         showHistory = false
@@ -403,7 +480,7 @@ struct ChatView: View {
             .disabled(task != nil || dictation.active)
             .onChange(of: agentMode) { showHistory = false }
             ChatSidebarView(query: $chatSearch, mascot: chatPortraitName, sessions: historySessions, selectedID: sessionID,
-                            isBusy: task != nil || dictation.active, owner: preferenceOwnerID,
+                            isBusy: chatIsBusy, owner: preferenceOwnerID,
                             marks: chatShelf, changeMark: changeShelfMark, activeTurns: agentScopedTurns) {
                 let previous = sessionID
                 newConversation()
@@ -441,13 +518,20 @@ struct ChatView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FadedSpacing.section) {
                 if !outboxEntries.isEmpty { outboxPanel.id("chat-outbox") }
-                if turns.isEmpty && task == nil {
-                    if !composerFocused { chatWelcome }
-                } else if favoritesOnly && !turns.contains(where: { $0.favorite == true }) && task == nil {
-                    FadedEmptyState(icon: "star", title: "Ingen favoritter i samtalen",
-                                    detail: "Markér et svar som favorit via menuen ved svaret.",
-                                    actionTitle: "Vis alle beskeder") { favoritesOnly = false }
+                Group {
+                    if turns.isEmpty && task == nil {
+                        if !composerFocused {
+                            chatWelcome
+                                .transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion))
+                        }
+                    } else if favoritesOnly && !turns.contains(where: { $0.favorite == true }) && task == nil {
+                        FadedEmptyState(icon: "star", title: "Ingen favoritter i samtalen",
+                                        detail: "Markér et svar som favorit via menuen ved svaret.",
+                                        actionTitle: "Vis alle beskeder") { favoritesOnly = false }
+                            .transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion))
+                    }
                 }
+                .animation(FadedMotion.navigationAnimation(reduceMotion: reduceMotion || calmMotion), value: turns.isEmpty)
                 transcriptRows(userBubbleWidth: userBubbleWidth)
                 if !demo, chatVisible, chatScenePhase == .active, loaded, task == nil, !voiceMode, !dictation.active,
                    !showComposerTools, imageRevision == nil, stagedPhoto == nil, documentImportTask == nil,
@@ -474,7 +558,8 @@ struct ChatView: View {
         .defaultScrollAnchor(turns.isEmpty && task == nil ? .center : .bottom, for: .alignment)
         .modifier(ChatTranscriptFollow(reading: $transcriptReading, proxy: proxy, bottom: "chat-bottom",
                                        session: sessionID, latest: turns.last?.id, reply: turns.last?.reply,
-                                       request: scrollRequest, jumping: messageJump != nil))
+                                       request: scrollRequest, jumping: messageJump != nil,
+                                       ids: turns.map(\.id)))
     }
 
     private func chatColumn(userBubbleWidth: CGFloat, wide: Bool, compactHeight: Bool,
@@ -488,6 +573,16 @@ struct ChatView: View {
                         proxy.scrollTo("chat-outbox", anchor: .top)
                     }
                 }
+            } else if chatIsBusy {
+                // Kompakt liggende redigering fjerner hele overskriften
+                // for at give plads; statusboblen vises alligevel alene,
+                // så et kørende svar ikke bliver usynligt, mens tastaturet
+                // er åbent. Composerfeltet forbliver nederst i kolonnen.
+                chatStatusBubble
+                    .accessibilitySortPriority(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, FadedSpacing.edge)
+                    .padding(.top, FadedSpacing.xs)
             }
             if !demo && !agentMode {
                 sourcePicker.padding(.horizontal, FadedSpacing.edge).padding(.bottom, FadedSpacing.xs)
@@ -502,6 +597,15 @@ struct ChatView: View {
                        !favoritesOnly || turns.last?.favorite == true {
                         PhoneAgentLiveControls(id: id, owner: preferenceOwnerID)
                     }
+                    // Runde E (20A, kort 008): skrivefeltet står FAST
+                    // her — som sidste led i kolonnen og uden for den
+                    // eneste ScrollView (transskriptionen ovenfor). Kun
+                    // beskederne ruller; feltet kan derfor hverken rulle
+                    // væk med indholdet eller blive dækket af det, og
+                    // det beholder layoutprioritet over transskriptionen,
+                    // når tastaturet åbnes. Selve tastaturadfærden på
+                    // enheden (feltet lige over tastaturet) kan først
+                    // bekræftes ved iPhone-prøven hos Codex.
                     composer(compact: compactEditing, showHistoryShortcut: !wide).layoutPriority(1)
                 }
             }
@@ -522,12 +626,25 @@ struct ChatView: View {
             .onChange(of: composerFocused) { _, focused in
                 onComposerFocusChange?(focused)
             }
-            .task(id: focusRequest) {
-                guard embedded && focusRequest else { return }
+            .task(id: focusRequest && chatVisible && loaded) {
+                guard embedded, focusRequest, chatVisible, loaded else { return }
+                showHistory = false
+                agentMode = false
                 await Task.yield()
-                guard !Task.isCancelled, focusRequest else { return }
+                guard !Task.isCancelled, focusRequest, chatVisible else { return }
+                // Reset only after the final suspension. Resetting earlier cancels this very task.
                 focusRequest = false
-                if !showHistory && !ownerNeedsSelection { composerFocused = true }
+                if let entry = homeEntry, !entry.text.isEmpty {
+                    receiveHomeDraft(entry)
+                } else if !ownerNeedsSelection { composerFocused = true }
+            }
+            .alert("Der er allerede en kladde", isPresented: $confirmHomeDraft) {
+                Button("Tilføj under kladden") {
+                    if let entry = homeEntry { receiveHomeDraft(entry, append: true) }
+                }
+                Button("Behold hver for sig", role: .cancel) {}
+            } message: {
+                Text("Begge tekster bliver i skrivefeltet, indtil du selv sender. Vælger du at holde dem adskilt, bliver den nye tekst på Hjem.")
             }
             .task(id: messageJump) {
                 guard let target = messageJump else { return }
@@ -539,6 +656,23 @@ struct ChatView: View {
                     proxy.scrollTo(target.turn, anchor: .top)
                 }
             }
+    }
+
+    private func receiveHomeDraft(_ entry: HomeChatEntry, append: Bool = false) {
+        guard embedded, chatVisible, !entry.text.isEmpty, task == nil, !dictation.active,
+              !photoImportBusy, documentImportTask == nil, !ownerNeedsSelection,
+              preferenceOwnerID == Self.mainPreferenceOwnerID, stagedPhoto == nil, imageRevision == nil,
+              attachedNote == nil, attachedQuote == nil, attachedDocument == nil else {
+            chatNotice = "Din tekst er stadig på Hjem. Åbn en ledig chat med FadedAI uden bilag, og prøv igen."
+            return
+        }
+        guard let combined = HomeDraftMerge.merge(existing: draft, incoming: entry.text, append: append) else {
+            confirmHomeDraft = true
+            return
+        }
+        draft = combined
+        entry.text = ""
+        composerFocused = true
     }
 
     private func observeChatEvents<Content: View>(_ content: Content) -> some View {
@@ -557,20 +691,32 @@ struct ChatView: View {
             .onChange(of: phoneModel) { phonePromptCache = PhonePromptCache() }
             .task(id: draft) { @MainActor in
                 guard loaded, draft != savedDraft else { return }
+                // QoL 02.1: teksten er endnu ikke gemt, mens der skrives.
+                draftSavedIndicator = false
                 let pendingDraft = draft
                 do { try await Task.sleep(for: .milliseconds(350)) }
                 catch { return }
                 guard !Task.isCancelled, draft == pendingDraft, savedDraft != pendingDraft else { return }
                 savedDraft = pendingDraft
+                // 02E: samme kladde gemmes også under den aktive
+                // bot+tråd-nøgle, så den kan hentes frem igen efter et
+                // skift eller en afbrydelse.
+                if !activeDraftKey.isEmpty { UserDefaults.standard.set(pendingDraft, forKey: activeDraftKey) }
+                // QoL 02.1: først nu er kladden reelt skrevet.
+                draftSavedIndicator = true
             }
+            .onChange(of: sessionID) { _, _ in switchDraftScope() }
+            .onChange(of: preferenceOwnerID) { _, _ in switchDraftScope() }
             .onAppear {
                 chatVisible = true
                 ChatScreenWake.hold(wakeID, whileReplying: chatScenePhase == .active && task != nil)
                 prepareConversation()
+                activateOutboxOwner()
                 consumeEntryRequests()
             }
             .onDisappear {
                 if loaded, savedDraft != draft { savedDraft = draft }
+                if loaded, !activeDraftKey.isEmpty { UserDefaults.standard.set(draft, forKey: activeDraftKey) }
                 chatVisible = false
                 documentImportTask?.cancel()
                 phonePromptCache = PhonePromptCache()
@@ -597,10 +743,13 @@ struct ChatView: View {
                 phoneCatalog.invalidate()
                 ChatScreenWake.hold(wakeID, whileReplying: chatVisible && phase == .active && task != nil)
                 if phase == .background, loaded, savedDraft != draft { savedDraft = draft }
+                if phase == .background, loaded, !activeDraftKey.isEmpty { UserDefaults.standard.set(draft, forKey: activeDraftKey) }
                 if phase == .background { phonePromptCache = PhonePromptCache(); dictation.stop(); stopChatSpeech() }
             }
+            .onReceive(NotificationCenter.default.publisher(for: SwiftletPack.didChange)) { _ in phoneCatalog.invalidate() }
             .onReceive(NotificationCenter.default.publisher(for: PCChatOutbox.didChange)) { _ in reloadOutbox() }
         return notifications
+            .onChange(of: outboxOwnerID) { activateOutboxOwner() }
             .onChange(of: pcQueueTargetID) { reloadOutbox() }
             .onChange(of: (api as? LiveAPI)?.queueTargetID) { _, target in
                 if let activePCReplyTarget, activePCReplyTarget != target {
@@ -627,12 +776,48 @@ struct ChatView: View {
         UserDefaults.standard.removeObject(forKey: AppStorageKeys.aiPrivate)
         routeChoice = initialRouteChoice
         loadHistory()
-        draft = savedDraft.isEmpty ? initialDraft : savedDraft
-        if !savedDraft.isEmpty, !initialDraft.isEmpty, initialDraft != savedDraft {
+        // Selvgennemgang S06 + 02E: der er kun ÉN sandhedskilde pr.
+        // bot+tråd — den scoped UserDefaults-nøgle. Findes der ingen
+        // scoped kladde, startes med initialDraft, ALDRIG med den gamle
+        // fælles savedDraft: den kan stamme fra en anden bot eller tråd
+        // med samme storageKey og lækkede tidligere ind i feltet her.
+        // savedDraft skrives kun som spejl af den aktive scope (andre
+        // ChatView-udvidelser nulstiller draft/savedDraft sammen), den
+        // læses ikke længere som startværdi.
+        activeDraftKey = Self.draftKey(storageKey: storageKey, owner: preferenceOwnerID, session: sessionID)
+        if let scoped = UserDefaults.standard.string(forKey: activeDraftKey) {
+            draft = scoped
+        } else {
+            draft = initialDraft
+        }
+        savedDraft = draft
+        if !draft.isEmpty, !initialDraft.isEmpty, initialDraft != draft {
             attachedQuote = initialDraft
             quoteDestination = effectiveReplySource
         }
+        threadMemoryPaused = AgentMemory.ThreadPause.isPaused(botID: preferenceOwnerID, sessionID: sessionID)
         reloadOutbox()
+    }
+
+    static func draftKey(storageKey: String, owner: UUID, session: UUID) -> String {
+        AppStorageKeys.chatDraft(storageKey) + ".\(owner.uuidString).\(session.uuidString)"
+    }
+
+    // Kaldes ved bot- og trådskift: den gamle kladde gemmes under sin egen
+    // nøgle, før den nye tråds kladde lægges i feltet. Intet overskrives.
+    private func switchDraftScope() {
+        guard loaded else { return }
+        let next = Self.draftKey(storageKey: storageKey, owner: preferenceOwnerID, session: sessionID)
+        guard next != activeDraftKey else { return }
+        if !activeDraftKey.isEmpty { UserDefaults.standard.set(draft, forKey: activeDraftKey) }
+        activeDraftKey = next
+        let stored = UserDefaults.standard.string(forKey: next) ?? ""
+        draft = stored
+        savedDraft = stored
+        // S06: spejlet følger altid den nye scope — aldrig den gamle.
+        // 18F: menu-kontakten skal vise den nye tråds pausetilstand.
+        threadMemoryPaused = AgentMemory.ThreadPause.isPaused(botID: preferenceOwnerID, sessionID: sessionID)
+        draftSavedIndicator = false
     }
 
     private func consumeEntryRequests() {
@@ -657,8 +842,16 @@ struct ChatView: View {
     }
 
     private func chatHeading(wide: Bool, revealOutbox: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 0) {
+        // Runde E (20F): ved tilgængelighedsstørrelser er den vandrette
+        // overskriftsrække for trang — titlen blev presset mellem to
+        // faste 92-punkts grupper og skaleret ned. Derfor stables de tre
+        // dele lodret ved stor tekst, så titel og knapper får fuld
+        // bredde hver for sig; ved almindelig tekst er rækken uændret.
+        let headingLayout = chatTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: FadedSpacing.xs))
+            : AnyLayout(HStackLayout(spacing: 0))
+        return VStack(alignment: .leading, spacing: 4) {
+            headingLayout {
                 HStack(spacing: 4) {
                     if !wide {
                         headerButton("Åbn sidemenu", icon: "line.3.horizontal", action: openChatHistory)
@@ -685,6 +878,23 @@ struct ChatView: View {
                 }
                 .fadedGlassSurface(radius: 22, border: palette.border)
                 .frame(width: 92, alignment: .trailing)
+            }
+            // Statusboblen (PRIORITET 3): delt aktivitetskilde med
+            // sidemenuen via chatIsBusy/chatStatusBubble og den faktisk
+            // valgte bots figur. Den står uden for !composerFocused-
+            // porten herunder, så den ikke skjules, når tastaturet
+            // åbnes, mens et svar kører; composerfeltet ligger fast
+            // nederst i kolonnen og berøres ikke af boblen.
+            // UX S19: VoiceOver møder aktuel status før handlingerne.
+            chatStatusBubble
+                .accessibilitySortPriority(2)
+            // QoL 02.1: diskret kvittering for, at kladden er gemt under
+            // den aktive bot+tråd-nøgle (sættes kun af debounce-
+            // gemningen, når skrivningen er sket).
+            if draftSavedIndicator, !draft.isEmpty {
+                Text("Kladde gemt")
+                    .font(.caption).foregroundStyle(palette.secondary)
+                    .accessibilityLabel("Kladden er gemt")
             }
             if !composerFocused {
                 if !outboxEntries.isEmpty {
@@ -720,6 +930,16 @@ struct ChatView: View {
                     composerFocused = false
                     showConversationAgents = true
                 }.disabled(task != nil || dictation.active || photoImportBusy)
+                // Plan 5 (18F): pause for hukommelsesbrug i netop denne
+                // tråd. Tilstanden bor i AgentMemory.ThreadPause og
+                // tjekkes af OrdinaryAgentMemory.context ved hver
+                // besked; den globale bot-kontakt i hukommelsesvisningen
+                // røres ikke.
+                Button(threadMemoryPaused ? "Fortsæt hukommelse for denne tråd" : "Sæt hukommelse på pause for denne tråd",
+                       systemImage: threadMemoryPaused ? "brain" : "pause.circle") {
+                    threadMemoryPaused.toggle()
+                    AgentMemory.ThreadPause.setPaused(threadMemoryPaused, botID: preferenceOwnerID, sessionID: sessionID)
+                }
             }
             Divider()
             Button("Ryd chat", systemImage: "trash", role: .destructive) {
@@ -759,7 +979,16 @@ struct ChatView: View {
     let reply: String?
     let request: Int
     let jumping: Bool
+    // Plan 4 runde A (02F): alle besked-id'er i visningen, så "første
+    // ulæste svar" kan findes præcist i stedet for kun det seneste.
+    var ids: [UUID] = []
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @State private var pending: Task<Void, Never>?
+    @State private var firstUnreadID: UUID?
+    @State private var returnAnchorID: UUID?
+    @State private var jumpedToUnread = false
 
     private struct Metrics: Equatable {
         let near: Bool
@@ -785,19 +1014,64 @@ struct ChatView: View {
             .onChange(of: request) { if !jumping { jump() } }
             .onChange(of: latest) {
                 if latest == nil { reading.jumpToLatest() }
-                else if !jumping { reading.receivedContent(); schedule() }
+                else if !jumping {
+                    // 02F: husk det første svar, der ankom, mens brugeren
+                    // læste længere oppe — det er springmålet, ikke det
+                    // seneste svar.
+                    if !reading.followsLatest, firstUnreadID == nil { firstUnreadID = latest }
+                    reading.receivedContent(); schedule()
+                }
+            }
+            .onChange(of: reading.followsLatest) { _, follows in
+                if follows { firstUnreadID = nil; returnAnchorID = nil; jumpedToUnread = false }
             }
             .onChange(of: reply) {
                 if !jumping && !reading.followsLatest && !reading.hasUnread { reading.receivedContent() }
             }
             .overlay(alignment: .bottom) {
                 if !reading.followsLatest && latest != nil {
-                    Button(reading.hasUnread ? "Nyt svar" : "Seneste besked", systemImage: "arrow.down", action: jump)
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14).frame(minHeight: 44)
-                        .buttonStyle(.plain)
-                        .background(.regularMaterial, in: Capsule())
-                        .padding(12)
+                    // Runde E (20F): de tre springknapper side om side er
+                    // for trange ved stor tekst og kunne klippe teksten.
+                    // Ved tilgængelighedsstørrelser stables de lodret i
+                    // stedet, hver med fuld højde og ombrydende tekst.
+                    let followLayout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    followLayout {
+                        // 02F: hop til det første ulæste svar — og tilbage
+                        // til læsepositionen bagefter. Læsepositionen er
+                        // beskeden lige før det første ulæste svar.
+                        if reading.hasUnread, let target = firstUnreadID, ids.contains(target), !jumpedToUnread {
+                            Button("Første ulæste svar", systemImage: "envelope.badge") {
+                                if let index = ids.firstIndex(of: target), index > 0 { returnAnchorID = ids[index - 1] }
+                                jumpedToUnread = true
+                                withAnimation(reduceMotion || calmMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(target, anchor: .top) }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14).frame(minHeight: 44)
+                            .buttonStyle(.plain)
+                            .fadedGlassSurface(radius: 22)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if jumpedToUnread, let anchor = returnAnchorID {
+                            Button("Tilbage til læseposition", systemImage: "arrow.uturn.up") {
+                                jumpedToUnread = false
+                                withAnimation(reduceMotion || calmMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(anchor, anchor: .top) }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14).frame(minHeight: 44)
+                            .buttonStyle(.plain)
+                            .fadedGlassSurface(radius: 22)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Button(reading.hasUnread ? "Nyt svar" : "Seneste besked", systemImage: "arrow.down", action: jump)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14).frame(minHeight: 44)
+                            .buttonStyle(.plain)
+                            .fadedGlassSurface(radius: 22)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
                 }
             }
             .onDisappear { cancel() }

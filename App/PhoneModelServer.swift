@@ -188,7 +188,7 @@ import UniformTypeIdentifiers
         Form {
             Picker("Telefonmodel", selection: $selected) {
                 Text("Vælg model").tag("")
-                ForEach(PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }) { model in
+                ForEach(FadedModelRegistry.installedText) { model in
                     Text(model.name).tag(model.id)
                 }
             }

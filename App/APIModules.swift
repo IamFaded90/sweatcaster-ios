@@ -358,7 +358,8 @@ extension LiveAPI {
 
     func chatResearch(query: String) async throws -> AgentWebSources {
         let data = try JSONEncoder().encode(["query": query])
-        return try await moduleJSON("chat-research", upload: data, timeout: 45)
+        let result: AgentWebSources = try await moduleJSON("chat-research", upload: data, timeout: 45)
+        return result.comparingEvidence(query:query)
     }
 
     func agentChat(model: String, prompt: String, instructions: String) async throws -> String {

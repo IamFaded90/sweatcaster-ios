@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import PhotosUI
 import CoreTransferable
@@ -257,6 +258,19 @@ struct GamingClipsView: View {
                         Text(clip.title).font(.headline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         Text("\(length) · \(clip.edited == nil ? "Original" : "Redigeret")")
                             .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                        if let revisions = clip.revisions, !revisions.isEmpty {
+                            Text("\(revisions.count + 1) versioner gemt · originalen bevaret")
+                                .font(.caption).foregroundStyle(palette.secondary)
+                            // Runde D (07F): fortryd virker også efter genåbning,
+                            // fordi versionerne ligger i klippets gemte revisioner.
+                            Button("Fortryd sidste klipning", systemImage: "arrow.uturn.backward") {
+                                Task { await library.restorePrevious(clip) }
+                            }.font(.caption.weight(.semibold)).frame(minHeight: 44)
+                        } else if clip.parentID != nil {
+                            Button("Gå tilbage til originalklippet", systemImage: "arrow.uturn.backward") {
+                                Task { await library.restorePrevious(clip) }
+                            }.font(.caption.weight(.semibold)).frame(minHeight: 44)
+                        }
                     }
                     .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
@@ -448,6 +462,44 @@ private struct ClipShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
+/// Plan 5 (07D): henter ét rigtigt frame fra klippets afspilningsfil med
+/// AVAssetImageGenerator (samme teknik som billedstrimlen i GamingClipChat)
+/// og viser det med fill, klippet af montageformatets ramme. Falder tilbage
+/// til miniaturen, hvis et frame ikke kan hentes.
+private struct MontageFramePreview: View {
+    let clip: GamingClip
+    let format: GamingMontageFormat
+    @State private var frame: UIImage?
+    private var ratio: CGFloat { format == .portrait ? 9.0 / 16.0 : format == .square ? 1.0 : 16.0 / 9.0 }
+    var body: some View {
+        Color.clear
+            .aspectRatio(ratio, contentMode: .fit)
+            .overlay {
+                if let frame {
+                    Image(uiImage: frame).resizable().scaledToFill()
+                } else {
+                    ClipThumbnail(clip: clip)
+                }
+            }
+            .clipped()
+            .clipShape(.rect(cornerRadius: 10))
+            .task(id: clip.id.uuidString + format.rawValue) {
+                frame = nil
+                let url = GamingClipStorage.shared.playback(clip)
+                let asset = AVURLAsset(url: url)
+                let generator = AVAssetImageGenerator(asset: asset)
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 640, height: 640)
+                generator.requestedTimeToleranceBefore = CMTime(seconds: 0.2, preferredTimescale: 600)
+                generator.requestedTimeToleranceAfter = CMTime(seconds: 0.2, preferredTimescale: 600)
+                let at = CMTime(seconds: min(1, max(0, clip.duration / 2)), preferredTimescale: 600)
+                if let found = try? await generator.image(at: at), !Task.isCancelled {
+                    frame = UIImage(cgImage: found.image)
+                }
+            }
+    }
+}
+
 private struct GamingMontageView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -487,6 +539,21 @@ private struct GamingMontageView: View {
                 Section("2. Vælg format") {
                     Picker("Format", selection: $format) { ForEach(GamingMontageFormat.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                         .disabled(montage.working)
+                    // Runde D (07D): se rammens form på det første valgte klip,
+                    // før montagen eksporteres. Hele billedet bevares med kanter.
+                    if let first = ordered.first {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Forhåndsvisning · " + format.rawValue).font(.caption.weight(.semibold))
+                            // Plan 5 (07D): et rigtigt frame fra første
+                            // valgte klip, beskåret af formatrammen med
+                            // fill — ikke klippets miniature — så man ser,
+                            // hvad der falder uden for rammen.
+                            MontageFramePreview(clip: first, format: format)
+                                .frame(maxHeight: 220)
+                            Text("Forhåndsvisningen viser et rigtigt billede fra klippet, beskåret til formatets ramme.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     Text("Klippene samles med deres lyd. Hele billedet bevares, også når klippene har forskellige formater. Montagen gemmes i 1080p ved 30 billeder i sekundet.").font(.footnote)
                 }
                 Section("3. Musik og speak") {

@@ -61,7 +61,10 @@ import UIKit
                                     ShareLink(item: Image(uiImage: marked), preview: SharePreview("Kamerahjælp", image: Image(uiImage: marked))) { Label("Del billedet med markeringer", systemImage: "square.and.arrow.up") }.frame(minHeight: 44)
                                 }
                             }
-                            TextField("Fx: Hvor skal jeg trykke for at skifte lydspor?", text: $question, axis: .vertical).lineLimit(2...5)
+                            FadedFieldLabel("Dit spørgsmål til fotoet")
+                            TextField("Fx hvor skal jeg trykke for at skifte lydspor?", text: $question, axis: .vertical)
+                                .lineLimit(2...5).textFieldStyle(.fadedTask)
+                                .accessibilityLabel("Dit spørgsmål til fotoet")
                                 .onChange(of: question) { _, value in if value.count > 1_000 { question = String(value.prefix(1_000)) } }
                             if api != nil {
                                 Toggle("Brug PC’en til billedanalysen", isOn: $usingPC).disabled(busy)
@@ -69,6 +72,12 @@ import UIKit
                             Button("Vælg billedmodel til iPhone", systemImage: "iphone") { modelsOpen = true }.frame(minHeight: 44).disabled(busy)
                             Text(usingPC ? "Dit valgte foto sendes til den parrede PC." : "Billedanalyse og tekstgenkendelse foregår på telefonen. En hentet billedmodel bruges til selve vejledningen.")
                                 .font(.caption).foregroundStyle(.secondary)
+                            if !busy && !loading {
+                                if photo == nil { FadedDetailText("Vælg et foto eller skærmbillede for at fortsætte.") }
+                                else if question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    FadedDetailText("Skriv, hvad du vil finde på billedet.")
+                                }
+                            }
                             FadedPrimaryButton("Vis mig stedet", icon: "viewfinder") { analyse() }
                                 .disabled(busy || loading || photo == nil || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             if busy { ProgressView("\(bot.name) kigger på fotoet…"); Button("Stop") { operation?.cancel() }.frame(minHeight: 44) }

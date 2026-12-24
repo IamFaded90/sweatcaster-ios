@@ -15,10 +15,14 @@ enum AgentPhoneMail {
     }
     static func account(_ discovery: [String: Any]) throws -> String {
         let rows = discovery["toolkit_connection_statuses"] as? [[String: Any]] ?? []
-        let row = rows.first { ($0["toolkit"] as? String)?.lowercased() == "gmail" }
+        let gmail = rows.filter { ($0["toolkit"] as? String)?.lowercased() == "gmail" }
+        guard gmail.count == 1 else { throw Failure.account }
+        let row = gmail.first
         let accounts = (row?["accounts"] as? [[String: Any]] ?? []).filter { ($0["status"] as? String) == "ACTIVE" }
         guard row?["has_active_connection"] as? Bool == true, accounts.count == 1,
-              let id = accounts[0]["id"] as? String, !id.isEmpty else { throw Failure.account }
+              let id = accounts[0]["id"] as? String, !id.hasPrefix("google-"),
+              id.range(of: #"^[A-Za-z0-9._:-]{1,256}$"#, options: .regularExpression) != nil,
+              !id.contains(where: \.isNewline) else { throw Failure.account }
         return id
     }
     enum Failure: LocalizedError {

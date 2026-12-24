@@ -6,6 +6,8 @@ import SwiftUI
     @State private var refresh = 0
     @State private var measuring = false
     @State private var showModels = false
+    @State private var showModelStorage = false
+    @State private var showVoices = false
     @State private var hasGameSaves = false
     @State private var confirmGameCleanup = false
     @State private var gameCleanupError = false
@@ -31,8 +33,29 @@ import SwiftUI
                                 .accessibilityLabel("Brugt lagerplads på telefonen")
                         }
                         LabeledContent("FadedAIs målte filer", value: size(snapshot.total))
-                        ForEach(PhoneStorage.Kind.allCases, id: \.self) { kind in
-                            LabeledContent(kind.rawValue, value: size(snapshot.bytes[kind, default: 0]))
+                        // Foldbare kategorier, størst først: antal filer og
+                        // reelt pladsforbrug står på overskriften, også når
+                        // kategorien er foldet sammen (14A/14C). En fil tælles
+                        // kun én gang, også når den deles mellem modeller.
+                        ForEach(PhoneStorage.Kind.allCases.sorted {
+                            snapshot.bytes[$0, default: 0] > snapshot.bytes[$1, default: 0]
+                        }, id: \.self) { kind in
+                            DisclosureGroup {
+                                Text(categoryDetail(kind))
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if kind == .models {
+                                    Button("Åbn modeller og downloads", systemImage: "arrow.down.circle") { showModels = true }
+                                        .frame(minHeight: 44)
+                                }
+                            } label: {
+                                HStack {
+                                    Text(kind.rawValue)
+                                    Spacer()
+                                    Text("\(snapshot.counts[kind, default: 0]) filer · \(size(snapshot.bytes[kind, default: 0]))")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .accessibilityLabel("\(kind.rawValue), \(snapshot.counts[kind, default: 0]) filer, \(size(snapshot.bytes[kind, default: 0]))")
                         }
                         Text("Målt \(snapshot.measured.formatted(date: .omitted, time: .shortened)). Appens dokumenter og biblioteker er med; midlertidige filer og andre apps er ikke med.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -44,6 +67,17 @@ import SwiftUI
                 Section("Gem på telefonen") {
                     Text("Hentede modeller, musik, sange, spil og gemte klip ligger på din iPhone. Du kan bruge de lokale funktioner, når PC’en er slukket.")
                     Button("Åbn modeller og downloads", systemImage: "arrow.down.circle") { showModels = true }
+                    Button("Se og slet hentede model- og billedfiler", systemImage: "trash") { showModelStorage = true }
+                    Button("Åbn stemmer på telefonen", systemImage: "waveform") { showVoices = true }
+                    // Slutgennemgang punkt 1/5 (P1-3/P5-1): Plan 6's samlede
+                    // downloadcenter havde ingen indgang (I11) — dette er den
+                    // ene indgang, her fra lagerplads-siden, hvor hentede
+                    // filer i forvejen håndteres.
+                    NavigationLink { Plan6DownloadCenterView() } label: {
+                        Label("Åbn det samlede downloadcenter", systemImage: "arrow.down.circle.dotted")
+                    }
+                    Text("Sletning sker ved den enkelte model eller fil på lagerplads-siden. Filer og modeller, der er i brug, kan ikke slettes, mens de bruges.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Text("Lagerplads giver plads til flere filer. Hvor store modeller der kan køre, afhænger stadig af RAM.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -93,12 +127,31 @@ import SwiftUI
             .navigationTitle("På min iPhone").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Luk") { dismiss() } }
             .task(id: refresh) { await measure() }
-            .sheet(isPresented: $showModels) { PhoneModelsView() }
+            // Card 013 control: after a model is deleted in the models sheet,
+            // the storage figures must not stay stale when the sheet closes.
+            .sheet(isPresented: $showModels, onDismiss: { refresh += 1 }) { PhoneModelsView() }
+            .sheet(isPresented: $showModelStorage, onDismiss: { refresh += 1 }) { PhoneModelsView(initialStorage: true) }
+            .sheet(isPresented: $showVoices, onDismiss: { refresh += 1 }) {
+                NavigationStack {
+                    SettingsDownloadedVoices()
+                        .toolbar { Button("Færdig") { showVoices = false } }
+                }
+            }
             .sheet(item: $selectedBot, onDismiss: loadMemories) { AgentMemoryView(bot: $0) }
         }
     }
     private func size(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+    private func categoryDetail(_ kind: PhoneStorage.Kind) -> String {
+        switch kind {
+        case .models: "Tekstmodeller, billedmodeller og stemmepakker på telefonen. Sletning sker ved den enkelte model eller pakke, og filer i brug er beskyttet."
+        case .music: "Hentet musik og sange, der kan spilles uden PC."
+        case .games: "Spil og gemte spil i Arkade og Landsbyen."
+        case .clips: "Gemte gamingklip og deres versioner."
+        case .knowledge: "Agenternes hukommelse, dokumenter og arbejdsrum på telefonen."
+        case .other: "Andre lokale filer, som FadedAI har gemt på telefonen."
+        }
     }
     private func loadMemories() {
         do {

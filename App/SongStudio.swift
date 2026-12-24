@@ -251,6 +251,12 @@ struct SongJob: Codable, Identifiable, Equatable {
     let id: UUID
     let title: String
     let prompt: String
+    struct TimedLine: Codable, Equatable, Sendable {
+        let start: Double
+        let end: Double
+        let text: String
+    }
+    var timedLyrics: [TimedLine]? = nil
     let lyrics: String
     let favorite: String
     let mode: SongMode

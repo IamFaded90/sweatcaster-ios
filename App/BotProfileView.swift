@@ -29,8 +29,26 @@ import SwiftUI
     @State private var testMemoryTitle: String?
     @State private var testTask: Task<Void, Never>?
     @State private var notice: String?
+    @State private var profileTool: ProfileTool?
+    @State private var figureSelection: String?
+    /// Slutgennemgang punkt 3 (P3-3): fokus på testfeltet, så tastaturet kan
+    /// lukkes ved rulning og slippes, når en test starter.
+    @FocusState private var testFocused: Bool
     @State private var confirmRetirement = false
     @StateObject private var speechBox = SpeechBox()
+
+    /// Card 037: the gathered profile opens the existing owner-keyed views
+    /// (personality, skills, memory) in one sheet state — no parallel copies.
+    private enum ProfileTool: Identifiable {
+        case personality, skills, memory
+        var id: String {
+            switch self {
+            case .personality: "personality"
+            case .skills: "skills"
+            case .memory: "memory"
+            }
+        }
+    }
 
     private var bots: [VillageBot] { VillageBot.list(from: savedBots) }
 
@@ -62,6 +80,7 @@ import SwiftUI
                             }.frame(minHeight: 52)
                         }
                     }.buttonStyle(.plain)
+                    agentProfileSection(bot)
                     roomCard(bot)
                     NavigationLink {
                         BotMailView(api: api, bot: bot)
@@ -114,6 +133,7 @@ import SwiftUI
             }
             .padding(16).frame(maxWidth: 640).frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background { FadedBackground() }
         .foregroundStyle(palette.text)
         .navigationTitle("Botprofil")
@@ -123,6 +143,15 @@ import SwiftUI
             VillageBotBuilder(api: api, bot: selection, onBack: { editingBot = nil })
         }
         .sheet(isPresented: $showModels) { PhoneModelsView() }
+        .sheet(item: $profileTool) { tool in
+            if let bot = localBots.first(where: { $0.id == botID }) {
+                switch tool {
+                case .personality: AgentPersonalityView(bot: bot)
+                case .skills: AgentSkillsView(bot: bot)
+                case .memory: AgentMemoryView(bot: bot)
+                }
+            }
+        }
         .sheet(isPresented: $showPhoneChat) {
             if let bot = localBots.first(where: { $0.id == botID }) { AgentPhoneChat(bot: bot, api: api) }
         }
@@ -164,6 +193,93 @@ import SwiftUI
             }
             .buttonStyle(FadedButtonStyle(kind: .secondary))
             .accessibilityLabel("Computer for \(bot.name)")
+        }
+    }
+
+    /// Card 037: profile, figure, personality, memory, skills and connections
+    /// gathered for this one bot. Every row reuses the existing view that is
+    /// already keyed on this bot (`bot` / `bot.id` / `owner: bot.id` /
+    /// `connectionOwner: bot.id`), so a change can only land on the selected
+    /// bot. No statistics are shown: the board's numbers (tasks/response
+    /// time/mood) have no data source in this copy, so they are omitted
+    /// instead of invented.
+    private func agentProfileSection(_ bot: VillageBot) -> some View {
+        let currentFigure = bots.first(where: { $0.id == botID })?.villageFigure ?? bot.villageFigure
+        return VStack(spacing: 16) {
+            NavigationLink {
+                VillageFigurePicker(
+                    selection: Binding(
+                        get: { figureSelection ?? currentFigure },
+                        set: { figure in
+                            figureSelection = figure
+                            saveFigure(figure, for: bot)
+                        }
+                    ),
+                    occupied: Set(bots.filter { $0.id != botID }.map(\.villageFigure)),
+                    includeLumi: bot.id == VillageBot.lumiID
+                )
+            } label: {
+                profileLinkCard(icon: "person.crop.square", title: "Landsbyfigur",
+                                detail: "Valgt figur: " + (VillageCharacterCatalog.displayName(forID: currentFigure) ?? currentFigure.capitalized))
+            }.buttonStyle(.plain)
+            profileToolButton(icon: "person.wave.2", title: "Personlighed",
+                              detail: "Svarstil, viden og gemte ønsker for \(bot.name)") { profileTool = .personality }
+            profileToolButton(icon: "list.bullet.rectangle", title: "Færdigheder",
+                              detail: "SKILL.md-bibliotek og telefonværktøjer for \(bot.name)") { profileTool = .skills }
+            profileToolButton(icon: "brain", title: "Hukommelse",
+                              detail: "Gemte kilder med kilde for \(bot.name)") { profileTool = .memory }
+            NavigationLink { PhoneToolPermissionsView(owner: bot.id) } label: {
+                profileLinkCard(icon: "slider.horizontal.3", title: "Tilladelser",
+                                detail: "Værktøjer og adgang for \(bot.name)")
+            }.buttonStyle(.plain)
+            NavigationLink {
+                AgentConnectionPermissionsView().environment(\.connectionOwner, bot.id)
+            } label: {
+                profileLinkCard(icon: "link", title: "Forbindelser",
+                                detail: "Læseadgang pr. tjeneste for \(bot.name)")
+            }.buttonStyle(.plain)
+        }
+    }
+
+    private func profileLinkCard(icon: String, title: String, detail: String) -> some View {
+        FadedCard(accent: palette.cyan) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.title2)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(FadedTypography.action)
+                    FadedDetailText(detail)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+            }.frame(minHeight: 52)
+        }
+    }
+
+    private func profileToolButton(icon: String, title: String, detail: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            profileLinkCard(icon: icon, title: title, detail: detail)
+        }.buttonStyle(.plain)
+    }
+
+    /// Saves a figure choice for this bot only: the roster is re-read, only
+    /// the entry with `botID` is mutated through the catalog-validating
+    /// `chooseVillageFigure`, and every other profile is written back
+    /// unchanged — the same save path VillageBotBuilder already uses.
+    private func saveFigure(_ figure: String, for bot: VillageBot) {
+        var roster = bots
+        guard let index = roster.firstIndex(where: { $0.id == botID }) else {
+            figureSelection = nil
+            notice = "Botprofilen findes ikke længere."
+            return
+        }
+        roster[index].chooseVillageFigure(figure)
+        do {
+            try MigratedAppData.shared.saveVillageBots(JSONEncoder().encode(roster))
+            notice = nil
+        } catch {
+            AppDiagnostics.record(error)
+            figureSelection = nil
+            notice = "Figuren kunne ikke gemmes. Dit tidligere valg er bevaret."
         }
     }
 
@@ -261,6 +377,7 @@ import SwiftUI
     private func testComposer(_ bot: VillageBot) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
             TextField("Skriv til botten…", text: $testQuestion, axis: .vertical)
+                .focused($testFocused)
                 .textFieldStyle(.plain).lineLimit(1...4).padding(12).frame(minHeight: 48)
                 .background(palette.raised, in: .rect(cornerRadius: 12))
                 .disabled(testTask != nil)
@@ -297,6 +414,7 @@ import SwiftUI
     private func startTest(_ bot: VillageBot) {
         let question = testQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canTest, !question.isEmpty, testTask == nil else { return }
+        testFocused = false
         let selectedModel = modelID
         let localPrompt = question + (testMemory?.localReplyContext ?? "")
         testMemoryTitle = testMemory?.title

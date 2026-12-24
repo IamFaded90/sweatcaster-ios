@@ -57,6 +57,13 @@ import UIKit
     @State private var progress = ""
     @State private var notice: String?
     @State private var results: [PrivateChatTurn] = []
+    // Runde D (08B): før/efter-sammenligning mod den valgte reference.
+    @State private var compareResult: PrivateChatTurn?
+    // Plan 5 (S23): referencen, som den var, da "Sammenlign" blev trykket —
+    // ikke det levende first-felt, som "Arbejd videre" kan skifte imens.
+    @State private var compareReference: Data?
+    // QoL 08-4 (Plan 5): skyderens position huskes mellem sammenligninger.
+    @AppStorage("fadedai.workbench.compareFraction") private var compareFraction = 0.5
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
@@ -107,19 +114,62 @@ import UIKit
                         }
                     }
                     if !results.isEmpty { Text("Resultater · vælg et billede som udgangspunkt").font(.headline) }
+                    if let compareResult, let reference = compareReference, let referenceImage = UIImage(data: reference),
+                       let name = compareResult.imageName, let file = StudioImageFiles.savedImage(name),
+                       let resultImage = UIImage(contentsOfFile: file.path) {
+                        FadedCard {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Før og efter").font(.headline)
+                                GeometryReader { area in
+                                    ZStack(alignment: .leading) {
+                                        Image(uiImage: resultImage).resizable().scaledToFit()
+                                            .frame(width: area.size.width)
+                                        Image(uiImage: referenceImage).resizable().scaledToFit()
+                                            .frame(width: area.size.width)
+                                            .mask(alignment: .leading) {
+                                                Rectangle().frame(width: area.size.width * CGFloat(compareFraction))
+                                            }
+                                    }
+                                // Plan 5 (S23): resultatets eget sideforhold,
+                                // ikke en fast 1,4-ramme, så masken dækker
+                                // samme billedområde på begge billeder.
+                                }.aspectRatio(resultImage.size.height > 0 ? resultImage.size.width / resultImage.size.height : 1.4, contentMode: .fit)
+                                Slider(value: $compareFraction, in: 0...1) { Text("Sammenlign før og efter") }
+                                    .accessibilityValue("\(Int(compareFraction * 100)) procent før")
+                                HStack {
+                                    Text("Før · din reference").font(.caption)
+                                    Spacer()
+                                    Text("Efter · ny version").font(.caption)
+                                    Button("Luk") { self.compareResult = nil; self.compareReference = nil }.font(.caption.weight(.semibold))
+                                }.foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     ForEach(results.reversed()) { result in
                         if let name = result.imageName, let file = StudioImageFiles.savedImage(name) {
                             FadedCard {
                                 VStack(alignment: .leading, spacing: 10) {
+                                    // QoL 08-2 (Plan 5): "Brug som udgangspunkt"
+                                    // direkte på selve resultatbilledet.
                                     AgentResultPreview(file: file).clipShape(.rect(cornerRadius: 18))
                                         .accessibilityLabel(result.prompt)
+                                        .overlay(alignment: .bottomTrailing) {
+                                            Button("Brug som udgangspunkt", systemImage: "pencil") { useAsStart(file) }
+                                                .labelStyle(.iconOnly).buttonStyle(.bordered)
+                                                .frame(width: 44, height: 44).padding(8)
+                                                .accessibilityLabel("Brug som udgangspunkt")
+                                                .disabled(task != nil)
+                                        }
                                     Text(result.prompt).font(.caption).lineLimit(3)
                                     HStack {
-                                        Button("Arbejd videre", systemImage: "pencil") {
-                                            first = try? Data(contentsOf: file); second = nil
-                                            prompt = ""; onPC = false; model = .fluxKlein
-                                            notice = "Billedet er valgt som reference. Beskriv ændringen ovenfor. Den tidligere version bliver bevaret."
+                                        if first != nil {
+                                            Button("Sammenlign", systemImage: "rectangle.lefthalf.inset.filled") {
+                                                // Plan 5 (S23): frys referencen ved trykket.
+                                                compareReference = first
+                                                compareResult = result
+                                            }
                                         }
+                                        Button("Arbejd videre", systemImage: "pencil") { useAsStart(file) }
                                         ShareLink(item: file) { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Del billede")
                                         AgentResultDeletion(title: result.prompt) {
                                             guard task == nil, results.contains(where: { $0.id == result.id && $0.imageName == name }) else { return }
@@ -136,16 +186,69 @@ import UIKit
             .navigationTitle("Billeder i chat")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Tilbage til chat") { dismiss() } } }
             .sheet(isPresented: $downloads) { PhoneModelsView(initialImages: true) }
-            .onAppear { results = MigratedAppData.shared.regularStudioTurns().filter { $0.botID == bot.id && $0.imageName != nil } }
+            .onAppear {
+                results = MigratedAppData.shared.regularStudioTurns().filter { $0.botID == bot.id && $0.imageName != nil }
+                // QoL 08-1 (Plan 5): gendan en ikke-sendt prompt-tekst for
+                // denne bot (kun tekst — ingen billeddata gemmes her).
+                if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let saved = UserDefaults.standard.string(forKey: "fadedai.workbench.prompt." + bot.id.uuidString), !saved.isEmpty {
+                    prompt = saved
+                }
+            }
+            .onChange(of: prompt) { _, value in
+                UserDefaults.standard.set(value, forKey: "fadedai.workbench.prompt." + bot.id.uuidString)
+            }
             .onChange(of: first) { _, value in if value == nil { second = nil } }
             .onChange(of: phase) { _, value in if value != .active { task?.cancel() } }
             .onDisappear { task?.cancel() }
         }
     }
+    /// QoL 08-2 (Plan 5): én fælles vej til at gøre et resultat til nyt
+    /// udgangspunkt — brugt både af knappen på billedet og i listen.
+    private func useAsStart(_ file: URL) {
+        first = try? Data(contentsOf: file); second = nil
+        prompt = ""; onPC = false; model = .fluxKlein
+        notice = "Billedet er valgt som reference. Beskriv ændringen ovenfor. Den tidligere version bliver bevaret."
+    }
     private var ready: Bool {
         task == nil && !firstLoading && !secondLoading && (1...1_000).contains(prompt.trimmingCharacters(in: .whitespacesAndNewlines).count)
             && (onPC ? api != nil && first == nil : model.isInstalled && (second == nil || model == .fluxKlein))
     }
+    static func createImage(bot: VillageBot, api: LiveAPI?, text: String, selected: StudioImageModel,
+                            pc: Bool, reference: Data? = nil, reference2: Data? = nil) async throws -> PrivateChatTurn {
+        guard !pc || api != nil else { throw PhoneModelError.unavailable }
+        try Task.checkCancellation()
+        try StudioImageFiles.prepare(StudioImageFiles.library)
+        let bytes: Data
+        if pc, let api {
+            try PCBotToolScope(owner: bot.id, target: api.queueTargetID).require("generate_image", on: api.queueTargetID)
+            bytes = try await api.v2GenerateImage(prompt: text)
+        }
+        else {
+            let seed = UInt32.random(in: 0...UInt32.max)
+            let output = try await StudioImageGeneration.whileDeviceReady(model: selected, protectBattery: true) {
+                try await StudioImageGeneration.render(model: selected, prompt: text, seed: seed,
+                    source: reference, referenceMode: reference == nil ? nil : .edit, secondReference: reference2)
+            }
+            guard let output else { throw PhoneModelError.emptyResponse }; bytes = output
+        }
+        try Task.checkCancellation()
+        guard UIImage(data: bytes) != nil else { throw PhoneModelError.emptyResponse }
+        let file = try LocalFileStore.safeWriteURL(StudioImageFiles.destination(in: StudioImageFiles.library), within: StudioImageFiles.library)
+        try LocalFileStore.writeBytes(bytes, to: file, within: StudioImageFiles.library)
+        let turn = PrivateChatTurn(prompt: text, reply: "Billede lavet.", imageName: file.lastPathComponent,
+            source: pc ? "PC" : "iPhone", botID: bot.id, replyModelName: pc ? nil : selected.title)
+        do { try MigratedAppData.shared.saveRegularStudioTurns(MigratedAppData.shared.regularStudioTurns() + [turn]) }
+        catch { try? StudioImageFiles.deleteSavedImage(file); throw error }
+        if bot.id != VillageBot.lumiID, MusicPlayer.shared.playing, let song = MusicPlayer.shared.current {
+            do {
+                try PersonalMediaLink.Store().remember(.init(id: turn.id, botID: bot.id, imageName: file.lastPathComponent,
+                    prompt: text, musicID: song.id, musicTitle: song.title, musicArtist: song.artist, created: .now))
+            } catch { AppDiagnostics.record(error) }
+        }
+        return turn
+    }
+
     private func generate(_ count: Int) {
         guard ready else { return }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,35 +258,12 @@ import UIKit
             var completed = 0
             defer { task = nil }
             do {
-                try StudioImageFiles.prepare(StudioImageFiles.library)
                 for i in 0..<count {
                     try Task.checkCancellation()
                     progress = "Laver billede \(i + 1) af \(count)…"
-                    let bytes: Data
-                    if pc, let api { bytes = try await api.v2GenerateImage(prompt: text) }
-                    else {
-                        let seed = UInt32.random(in: 0...UInt32.max)
-                        let output = try await StudioImageGeneration.whileDeviceReady(model: selected, protectBattery: true) {
-                            try await StudioImageGeneration.render(model: selected, prompt: text, seed: seed,
-                                source: reference, referenceMode: reference == nil ? nil : .edit, secondReference: reference2)
-                        }
-                        guard let output else { throw PhoneModelError.emptyResponse }; bytes = output
-                    }
-                    try Task.checkCancellation()
-                    guard UIImage(data: bytes) != nil else { throw PhoneModelError.emptyResponse }
-                    let file = StudioImageFiles.destination(in: StudioImageFiles.library)
-                    try bytes.write(to: file, options: .atomic)
-                    let turn = PrivateChatTurn(prompt: text, reply: "Billede lavet.", imageName: file.lastPathComponent,
-                        source: pc ? "PC" : "iPhone", botID: bot.id, replyModelName: pc ? nil : selected.title)
-                    do { try MigratedAppData.shared.saveRegularStudioTurns(MigratedAppData.shared.regularStudioTurns() + [turn]) }
-                    catch { try? StudioImageFiles.deleteSavedImage(file); throw error }
+                    let turn = try await Self.createImage(bot: bot, api: api, text: text,
+                        selected: selected, pc: pc, reference: reference, reference2: reference2)
                     results.append(turn); created(turn); completed += 1
-                    if bot.id != VillageBot.lumiID, MusicPlayer.shared.playing, let song = MusicPlayer.shared.current {
-                        do {
-                            try PersonalMediaLink.Store().remember(.init(id: turn.id, botID: bot.id, imageName: file.lastPathComponent,
-                                prompt: text, musicID: song.id, musicTitle: song.title, musicArtist: song.artist, created: .now))
-                        } catch { AppDiagnostics.record(error) }
-                    }
                 }
                 notice = count == 1 ? "Billedet er også i chatten." : "Fire forslag er klar og gemt i chatten."
             } catch {
@@ -211,7 +291,7 @@ extension AgentPhoneChat {
                 Button("Ret i chat", systemImage: "pencil") {
                     selectImageForRevision(name)
                 }.disabled(!keepHistory)
-                ShareLink(item: file) { Label("Del", systemImage: "square.and.arrow.up") }
+                ShareLink(item: file) { Label("Hent", systemImage: "square.and.arrow.up") }
                 AgentResultDeletion(title: turn.prompt) {
                     guard running == nil, turns.contains(where: { $0.id == turn.id && $0.imageName == name }) else { return }
                     do {

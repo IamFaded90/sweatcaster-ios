@@ -56,8 +56,10 @@ struct PrivateChatTurn: Codable, Identifiable {
     var documentSources: [AgentDocumentSource]? = nil
     var agentAction: AgentChatAction? = nil
     var memorySources: [UUID]? = nil
+    var memorySourceVersions: [String:Int]? = nil
     var imageParentName: String? = nil
     var localGamingClipID: UUID? = nil
+    var mediaJobID: UUID? = nil
     var phoneTaskID: UUID? = nil
 }
 
@@ -336,7 +338,7 @@ struct StudioImageModelDeleteButton: View {
                 .confirmationDialog("Slet \(model.title)?", isPresented: $confirming) {
                     Button("Slet billedmodellen", role: .destructive) { downloads.removeLocalFiles(model) }
                 } message: {
-                    Text("Lokale modelfiler fjernes fra telefonen.")
+                    Text("Kun \(model.title)s egne lokale filer fjernes — også delvise hentninger. Filer, som deles med andre billedmodeller, og dine gemte billeder bevares.")
                 }
         }
     }
@@ -808,12 +810,15 @@ enum LocalSpeechVoice {
         }
     }
 
+    /// Samme prøvetekst på dansk og amerikansk engelsk (03B): samme indhold,
+    /// samme tidspunkt og samme spørgsmål, så stemmerne kan sammenlignes
+    /// direkte på tværs af sprog. Alle prøver i appen bruger denne tekst.
     static func previewSentence(language: String) -> String {
         switch language.split(separator: "-").first.map(String.init) ?? "" {
-        case "en": "Hello. This is how my voice sounds in FadedAI."
+        case "en": "Hello! The train leaves at four thirty. Should I remind you?"
         case "es": "Hola. Así suena mi voz en FadedAI."
         case "zh": "你好！这是我在 FadedAI 里的声音。"
-        default: "Hej. Sådan lyder min stemme i FadedAI."
+        default: "Hej! Toget kører klokken halv fem. Skal jeg minde dig om det?"
         }
     }
 }

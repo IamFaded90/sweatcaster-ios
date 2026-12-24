@@ -20,6 +20,7 @@ struct TeamPCRoutine: Decodable, Identifiable, Sendable {
         let action: Action
         let repo: String
         let hour: Int
+        var paused: Bool? = nil
 
         var id: String { action.rawValue + "/" + repo.lowercased() }
         var time: String { String(format: "%02d:00", hour) }
@@ -29,18 +30,26 @@ struct TeamPCRoutine: Decodable, Identifiable, Sendable {
     let repo: String
     let hour: Int
     let today: String?
+    var paused: Bool? = nil
 
     var id: String { configuration.id }
-    var configuration: Configuration { .init(action: action, repo: repo, hour: hour) }
+    var configuration: Configuration { .init(action: action, repo: repo, hour: hour, paused: isPaused ? true : nil) }
     var status: String {
-        switch today {
+        if isPaused { return "På pause · starter ikke automatisk" }
+        return switch today {
         case "running": "Kører"
         case "completed": "Færdig i dag"
         case "failed": "Fejlede i dag"
         case "waiting": "Venter"
+        // Plan 4 runde A (01E): en pauset eller slået fra rutine skal kunne
+        // ses som pauset — aldrig som aktiv eller planlagt til at starte.
+        case "paused": "Pauset · starter ikke af sig selv"
+        case "disabled", "off": "Slået fra · starter ikke af sig selv"
         default: "Planlagt"
         }
     }
+
+    var isPaused: Bool { paused == true || today == "paused" || today == "disabled" || today == "off" }
 }
 
 @MainActor struct TeamPCRoutinesView: View {
@@ -120,6 +129,13 @@ struct TeamPCRoutine: Decodable, Identifiable, Sendable {
                         Text("\(item.action.title) · fra kl. \(item.time)").font(.subheadline)
                         Text(saved?.first { $0.configuration == item }?.status ?? "Afventer gemning")
                             .font(.footnote).foregroundStyle(palette.secondary)
+                        Button(item.paused == true ? "Genoptag ved næste planlagte kørsel" : "Sæt på pause",
+                               systemImage: item.paused == true ? "play.circle" : "pause.circle") {
+                            guard let index = draft.firstIndex(where: { $0.id == item.id }) else { return }
+                            draft[index].paused = item.paused == true ? nil : true
+                        }
+                        .frame(minHeight: 44)
+                        .disabled(busy || needsReload)
                         Button("Fjern rutine", systemImage: "minus.circle", role: .destructive) {
                             draft.removeAll { $0.id == item.id }
                         }
@@ -201,6 +217,11 @@ struct TeamPCRoutine: Decodable, Identifiable, Sendable {
         }
         do {
             let result = try await api.saveTeamRoutines(next)
+            guard result.routines.map(\.configuration) == next else {
+                needsReload = true
+                notice = "PC’en bekræftede ikke hele ændringen. Hent listen igen."
+                return
+            }
             try update(result.routines)
             notice = "Rutinerne er gemt på PC’en."
         } catch APIError.http(422, _) {

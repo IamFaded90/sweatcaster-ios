@@ -126,7 +126,7 @@ import PhoneAgentCore
                 return try await AssistantWatches.shared.create(owner: owner, kind: .website, target: target, onPC: mediaOnPC, api: api)
             }
             if AssistantWatchRequest.songRequested(original),
-               let job = AssistantJobs.shared.records.first(where: { $0.owner == owner && ($0.active || $0.state == .waiting || $0.state == .completed) }) {
+               let job = AssistantJobs.shared.records.first(where: { $0.owner == owner && !$0.isVideo && $0.removed != true && ($0.active || $0.state == .waiting || $0.state == .completed) }) {
                 guard job.phone || job.pcTarget == api?.queueTargetID else { return "Forbind den PC, hvor sangjobbet kører." }
                 return try await AssistantWatches.shared.create(owner: owner, kind: .song, target: job.id.uuidString, onPC: !job.phone, api: api)
             }

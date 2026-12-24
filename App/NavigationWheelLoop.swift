@@ -42,6 +42,25 @@ enum NavigationWheelLoop {
             return NavigationWheelLoop.order(visible, pinned: validPins, after: home)
         }
     }
+    // Home never belongs to the rotating slots. Normalise older saved orders
+    // without changing their stored values or dropping inactive custom tabs.
+    static func shortcuts(_ ids: [String], home: String, pinned: [String] = []) -> [String] {
+        var seen = Set([home])
+        let first = pinned.filter { ids.contains($0) && seen.insert($0).inserted }
+        return first + ids.filter { seen.insert($0).inserted }
+    }
+
+    static func window(_ ids: [String], startingAt first: String?, count: Int) -> [String] {
+        guard !ids.isEmpty, count > 0 else { return [] }
+        let start = first.flatMap { ids.firstIndex(of: $0) } ?? 0
+        return (0..<min(count, ids.count)).map { ids[(start + $0) % ids.count] }
+    }
+
+    static func swipeStep(horizontal: Double, vertical: Double) -> Int {
+        guard abs(horizontal) >= 30, abs(horizontal) > abs(vertical) * 1.5 else { return 0 }
+        return horizontal < 0 ? 1 : -1
+    }
+
     struct Position: Hashable, Identifiable, Sendable {
         let cycle: Int
         let itemID: String

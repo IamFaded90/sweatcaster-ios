@@ -55,6 +55,11 @@ final class ArcadeGameController: GameViewController, GameViewControllerDelegate
         delegate = self
         game = Game(fileURL: ArcadeStorage.shared.rom(record), type: record.system.deltaType)
     }
+    // Slutgennemgang punkt 7 (P7-4): den blotte init() må ALDRIG bruges —
+    // controlleren kan ikke eksistere uden et spil (record) og lukke-
+    // tilbagekaldet. Den findes kun, fordi overklassen kræver den; alle
+    // kald i appen bruger init(record:close:editClip:). Bevidst hård fejl
+    // i stedet for en halvt initialiseret controller.
     required init() { fatalError("Use init(record:close:)") }
     required init?(coder: NSCoder) { return nil }
 

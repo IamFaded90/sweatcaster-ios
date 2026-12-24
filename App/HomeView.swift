@@ -124,6 +124,7 @@ struct Home: View {
     @State var pendingMoreDestination: FadedMoreDestination?
     @State var enteredWithoutPC = false
     @State var showSettings = false
+    @State var showClaudeFunctions = false
     @State var showPages = false
     @State var showPCStatus = false
     @State var showCodeAddOns = false
@@ -170,6 +171,11 @@ struct Home: View {
     @State var showChat = false
     @State var newChatRequest: UUID?
     @State var homeChatFocus = false
+    @State var homeEntry = HomeChatEntry()
+    @State var demoEntry = HomeChatEntry()
+    @State var showHomeGuide = false
+    @State var showHomeCheck = false
+    @AppStorage(HomeGuide.seenKey) var hasSeenHomeGuide = false
     @State var preferPhoneInChat = false
     @State private var tabHistory: [TabDestination] = []
     @State private var restoredNavigation = false
@@ -292,9 +298,14 @@ struct Home: View {
                 homeTabs
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if space != .village && (space != .privateChat || !privateTabUnlocked) {
-                spacesBar.modifier(FadedDockKeyboardVisibility())
+            let showsDock = space != .village && (space != .privateChat || !privateTabUnlocked)
+            Group {
+                if showsDock {
+                    spacesBar.modifier(FadedDockKeyboardVisibility())
+                        .transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion))
+                }
             }
+            .animation(FadedMotion.navigationAnimation(reduceMotion: reduceMotion || calmMotion), value: showsDock)
         }
         .modifier(PhoneAgendaDelivery(api: model.isDemo || privateStudioPresented || !model.connected ? nil : model.api as? LiveAPI))
         .modifier(ArianCaseDelivery(api: model.isDemo || privateStudioPresented || !model.connected ? nil : model.api as? LiveAPI))
@@ -330,6 +341,7 @@ struct Home: View {
         }
         .onChange(of: space) { _, value in
             if value == .brain { refreshDashboard() }
+            if value != .notes { homeChatFocus = false }
             if rememberLastSpace { lastSpace = resumableSpace(value).rawValue }
             if autoRefreshTabs && !model.isDemo && !privateStudioPresented { Task { await model.refresh() } }
         }
@@ -484,6 +496,8 @@ struct Home: View {
             tabPage("") {
                 header
             }
+            .scrollDismissesKeyboard(.interactively)
+            .background { HomeSky().ignoresSafeArea(edges: .top) }
             .onAppear {
                 guard selectedHomeTab == Space.brain.rawValue else { return }
                 onDashboardAppeared?(openDashboardActivity)
@@ -493,14 +507,22 @@ struct Home: View {
                 dashboardActivityScreen.onAppear { onScreenAppeared?(.dashboardActivity) }
             }
             .navigationDestination(isPresented: $showAgentAssistant) { AgentAssistantHome(api: studioAPI) }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                    dashboardConnection
+            .navigationDestination(isPresented: $showHomeCheck) {
+                if !model.isDemo {
+                    PhoneConnectionDiagnosticsView(api: studioAPI, openPairing: switchDisabled ? nil : {
+                        showHomeCheck = false
+                        showLogin = true
+                    })
                 }
-                .frame(maxWidth: 640, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, FadedSpacing.edge)
-                .padding(.vertical, 8)
+            }
+            .navigationDestination(isPresented: $showHomeGuide) {
+                HomeGuide(demo: model.isDemo, api: studioAPI, openChat: {
+                    showHomeGuide = false
+                    selectSpace(.notes)
+                }, openCreative: {
+                    showHomeGuide = false
+                    showCreativeHub = true
+                })
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -519,6 +541,7 @@ struct Home: View {
                         .keyboardShortcut("k", modifiers: .command)
                     Menu {
                         Button("Dagens overblik", systemImage: "sunrise") { showMorningOverview = true }
+                        Button("Muse-funktioner", systemImage: "sparkles") { showClaudeFunctions = true }
                         Button("Noter", systemImage: "note.text") { showNotes = true }
                         if !teamPinned {
                             Button("Holdet", systemImage: "person.2", action: openTeam)
@@ -526,6 +549,10 @@ struct Home: View {
                         Button("Indstillinger", systemImage: "gearshape") { showSettings = true }
                         Button("PC-status", systemImage: "stethoscope") { showPCStatus = true }
                         Button("Forbindelser", systemImage: "link") { showConnections = true }
+                        Button("Nyt i FadedAI", systemImage: "sparkles") { showHomeGuide = true }
+                        if !model.isDemo {
+                            Button("Tjek forbindelser", systemImage: "stethoscope") { showHomeCheck = true }
+                        }
                         Button("Privat chat", systemImage: "lock.shield") { openStudio(.chat) }
                         Button("iPhone AI", systemImage: "iphone") { showPhoneModels = true }
                         Button("Code Bot", systemImage: "terminal") { selectSpace(.library) }
@@ -693,6 +720,7 @@ struct Home: View {
                 }
             .sheet(item: $media) { Preview(media: $0) }
             .sheet(isPresented: $showChat, onDismiss: refreshAfterChat) { chatSheet }
+            .sheet(isPresented: $showClaudeFunctions) { ClaudeFunctionsHubView(api: model.isDemo ? nil : model.api as? LiveAPI) }
             .fontDesign(font == "Afrundet" ? .rounded : font == "Monospace" ? .monospaced : .default)
             .environment(\.fadedPalette, palette)
             .environment(\.fadedLookPreset, v0LookPreset)

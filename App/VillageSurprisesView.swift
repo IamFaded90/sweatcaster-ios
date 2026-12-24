@@ -752,7 +752,7 @@ struct VillageSurprise: Decodable, Identifiable {
                             TextField("Navn på spilpersonen", text: $name)
                                 .focused($naming).textContentType(.nickname)
                                 .textInputAutocapitalization(.words).autocorrectionDisabled()
-                                .textFieldStyle(.roundedBorder)
+                                .textFieldStyle(.fadedTask)
                                 .submitLabel(.done).onSubmit { naming = false }
                             Text("\(trimmed.count) af 40 tegn")
                                 .font(.caption.monospacedDigit())

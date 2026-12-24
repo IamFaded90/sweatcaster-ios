@@ -387,6 +387,7 @@ struct CodeWorkspaceView: View {
                             FadedCard(accent: palette.cyan) { Text(message).font(FadedTypography.body) }
                         }
                         if currentProposal == nil {
+                            if let openedFile { readOnlyFileCard(openedFile) }
                             if featureTarget != nil {
                                 featureCard
                             } else {
@@ -502,6 +503,27 @@ struct CodeWorkspaceView: View {
         }
     }
 
+    // Card 005: reading and editing stay separate. The opened file is shown
+    // read-only here; changes only ever happen through an approved proposal.
+    private func readOnlyFileCard(_ file: String) -> some View {
+        FadedCard(accent: palette.cyan) {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                HStack(spacing: FadedSpacing.s) {
+                    FadedSectionLabel("Åben fil")
+                    FadedBadge("Læsning", tone: .info)
+                }
+                Text(file).font(FadedTypography.code)
+                ScrollView {
+                    Text(content).font(FadedTypography.code)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 240)
+                FadedDetailText("Filen ændres ikke her. Ændringer kræver et forslag, du gennemgår og godkender.")
+            }
+        }
+    }
+
     private var featureTarget: String? {
         let target = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty, target == openedFile || target == customFeaturePath else { return nil }
@@ -566,7 +588,10 @@ struct CodeWorkspaceView: View {
                 FadedBadge("Afventer din godkendelse", tone: .warning)
                 FadedSectionLabel("Ændringer i filen")
                 Text(proposal.path).font(FadedTypography.code)
-                FadedDiff(diff: proposal.diff)
+                // 11B (Runde B): samme nummererede diff som i batch-
+                // visningen — linjenumre og Tilføjet/Fjernet-markører,
+                // så lange filer kan gennemgås uden at gætte linjer.
+                FadedNumberedDiff(diff: proposal.diff)
                 if !testPlan.isEmpty {
                     DisclosureGroup("Foreslået testplan") {
                         VStack(alignment: .leading, spacing: FadedSpacing.s) {
@@ -634,6 +659,13 @@ struct CodeWorkspaceView: View {
             guard workspaceRequest == request else { return }
             files = result
             workspaceLoaded = true
+            // Card 005 control: a saved context selection from another project
+            // must not follow. Keep only bookmarks that exist in this file list.
+            let existing = Set(result.map(\.path))
+            if !selected.isSubset(of: existing) {
+                selected.formIntersection(existing)
+                persistContext()
+            }
         } catch {
             guard !Task.isCancelled, workspaceRequest == request else { return }
             AppDiagnostics.record(error)

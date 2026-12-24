@@ -64,14 +64,49 @@ enum AgentWhisper {
         return order.filter(installed)
     }
 
+    /// 14B (Plan 5): har en afbrudt hentning af denne model gemte
+    /// genoptagelsesdata, så UI kan vise "Fortsæt hentning" i stedet for
+    /// "Hent" — samme tekst som for de øvrige downloadtyper.
+    static func hasResumeData(for variant: Model) -> Bool {
+        FileManager.default.fileExists(atPath: WhisperResumeStore.url(for: variant).path)
+    }
+
     static func install(_ variant: Model = .base) async throws {
-        guard !variant.installed else { return }
+        guard !variant.installed else { WhisperResumeStore.clear(variant); return }
         let bytes = variant.bytes
         let model = variant.file
         guard PhoneModels.hasDownloadSpace(bytes: Int64(bytes) + 100_000_000) else { throw APIError.storage }
-        let (location, response) = try await URLSession.shared.download(from: variant.downloadURL)
+        // 14B (Plan 5): delegate-baseret download efter samme mønster som
+        // GGUFModelDownloads (saveResumeData/takeResumeData): ved afbrydelse
+        // eller fejl gemmes resumeData under modellens mappe, og næste
+        // forsøg fortsætter med downloadTask(withResumeData:) i stedet for
+        // at starte forfra på op til 264 MB. SHA-256-verifikationen og
+        // publishVerifiedDownload nedenfor er uændrede og kontrollerer
+        // stadig den samlede fil.
+        let delegate = WhisperDownloadDelegate(variant: variant)
+        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (location, response): (URL, URLResponse)
+        do {
+            (location, response) = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let task: URLSessionDownloadTask
+                    if let data = WhisperResumeStore.take(variant) {
+                        task = session.downloadTask(withResumeData: data)
+                    } else {
+                        task = session.downloadTask(with: variant.downloadURL)
+                    }
+                    delegate.begin(task, continuation: continuation)
+                    task.resume()
+                }
+            } onCancel: { delegate.cancelProducingResumeData() }
+        } catch {
+            // Selve fejlen (netværk/afbrydelse) har delegaten allerede gemt
+            // genoptagelsesdata til; sessionen lukkes af defer ovenfor.
+            throw error
+        }
         defer { try? FileManager.default.removeItem(at: location) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, GGUFHub.permittedHost(http.url),
+        guard let http = response as? HTTPURLResponse, [200, 206].contains(http.statusCode), GGUFHub.permittedHost(http.url),
               try LocalFileStore.checkedFileSize(location, maximumBytes: bytes) == bytes else { throw APIError.malformed }
         try Task.checkCancellation()
         let verification = Task.detached(priority: .utility) {
@@ -159,6 +194,120 @@ enum AgentWhisper {
     }
 }
 
+/// 14B: gemte genoptagelsesdata pr. Whisper-model, lagret som små filer
+/// under modellens egen mappe — samme idé som GGUFDownloadDelegate's
+/// `.resume-`-filer. `take` sletter ved brug, så forældede data aldrig
+/// genbruges to gange.
+private enum WhisperResumeStore {
+    static func url(for variant: AgentWhisper.Model) -> URL {
+        AgentWhisper.folder.appending(path: ".resume-" + variant.rawValue)
+    }
+
+    static func save(_ data: Data, for variant: AgentWhisper.Model) {
+        try? FileManager.default.createDirectory(at: AgentWhisper.folder, withIntermediateDirectories: true)
+        try? data.write(to: url(for: variant), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    static func take(_ variant: AgentWhisper.Model) -> Data? {
+        let path = url(for: variant)
+        defer { try? FileManager.default.removeItem(at: path) }
+        return try? Data(contentsOf: path)
+    }
+
+    static func clear(_ variant: AgentWhisper.Model) {
+        try? FileManager.default.removeItem(at: url(for: variant))
+    }
+}
+
+/// 14B: download-delegate til Whisper-modeller. Den færdige fil flyttes
+/// synkront ud af systemets midlertidige placering i
+/// `didFinishDownloadingTo` (filen er kun gyldig under kaldet), og ved
+/// fejl/afbrydelse gemmes `NSURLSessionDownloadTaskResumeData`, så næste
+/// forsøg kan fortsætte, hvor hentningen slap.
+private final class WhisperDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let variant: AgentWhisper.Model
+    private let lock = NSLock()
+    private var task: URLSessionDownloadTask?
+    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+    private var resumed = false
+    private var finishAttempted = false
+
+    init(variant: AgentWhisper.Model) { self.variant = variant }
+
+    func begin(_ task: URLSessionDownloadTask, continuation: CheckedContinuation<(URL, URLResponse), Error>) {
+        let alreadyFinished = lock.withLock { () -> Bool in
+            self.task = task
+            self.continuation = continuation
+            return finishAttempted
+        }
+        // Annullering nåede frem før opgaven blev registreret: stop den
+        // med det samme og afslut continuation i stedet for at hænge.
+        if alreadyFinished {
+            task.cancel()
+            finish(.failure(CancellationError()))
+        }
+    }
+
+    /// Annullér, så systemet leverer genoptagelsesdata tilbage i stedet
+    /// for blot at kassere den delvise fil (samme greb som GGUF-pausen).
+    func cancelProducingResumeData() {
+        let current = lock.withLock { task }
+        guard let current else {
+            finish(.failure(CancellationError()))
+            return
+        }
+        current.cancel { [weak self] data in
+            guard let self else { return }
+            if let data { self.saveResumeData(data, status: (current.response as? HTTPURLResponse)?.statusCode) }
+            self.finish(.failure(CancellationError()))
+        }
+    }
+
+    private func saveResumeData(_ data: Data, status: Int?) {
+        guard ModelTransferPolicy.keepResumeData(bytes: data.count, status: status) else {
+            WhisperResumeStore.clear(variant)
+            return
+        }
+        WhisperResumeStore.save(data, for: variant)
+    }
+
+    private func finish(_ result: Result<(URL, URLResponse), Error>) {
+        let pending: CheckedContinuation<(URL, URLResponse), Error>? = lock.withLock {
+            guard !resumed else { return nil }
+            guard let value = continuation else { finishAttempted = true; return nil }
+            resumed = true
+            continuation = nil
+            return value
+        }
+        pending?.resume(with: result)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        // Filen slettes af systemet, når kaldet returnerer — flyt den
+        // derfor straks til modellens mappe under et midlertidigt navn.
+        // Den endelige placering sker først efter SHA-256-verifikation i
+        // AgentWhisper.install via publishVerifiedDownload (uændret).
+        let staged = AgentWhisper.folder.appending(path: ".whisper-hentet-" + variant.rawValue)
+        do {
+            try FileManager.default.createDirectory(at: AgentWhisper.folder, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: staged.path) { try FileManager.default.removeItem(at: staged) }
+            try FileManager.default.moveItem(at: location, to: staged)
+            guard let response = downloadTask.response else { throw APIError.malformed }
+            finish(.success((staged, response)))
+        } catch {
+            finish(.failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let error else { return }
+        if let data = (error as? URLError)?.userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
+            saveResumeData(data, status: (task.response as? HTTPURLResponse)?.statusCode)
+        }
+        finish(.failure(error))
+    }
+}
+
 @MainActor protocol ChatWhisperRecording: AnyObject {
     func start(language: String, silenceAfter: TimeInterval?, whenFull: @escaping @MainActor () -> Void) async throws
     func finish(language: String) async throws -> String
@@ -203,6 +352,37 @@ enum AgentWhisper {
     private(set) var monitoringHeadset = false
     private var handedOff = false
     private var skipLead: TimeInterval = 0
+    private(set) var livePreview = ""
+    private var previewTask: Task<Void, Never>?
+    private var previewStop: LocalWhisperEngine.Cancellation?
+
+    private func startPreview(_ file: URL, language: String, id: UUID) {
+        guard let model = AgentWhisper.availableModels(for: language).first else { return }
+        let stop = LocalWhisperEngine.Cancellation()
+        previewStop = stop
+        let code = AgentWhisper.languageCode(language)
+        let path = model.file.path
+        previewTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                guard let self, self.active, self.revision == id, !stop.isCancelled else { return }
+                do {
+                    let text: String = try await LocalCompute.run(minimumMiB: model.minimumMemoryMiB, label: "Foreløbig tekst") {
+                        try await Task.detached(priority: .utility) {
+                            try stop.checkCancellation()
+                            let pcm = try LiveVoiceWindow.read(file)
+                            guard pcm.contains(where: { abs($0) > 0.001 }) else { return "" }
+                            let segments = LocalWhisperEngine.preview(samples: pcm, modelPath: path, language: code, cancellation: stop)
+                            return segments?.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        }.value
+                    }
+                    guard self.active, self.revision == id, !stop.isCancelled else { return }
+                    self.livePreview = text
+                } catch { if stop.isCancelled { return } }
+            }
+        }
+    }
+
     private var recorder: AVAudioRecorder?
     private var recordingURL: URL?
     private var revision = UUID()
@@ -265,6 +445,7 @@ enum AgentWhisper {
         try audio.setCategory(.record, mode: .measurement)
         try audio.setActive(true)
         try beginRecording(file: file, id: id, silenceAfter: silenceAfter, whenFull: whenFull)
+        if silenceAfter == nil { startPreview(file, language: language, id: id) }
     }
 
     fileprivate func startMonitoring(_ headset: AgentHeadsetInterruption) throws {
@@ -351,11 +532,16 @@ enum AgentWhisper {
     func finish(language: String) async throws -> String {
         guard active, !monitoringHeadset, let file = recordingURL else { throw APIError.input }
         let id = revision
+        let pendingPreview = previewTask
         releaseMic()
         processing = true
         recordingURL = nil
         let cancellation = LocalWhisperEngine.Cancellation()
-        let operation = Task { try await recognize(file, language: language, cancellation: cancellation) }
+        let operation = Task {
+            await pendingPreview?.value
+            try cancellation.checkCancellation()
+            return try await recognize(file, language: language, cancellation: cancellation)
+        }
         let stop: @Sendable () -> Void = { cancellation.cancel(); operation.cancel() }
         cancelDecode = stop
         defer {
@@ -413,6 +599,11 @@ enum AgentWhisper {
     }
 
     private func releaseMic(deactivate: Bool = true) {
+        previewStop?.cancel()
+        previewTask?.cancel()
+        previewTask = nil
+        previewStop = nil
+        livePreview = ""
         monitoringHeadset = false
         handedOff = false
         silenceMonitor?.cancel()
@@ -442,7 +633,9 @@ enum AgentWhisper {
     @ObservationIgnored private var session: Session?
     @ObservationIgnored private var transcription: Task<Void, Never>?
 
-    static func appending(_ transcript: String, to draft: String) -> String {
+    /// Ren tekstfletning uden tilstand — derfor nonisolated, så
+    /// `AgentDictationMerge` (S22) kan delegere hertil fra enhver kontekst.
+    nonisolated static func appending(_ transcript: String, to draft: String) -> String {
         let words = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return draft }
         let separator = draft.isEmpty || draft.last?.isWhitespace == true ? "" : " "
@@ -494,5 +687,40 @@ enum AgentWhisper {
         session = nil
         phase = .idle
         capture?.cancel()
+    }
+}
+
+// During recording the WAV data length may still be zero. Read only complete samples.
+enum LiveVoiceWindow {
+    static func read(_ url: URL) throws -> [Float] {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let header = [UInt8](try handle.read(upToCount: 8192) ?? Data())
+        func tag(_ i: Int) -> String { String(decoding: header[i..<(i+4)], as: UTF8.self) }
+        func number(_ i: Int, _ count: Int) -> Int {
+            header[i..<(i+count)].reversed().reduce(0) { $0 * 256 + Int($1) }
+        }
+        guard header.count >= 12, tag(0) == "RIFF", tag(8) == "WAVE" else { return [] }
+        var i = 12
+        var valid = false
+        while i + 8 <= header.count {
+            let size = number(i+4, 4)
+            if tag(i) == "fmt " {
+                guard size >= 16, i + 24 <= header.count else { return [] }
+                valid = number(i+8,2) == 1 && number(i+10,2) == 1 && number(i+12,4) == 16000 && number(i+22,2) == 16
+            } else if tag(i) == "data", valid {
+                let end = Int(try handle.seekToEnd())
+                let count = min(80000, (end - i - 8) / 2)
+                guard count >= 16000 else { return [] }
+                try handle.seek(toOffset: UInt64(end - (end % 2) - count*2))
+                let bytes = [UInt8](try handle.read(upToCount: count*2) ?? Data())
+                return stride(from: 0, to: bytes.count - 1, by: 2).map { j in
+                    let raw = UInt16(bytes[j]) | (UInt16(bytes[j+1]) << 8)
+                    return Float(Int16(bitPattern: raw)) / 32768
+                }
+            }
+            i += 8 + size + size % 2
+        }
+        return []
     }
 }

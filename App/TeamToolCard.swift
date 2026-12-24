@@ -129,7 +129,12 @@ enum TeamActionPanel: String, Identifiable {
                     } else {
                         FadedDetailText("Forbind til den parrede PC for at finde mailen og godkende et svar.")
                     }
-                case .today: AgentTodayOverview(api: api, botName: bot.name)
+                // Plan 4 runde A (01): overblikket nøgles på denne bot,
+                // så holdchattens bot ikke får hovedbottens dagsplan.
+                // Plan 5 (01B): chat-indlejring binder bevidst konstant
+                // nil som rulle-mål — kun fremhævningen virker her,
+                // fordi chattens egen visning ejer rulningen.
+                case .today: AgentTodayOverview(api: api, botName: bot.name, ownerID: bot.id, scrollTargetID: .constant(nil))
                 case .appointment: AgentAvailabilityCheck(api: api, prompt: prompt)
                 case .meeting: AgentMeetingPrep(prompt: prompt)
                 case .mailReminder:

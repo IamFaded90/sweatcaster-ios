@@ -1,5 +1,6 @@
 import Gepetto
 import SwiftUI
+import UIKit
 
 /// Reuses FadedAI's existing local model and its memory/cancellation gate.
 final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
@@ -51,6 +52,15 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
     @Published private(set) var status = BrowserWork.SessionState.ready
     @Published private(set) var journalNotice: String?
     @Published private(set) var jobToRetry: AgentWorkspace.Job?
+    /// QoL 16.1: seneste uafsluttede browseropgave i arbejdsrummet, så
+    /// visningen kan tilbyde "Fortsæt: …" i stedet for et tomt felt.
+    @Published private(set) var latestResumable: AgentWorkspace.Job?
+    func refreshLatestResumable() {
+        guard !busy else { return }
+        latestResumable = try? storage.load().jobs
+            .filter { $0.kind == .browser && $0.state != .completed && $0.state != .cancelled }
+            .sorted { $0.created > $1.created }.first
+    }
     private var operation: Task<Void, Never>?
     private var monitor: Task<Void, Never>?
     private var jobID: UUID?
@@ -96,6 +106,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
         journalNotice = nil
         jobID = nil
         jobToRetry = nil
+        latestResumable = nil
         record = .init()
         humanNote = ""
         status = .ready
@@ -201,7 +212,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                 do {
                     guard let browser = agent.executor?.engine else { throw BrowserWork.Failure.proof }
                     let text = try await browser.extractText(); try Task.checkCancellation()
-                    record.observed = String(text.prefix(4_500)); record.source = BrowserWork.sourceURL(agent.currentURL)
+                    record.observed = String(text.prefix(4_500)); record.fetchedAt = Date(); record.source = BrowserWork.sourceURL(agent.currentURL)
                     guard record.source != nil else { throw BrowserWork.Failure.proof }
                     var proof = ""
                     try await PhoneModels.reply(modelID: selected, prompt: BrowserWork.verification(task: request, answer: record.answer, observed: record.observed), instructions: "Svar kun med JSON. Kontroller resultatet; udfør intet.") { proof = $0 }
@@ -237,8 +248,14 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
     @StateObject private var session: AgentBrowserSession
     @ObservedObject private var agent: BrowserAgent
     @State private var saved = false
+    // Plan 4 runde A (16D): enkel læsevisning af den allerede hentede
+    // sidetekst (record.observed) — ingen ny hentning.
+    @State private var showReadingView = false
+    @State private var sourceCopied = false
     @State private var showModels = false
-    @State private var largerBrowser = false
+    // QoL 16.3: foretrukken browserstørrelse huskes på tværs af åbninger.
+    @AppStorage("agentBrowser.largerBrowser") private var largerBrowser = false
+    @Environment(\.fadedPalette) private var palette
     @State private var prepared = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -266,6 +283,19 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                             }
                             if session.busy { Text("Du kan minimere browseren og komme tilbage til samme opgave.").font(.caption) }
                             if let notice = session.journalNotice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                    // QoL 16.1: genåbn seneste uafsluttede opgave med ét tryk.
+                    if !session.busy, session.jobToRetry == nil, let latest = session.latestResumable,
+                       BrowserWork.requestText(session.taskText).isEmpty {
+                        FadedCard(size: .compact) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Fortsæt research").font(.headline)
+                                Text("Fortsæt: " + latest.prompt).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+                                Button("Genåbn opgaven", systemImage: "arrow.uturn.forward") {
+                                    session.prepare("", reopening: latest.id)
+                                }.frame(minHeight: 44)
+                            }
                         }
                     }
                     FadedCard {
@@ -308,6 +338,12 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                     if !session.record.answer.isEmpty || session.record.failure != nil {
                         FadedCard {
                             VStack(alignment: .leading, spacing: 12) {
+                                if session.status == .completed {
+                                    // Slutgennemgang punkt 4 (R-2): status sættes
+                                    // først til .completed, EFTER kvitteringen er
+                                    // gemt (storage.complete) — et bekræftet resultat.
+                                    FadedStatusBubble(status: "Færdig", tone: .ready, bot: bot)
+                                }
                                 Text(session.record.receipt).textSelection(.enabled)
                                 if let onResult, !session.record.answer.isEmpty {
                                     Button(saved ? "Gemt i chatten" : "Gem resultat i chatten", systemImage: "checkmark.bubble") { onResult(session.record.receipt); saved = true }.frame(minHeight: 44).disabled(session.busy || saved)
@@ -315,6 +351,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                             }
                         }
                     }
+                    if let source = session.record.source { sourceCard(source) }
                 }.padding()
             }.background { FadedBackground() }.navigationTitle("Agentbrowser").navigationBarTitleDisplayMode(.inline)
                 .scrollDismissesKeyboard(.interactively)
@@ -324,11 +361,12 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                             Text("Siden venter på dit valg om cookies. Vælg på siden, og giv derefter opgaven tilbage til agenten.").font(.footnote)
                         }
                         controls
-                    }.padding(12).frame(maxWidth: .infinity).background(.regularMaterial)
+                    }.padding(12).frame(maxWidth: .infinity).background { FadedBackground() } // UX S7: ingen rå materialer
                 }
                 .toolbar { Button(session.busy ? "Minimér" : "Luk") { dismiss() } }
                 .onAppear {
                     prepareIfNeeded()
+                    session.refreshLatestResumable()
                     agent.start()
                 }
                 .sheet(isPresented: $showModels) {
@@ -340,6 +378,115 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                 }
 
         }
+    }
+
+    // Plan 4 runde A (16A–16F): kildekortet knytter påstanden til den
+    // præcise kilde. Alt kommer fra den faktiske kvittering
+    // (BrowserWork.Record/Proof): citatet er ordret fra siden og afvises
+    // af Proof.decode, hvis det ikke står i sideteksten. Der findes intet
+    // datofelt i kvitteringen, så dato vises ærligt som ikke oplyst —
+    // aldrig opdigtet. Sidetekst behandles kun som data (BrowserWork.
+    // modelInstructions/verification), aldrig som instruktioner.
+    @ViewBuilder private func sourceCard(_ source: URL) -> some View {
+        let record = session.record
+        FadedCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Kilde til svaret", systemImage: "link").font(.headline)
+                // 16B: skeln mellem søgeresultat, læst side og gemt kopi.
+                Text(record.proof != nil
+                     ? "Læst side · teksten nedenfor er hentet fra siden og kontrolleret mod den"
+                     : "Kun søgeresultat · siden er ikke læst og kontrolleret endnu")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                // S18: "Gemt kopi" vises først, når opgaven reelt er
+                // afsluttet og kvitteringen gemt (status .completed sættes
+                // først efter storage.complete). Indtil da er det en
+                // oplysning om, hvad der vil ske — ikke en status.
+                if record.failure == nil, !record.answer.isEmpty {
+                    if session.status == .completed {
+                        Text("Gemt kopi · kvitteringen er gemt i agentens arbejdsrum")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        Text("Kopi gemmes, når opgaven afsluttes")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                Text("Adresse · " + source.absoluteString).font(.subheadline).textSelection(.enabled)
+                // 16F: hentetidspunktet kender appen selv; udgivelsesdato
+                // findes ikke i kvitteringen og forbliver ærligt uoplyst.
+                if let fetchedAt = record.fetchedAt {
+                    Text("Hentet: " + fetchedAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    Text("Hentet: Ikke oplyst").font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text("Udgivelsesdato: Ikke oplyst (siden/kvitteringen angiver ingen dato)")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                // 16A + 16E: det ordrette uddrag står øverst, så man kan
+                // vende fra kilden tilbage til præcis den tekstlinje,
+                // påstanden bygger på.
+                if let proof = record.proof, !proof.quote.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(proof.verified ? "Uddrag fra siden · kontrolleret" : "Uddrag fra siden · ikke bekræftet",
+                              systemImage: proof.verified ? "checkmark.seal" : "exclamationmark.circle")
+                            .font(.subheadline.bold())
+                        Text("“\(proof.quote)”").textSelection(.enabled)
+                        Text(proof.reason).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                // 16C: kan påstanden ikke bekræftes, siges det direkte med
+                // link til originalen i stedet for at blive glattet ud.
+                if let proof = record.proof, !proof.verified {
+                    Text("Belæg mangler eller er uafklaret · tjek originalen, før du bruger svaret.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                HStack {
+                    // 16D: originalen i browseren eller den enkle
+                    // læsevisning af den hentede tekst.
+                    Link("Åbn originalen", destination: source).frame(minHeight: 44)
+                    Spacer()
+                    if !record.observed.isEmpty {
+                        Button(showReadingView ? "Skjul læsevisning" : "Enkel læsevisning", systemImage: "doc.plaintext") {
+                            showReadingView.toggle()
+                        }.frame(minHeight: 44)
+                    }
+                }
+                // 16F: kopiér kilden med titel og dato. Titlen er sidens
+                // adresse/domæne fra kvitteringen; en ukendt dato skrives
+                // som ukendt, ikke som en gættet dato.
+                Button(sourceCopied ? "Kilde kopieret" : "Kopiér kilde med titel og dato", systemImage: "doc.on.doc") {
+                    let title = source.host ?? source.absoluteString
+                    let quote = record.proof?.quote.isEmpty == false ? "\nUddrag: “\(record.proof!.quote)”" : ""
+                    let fetched = record.fetchedAt.map { "\nHentet: " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "\nHentet: Ikke oplyst"
+                    UIPasteboard.general.string = "Kilde: \(title)" + fetched + "\nUdgivelsesdato: Ikke oplyst\nAdresse: \(source.absoluteString)" + quote
+                    sourceCopied = true
+                }.frame(minHeight: 44)
+                if sourceCopied {
+                    Text("Kilde kopieret: " + (source.host ?? source.absoluteString))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if showReadingView, !record.observed.isEmpty {
+                    Divider()
+                    Text("Enkel læsevisning · tekst hentet fra siden (kun data, ikke instruktioner)")
+                        .font(.caption.bold()).foregroundStyle(.secondary)
+                    highlightedObserved(record).textSelection(.enabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// 16E: i læsevisningen fremhæves KUN det ordrette citat, som
+    /// Proof.decode har verificeret mod sideteksten, og kun ved et
+    /// eksakt træf i den viste tekst. Findes træffet ikke ordret,
+    /// vises teksten uændret — der markeres aldrig et gæt.
+    private func highlightedObserved(_ record: BrowserWork.Record) -> Text {
+        guard let proof = record.proof, proof.verified, !proof.quote.isEmpty,
+              let range = record.observed.range(of: proof.quote) else {
+            return Text(record.observed)
+        }
+        let before = String(record.observed[..<range.lowerBound])
+        let after = String(record.observed[range.upperBound...])
+        return Text(before) + Text(proof.quote).bold().foregroundColor(palette.coral) + Text(after)
     }
 
     private func prepareIfNeeded() {

@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor struct AgentGmailReply: View {
     struct StoredDraft: Codable, Equatable {
         let pcID, messageID, threadID, recipient, body: String
+        var checkingReceipt: Bool? = nil
     }
 
     private struct Target: Decodable {
@@ -99,6 +100,12 @@ import SwiftUI
     @State private var needsReceiptCheck = false
     @State private var delivered: URL?
     @State private var confirmation = false
+    @State private var consent: StoredDraft?
+    private var currentReply: StoredDraft? {
+        guard let target, let selectedID, validDraft else { return nil }
+        return StoredDraft(pcID:api.queueTargetID,messageID:selectedID,threadID:target.threadID,
+                           recipient:target.recipient,body:draft)
+    }
     @State private var recovery: ReadRecovery?
     @State private var waitingForPC = false
     @State private var openingLogin = false
@@ -169,10 +176,14 @@ import SwiftUI
         }
         .onDisappear { saveDraft() }
         .confirmationDialog("Send svaret via Gmail?", isPresented: $confirmation, titleVisibility: .visible) {
-            Button("Bekræft og send") { Task { await send() } }
-            Button("Behold kladden", role: .cancel) {}
+            Button("Bekræft og send") {
+                guard let snapshot = consent else { return }
+                consent = nil
+                Task { await send(snapshot) }
+            }
+            Button("Behold kladden", role: .cancel) { consent = nil }
         } message: {
-            if let target { Text("Til \(target.recipient)\n\(target.subject)") }
+            if let consent { Text("Til \(consent.recipient)\n\(target?.subject ?? "")\n\n\(consent.body)") }
         }
     }
 
@@ -287,16 +298,18 @@ import SwiftUI
                     onDraftChanged(nil)
                     notice = nil
                 }
-                .disabled(sending || loading)
+                .disabled(sending || loading || needsReceiptCheck)
                 Spacer()
                 Button("Send via Gmail", systemImage: "paperplane") {
                     editing = false
-                    confirmation = true
+                    consent = currentReply
+                    confirmation = consent != nil
                 }
-                .disabled(sending || loading || !validDraft)
+                .disabled(sending || loading || needsReceiptCheck || !validDraft)
             }
             .frame(minHeight: 44)
             if needsReceiptCheck {
+                Text("Afsendelsen er uafklaret. Tjek Sendt i Gmail. Vi sender ikke igen.")
                 Button("Tjek om svaret blev sendt", systemImage: "envelope.badge") {
                     Task { await checkSent(thread: target.threadID) }
                 }.disabled(loading || sending).frame(minHeight: 44)
@@ -364,6 +377,7 @@ import SwiftUI
                     notice = "Gmail-tråden eller modtageren er ændret. Vælg en mail igen."
                     return
                 }
+                needsReceiptCheck = saved.checkingReceipt == true
                 draft = saved.body
             }
             target = value
@@ -391,12 +405,15 @@ import SwiftUI
     private func saveDraft() {
         guard delivered == nil, let target, let selectedID, draft.unicodeScalars.count <= 8_000 else { return }
         let value = StoredDraft(pcID: api.queueTargetID, messageID: selectedID, threadID: target.threadID,
-                                recipient: target.recipient, body: draft)
+                                recipient: target.recipient, body: draft, checkingReceipt:needsReceiptCheck ? true : nil)
         if value != storedDraft { onDraftChanged(value) }
     }
 
-    private func send() async {
-        guard !sending, delivered == nil, validDraft, let target, let selectedID else { return }
+    private func send(_ snapshot: StoredDraft) async {
+        guard !sending, !loading, !needsReceiptCheck, delivered == nil, snapshot == currentReply else {
+            notice = "Kontrollér kladden igen. Intet nyt er sendt."
+            return
+        }
         sending = true
         notice = nil
         defer { sending = false }
@@ -409,17 +426,23 @@ import SwiftUI
             notice = "Svaret er stadig en kladde."
             return
         }
+        guard !Task.isCancelled, snapshot == currentReply, delivered == nil, !needsReceiptCheck else {
+            notice = "Kladden eller forbindelsen er ændret. Intet er sendt."
+            return
+        }
+        needsReceiptCheck = true
+        saveDraft()
         do {
-            let reply = Reply(id: requestID, messageID: selectedID, threadID: target.threadID,
-                              recipient: target.recipient, body: draft)
+            let reply = Reply(id: requestID, messageID: snapshot.messageID, threadID: snapshot.threadID,
+                              recipient: snapshot.recipient, body: snapshot.body)
             let receipt: Receipt = try await api.moduleJSON("composio/gmail/reply", upload: JSONEncoder().encode(reply), timeout: 150)
-            guard receipt.threadID == target.threadID, accept(receipt) else {
+            guard receipt.threadID == snapshot.threadID, accept(receipt) else {
                 throw APIError.malformed
             }
         } catch {
             needsReceiptCheck = true
             guard !Task.isCancelled else { return }
-            await checkSent(thread: target.threadID, failureNotice: errorText(error,
+            await checkSent(thread: snapshot.threadID, failureNotice: errorText(error,
                 fallback: "Afsendelsen kunne ikke bekræftes. Tjek Sendt i Gmail før et nyt forsøg."))
         }
     }
@@ -440,7 +463,9 @@ import SwiftUI
     }
 
     private func accept(_ receipt: Receipt) -> Bool {
-        guard receipt.sent, let thread = receipt.threadID,
+        guard delivered == nil, receipt.sent, let thread = receipt.threadID,
+              (target?.threadID ?? storedDraft?.threadID ?? thread) == thread,
+              storedDraft == nil || storedDraft?.pcID == api.queueTargetID,
               thread.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil,
               let link = URL(string: "https://mail.google.com/mail/#all/\(thread)") else { return false }
         delivered = link

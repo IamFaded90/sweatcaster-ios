@@ -22,7 +22,7 @@ import CoreMLLLM
         _session = State(initialValue: AgentTranslationSession(original: original))
     }
 
-    private var models: [PhoneModels.TextOption] { PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) } }
+    private var models: [PhoneModels.TextOption] { FadedModelRegistry.installedText }
 
     private var canUseRiva: Bool { allowsCloud && nvidia.enabled }
     private var usesRiva: Bool { model == NvidiaCloud.translationModel }

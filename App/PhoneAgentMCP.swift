@@ -136,3 +136,106 @@ private actor PhoneAgentTransport: MCP.Transport {
         continuation.yield(try JSONSerialization.data(withJSONObject: response))
     }
 }
+
+/// A disposable, in-memory run of the production Swift loop and MCP transport.
+/// The only data source is a fixed fixture. No app account, files, network,
+/// preferences or action tools are reachable through this executor.
+@MainActor enum PhoneLocalAgentTrial {
+    enum Sample: String, CaseIterable {
+        case arithmetic = "Beregning"
+        case attachment = "Bilag og beregning"
+        case resume = "Genoptagelse"
+        var goal: String {
+            switch self {
+            case .arithmetic: return "Brug en beregning til at gange 37 med 84. Svar kun med tallet uden tusindtalsseparator."
+            case .attachment: return "Læs bilaget og beregn samlet pris med levering. Svar kun med tallet i kroner."
+            case .resume: return "Beregn 28 gange 31. Svar kun med tallet."
+            }
+        }
+        var expected: Int {
+            switch self {
+            case .arithmetic: return 3108
+            case .attachment: return 643
+            case .resume: return 868
+            }
+        }
+        var steps: [String] {
+            self == .attachment ? ["source_read", "calculator"] : ["calculator"]
+        }
+    }
+
+    struct Outcome {
+        let correct: Bool
+        let modelSelectedSteps: Bool
+        let resumed: Bool
+        let reason: String
+    }
+
+    static func run(_ sample: Sample, model: String, generate: PhoneAgentLoop.Model) async throws -> Outcome {
+        let store = try AgentTaskStore()
+        let input = sample == .attachment ? "Lampen koster 596 kr. Levering koster 47 kr." : ""
+        var start = AgentRecord(owner: UUID(), goal: sample.goal, model: model, context: input, instructions: "Svar på dansk.")
+        start.hasSharedFile = !input.isEmpty
+        start.requiresEvidence = true
+        try store.save(start)
+        let id = start.id, owner = start.owner
+        let tools: [AgentToolSpec] = sample == .attachment ? [AgentSourceAccess.sourceSpec, .calculator] : [.calculator]
+        var chosen = Set<UUID>()
+        var interrupted = false
+        var calls = 0
+        func execute() async throws -> AgentRecord {
+            let loop = PhoneAgentLoop(store: store)
+            loop.selectedCall = { chosen.insert($0) }
+            return try await loop.run(id, tools: tools, model: { prompt, rules in
+                try Task.checkCancellation()
+                let current = try store.load(id, owner: owner)
+                if sample == .resume && !interrupted && current.receipts.contains(where: { $0.verified && $0.tool == "calculator" }) {
+                    interrupted = true
+                    throw CancellationError()
+                }
+                calls += 1
+                guard calls <= 10 else { throw PhoneAgentError.invalid("Grænsen for modelkald er nået.") }
+                return try await generate(prompt, rules)
+            }, execute: { call, task in
+                try Task.checkCancellation()
+                guard task.id == id, task.owner == owner else { throw PhoneAgentError.missing }
+                return try await PhoneAgentMCP.call(call, task: task, specs: tools) { action, _ in
+                    let output: String
+                    switch action.tool {
+                    case "source_read" where sample == .attachment:
+                        output = try AgentSourceAccess.attachment(input, input: action.input)
+                    case "calculator":
+                        guard let value = AgentCalculator.calculate(action.input) else { throw PhoneAgentError.missing }
+                        output = String(value)
+                    default: throw PhoneAgentError.missing
+                    }
+                    return AgentReceipt(call: action, output: output, verified: true)
+                }
+            }, useMemory: false, planning: true, compactProfile: true)
+        }
+        var task = try await execute()
+        try Task.checkCancellation()
+        var resumed = false
+        if interrupted, task.state == .paused, let saved = task.currentReceipts.first,
+           try store.load(id, owner: owner) == task {
+            task = try await execute()
+            try Task.checkCancellation()
+            resumed = task.currentReceipts.filter { $0.id == saved.id } == [saved]
+        }
+        let work = task.currentReceipts
+        let exact = work.map(\.tool) == sample.steps && work.allSatisfy { $0.verified && !$0.changesData }
+        let selected = exact && work.allSatisfy { chosen.contains($0.id) }
+        let value = work.last.flatMap { Double($0.output) }
+        let correct = task.state == .completed && task.id == id && task.owner == owner &&
+            exact && value == Double(sample.expected) &&
+            task.answer.trimmingCharacters(in: .whitespacesAndNewlines) == String(sample.expected) &&
+            (sample != .resume || resumed)
+        let reason: String
+        if task.state != .completed { reason = String(task.message.prefix(120)) }
+        else if !exact { reason = "Afvigende værktøjstrin" }
+        else if sample == .resume && !resumed { reason = "Genoptagelse ikke bekræftet" }
+        else if !correct { reason = "Afvigende tal eller svarformat" }
+        else { reason = selected ? "Modellen valgte trinene" : "Motoren hjalp med trinene" }
+        return Outcome(correct: correct, modelSelectedSteps: selected, resumed: resumed, reason: reason)
+    }
+}

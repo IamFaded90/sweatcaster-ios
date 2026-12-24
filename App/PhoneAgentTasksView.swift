@@ -98,6 +98,27 @@ import UIKit
                 if let notice = agent.notice { Text(notice).foregroundStyle(.secondary) }
             }
             if tab == 0 {
+                // Board 01, screen 04: measured progress and pending approvals
+                // above the task list. Counts come only from this bot's actual
+                // task states; a task counts as done only in .completed state,
+                // never from a single receipt on an unfinished result.
+                let mine = agent.records.filter { $0.owner == owner }
+                if !mine.isEmpty {
+                    let done = mine.filter { $0.state == .completed }.count
+                    let active = mine.filter { $0.state == .running || $0.state == .queued }.count
+                    let waiting = mine.filter { $0.state == .awaitingApproval || $0.state == .needsHelp || $0.state == .paused }.count
+                    Section("Status") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ProgressView(value: Double(done), total: Double(mine.count))
+                            Text("\(done) færdige · \(active) i gang eller i kø · \(waiting) venter")
+                                .font(.caption).foregroundStyle(.secondary)
+                            if waiting > 0 {
+                                Button("Se dem, der venter på dig") { focus = 1 }
+                                    .frame(minHeight: 44)
+                            }
+                        }
+                    }
+                }
                 Section("Giv FadedAI en opgave") {
                     TextField("Hvad skal jeg ordne?", text: $draft, axis: .vertical)
                     Button("Start på iPhone", systemImage: "play.fill") {
@@ -136,6 +157,12 @@ import UIKit
                         }
                         if task.state == .running || task.state == .queued { Button("Stop og gem", systemImage: "pause") { agent.stop(task.id) } }
                         else { Button("Slet opgave", systemImage: "trash", role: .destructive) { deleting = task } }
+                        // Ekstra friktion (09): et gemt dokument (Page)
+                        // kan åbnes direkte fra listen i seneste version
+                        // — samme genbrugte visning som fra chatten
+                        // (PhoneTaskPageResult) — uden først at åbne
+                        // opgavedetaljen.
+                        PhoneTaskPageResult(task: task, owner: owner)
                     }
                 }
                 Section("Dine eksisterende opgaver") {
@@ -252,6 +279,7 @@ import UIKit
                     if agent.queuedMessages[id]?.kind != .correction {
                         PhoneStepActions(task: task)
                         PhoneServiceRepairLink(task: task)
+                        AgentConnectPrompt(task: task)
                     }
                     if let method = AgentSkillLibrary.Recipe.selected(in: task.goal), task.readOnlyTurn != true {
                         PhoneMethodProgress(method: method, task: task)
@@ -263,6 +291,29 @@ import UIKit
                 .onAppear { reviews = (try? agent.reviewReceipts(for: task)) ?? [] }
                 .onChange(of: agent.records.map(\.id)) { _, _ in
                     reviews = (try? agent.reviewReceipts(for: task)) ?? []
+                }
+                // Plan 4 runde A (09A): resultatet og den næste handling
+                // står før al teknisk log. Teksten kommer kun fra opgavens
+                // egne felter (svar, delresultat, tilstand) — en enkelt
+                // kvittering alene markerer aldrig opgaven som færdig.
+                if !task.answer.isEmpty || task.state == .awaitingApproval || task.state == .paused || task.state == .needsHelp {
+                    Section("Resultat og næste handling") {
+                        if task.state == .awaitingApproval {
+                            Label("Næste handling · Gennemgå den ventende handling nedenfor og godkend eller afvis den.", systemImage: "hand.raised")
+                        } else if !task.answer.isEmpty {
+                            Text(task.answer).textSelection(.enabled)
+                            Text(task.state == .completed
+                                 ? "Næste handling · Ingen — opgaven er færdig. Du kan arbejde videre nederst på siden."
+                                 : "Næste handling · Opgaven er ikke færdig endnu. Fortsæt den nedenfor — færdige trin gentages ikke.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            if task.chatResult != task.message {
+                                Text(task.chatResult).textSelection(.enabled)
+                            }
+                            Text("Næste handling · Prøv kun det fejlede trin igen, eller fortsæt opgaven nedenfor. Delresultatet ovenfor bevares.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 if let queued = agent.queuedMessages[id], queued.owner == owner {
                     PhoneNextMessageView(task: task, item: queued)
@@ -310,7 +361,7 @@ import UIKit
                         if let provider = task.cloudProvider { Text("Godkendt cloud: " + provider) }
                         else if agent.queuedMessages[id] != nil { Label(task.model, systemImage: "lock") }
                         else { Picker("Lokal model", selection: $chosenModel) {
-                            ForEach(PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }) { option in Text(option.name).tag(option.id) }
+                            ForEach(FadedModelRegistry.installedText) { option in Text(option.name).tag(option.id) }
                         } }
                         if let reviewer = task.localReviewerID, task.state == .paused || task.state == .needsHelp,
                            task.cloudProvider == nil, task.isSharedExcerpt != true {
@@ -367,6 +418,11 @@ import UIKit
                 if owner != VillageBot.lumiID, AgentMemoryReview.canReview(task), PhoneAgentToolAccess.allowed("memory_search", owner: owner) {
                     Section("Hukommelse") {
                         PhoneTaskStyleLesson(task: task)
+                        if AgentMemoryReview.hasPreferenceCandidate(task),
+                           PhoneAgentToolAccess.allowed("memory_remember", owner: owner) {
+                            PhoneTaskPreferenceSuggestion(task: task)
+                                .id("\(task.owner):\(task.id):\(task.runID):\(task.revision ?? 0)")
+                        }
                         NavigationLink {
                             PhoneMemoryReviewPanel(taskID: id, owner: owner)
                         } label: { Label("Foreslå hvad jeg skal huske", systemImage: "brain") }
@@ -445,7 +501,8 @@ import UIKit
             }
         }.scrollContentBackground(.hidden).background { FadedBackground() }.navigationTitle("Opgave").onAppear { if let task { chosenModel = task.model } }
             .sheet(item: $workflowSource) { source in
-                AgentWorkflowReview(steps: source.steps, owner: owner, lesson: source.suggestion.lesson) { name, steps, rule in
+                AgentWorkflowReview(steps: source.steps, owner: owner, lesson: source.suggestion.lesson,
+                                    recovery: source.suggestion.recovered) { name, steps, rule in
                     guard let task, let current = reusableSource(task), current.id == source.id,
                           current.revision == source.revision, current.suggestion == source.suggestion else {
                         throw PhoneAgentError.invalid("Opgaven er ændret. Luk kladden, og gennemgå trinnene igen.")
@@ -466,12 +523,14 @@ import UIKit
     private func reusableSource(_ task: AgentRecord) -> WorkflowSource? {
         func eligible(_ item: AgentRecord) -> Bool {
             item.owner == owner && item.cloudProvider == nil && item.isSharedExcerpt != true &&
-                item.isTeamSummary != true && item.deletedResults.isEmpty && item.resultsChecked
+                item.isTeamSummary != true && item.parentTaskID == nil && item.contextOnlyTurn != true &&
+                item.readOnlyTurn != true && item.rejectedCalls?.isEmpty != false &&
+                item.deletedResults.isEmpty && item.resultsChecked
         }
         guard owner != VillageBot.lumiID, eligible(task) else { return nil }
         func trace(_ item: AgentRecord) -> AgentSkillLibrary.MethodTrace {
             .init(id: item.id, owner: item.owner, checked: item.resultsChecked,
-                  current: item.currentReceipts.map(\.tool),
+                  current: item.currentReceipts.filter { $0.verified }.map(\.tool),
                   attempts: item.receipts.map { receipt in
                       (tool: receipt.tool, verified: receipt.verified)
                   })
@@ -518,6 +577,61 @@ import UIKit
                 }.id("\(task.owner):\(task.id):\(task.revision ?? 0)")
             }
         }
+    }
+}
+
+/// Local preview only. A task may acknowledge a preference without
+/// authorizing the agent to write it into other conversations.
+@MainActor private struct PhoneTaskPreferenceSuggestion: View {
+    let task: AgentRecord
+    @ObservedObject private var agent = PhoneAgentCoordinator.shared
+    @State private var review: AgentMemoryReview.Context?
+    @State private var suggestion: AgentMemoryReview.Proposal?
+    @State private var notice: String?
+    @State private var dismissed = false
+
+    private var allowed: Bool {
+        PhoneAgentToolAccess.allowed("memory_search", owner: task.owner) &&
+            PhoneAgentToolAccess.allowed("memory_remember", owner: task.owner)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let suggestion, let review, allowed {
+                Label("Kun hos denne AI", systemImage: "brain").font(.caption)
+                if let before = suggestion.current {
+                    LabeledContent("Gemt", value: before.text)
+                }
+                Text(suggestion.evidence)
+                HStack {
+                    Button(suggestion.current == nil ? "Husk mit valg" : "Erstat mit valg") {
+                        do {
+                            guard allowed, let store = agent.store else { throw PhoneAgentError.missing }
+                            try store.approveMemoryReview(suggestion, in: review, owner: task.owner)
+                            notice = "Gemt. Du kan rette eller slette valget i opgavernes hukommelse."
+                            agent.reload()
+                        } catch { notice = error.localizedDescription }
+                        dismissSuggestion()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("Spring over") { dismissSuggestion() }.buttonStyle(.borderless)
+                }
+            }
+            if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+        }
+        .onAppear {
+            guard allowed, !dismissed, let store = agent.store,
+                  let snapshot = try? store.memoryReviewContext(taskID: task.id, owner: task.owner),
+                  snapshot.revision == (task.revision ?? 0), snapshot.runID == task.runID else { return }
+            review = snapshot
+            suggestion = AgentMemoryReview.automaticProposal(in: snapshot)
+        }
+    }
+
+    private func dismissSuggestion() {
+        dismissed = true
+        suggestion = nil
+        review = nil
     }
 }
 
@@ -799,6 +913,9 @@ import UIKit
     let owner: UUID
     @State private var access: AgentToolPolicy
     @State private var query = ""
+    // Plan 4 runde A (02D): tidspunkt for seneste genforbindelse/tjek af
+    // værktøjslisten, så det kan ses, at listen er frisk.
+    @State private var lastChecked: Date?
     @Environment(\.scenePhase) private var phase
 
     init(owner: UUID) {
@@ -812,12 +929,25 @@ import UIKit
 
     var body: some View {
         let catalog = access.catalog(PhoneAgentTools.specs, web: AgentInternetTools.phoneWebAvailable,
-                                     mail: AgentInternetTools.phoneAvailable)
+                                     mail: AgentInternetTools.phoneMailAvailable)
         let active = Set(catalog.map(\.name))
         List {
             Section {
                 Label("\(active.count) af \(PhoneAgentTools.specs.count) i værktøjslisten", systemImage: "iphone")
                     .font(.headline)
+                Text("Server · denne iPhone (lokale værktøjer). Listen viser de værktøjer, der faktisk er fundet til denne AI, grupperet efter område.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                // 02D: genforbindelse samme sted som listen — politik og
+                // tilgængelighed læses igen med det samme, uden at udførte
+                // trin eller fravalg ændres.
+                Button("Genforbind og tjek værktøjerne igen", systemImage: "arrow.clockwise") {
+                    reload()
+                    lastChecked = .now
+                }.frame(minHeight: 44)
+                if let lastChecked {
+                    Text("Sidst tjekket " + lastChecked.formatted(date: .omitted, time: .standard))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text("Valgene gælder straks for denne AIs opgaver på iPhone. Når du slår et værktøj fra, stopper vi dens igangværende opgaver. Allerede udførte trin og tidligere svar bevares.")
                 Text("iOS kan bede om adgang. Internet kræver netværk, og Gmail kræver en tilsluttet konto. En handling mærket »Kræver dit ja« venter på din godkendelse.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -1138,10 +1268,18 @@ import UIKit
     @ObservedObject private var coordinator = PhoneAgentCoordinator.shared
     @State private var selected: Selected?
 
+    // Ekstra friktion (02): et fejlet opslag kan prøves igen direkte i
+    // chatlinjen — samme genbrugte genoptagelse som PhoneStepActions
+    // (kun det fejlede trin, kvitteringer bevares) — i stedet for først
+    // at åbne opgavedetaljen.
+    @State private var retryProblem: String?
+
     var body: some View {
         VStack(spacing: 0) {
             if let id, let task = coordinator.records.first(where: { $0.id == id && $0.owner == owner }),
-               [.queued, .running, .awaitingApproval].contains(task.state) {
+               [.queued, .running, .awaitingApproval].contains(task.state)
+                || ((task.state == .paused || task.state == .needsHelp)
+                    && task.retryableRead(using: PhoneAgentToolAccess.catalog(owner: owner)) != nil) {
                 HStack(spacing: FadedSpacing.s) {
                     Image(systemName: task.state == .awaitingApproval ? "hand.raised" : "list.bullet.rectangle")
                         .accessibilityHidden(true)
@@ -1150,13 +1288,22 @@ import UIKit
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAddTraits(.updatesFrequently)
+                    if (task.state == .paused || task.state == .needsHelp),
+                       let call = task.retryableRead(using: PhoneAgentToolAccess.catalog(owner: owner)) {
+                        Button("Prøv det fejlede trin igen", systemImage: "arrow.clockwise") {
+                            do { try coordinator.continueStep(task, action: .retry(call.id)); retryProblem = nil }
+                            catch { retryProblem = error.localizedDescription }
+                        }
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                    }
                     Button(task.state == .awaitingApproval ? "Se handling" : "Ret opgaven",
                            systemImage: task.state == .awaitingApproval ? "arrow.right" : "pencil") {
                         selected = Selected(id: task.id, owner: task.owner)
                     }
                     .labelStyle(.iconOnly)
                     .frame(minWidth: 44, minHeight: 44)
-                    if task.state != .awaitingApproval {
+                    if task.state != .awaitingApproval && task.state != .paused && task.state != .needsHelp {
                         Button("Stop og gem", systemImage: "pause.circle") { coordinator.stop(id) }
                             .labelStyle(.iconOnly)
                             .frame(minWidth: 44, minHeight: 44)
@@ -1167,6 +1314,11 @@ import UIKit
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                 .padding(.horizontal, FadedSpacing.edge)
                 .padding(.top, FadedSpacing.xs)
+                if let retryProblem {
+                    Text(retryProblem).font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, FadedSpacing.edge)
+                }
             }
         }
         .sheet(item: $selected) { target in
@@ -1844,6 +1996,16 @@ import UIKit
 
 @MainActor private struct PhoneRouteProgress: View {
     let task: AgentRecord
+    // Plan 4 runde A (02A): trinene er motorens faktiske trin
+    // (task.workTimeline fra rigtige kvitteringer — intet opdigtet og
+    // ingen hårdkodede spørgsmål). Mens opgaven kører eller venter, står
+    // listen åben, så et sammensat spørgsmål kan følges trin for trin;
+    // bagefter kan den foldes sammen.
+    @State private var expanded: Bool
+    init(task: AgentRecord) {
+        self.task = task
+        _expanded = State(initialValue: task.state != .completed)
+    }
     private func describe(_ phase: AgentRecord.Stage.Phase) -> (String, String) {
         switch phase {
         case .suggested: return ("Foreslået", "circle.dotted")
@@ -1855,7 +2017,10 @@ import UIKit
         }
     }
     var body: some View {
-        DisclosureGroup("Arbejdsplan") {
+        let timeline = task.workTimeline
+        let confirmed = timeline.filter { $0.phase == .verified }.count
+        let title = timeline.isEmpty ? "Arbejdsplan" : "Arbejdsplan · \(confirmed) af \(timeline.count) trin bekræftet"
+        DisclosureGroup(title, isExpanded: $expanded) {
             if let plan = task.workPlan {
                 Text(plan.planSource == "model" ? "Planlægning · modellens forslag" : "Trin fra opgavens krav")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1864,13 +2029,30 @@ import UIKit
                 }
             }
             let delivered = Set(task.deliverySteps.map(\.id))
-            ForEach(task.workTimeline) { stage in
+            ForEach(timeline) { stage in
                 let status = describe(stage.phase)
                 let title = PhoneAgentTools.specs.first(where: { $0.name == stage.name })?.title ?? stage.name
                 Label {
                     VStack(alignment: .leading) {
                         Text(title)
                         Text(stage.role + " · " + status.0).font(.caption).foregroundStyle(.secondary)
+                        if let ms = task.currentReceipts.last(where: { $0.id.uuidString == stage.id })?.receivedAtMilliseconds {
+                            let date = Date(timeIntervalSince1970: Double(ms) / 1_000)
+                            Text("Registreret " + date.formatted(date: .abbreviated, time: .standard))
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        // 02B: kilde, tilladelse og konsekvens ved hvert
+                        // trin — fra værktøjets egen specifikation og den
+                        // faktiske tilladelse for denne bot, ikke gæt.
+                        if let spec = PhoneAgentTools.specs.first(where: { $0.name == stage.name }) {
+                            Text("Kilde · " + spec.summary)
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text("Tilladelse · " + (PhoneAgentToolAccess.allowed(stage.name, owner: task.owner) ? "Tilladt for denne AI" : "Ikke tilladt for denne AI")
+                                 + (spec.approval ? " · kræver dit ja før kørsel" : ""))
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text("Konsekvens · " + (spec.changesData ? "Kan ændre data" : "Kun læsning · ændrer ikke data"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         if delivered.contains(stage.id) {
                             Label("Brugt i resultatet", systemImage: "link")
                                 .font(.caption.weight(.medium))
@@ -2488,8 +2670,27 @@ import UIKit
     var liveAnswer = true
     var privatePresentation = false
     var separateTaskButton = false
+    var showsToolActivity = false
     @ObservedObject private var agent = PhoneAgentCoordinator.shared
     @State private var show = false
+
+    // A receipt confirms an individual tool call, never the entire reply.
+    // Older revisions and deleted results cannot count toward this answer.
+    static func receiptSummary(_ task: AgentRecord) -> String? {
+        guard task.state == .completed else { return nil }
+        if task.hasUncertainChange { return "En ændring er ikke bekræftet" }
+        let receipts = task.currentReceipts
+        guard !receipts.isEmpty else { return nil }
+        if receipts.contains(where: { task.deletedResults.contains($0.id) }) {
+            return "En del af grundlaget er slettet"
+        }
+        let count = receipts.filter(\.verified).count
+        if count == receipts.count {
+            return count == 1 ? "1 bekræftet værktøjskald" : "\(count) bekræftede værktøjskald"
+        }
+        return "\(count) af \(receipts.count) værktøjskald bekræftet"
+    }
+
     var body: some View {
         if let task = agent.records.first(where: { $0.id == id && $0.owner == owner }) {
             VStack(alignment: .leading, spacing: 10) {
@@ -2498,7 +2699,7 @@ import UIKit
                         ChatTranscriptView(reply: task.answer, privatePresentation: privatePresentation,
                                            streaming: task.state == .running)
                         if task.state == .completed, owner != VillageBot.lumiID, task.deletedResults.isEmpty,
-                           !task.hasUncertainChange, task.answer.utf8.count >= 220 {
+                           !task.hasUncertainChange, task.answer.utf8.count >= 220 || task.deliveredDocumentID != nil {
                             PhoneCanvasButton(task: task)
                         }
                     }
@@ -2507,7 +2708,7 @@ import UIKit
                     }
                     PhoneTaskPageResult(task: task, owner: owner)
                     PhoneWebEvidenceList(task: task, owner: owner)
-                    if !task.stages.isEmpty && (task.state != .completed || task.stages.count > 1) {
+                    if !task.stages.isEmpty && (task.state != .completed || task.stages.count > 1 || showsToolActivity) {
                         PhoneRouteProgress(task: task)
                     }
                     if (task.state == .completed || task.state == .needsHelp),
@@ -2525,6 +2726,10 @@ import UIKit
                         Text(task.message).font(.subheadline.weight(.medium))
                             .accessibilityAddTraits(.updatesFrequently)
                     }
+                    if liveAnswer, showsToolActivity, task.stages.isEmpty, let summary = Self.receiptSummary(task) {
+                        Label(summary, systemImage: "list.bullet.rectangle")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 } else {
                     Button { show = true } label: {
                         Label(task.message, systemImage: task.state == .awaitingApproval ? "hand.raised" : "checklist")
@@ -2534,7 +2739,7 @@ import UIKit
                 if liveAnswer, agent.queuedMessages[id]?.kind != .correction {
                     PhoneStepActions(task: task)
                 }
-                if !separateTaskButton || task.state != .completed {
+                if liveAnswer && (!separateTaskButton || task.state != .completed) {
                     Text("Senest registreret " + task.updated.formatted()).font(.caption).foregroundStyle(.secondary)
                 }
             }.sheet(isPresented: $show) {
@@ -2723,8 +2928,11 @@ import UIKit
     var body: some View {
         if task.currentReceipts.contains(where: { $0.tool == "web_search" || $0.tool == "web_read" }) {
             let evidence = AgentWebEvidence(task: task, owner: owner)
-            let read = evidence.read.compactMap(AssistantWatchRequest.url)
-            let found = evidence.foundOnly.compactMap(AssistantWatchRequest.url)
+            // Plan 4 runde A (16): samme link må kun stå én gang — et
+            // dubletlink fra søgningen fjernes, før listen vises.
+            let read = Array(Set(evidence.read.compactMap(AssistantWatchRequest.url))).sorted { $0.absoluteString < $1.absoluteString }
+            let found = Array(Set(evidence.foundOnly.compactMap(AssistantWatchRequest.url))).sorted { $0.absoluteString < $1.absoluteString }
+                .filter { !read.contains($0) }
             if !read.isEmpty || !found.isEmpty {
                 DisclosureGroup("Webkilder · \(read.count) læst · \(found.count) kun fundet") {
                     VStack(alignment: .leading, spacing: 10) {

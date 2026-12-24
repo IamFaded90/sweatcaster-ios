@@ -1,6 +1,7 @@
 import SwiftUI
 
 @MainActor struct CodeRepositorySearchView: View {
+    @Environment(\.pcBotTools) private var pcBotTools
     let api: LiveAPI
     let repository: String
     let onSelect: (String) -> Void
@@ -70,6 +71,7 @@ import SwiftUI
         let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard loading == nil, (3...500).contains(input.count) else { return }
         run {
+            try pcBotTools?.require("search_repository", on: api.queueTargetID)
             hits = try await PCRepositoryTools(api: api).search(repository: repository, query: input)
             if hits.isEmpty { message = "Ingen fund. Prøv andre søgeord." }
         }
@@ -78,6 +80,7 @@ import SwiftUI
     private func read(_ hit: PCRepositoryHit) {
         guard loading == nil else { return }
         run {
+            try pcBotTools?.require("read_repository_file", on: api.queueTargetID)
             let text = try await PCRepositoryTools(api: api).read(repository: repository, path: hit.path)
             preview = Preview(id: hit.path, text: text)
         }

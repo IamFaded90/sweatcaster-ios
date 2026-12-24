@@ -7,19 +7,26 @@ import Foundation
 /// A per-request setting for normal chat. Never shorten a tool call, change
 /// provider or raise the model's RAM/context ceiling to meet a style preference.
 enum ChatEffort: String, CaseIterable, Sendable {
-    case automatic, quick, thorough
+    case quick, simple, automatic, thorough, deep, maximum
+    var checksWork: Bool { self == .thorough || self == .deep || self == .maximum }
+    var taskTurns: Int {
+        switch self { case .quick: return 10; case .simple: return 12; case .automatic: return 16; case .thorough: return 20; case .deep: return 22; case .maximum: return 24 }
+    }
     @TaskLocal static var current: ChatEffort = .automatic
     var title: String {
-        switch self { case .automatic: "Auto"; case .quick: "Hurtig"; case .thorough: "Grundig" }
+        switch self { case .automatic: "Auto"; case .quick: "Kort"; case .simple: "Enkel"; case .thorough: "Grundig"; case .deep: "Dyb"; case .maximum: "Ultra" }
     }
     var symbol: String {
-        switch self { case .automatic: "gauge.with.dots.needle.50percent"; case .quick: "bolt"; case .thorough: "text.magnifyingglass" }
+        switch self { case .automatic: "gauge.with.dots.needle.50percent"; case .quick: "bolt"; case .simple: "text.alignleft"; case .deep: "list.bullet.clipboard"; case .thorough: "text.magnifyingglass"; case .maximum: "checkmark.shield" }
     }
     var hint: String {
         switch self {
         case .automatic: "Følg dine normale svarindstillinger."
+        case .simple: "Forklar det enkelt med almindelige ord."
+        case .deep: "Sammenhold mulighederne, kontrollér beregninger og forklar usikkerhed."
         case .quick: "Svar direkte og kort. Bevar nødvendige opslag."
         case .thorough: "Kontrollér krav, tal og kilder. Kan tage længere tid."
+        case .maximum: "Krydstjek vigtige oplysninger, forklar uenigheder og vis, hvad der mangler. Giver flere trin til lokale opgaver og kan tage længere tid."
         }
     }
     var instruction: String {
@@ -28,13 +35,43 @@ enum ChatEffort: String, CaseIterable, Sendable {
     func tokens(task: Bool, structured: Bool) -> Int {
         if task { return 1280 }
         if structured { return 384 }
-        switch self { case .quick: return 256; case .automatic: return 384; case .thorough: return 512 }
+        switch self { case .quick: return 192; case .simple: return 256; case .automatic: return 384; case .thorough: return 512; case .deep: return 768; case .maximum: return 1024 }
     }
 }
 import FoundationModels
 import Observation
 import PhoneAgentCore
 import OfflineSongRuntime
+
+// Only the app's separate planning request has a typed list of offered tools.
+// Never infer that list from free-form instructions, receipts or earlier turns.
+enum PhonePlanGrammar {
+    private struct Input: Decodable {
+        let goal: String
+        let photo, save, sharedFile: Bool
+        let tools, required: [String]
+    }
+
+    static func select(xxs: Bool, task: Bool, structured: Bool, instructions: String?, prompt: String) -> String? {
+        guard xxs, task, structured, instructions == AgentWorkPlan.rules,
+              prompt.utf8.count <= 24_000 else { return nil }
+        // AgentWorkPlan.request emits one JSON line. The agent can append
+        // repair hints on later lines, which must never add grammar choices.
+        let first = prompt.prefix { $0 != "\n" }
+        guard let input = try? JSONDecoder().decode(Input.self, from: Data(first.utf8)),
+              (1...96).contains(input.tools.count) else { return nil }
+        var names = Set<String>()
+        for item in input.tools {
+            guard let separator = item.range(of: " · ") else { return nil }
+            let name = String(item[..<separator.lowerBound])
+            guard (1...64).contains(name.utf8.count),
+                  name.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 95 }),
+                  !["tool_help", "receipt_read"].contains(name), names.insert(name).inserted else { return nil }
+        }
+        guard names.isSuperset(of: input.required) else { return nil }
+        return PhoneObjectFormat.plan(names.sorted())
+    }
+}
 
 // Only pure classification and review use these schemas. Neither can
 // authorize an action or name a tool, account, agent or destination.
@@ -121,7 +158,7 @@ extension PhoneModels.ChatExchange {
         // Keep the latest matching constraint, including a newer correction.
         // An older rule does not override a newer one already inside the window.
         for (index, turn) in exchanges.suffix(20).reversed().enumerated() {
-            guard turn.prompt.range(of: #"\b(?:kun|uden|aldrig|skal|maks(?:imum)?|mindst|budget|højst|rettelse|i stedet|ændr|behold|only|must|instead)\b"#,
+            guard turn.prompt.range(of: #"\b(?:kun|uden|aldrig|skal|maks(?:imum)?|mindst|budget|højst|rettelse|i stedet|ændr|behold|favorit\w*|yndlings\w*|only|must|instead)\b"#,
                                     options: [.regularExpression, .caseInsensitive]) != nil,
                   !terms(turn.prompt).isDisjoint(with: subject) else { continue }
             if index >= 6 { recent[0] = turn }
@@ -191,6 +228,9 @@ extension PhoneModels {
         if hasPartial { return "Telefonsvaret blev afbrudt. Dit modelvalg er bevaret." }
         if case .memoryPressure? = error as? GGUFPhoneRuntime.Failure {
             return "Telefonen løb tør for ledig RAM under modelkørslen. Prøv en kortere samtale eller en mindre model. Din model er stadig hentet."
+        }
+        if case .thermalPressure? = error as? GGUFPhoneRuntime.Failure {
+            return "Telefonen er for varm. Lad den køle af før næste måling."
         }
         if case .busy? = error as? LocalComputeError { return "Telefonen arbejder allerede. Prøv igen om lidt." }
         if case .lowMemory? = error as? LocalComputeError {
@@ -431,7 +471,7 @@ extension PhoneModels {
                                                                   maximumTokens: limit, update: update)
             } else if let model = GGUFPhoneModel.installed(id: modelID) {
                 let result = try await GGUFPhoneRuntime.generate(model, prompt: prompt, instructions: "",
-                    history: [], maximumTokens: Int32(limit), update: update)
+                    history: [], maximumTokens: Int32(limit), recordProfile: true, update: update)
                 rate = result.tokensPerSecond
                 memory = result.footprint
                 tokenUsage = result.tokenUsage

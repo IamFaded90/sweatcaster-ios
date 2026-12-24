@@ -134,6 +134,11 @@ private struct SurfaceWork: Equatable {
         let counts = [running > 0 ? "\(running) aktive" : nil, queued > 0 ? "\(queued) i kø" : nil,
                       waiting > 0 ? "\(waiting) afventer dig" : nil].compactMap { $0 }
         let detail = running + queued + waiting > 1 ? counts.joined(separator: " · ") : nil
+        if waiting > 0 {
+            var work = SurfaceWork(.assistant, "Afventer din godkendelse", detail: detail, running: false, foregroundOnly: false)
+            work.state.approvalsPending = waiting
+            return work
+        }
         if running > 0 {
             return SurfaceWork(.assistant, running == 1 ? "Arbejder på din opgave" : "Arbejder på dine opgaver", detail: detail)
         }
@@ -144,9 +149,6 @@ private struct SurfaceWork: Equatable {
                model.jobs.contains(where: { $0.status.active && $0.status != .queued }) { return nil }
             if LiveObservation.fresh(LiveObservation.stamp(model.codeJobsObservationWindow), at: now),
                model.observedCodeJobs.contains(where: { $0.status == "running" }) { return nil }
-        }
-        if waiting > 0 {
-            return SurfaceWork(.assistant, "Afventer din godkendelse", detail: detail, running: false, foregroundOnly: false)
         }
         if queued > 0 {
             return SurfaceWork(.assistant, queued == 1 ? "Opgaven står i kø" : "Opgaver i kø", detail: detail, running: false)

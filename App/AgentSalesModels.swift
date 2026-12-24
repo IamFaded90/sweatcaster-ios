@@ -34,6 +34,39 @@ struct AgentSale: Decodable, Identifiable {
     let transactionID: Int?
     let paid: Bool?
 
+    /// Runde D (15D): næste handling udledt af sagens faktiske state-felt.
+    /// Det er vejledning fra status, ikke nye data om ordren.
+    var nextAction: String {
+        switch state {
+        case "draft": "Udfyld de manglende felter, og gør annoncen klar."
+        case "preparing": "Vent på Tradera, eller tjek klargøringen."
+        case "ready": "Gennemgå prisen i svenske kroner, og udgiv annoncen."
+        case "publishing": "Vent på Traderas bekræftelse."
+        case "published": "Hold øje med bud og køberbeskeder."
+        case "agreed": "Aftal afhentning eller levering med køberen."
+        case "sold": "Pak varen, og send den med den valgte fragt."
+        case "shipped": "Afvent, at køberen bekræfter modtagelsen."
+        default: "Åbn sagen, og tjek dens status hos Tradera."
+        }
+    }
+    /// Runde D (15B/15E): samlet pris KUN når fragtprisen er kendt og i samme
+    /// valuta som annonceprisen. Fragten oplyses i svenske kroner i kladden
+    /// (AgentSaleComposer), så der lægges kun sammen, når currency er SEK.
+    /// Ukendt eller fremmed-valuta fragt returnerer nil og vises særskilt —
+    /// der gættes aldrig en kurs eller en fragtpris.
+    var totalWithKnownShipping: Double? {
+        guard currency == "SEK", !shippingOptions.isEmpty else { return nil }
+        // S04: kun den valgte (første) fragt lægges til — komponisten
+        // opretter én mulighed, og resten af appen bruger .first.
+        return asking + Double(shippingOptions.first?.cost ?? 0)
+    }
+    var shippingSummary: String {
+        if shippingOptions.isEmpty { return "Fragt ikke oplyst · ikke regnet med i prisen" }
+        let cost = shippingOptions.first?.cost ?? 0
+        if currency == "SEK" { return "Fragt \(cost) SEK · kendt og med i totalen" }
+        return "Fragt \(cost) SEK · anden valuta end prisen, så den er ikke lagt sammen"
+    }
+
     var stateTitle: String {
         switch state {
         case "draft": "Kladde"

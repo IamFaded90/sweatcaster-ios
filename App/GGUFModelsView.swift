@@ -169,7 +169,7 @@ import UniformTypeIdentifiers
             Button("Hent modellen") { startTransfer(file) }
                 .disabled(!canStartTransfer || !PhoneModels.hasDownloadSpace(bytes: file.requiredStorage))
         } message: { file in
-            Text("\(file.name) fylder \(ModelDiskStorage.gigabytes(file.bytes)). Beregnet RAM-behov ved start: ca. \(ModelDiskStorage.gigabytes(Int64(PhoneMemoryBudget.ggufRequiredMiB(bytes: file.bytes, filename: file.name)) * 1_048_576)).")
+            Text("\(file.name) fylder \(ModelDiskStorage.gigabytes(file.bytes)). Kræver ca. \(ModelDiskStorage.gigabytes(file.requiredStorage)) ledig plads i alt før start. Beregnet RAM-behov ved start: ca. \(ModelDiskStorage.gigabytes(Int64(PhoneMemoryBudget.ggufRequiredMiB(bytes: file.bytes, filename: file.name)) * 1_048_576)).")
         }
         .onAppear { keySaved = GGUFHubKey.load() != nil }
         .sheet(isPresented: $showKey, onDismiss: { keyDraft = "" }) { keySheet }
@@ -233,6 +233,9 @@ import UniformTypeIdentifiers
             }
             if privateSessionModel == nil, let summary = PhoneSpecialistRouter.testSummary(for: model) {
                 FadedDetailText(summary)
+            }
+            if privateSessionModel == nil && model.supportsAdaptiveAgent {
+                PhoneModelMeasurement(modelID: model.id, locked: !canStart)
             }
             FadedDetailText("\(ModelDiskStorage.gigabytes(model.bytes)) lager · ca. \(ModelDiskStorage.gigabytes(estimated)) RAM")
             if !isSelected || onSelection != nil {
@@ -542,7 +545,7 @@ import UniformTypeIdentifiers
     private func deletionMessage(_ model: GGUFPhoneModel) -> Text {
         let names = agents(using: model.id).map(\.name).joined(separator: ", ")
         let affected = names.isEmpty ? "" : " Bruges også af \(names)."
-        return Text("Fjerner \(model.name), dens faste roller og lokale læring fra FadedAI. Samtaler og originalen i Filer bevares.\(affected)")
+        return Text("Fjerner \(model.name), dens faste roller, lokale læring og seneste måling fra FadedAI. Samtaler og originalen i Filer bevares.\(affected)")
     }
 
     private func remove(_ model: GGUFPhoneModel, replacement: String?) {
@@ -563,6 +566,7 @@ import UniformTypeIdentifiers
                     GGUFPhoneRuntime.releaseIdleWeights()
                     try FileManager.default.removeItem(at: current.url.deletingLastPathComponent())
                     PhoneSpecialistRouter.forgetModel(model.id)
+                    GGUFPhoneRuntime.forgetProfile(for: model.id)
                     if PhoneModels.selectionID(for: selected) == model.id { selected = replacement ?? "apple" }
                     for bot in agents(using: model.id) {
                         UserDefaults.standard.set(replacement, forKey: PhoneModels.agentModelKey(bot.id))
@@ -599,6 +603,58 @@ import UniformTypeIdentifiers
                 }
             }
             if let message = downloads.notice { FadedDetailText(message) }
+        }
+    }
+}
+
+// Keep the two measurement surfaces in sync without invalidating the whole model centre.
+@MainActor struct PhoneModelMeasurement: View {
+    let modelID: String
+    let locked: Bool
+    @State private var sample: GGUFPhoneRuntime.Profile?
+    @State private var expanded = false
+
+    private func refresh() { sample = GGUFPhoneRuntime.lastProfile(for: modelID) }
+    var body: some View {
+        Group {
+            if let sample {
+                DisclosureGroup(isExpanded: $expanded) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(sample.measuredAt.formatted(date: .abbreviated, time: .standard))
+                        if let peak = sample.sampledPeakMiB {
+                            Text("Hele appen · op til \(peak) MiB ved målingerne")
+                        }
+                        Text("Mindste målte råderum · \(sample.minimumHeadroomMiB) MiB")
+                        Text("Kontekst \(sample.contextTokens) · batch \(sample.batchTokens)")
+                        Text("Anmodet · \(sample.gpuLayerRequest) GPU-lag · KV \(sample.q8Requested ? "Q8" : "standard")")
+                        Text(sample.reusedWeights ? "Genbrugte den indlæste model" : "Modellen blev indlæst")
+                        if sample.retried { Text("Genforsøg før første svar") }
+                        Button("Slet måling", role: .destructive) {
+                            GGUFPhoneRuntime.forgetProfile(for: modelID)
+                            expanded = false
+                            refresh()
+                        }.disabled(locked || LocalCompute.isRunning)
+                    }.font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Seneste kørsel på iPhone", systemImage: "gauge.with.dots.needle.67percent")
+                            .font(.footnote.weight(.medium))
+                        let delay = sample.firstVisible ?? sample.firstToken
+                        let label = sample.firstVisible == nil ? "første token" : "første tekst"
+                        Text("\(sample.tokensPerSecond, specifier: "%.1f") tok/s · \(label) efter \(delay, specifier: "%.2f") s")
+                            .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Text("Ingen gemt måling på denne iPhone").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { refresh() }
+        .onChange(of: modelID) { _, _ in refresh() }
+        .onChange(of: locked) { _, busy in if !busy { refresh() } }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            if !locked && sample?.measuredAt != GGUFPhoneRuntime.lastProfile(for: modelID)?.measuredAt { refresh() }
         }
     }
 }

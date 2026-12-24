@@ -24,6 +24,13 @@ import Foundation
         fileprivate(set) var attempts: Int?
         fileprivate(set) var retryRequestID: UUID?
         var taskOrigin: TaskOrigin? = nil
+        // Local history metadata only. Older queue files have no owner field.
+        fileprivate(set) var agentOwnerID: UUID? = nil
+
+        func chatTurn(reply: String = "", notice: String?) -> ChatTurn {
+            ChatTurn(id: id, prompt: prompt, reply: reply, notice: notice, source: "PC", createdAt: createdAt,
+                     replyModelID: replyModelID, agentOwnerID: agentOwnerID)
+        }
 
         var needsReview: Bool { state == .attempted || state == .review }
 
@@ -39,9 +46,47 @@ import Foundation
     private static var draining = Set<String>()
     private static var inFlight = Set<UUID>()
     private let file: URL
+    private let defaults: UserDefaults
 
-    init(file: URL = URL.applicationSupportDirectory.appending(path: "PCChatOutbox/queue.json")) {
+    init(file: URL = URL.applicationSupportDirectory.appending(path: "PCChatOutbox/queue.json"),
+         defaults: UserDefaults = .standard) {
         self.file = file
+        self.defaults = defaults
+    }
+
+    // The background worker reads the same selection as the visible outbox.
+    // An empty/invalid value suspends ordinary chat until an owner is chosen.
+    var activeChatOwner: UUID? {
+        guard let value = defaults.string(forKey: AppStorageKeys.chatOutboxOwner) else { return ChatView.mainPreferenceOwnerID }
+        return UUID(uuidString: value)
+    }
+
+    func selectChatOwner(_ owner: UUID?) {
+        guard owner != activeChatOwner else { return }
+        defaults.set(owner?.uuidString ?? "", forKey: AppStorageKeys.chatOutboxOwner)
+        NotificationCenter.default.post(name: Self.didChange, object: nil)
+    }
+
+    func permitsDelivery(_ item: Entry, requestedOwner: UUID? = nil) -> Bool {
+        // Explicit task handoffs are a separate queue. The chat action can
+        // never start them. Automatic delivery still rechecks their grant.
+        if item.taskOrigin != nil { return requestedOwner == nil }
+        guard let owner = activeChatOwner, requestedOwner == nil || owner == requestedOwner else { return false }
+        return (item.agentOwnerID ?? ChatView.mainPreferenceOwnerID) == owner
+    }
+
+    // Background reconnects may only deliver explicitly authorized handoffs.
+    // User-triggered retries are scoped to exactly the selected chat message.
+    static func canDispatch(id: UUID, handoff: Bool, requestedOwner: UUID?, retryID: UUID?) -> Bool {
+        if handoff { return requestedOwner == nil && retryID == nil }
+        return requestedOwner != nil && (retryID == nil || retryID == id)
+    }
+
+    func waitingEntries(for address: String, targetID: String, requestedOwner: UUID? = nil) throws -> [Entry] {
+        try read().filter {
+            $0.address == address && $0.state == .waiting && $0.targetID == targetID
+                && permitsDelivery($0, requestedOwner: requestedOwner)
+        }
     }
 
     static func confirmedOffline(_ error: APIError?) -> Bool {
@@ -55,7 +100,7 @@ import Foundation
     }
 
     func entries(for address: String) throws -> [Entry] {
-        try read().filter { $0.address == address && $0.taskOrigin == nil }
+        try read().filter { $0.address == address && $0.taskOrigin == nil && permitsDelivery($0) }
     }
 
     func handoffs(taskID: UUID, owner: UUID) throws -> [Entry] {
@@ -69,8 +114,10 @@ import Foundation
         return try? LiveAPI(server: server, token: key)
     }
 
-    func pendingCount(for address: String, targetID: String? = nil) -> Int {
-        (try? read().filter { $0.address == address && $0.state == .waiting && (targetID == nil || $0.targetID == targetID) }.count) ?? 0
+    func pendingCount(for address: String, targetID: String? = nil, handoffsOnly: Bool = false) -> Int {
+        (try? read().filter {
+            (!handoffsOnly || $0.taskOrigin != nil) && $0.address == address && $0.state == .waiting && (targetID == nil || $0.targetID == targetID) && permitsDelivery($0)
+        }.count) ?? 0
     }
 
     func reviewCount(for address: String, targetID: String? = nil) -> Int {
@@ -82,10 +129,12 @@ import Foundation
     static func isDelivering(_ id: UUID) -> Bool { inFlight.contains(id) }
 
     @discardableResult
-    func enqueue(address: String, targetID: String, prompt: String, message: String, sessionID: UUID, modelID: String?) throws -> Entry {
+    func enqueue(address: String, targetID: String, prompt: String, message: String, sessionID: UUID, modelID: String?,
+                 owner: UUID? = nil) throws -> Entry {
         guard !targetID.isEmpty, let server = try? Server(address), server.address == address else { throw Failure.invalidTarget }
+        guard let selected = activeChatOwner, owner == nil || owner == selected else { throw Failure.invalidTask }
         let entry = Entry(id: UUID(), address: address, targetID: targetID, prompt: prompt, message: message, sessionID: sessionID,
-                          modelID: modelID, createdAt: .now, state: .waiting, reply: nil)
+                          modelID: modelID, createdAt: .now, state: .waiting, reply: nil, agentOwnerID: selected)
         return try append(entry)
     }
 
@@ -110,7 +159,7 @@ import Foundation
     func claim(_ id: UUID, for address: String, targetID: String) throws -> Entry? {
         var stored = try read()
         guard let index = stored.firstIndex(where: {
-            $0.id == id && $0.address == address && $0.targetID == targetID && $0.state == .waiting
+            $0.id == id && $0.address == address && $0.targetID == targetID && $0.state == .waiting && permitsDelivery($0)
         }) else { return nil }
         stored[index].state = .attempted
         stored[index].attempts = min(2, max(0, stored[index].attempts ?? 0)) + 1
@@ -122,7 +171,7 @@ import Foundation
     func retry(_ id: UUID, for address: String, targetID: String) throws -> Bool {
         var stored = try read()
         guard !Self.isDelivering(id), let index = stored.firstIndex(where: {
-            $0.id == id && $0.address == address && $0.targetID == targetID && $0.taskOrigin == nil && $0.needsReview
+            $0.id == id && $0.address == address && $0.targetID == targetID && $0.taskOrigin == nil && $0.needsReview && permitsDelivery($0)
         }) else { return false }
         stored[index].state = .waiting
         stored[index].attempts = 0
@@ -157,7 +206,9 @@ import Foundation
     func remove(_ ids: Set<UUID>, for address: String) throws {
         var stored = try read()
         let previous = stored.count
-        stored.removeAll { $0.address == address && $0.taskOrigin == nil && ids.contains($0.id) && !Self.isDelivering($0.id) }
+        stored.removeAll {
+            $0.address == address && $0.taskOrigin == nil && ids.contains($0.id) && !Self.isDelivering($0.id) && permitsDelivery($0)
+        }
         if stored.count != previous { try write(stored) }
     }
 
@@ -180,17 +231,20 @@ import Foundation
         if stored.count != previous { try write(stored) }
     }
 
-    func deliverReady(using api: LiveAPI) async {
+    func deliverReady(using api: LiveAPI, requestedOwner: UUID? = nil, retryID: UUID? = nil) async {
         let address = api.server.address
         guard Self.draining.insert(address).inserted else { return }
         defer { Self.draining.remove(address) }
         do {
-            let waiting = try read().filter { $0.address == address && $0.state == .waiting && $0.targetID == api.queueTargetID }
+            let waiting = try waitingEntries(for: address, targetID: api.queueTargetID, requestedOwner: requestedOwner).filter {
+                Self.canDispatch(id: $0.id, handoff: $0.taskOrigin != nil, requestedOwner: requestedOwner, retryID: retryID)
+            }
             guard !waiting.isEmpty else { return }
             // Establish V2 support before consuming an attempt. GET has no job side effects.
             _ = try await api.v2Models()
             for item in waiting {
                 try Task.checkCancellation()
+                guard permitsDelivery(item, requestedOwner: requestedOwner) else { continue }
                 try await deliver(item, using: api)
             }
         } catch {
@@ -211,7 +265,7 @@ import Foundation
         do {
             try Task.checkCancellation()
             try await api.v2Chat(request, willPost: {
-                try await Self.willPost(item, api: api, answer: answer)
+                try await self.willPost(item, api: api, answer: answer)
             }) { event in
                 await answer.record(event, modelID: api.reportedReplyModelID(for: event))
             }
@@ -232,10 +286,12 @@ import Foundation
         }
     }
 
-    private static func willPost(_ item: Entry, api: LiveAPI, answer: Answer) throws {
+    private func willPost(_ item: Entry, api: LiveAPI, answer: Answer) throws {
+        // A switch during the network preflight must not consume an attempt.
+        guard permitsDelivery(item) else { throw CancellationError() }
         if let origin = item.taskOrigin {
             guard PhoneAgentCoordinator.shared.canHandOff(origin) else { throw Failure.invalidTask }
-            guard let active = pairedPC(), active.queueTargetID == api.queueTargetID,
+            guard let active = Self.pairedPC(), active.queueTargetID == api.queueTargetID,
                   item.targetID == active.queueTargetID, item.address == active.server.address else { throw Failure.invalidTarget }
         }
         answer.markPosting()

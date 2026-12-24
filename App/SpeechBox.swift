@@ -99,8 +99,25 @@ final class SpeechBox: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     @Published private(set) var playback: Playback?
     @Published private(set) var isSpeaking = false
+    // Runde C (03C/03F): pause ved den enkelte besked og genoptagelse fra
+    // sidste sætning efter en afbrydelse (fx et opkald).
+    @Published private(set) var isPaused = false
+    struct ResumePoint {
+        let playback: Playback
+        let remainingText: String
+        let voice: AVSpeechSynthesisVoice?
+        let rate: Float
+        let agentID: UUID?
+    }
+    @Published private(set) var resumePoint: ResumePoint?
+    var resumeTurnID: UUID? {
+        guard let resumePoint, case .reply(let id) = resumePoint.playback else { return nil }
+        return id
+    }
     let wordProgress = WordProgress()
     private var currentUtterance: AVSpeechUtterance?
+    private var currentAgentID: UUID?
+    private var remainingText = ""
     private var motionOwner: UUID?
     var voiceName: String? { currentUtterance?.voice?.name }
 
@@ -112,9 +129,12 @@ final class SpeechBox: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     @MainActor func play(_ utterance: AVSpeechUtterance, as playback: Playback, agentID: UUID? = nil) {
         stop()
+        resumePoint = nil
+        remainingText = utterance.speechString
         MusicPlayer.shared.pause()
         motionOwner = VillageSpeechMotion.shared.begin(agentID: agentID) { [weak self] in self?.stop() }
         currentUtterance = utterance
+        currentAgentID = agentID
         self.playback = playback
         synthesizer.speak(utterance)
     }
@@ -124,16 +144,47 @@ final class SpeechBox: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         synthesizer.stopSpeaking(at: .immediate)
     }
 
+    /// Sæt oplæsningen på pause ved denne besked. Samme besked kan fortsættes.
+    @MainActor func pause() {
+        guard playback != nil, !isPaused else { return }
+        if synthesizer.pauseSpeaking(at: .word) { isPaused = true }
+    }
+
+    @MainActor func resume() {
+        guard isPaused else { return }
+        if synthesizer.continueSpeaking() { isPaused = false }
+    }
+
+    /// Fortsæt fra sidste sætning efter en afbrydelse. Bruges kun, når et
+    /// genoptagelsespunkt fra samme besked findes.
+    @MainActor func resumeLast() {
+        guard let point = resumePoint else { return }
+        let utterance = AVSpeechUtterance(string: point.remainingText)
+        utterance.voice = point.voice
+        utterance.rate = point.rate
+        play(utterance, as: point.playback, agentID: point.agentID)
+    }
+
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
         setSpeaking(true, for: utterance)
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didPause utterance: AVSpeechUtterance) {
         setSpeaking(false, for: utterance)
+        let identifier = ObjectIdentifier(utterance)
+        Task { @MainActor [weak self] in
+            guard let self, let currentUtterance, ObjectIdentifier(currentUtterance) == identifier else { return }
+            isPaused = true
+        }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didContinue utterance: AVSpeechUtterance) {
         setSpeaking(true, for: utterance)
+        let identifier = ObjectIdentifier(utterance)
+        Task { @MainActor [weak self] in
+            guard let self, let currentUtterance, ObjectIdentifier(currentUtterance) == identifier else { return }
+            isPaused = false
+        }
     }
 
     private func setSpeaking(_ speaking: Bool, for utterance: AVSpeechUtterance) {
@@ -157,6 +208,11 @@ final class SpeechBox: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             if case .reply(_)? = playback {
                 wordProgress.position = .init(text: currentUtterance.speechString, range: characterRange)
             }
+            // Husk resten fra den aktuelle sætning, så en afbrydelse (fx et
+            // opkald) kan fortsættes fra sidste sætning i stedet for forfra.
+            remainingText = AgentSpeechResume.remainingText(
+                in: currentUtterance.speechString,
+                spokenThrough: characterRange.location + characterRange.length)
         }
     }
 
@@ -177,9 +233,28 @@ final class SpeechBox: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
 
     @MainActor private func clearPlayback() {
+        // Gem et genoptagelsespunkt, hvis oplæsningen stoppede midt i teksten.
+        // En færdig oplæsning (intet tilbage) rydder punktet.
+        if let playback, let currentUtterance {
+            let remaining = remainingText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !remaining.isEmpty, remaining != currentUtterance.speechString {
+                resumePoint = ResumePoint(playback: playback, remainingText: remaining,
+                                          voice: currentUtterance.voice, rate: currentUtterance.rate,
+                                          agentID: currentAgentID)
+            } else {
+                // S14 (selvgennemgang): også når resten er HELE teksten
+                // (stoppet, før noget blev talt) skal et ældre punkt fra en
+                // anden besked ryddes — ellers tilbydes "Fortsæt oplæsning"
+                // ved den forkerte besked.
+                resumePoint = nil
+            }
+        }
         if let motionOwner { VillageSpeechMotion.shared.end(owner: motionOwner) }
         motionOwner = nil
         currentUtterance = nil
+        currentAgentID = nil
+        remainingText = ""
+        isPaused = false
         if wordProgress.position != nil { wordProgress.position = nil }
         if isSpeaking { isSpeaking = false }
         if playback != nil { playback = nil }

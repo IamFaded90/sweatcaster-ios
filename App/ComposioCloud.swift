@@ -53,18 +53,29 @@ enum ComposioPhoneKey {
     private var sessionID: String?
     private var counter = 0
 
-    init(key: String) {
+    init(key: String, checking: Bool = false) {
         self.key = key
         let config = URLSessionConfiguration.ephemeral
         config.allowsCellularAccess = true
-        config.timeoutIntervalForRequest = 180
-        config.timeoutIntervalForResource = 240
+        config.timeoutIntervalForRequest = checking ? 12 : 180
+        config.timeoutIntervalForResource = checking ? 18 : 240
         config.urlCache = nil
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         network = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }
     deinit { network.invalidateAndCancel() }
+
+    /// MCP discovery only. Never invoke a tool to test connectivity.
+    func verifyCatalog() async throws {
+        try await initialize()
+        try Task.checkCancellation()
+        let response = try await rpc("tools/list", params: [:])
+        guard let tools = response["tools"] as? [[String: Any]],
+              tools.contains(where: { $0["name"] as? String == "COMPOSIO_SEARCH_TOOLS" }) else {
+            throw ComposioCloudError.invalidResponse
+        }
+    }
 
     func initialize() async throws {
         let result = try await rpc("initialize", params: [
@@ -155,21 +166,56 @@ enum ComposioPhoneKey {
         let result = try await call("COMPOSIO_SEARCH_TOOLS", [
             "queries": [["use_case": query]], "session": ["generate_id": true]
         ])
-        guard let data = result["data"] as? [String: Any] else { throw ComposioCloudError.invalidResponse }
+        guard result["successful"] as? Bool != false, let data = result["data"] as? [String: Any] else {
+            throw ComposioCloudError.invalidResponse
+        }
         return data
     }
 
-    func execute(_ slug: String, arguments: [String: Any], discovery: [String: Any],
-                 accountID: String? = nil) async throws -> [String: Any] {
+    func manage(_ toolkit: String, action: ComposioDirectory.Action, session: String) async throws -> [String: Any] {
+        let operation = try ComposioDirectory.operation(toolkit, action)
+        let result = try await call("COMPOSIO_MANAGE_CONNECTIONS", [
+            "toolkits": [operation], "session_id": session
+        ])
+        guard result["successful"] as? Bool != false, let data = result["data"] as? [String: Any] else {
+            throw ComposioCloudError.invalidResponse
+        }
+        return data
+    }
+
+    func readSchema(_ slug: String, discovery: [String: Any]) async throws -> [String: Any] {
+        let session = try ComposioDirectory.session(discovery)
+        guard let schemas = discovery["tool_schemas"] as? [String: Any],
+              let tool = schemas[slug] as? [String: Any] else {
+            throw ComposioCloudError.unavailable("Composio fandt ikke den godkendte læsefunktion.")
+        }
+        if let schema = tool["input_schema"] as? [String: Any] { return schema }
+        let result = try await call("COMPOSIO_GET_TOOL_SCHEMAS", [
+            "tool_slugs": [slug], "session_id": session
+        ])
+        let data = result["data"] as? [String: Any]
+        let found = data?["tool_schemas"] as? [String: Any] ?? data?["tools"] as? [String: Any] ?? data
+        guard result["successful"] as? Bool != false,
+              let entry = found?[slug] as? [String: Any],
+              let schema = entry["input_schema"] as? [String: Any] else { throw ComposioCloudError.invalidResponse }
+        return schema
+    }
+
+    static func executionPayload(_ slug: String, arguments: [String: Any], discovery: [String: Any],
+                                 accountID: String?) throws -> [String: Any] {
         guard let schemas = discovery["tool_schemas"] as? [String: Any], schemas[slug] != nil,
               let session = discovery["session"] as? [String: Any], let id = session["id"] as? String else {
             throw ComposioCloudError.unavailable("Handlingen er ikke tilgængelig gennem denne Composio-forbindelse.")
         }
         var tool: [String: Any] = ["tool_slug": slug, "arguments": arguments]
         if let accountID { tool["account"] = accountID }
-        let result = try await call("COMPOSIO_MULTI_EXECUTE_TOOL", [
-            "session_id": id, "sync_response_to_workbench": false, "tools": [tool]
-        ])
+        return ["session_id": id, "sync_response_to_workbench": false, "tools": [tool]]
+    }
+
+    func execute(_ slug: String, arguments: [String: Any], discovery: [String: Any],
+                 accountID: String? = nil) async throws -> [String: Any] {
+        let payload = try Self.executionPayload(slug, arguments: arguments, discovery: discovery, accountID: accountID)
+        let result = try await call("COMPOSIO_MULTI_EXECUTE_TOOL", payload)
         guard let data = result["data"] as? [String: Any], let rows = data["results"] as? [[String: Any]],
               rows.count == 1, rows[0]["tool_slug"] as? String == slug,
               let response = rows[0]["response"] as? [String: Any],

@@ -316,6 +316,36 @@ private actor LocalVoiceSynthesis {
     }
 }
 
+extension AgentVoiceDownload {
+    /// S22(3) (selvgennemgang): de tre agent-opslag nedenfor var tre næsten
+    /// identiske løkker over samme liste. Nu én privat hjælper med et
+    /// prædikat over den valgte stemme; de offentlige navne og deres
+    /// betydning er uændrede.
+    private static func agents(matching predicate: (DownloadedAgentVoice) -> Bool) -> [String] {
+        VillageBot.list(from: MigratedAppData.shared.villageBots).compactMap { bot in
+            let identifier = AgentVoiceSelection.identifier(for: bot)
+            guard let voice = DownloadedAgentVoice.selected(identifier), predicate(voice) else { return nil }
+            return bot.name
+        }
+    }
+
+    /// Runde C (14F): agenter, hvis faste stemmevalg bruger en bestemt pakke,
+    /// så en sletning kan vise præcis, hvem den påvirker, før den bekræftes.
+    static func agentsAffected(by pack: NativeVoicePack) -> [String] {
+        agents { $0.engine == pack }
+    }
+
+    /// Agenter med et fast valg fra den oprindelige Supertonic-pakke.
+    static func agentsAffectedBySupertonicRemoval() -> [String] {
+        agents { $0.engine == nil && $0.cloneID == nil && !$0.isAutomatic }
+    }
+
+    /// Agenter på Auto: de skifter automatisk til en anden klar pakke.
+    static func agentsUsingAutomaticVoice() -> [String] {
+        agents { $0.isAutomatic }
+    }
+}
+
 struct DownloadedVoiceOptions: View {
     let selection: String
     @ObservedObject private var pack = AgentVoiceDownload.shared
@@ -375,10 +405,14 @@ struct AgentVoicePackSection: View {
                     }
                 }
             } else if let progress = pack.progress {
-                ProgressView("Henter stemmer", value: progress)
+                // QoL 03.3: dansk status med procent i stedet for kun en
+                // teknisk fremdriftsbjælke.
+                ProgressView("Henter stemme … \(Int((progress * 100).rounded())) %", value: progress)
                 Button("Sæt på pause", systemImage: "pause") { pack.cancel() }
             } else {
                 Text("Supertonic laver syntetisk tale på din iPhone med fem kvinde- og fem mandestemmer. Efter hentning kan du høre og vælge en stemme til hver agent.")
+                Text("Kræver ca. \(ByteCountFormatter.string(fromByteCount: VoicePackFiles.total + 30_000_000, countStyle: .file)) ledig plads under hentningen.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Button(pack.partial ? "Fortsæt hentning" : "Hent 10 stemmer · 401 MB", systemImage: "arrow.down.circle") { pack.download() }
             }
             if let message = pack.message { Text(message).font(.footnote).foregroundStyle(.secondary) }
@@ -391,7 +425,12 @@ struct AgentVoicePackSection: View {
         .confirmationDialog("Slet stemmepakken fra denne iPhone?", isPresented: $confirmRemoval, titleVisibility: .visible) {
             Button("Slet stemmepakken", role: .destructive) { stop(); pack.remove() }
             Button("Annuller", role: .cancel) {}
-        } message: { Text("Agenter med en stemme fra pakken kan bruge den igen, når du henter pakken.") }
+        } message: {
+            let affected = AgentVoiceDownload.agentsAffectedBySupertonicRemoval()
+            Text(affected.isEmpty
+                 ? "Agenter med en stemme fra pakken kan bruge den igen, når du henter pakken. Dine egne stemmer, samtaler og andre pakker bevares."
+                 : "Stemmen bruges af \(affected.joined(separator: ", ")). De skal vælge en anden stemme eller hente pakken igen. Dine egne stemmer, samtaler og andre pakker bevares.")
+        }
         OwnVoiceSection(selected: selected, previewing: previewing, choose: choose, preview: preview,
                         stop: stop, createVoice: createVoice)
     }
@@ -504,8 +543,8 @@ extension AgentVoiceDownload {
 
     private var line: String {
         if !sample.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return String(sample.prefix(220)) }
-        return language == "en-US" ? "Hey! Your train to New York leaves at four thirty. Should I set a reminder?" :
-            "Hej! Toget til Aalborg kører halv fem. Skal jeg minde dig om det?"
+        // Samme prøvetekst som alle andre stemmeprøver i appen (03B).
+        return LocalSpeechVoice.previewSentence(language: language)
     }
     private var voices: [DownloadedAgentVoice] {
         DownloadedAgentVoice.playable(in: language)
@@ -578,8 +617,8 @@ extension AgentVoiceDownload {
             presenting: removing) { pack in
                 Button("Slet fra iPhone", role: .destructive) { player.stop(); catalog.remove(pack) }
                 Button("Annuller", role: .cancel) {}
-            } message: { _ in
-                Text("Kun denne motors lokale filer og delvise hentninger fjernes. Optagelser og andre pakker bevares. Agenter med et fast valg skal hente pakken igen.")
+            } message: { pack in
+                Text(removalMessage(pack))
             }
     }
 
@@ -610,18 +649,37 @@ extension AgentVoiceDownload {
         }
     }
 
+    /// Hvad sletningen rammer, og hvad der bevares — inklusive navnene på de
+    /// agenter, hvis faste stemmevalg bruger pakken (14D/14F).
+    private func removalMessage(_ pack: NativeVoicePack) -> String {
+        var message = "Kun denne motors lokale filer og delvise hentninger fjernes. Optagelser og andre pakker bevares."
+        let affected = AgentVoiceDownload.agentsAffected(by: pack)
+        if !affected.isEmpty {
+            message += " Stemmen bruges af \(affected.joined(separator: ", ")). De skal vælge en anden stemme eller hente pakken igen."
+        }
+        if pack == .phonon {
+            let automatic = AgentVoiceDownload.agentsUsingAutomaticVoice()
+            if !automatic.isEmpty {
+                message += " Auto på amerikansk engelsk bruger også denne pakke (fx \(automatic.first!))."
+            }
+        }
+        return message
+    }
+
     private func packRow(_ pack: NativeVoicePack) -> some View {
         Section(pack.name) {
             let languages = pack == .supertonic ? "Dansk og engelsk" : pack == .plapre ? "Dansk" : pack == .phonon ? "Engelsk (USA)" : "Engelsk"
             Text("\(languages) · \(pack.voices.count) stemmer · ca. \(pack.megabytes) MB")
             Text(detail(pack)).font(.footnote).foregroundStyle(.secondary)
             if catalog.installing == pack {
-                ProgressView(value: catalog.nativeProgress)
+                // QoL 03.3: samme danske procentstatus som for Supertonic.
+                ProgressView("Henter stemme … \(Int((catalog.nativeProgress * 100).rounded())) %", value: catalog.nativeProgress)
                 Button("Stop hentning") { catalog.stopInstall() }
             } else {
                 if pack.installed {
                     Label(pack.supports(language) ? "Klar til sammenligning" : "Skift sprog for at lytte", systemImage: "checkmark.circle")
                 } else {
+                    if pack.hasFiles { Text("Færdige filer genbruges. En afbrudt fil hentes forfra.").font(.caption) }
                     Button(pack.hasFiles ? "Fortsæt hentning" : "Hent på iPhone", systemImage: "arrow.down.circle") {
                         catalog.install(pack)
                     }.disabled(catalog.installing != nil)

@@ -121,6 +121,12 @@ import SwiftUI
 
     func download(_ track: MusicTrack) async {
         guard !downloading.contains(track.id), localURL(track) == nil, let file = downloadURL(track) else { return }
+        // Slutgennemgang punkt 5 (P5-4): pladstjek før start, som i de øvrige
+        // hentefamilier — en sang kan fylde op til loftet herunder.
+        guard PhoneModels.hasDownloadSpace(bytes: 100_000_000) else {
+            notice = "Der er ikke plads nok på telefonen til at hente sangen."
+            return
+        }
         downloading.insert(track.id)
         defer { downloading.remove(track.id) }
         do {
@@ -128,7 +134,9 @@ import SwiftUI
             try Task.checkCancellation()
             let temporary = folder.appendingPathComponent(".download-" + UUID().uuidString + ".m4a")
             defer { try? FileManager.default.removeItem(at: temporary) }
-            try await YouTubeSongDownload.downloadAudio(source, to: temporary, maximumBytes: nil, minimumBytes: 101)
+            // Slutgennemgang punkt 5 (P5-4): standardloftet på 100 MB gælder
+            // (før blev det ophævet med et eksplicit nil).
+            try await YouTubeSongDownload.downloadAudio(source, to: temporary, minimumBytes: 101)
             let handle = try FileHandle(forReadingFrom: temporary)
             defer { try? handle.close() }
             let header = try handle.read(upToCount: 32) ?? Data()
@@ -165,6 +173,16 @@ import SwiftUI
         do {
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
             saved.downloads.removeAll { $0.id == track.id }
+            // Slutgennemgang punkt 5 (P5-3): samme oprydning som for
+            // genererede sange — ellers blev sangen stående i favoritter,
+            // playlister, seneste-listen og køen med en død reference.
+            saved.favorites.removeAll { $0.id == track.id }
+            for index in saved.playlists.indices { saved.playlists[index].tracks.removeAll { $0.id == track.id } }
+            recent.removeAll { $0.id == track.id }
+            try? JSONEncoder().encode(recent).write(to: folder.appending(path: "recent.json"), options: .atomic)
+            for index in MusicPlayer.shared.queue.indices.reversed() where MusicPlayer.shared.queue[index].id == track.id {
+                MusicPlayer.shared.remove(at: index)
+            }
             persist()
         } catch { notice = "Den hentede sang kunne ikke slettes." }
     }

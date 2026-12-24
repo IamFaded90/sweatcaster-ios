@@ -15,8 +15,10 @@ import UIKit
     @State private var people: [Person] = []
     @State private var busy = false
     @State private var notice: String?
+    @State private var denied = false
     @State private var operation: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     var body: some View {
         NavigationStack {
             List {
@@ -25,6 +27,11 @@ import UIKit
                     Button("Søg i Kontakter", systemImage: "person.crop.circle.badge.magnifyingglass") { search() }.frame(minHeight: 44).disabled(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if busy { ProgressView("Læser matchende kontakter…"); Button("Stop") { operation?.cancel() } }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
+                    if denied {
+                        Button("Åbn iPhone-indstillinger", systemImage: "gearshape") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        }.frame(minHeight: 44)
+                    }
                 }
                 ForEach(people) { person in
                     Section(person.name) {
@@ -52,13 +59,13 @@ import UIKit
         guard !digits.isEmpty, digits.count <= 24 else { return nil }; return URL(string: "tel:" + digits)
     }
     private func search() {
-        guard !busy else { return }; busy = true; people = []; notice = nil
+        guard !busy else { return }; busy = true; people = []; notice = nil; denied = false
         let requested = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
         operation = Task {
             defer { busy = false }
             do {
                 let store = CNContactStore()
-                guard try await store.requestAccess(for: .contacts) else { notice = "Giv FadedAI adgang til de kontakter, du vil bruge, i iPhones indstillinger."; return }
+                guard try await store.requestAccess(for: .contacts) else { denied = true; notice = "Giv FadedAI adgang til de kontakter, du vil bruge, i iPhones indstillinger."; return }
                 try Task.checkCancellation()
                 let work = Task.detached(priority: .userInitiated) { () throws -> [Person] in
                     let keys: [CNKeyDescriptor] = [CNContactIdentifierKey as CNKeyDescriptor, CNContactGivenNameKey as CNKeyDescriptor, CNContactFamilyNameKey as CNKeyDescriptor, CNContactOrganizationNameKey as CNKeyDescriptor, CNContactPhoneNumbersKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor]

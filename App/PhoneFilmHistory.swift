@@ -26,6 +26,125 @@ enum PhoneFilmHistory {
     }
 }
 
+/// Runde D (05A/05D/05E/05F): bekræftede genoptagelsespunkter oven på den
+/// eksisterende PhoneFilmHistory. PhoneFilmHistory gemmer kun sete uddrag til
+/// filmvennen; den har intet felt til afspilningsposition pr. enhed, så dette
+/// lag tilføjes additivt i samme mønster (UserDefaults + Codable) i stedet for
+/// at udskifte historikken. En position er kun "bekræftet", når den kommer fra
+/// den aktive afspillers egen nowPlaying-måling (CastLibraryBridge).
+enum PhoneFilmResume {
+    struct Point: Codable, Equatable, Identifiable, Sendable {
+        var filmID: String
+        var title: String
+        var episodeID: String?
+        var playerID: String
+        var position: Double
+        var confirmed: Bool
+        var updated: Date
+        var id: String { filmID + "|" + (episodeID ?? "") + "|" + playerID }
+    }
+    static let key = "fadedai.film.resume.v1"
+    static let queueKey = "fadedai.film.queue.v1"
+    static let activePlayerKey = "fadedai.film.active-player.v1"
+
+    static func points(defaults: UserDefaults = .standard) -> [Point] {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([Point].self, from: $0) } ?? []
+    }
+    private static func save(_ values: [Point], defaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(Array(values.suffix(60))) { defaults.set(data, forKey: key) }
+    }
+    /// Gem seneste bekræftede position. Kaldes ved tabt forbindelse og ved
+    /// enhedsskift, så positionen overlever begge dele.
+    static func remember(_ point: Point, defaults: UserDefaults = .standard) {
+        guard point.position.isFinite, point.position >= 0, !point.filmID.isEmpty, !point.playerID.isEmpty else { return }
+        // Plan 5 (S12): et nyt playbackChanged med position tæt på 0 må ikke
+        // overskrive et markant længere bekræftet punkt for samme
+        // film+episode+afspiller — det er typisk afspillerens nulstilling ved
+        // forbindelsestab, ikke et reelt nyt afspilningsforløb fra start.
+        if let existing = points(defaults: defaults).first(where: { $0.id == point.id }),
+           existing.position - point.position > 10, point.position < existing.position * 0.75 {
+            return
+        }
+        var values = points(defaults: defaults).filter { $0.id != point.id }
+        values.append(point)
+        save(values, defaults: defaults)
+    }
+    static func latest(filmID: String, episodeID: String?, defaults: UserDefaults = .standard) -> Point? {
+        points(defaults: defaults).filter { $0.filmID == filmID && $0.episodeID == episodeID }.max { $0.updated < $1.updated }
+    }
+    static func latest(filmID: String, defaults: UserDefaults = .standard) -> Point? {
+        points(defaults: defaults).filter { $0.filmID == filmID }.max { $0.updated < $1.updated }
+    }
+    static func latestOverall(defaults: UserDefaults = .standard) -> Point? {
+        points(defaults: defaults).max { $0.updated < $1.updated }
+    }
+    /// 05F: fjernelse fra Fortsæt returnerer det fjernede punkt, så kalderen
+    /// kan tilbyde Fortryd med præcis samme data.
+    @discardableResult
+    static func remove(filmID: String, defaults: UserDefaults = .standard) -> [Point] {
+        let removed = points(defaults: defaults).filter { $0.filmID == filmID }
+        save(points(defaults: defaults).filter { $0.filmID != filmID }, defaults: defaults)
+        return removed
+    }
+    static func restore(_ removed: [Point], defaults: UserDefaults = .standard) {
+        var values = points(defaults: defaults)
+        for point in removed where !values.contains(where: { $0.id == point.id }) { values.append(point) }
+        save(values, defaults: defaults)
+    }
+    /// 05D/05E: kun én afspiller må være aktiv ad gangen. Overtagelse sker kun
+    /// ved et eksplicit kald herfra; den tidligere afspiller frigives samme sted.
+    static func claim(playerID: String, filmID: String, defaults: UserDefaults = .standard) -> Bool {
+        guard !playerID.isEmpty, !filmID.isEmpty else { return false }
+        defaults.set(playerID + "|" + filmID, forKey: activePlayerKey)
+        return true
+    }
+    static func activePlayer(defaults: UserDefaults = .standard) -> (playerID: String, filmID: String)? {
+        guard let raw = defaults.string(forKey: activePlayerKey),
+              let split = raw.firstIndex(of: "|") else { return nil }
+        return (String(raw[..<split]), String(raw[raw.index(after: split)...]))
+    }
+    static func release(playerID: String, defaults: UserDefaults = .standard) {
+        if activePlayer(defaults: defaults)?.playerID == playerID { defaults.removeObject(forKey: activePlayerKey) }
+    }
+    /// 05B: Fortsæt-kø uden dobbeltindslag. Samme titel kan kun stå én gang;
+    /// flytning bruger de faktiske indekser fra listen.
+    static func queue(defaults: UserDefaults = .standard) -> [String] {
+        defaults.stringArray(forKey: queueKey) ?? []
+    }
+    static func enqueue(_ filmID: String, defaults: UserDefaults = .standard) {
+        guard !filmID.isEmpty else { return }
+        var values = queue(defaults: defaults)
+        guard !values.contains(filmID) else { return }
+        values.append(filmID)
+        defaults.set(values, forKey: queueKey)
+    }
+    static func move(from source: Int, to destination: Int, defaults: UserDefaults = .standard) {
+        var values = queue(defaults: defaults)
+        guard values.indices.contains(source) else { return }
+        let item = values.remove(at: source)
+        values.insert(item, at: min(max(0, destination), values.count))
+        defaults.set(values, forKey: queueKey)
+    }
+    static func dequeue(_ filmID: String, defaults: UserDefaults = .standard) {
+        defaults.set(queue(defaults: defaults).filter { $0 != filmID }, forKey: queueKey)
+    }
+    /// Plan 5 (05F): Fortsæt-listen ejes af pakken (CastLibraryBridge), så
+    /// App kan ikke slette dens poster hos tjenesten — kun skjule dem lokalt
+    /// på denne iPhone. Brugerteksten skal derfor sige "Skjult på denne
+    /// iPhone", aldrig antyde sletning hos tjenesten.
+    static let hiddenContinueKey = "fadedai.film.hidden-continue.v1"
+    static func hiddenContinueIDs(defaults: UserDefaults = .standard) -> Set<String> {
+        Set(defaults.stringArray(forKey: hiddenContinueKey) ?? [])
+    }
+    static func hideContinue(_ filmID: String, defaults: UserDefaults = .standard) {
+        guard !filmID.isEmpty else { return }
+        defaults.set(Array(hiddenContinueIDs(defaults: defaults).union([filmID])).sorted(), forKey: hiddenContinueKey)
+    }
+    static func unhideContinue(_ filmID: String, defaults: UserDefaults = .standard) {
+        defaults.set(Array(hiddenContinueIDs(defaults: defaults).subtracting([filmID])).sorted(), forKey: hiddenContinueKey)
+    }
+}
+
 
 /// A local viewing list; not a replacement for Cast bookmarks or the scene transcript.
 enum PhoneFilmLibrary {

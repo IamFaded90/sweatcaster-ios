@@ -430,7 +430,7 @@ import UniformTypeIdentifiers
     }
 
     private func refreshModels() {
-        availableModels = PhoneModels.textOptions.filter { PhoneModels.isReady($0.id) }
+        availableModels = FadedModelRegistry.installedText
         // Keep an explicit choice, including an unavailable one; never switch a
         // running agent behind the user's back. An empty first visit can inherit.
         if selectedModel.isEmpty { selectedModel = PhoneModels.readyTextModel(for: bot.id) }

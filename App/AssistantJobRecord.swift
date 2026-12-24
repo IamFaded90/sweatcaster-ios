@@ -3,7 +3,7 @@ import Foundation
 /// A read-only projection of existing jobs. Opening the overview must never
 /// submit work, change the route, or merge private conversations into it.
 struct UnifiedTaskItem: Identifiable, Equatable, Sendable {
-    enum Source: String, Sendable { case workspace, browser, song, audio }
+    enum Source: String, Sendable { case workspace, browser, song, audio, video }
     enum State: String, Sendable {
         case working, waiting, completed, failed, stopped
         var title: String {
@@ -57,6 +57,23 @@ struct AssistantJobRecord: Codable, Equatable, Identifiable {
     var message = "Klargør opgaven…"
     var title = "Sang fra chatten"
     var trackID: String?
+    // Optional for existing journals. A chat may only display its own bound job.
+    var threadID: UUID?
+    var video: Bool?
+    var videoName: String?
+    var removed: Bool?
+    var pcRemoved: Bool?
+    var isVideo: Bool { video == true }
+    func belongs(to bot: UUID, thread: UUID) -> Bool { owner == bot && threadID == thread }
+    func matches(_ text: String, owner bot: UUID, thread: UUID?, phone local: Bool, target: String?, video clip: Bool) -> Bool {
+        owner == bot && threadID == thread && prompt == text && phone == local && isVideo == clip &&
+        (local || (target != nil && pcTarget == target)) && (active || state == .waiting)
+    }
+    var checkedVideoName: String? {
+        guard isVideo, removed != true, let name = videoName,
+              name.count == 40, name.hasSuffix(".mp4"), UUID(uuidString: String(name.dropLast(4))) != nil else { return nil }
+        return name
+    }
     var active: Bool { state == .queued || state == .running }
     var receipt: String { "\(title): \(message) · Job \(id.uuidString). " + (state == .completed ? "Resultatet er gemt." : "Ikke et færdigt resultat.") }
     mutating func recoverAfterLaunch() {
@@ -66,13 +83,27 @@ struct AssistantJobRecord: Codable, Equatable, Identifiable {
     }
 }
 
-enum AssistantSongRequest {
-    static func accepts(_ text: String) -> Bool {
-        let value = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        // Questions about how/possibility never authorize generation.
-        return value.range(of: #"^(?:(?:kan|vil) du (?:lige )?)?(?:lav|skab|generér|generer|create|make)\b"#, options: .regularExpression) != nil
-            && ["sang", "song", "remix", "nummer", "musik"].contains(where: value.contains)
+enum ChatMediaKind: String, CaseIterable, Codable, Sendable {
+    case picture = "Billede", video = "Video", song = "Sang"
+    static func detect(_ input: String) -> Self? {
+        let s = input.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = s.replacingOccurrences(of: #"\b(?:afspil ikke|ikke afspil|spil ikke|ikke spil)\b"#, with: "", options: .regularExpression)
+        guard request.range(of: #"\b(ikke|aldrig|don’t|don't|never)\b"#, options: .regularExpression) == nil else { return nil }
+        if s.range(of:#"^(?:(?:kan|vil) du )?(?:tegn|tegne|draw) (?!ikke |mig ikke )"#,options:.regularExpression) != nil { return .picture }
+        let prefix = #"^(?:(?:kan|vil|kunne) du\s+)?(?:(?:venligst|lige)\s+)?(?:lav[e]?|skab[e]?|generer[e]?|generér|tegn[e]?|komponer[e]?|komponér|create|generate|make|draw)\s+(?:mig\s+)?(?:(?:en|et|den|det|a|an)\s+)?(?:(?:kort|lille|flot|house|pop|rock|realistisk|ny|nyt|dansk|short|new|animated|animeret)\s+){0,3}"#
+        guard let r = s.range(of:prefix,options:.regularExpression) else { return nil }
+        let word = s[r.upperBound...].prefix(while: { $0.isLetter })
+        switch word {
+        case "billede","billeder","foto","illustration","tegning","image","picture","photo": return .picture
+        case "video","videoklip","film","clip": return .video
+        case "sang","musik","nummer","song","music","rap","remix": return .song
+        default: return nil
+        }
     }
+}
+
+enum AssistantSongRequest {
+    static func accepts(_ text: String) -> Bool { ChatMediaKind.detect(text) == .song }
     static func autoplay(_ text: String) -> Bool {
         let value = text.lowercased()
         guard !["ikke afspil", "afspil ikke", "ikke spil", "spil ikke"].contains(where: value.contains) else { return false }

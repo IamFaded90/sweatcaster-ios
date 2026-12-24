@@ -103,4 +103,35 @@ final class NavigationWheelLoopTests: XCTestCase {
         XCTAssertEqual(NavigationWheelLoop.step(from: home, by: 1, in: pinned)?.itemID, "music")
         XCTAssertEqual(NavigationWheelLoop.order(ids, pinned: [], after: "home"), ids)
     }
+
+    func testHomeStaysOutOfMovingSlotsForAllLayouts() {
+        let routes = ["Notes","Music","Brain","Entertainment","Library","more"]
+        for layout in NavigationWheelLoop.Layout.allCases {
+            let visible = layout.visible(routes, pinned: ["Music","Entertainment","Library"],
+                                         home: "Brain", selected: "Brain", custom: routes)
+            let moving = NavigationWheelLoop.shortcuts(visible, home: "Brain", pinned: ["Music","Entertainment","Library"])
+            XCTAssertFalse(moving.contains("Brain"))
+            XCTAssertEqual(Array(moving.prefix(3)), ["Music","Entertainment","Library"])
+            for id in moving {
+                let slots = NavigationWheelLoop.window(moving, startingAt: id, count: 3)
+                XCTAssertEqual(slots.first, id)
+                XCTAssertEqual(Set(slots).count, 3)
+            }
+        }
+    }
+
+    func testShortAndStaleWheelsStayReachable() {
+        let routes = NavigationWheelLoop.shortcuts(["Brain", "A", "B", "A", "Brain"], home: "Brain")
+        XCTAssertEqual(NavigationWheelLoop.window(routes, startingAt: "removed", count: 3), ["A", "B"])
+        XCTAssertEqual(NavigationWheelLoop.window(routes, startingAt: "B", count: 3), ["B", "A"])
+        XCTAssertTrue(NavigationWheelLoop.window([], startingAt: nil, count: 3).isEmpty)
+    }
+
+    func testVerticalMotionAndSmallDragsDoNotTurnWheel() {
+        XCTAssertEqual(NavigationWheelLoop.swipeStep(horizontal: 0, vertical: -90), 0)
+        XCTAssertEqual(NavigationWheelLoop.swipeStep(horizontal: 45, vertical: -70), 0)
+        XCTAssertEqual(NavigationWheelLoop.swipeStep(horizontal: 12, vertical: 0), 0)
+        XCTAssertEqual(NavigationWheelLoop.swipeStep(horizontal: -50, vertical: 10), 1)
+        XCTAssertEqual(NavigationWheelLoop.swipeStep(horizontal: 50, vertical: -10), -1)
+    }
 }

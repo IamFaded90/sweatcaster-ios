@@ -47,6 +47,7 @@ struct RenderActivityAttributes: ActivityAttributes {
         var isRunning: Bool? = nil
         var lastUpdatedAt: Date? = nil
         var surface: Surface? = nil
+        var approvalsPending: Int? = nil
         var castToken: String? = nil
         var playing: Bool? = nil
         var detail: String? = nil

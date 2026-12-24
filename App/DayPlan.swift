@@ -18,6 +18,11 @@ enum DayPlan {
         var end: Date
         var pause = 10
         var tasks: [Task] = []
+        // Plan 5 (01C): id på den opgave, brugeren sidst rørte ved i
+        // kladden, så DayPlanView kan rulle tilbage til den ved
+        // genåbning. Valgfrit med standardværdi: gamle kladder uden
+        // feltet afkodes stadig.
+        var lastTaskID: UUID? = nil
     }
     struct Busy: Sendable { let start: Date; let end: Date; let source: String }
     struct Slot: Identifiable, Equatable, Sendable { var id: UUID { task }; let task: UUID; let start: Date; let end: Date }

@@ -1,6 +1,33 @@
 import Foundation
 
 enum ClonedVoice {
+    struct Draft {
+        private(set) var name = ""
+        private(set) var edited = false
+        var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        mutating func edit(_ value: String) {
+            edited = true
+            name = String(value.prefix(60))
+        }
+
+        mutating func suggest(from original: URL?, existing: [String]) {
+            guard !edited else { return }
+            let raw = original?.deletingPathExtension().lastPathComponent ?? ""
+            let title = raw.replacingOccurrences(of: "_", with: " ")
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let generated = UUID(uuidString: title) != nil || title.hasPrefix("FadedAI-reference-") || title.hasPrefix("FadedAI-voice-")
+            let base = String((title.isEmpty || generated ? "Min stemme" : title).prefix(60))
+            name = base
+            var number = 2
+            while existing.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+                let suffix = " \(number)"
+                name = String(base.prefix(60 - suffix.count)) + suffix
+                number += 1
+            }
+        }
+    }
+
     struct Voice: Codable, Identifiable, Equatable, Sendable {
         var id = UUID()
         var name: String

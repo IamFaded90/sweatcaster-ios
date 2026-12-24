@@ -46,7 +46,7 @@ enum PhoneSpecialistRole: String, CaseIterable, Identifiable, Codable, Sendable 
     }
 
     private static let signals: [(Self, Set<String>)] = [
-        (.code, words("swift python typescript javascript kode programkoden kildekode programmering programmér kodefejl debug kompilering compileren fejlfind script sql rust html css json regex")),
+        (.code, words("swift swiftui python typescript javascript kode programkoden kildekode programmering programmér kodefejl debug kompilering compileren fejlfind script sql rust html css json regex compiler traceback refactor refaktorer kotlin bash powershell")),
         (.review, words("gennemgå efterprøv kontrollér kontroller tjek verificér verificer efterregn dobbelttjek kvalitetssikre faktatjek valider korrekturlæs review validate verify uoverensstemmelser")),
         (.research, words("research søg søge undersøg undersøge sammenlign kilder kilderne kildehenvisninger dokumentation nyeste seneste aktuelle search investigate lookup"))
     ]
@@ -62,8 +62,12 @@ enum PhoneSpecialistRole: String, CaseIterable, Identifiable, Codable, Sendable 
         return selected
     }
 
-    static func dispatch(text: String, agent: Bool, lookup: Bool) -> Self {
-        lookup ? .research : .infer(text: text, agent: agent, image: false)
+    static func dispatch(text: String, agent: Bool, lookup: Bool, personalLookup: Bool = false) -> Self {
+        // “Tjek mine seneste mails” is a tool task, even though “tjek” and
+        // “seneste” would independently suggest review or web research.
+        if personalLookup { return .agent }
+        if lookup { return .research }
+        return .infer(text: text, agent: agent, image: false)
     }
 }
 
@@ -170,6 +174,24 @@ struct PhoneSpecialistOption {
 }
 
 enum PhoneSpecialistPolicy {
+    // Measure the input the user selected without feeding attachment text,
+    // filenames or prior conversations into the role classifier or history.
+    static func demanding(_ role: PhoneSpecialistRole, text: String, additionalScalars: Int) -> Bool {
+        guard role != .vision else { return false }
+        if longInput(text, additionalScalars: additionalScalars) { return true }
+        let sample = text.prefix(2_048)
+        // Cost hints only. No classification of content in files, no extra
+        // access and no opt-in to a different execution location or MoE.
+        let clauses = sample.split(whereSeparator: { ".!?\n;".contains($0) }).filter { $0.contains(where: \.isLetter) }
+        return (role != .chat && (additionalScalars > 0 || clauses.count > 1)) ||
+            sample.split(whereSeparator: \.isWhitespace).count >= 58
+    }
+
+    static func longInput(_ text: String, additionalScalars: Int = 0) -> Bool {
+        let remaining = 1_000 - min(1_000, max(0, additionalScalars))
+        return additionalScalars > 1_000 || text.unicodeScalars.prefix(remaining + 1).count > remaining
+    }
+
     static func choose(_ role: PhoneSpecialistRole, options: [PhoneSpecialistOption],
                        history: PhoneSpecialistHistory, availableMiB: UInt64,
                        fallbackID: String? = nil, useOverride: Bool = true, long: Bool = false,
@@ -186,6 +208,14 @@ enum PhoneSpecialistPolicy {
         // An active, releasable lease can make a cold estimate look too high.
         // Choose the lightest in that case, never bypass the runtime's final check.
         let pool = fits.isEmpty ? usable : fits
+        // A soft margin for the UI and short-lived allocations. Never promote
+        // a rejected candidate or relax the runtime's actual RAM requirement.
+        let margin = min(384, availableMiB / 10)
+        func tight(_ item: PhoneSpecialistOption) -> Bool {
+            item.cost(role) > availableMiB - margin
+        }
+        let roomierAlternative = fits.contains { !tight($0) }
+        let preferLong = long && role != .vision
         func score(_ item: PhoneSpecialistOption) -> Int {
             let c = item.model
             var value = role == .chat ? item.chatScore : item.agentScore
@@ -195,11 +225,17 @@ enum PhoneSpecialistPolicy {
             if value == 0 && c.id == fallbackID { value += 3 }
             if c.favorite { value += 4 }
             if c.defaultChoice { value += 3 }
-            if c.code && role == .code { value += 12 }
-            if c.longContext && long { value += 8 }
+            if c.code && role == .code { value += 16 }
+            if c.longContext && preferLong { value += 16 }
+            if roomierAlternative && tight(item) { value -= 6 }
             // Apple gets a responsiveness prior only for short conversation,
             // never a bonus on claims of quality or evidence from another role.
             if c.id == "apple", role == .chat, !long, !thorough { value += 16 }
+            if thorough, !conserve, role != .vision, item.agentScore > 0 {
+                // A short conversation score is weak evidence for long,
+                // multi-part requests. Retain the measured task prior.
+                value += role == .chat ? item.agentScore : min(5, item.agentScore / 3)
+            }
             if conserve, role != .vision {
                 value += max(0, 20 - Int(min(20, item.cost(role) / 192)))
             }
@@ -213,11 +249,20 @@ enum PhoneSpecialistPolicy {
             return lhs == rhs ? a.model.id < b.model.id : lhs < rhs
         }
         guard let winner else { return nil }
-        let learned = stats.contains { $0.adjustment != 0 }
-        let note = fits.isEmpty ? "Lidt ledig RAM. Tjekkes igen før start." :
-            (conserve ? "Lavt hukommelsesforbrug prioriteret." :
-                (learned ? "Med dine lokale erfaringer." : "Automatisk på iPhone."))
-        return .init(candidate: winner.model, reason: "\(role.title) · \(note)")
+        let basis: String
+        if fits.isEmpty { basis = "Mindst RAM-behov. Pladsen kontrolleres igen før start." }
+        else if role == .vision { basis = "Installeret billedstøtte." }
+        else if role == .code && winner.model.code { basis = "Modellen har kodestøtte." }
+        else if preferLong && winner.model.longContext { basis = "Langt input og støtte til længere tekster." }
+        else if conserve { basis = "Lavt RAM-forbrug prioriteret." }
+        else if winner.model.id == "apple" && role == .chat && !long && !thorough { basis = "Kort samtale med Apples lokale model." }
+        else if (stats.first { $0.modelID == winner.model.id }?.adjustment ?? 0) > 0 { basis = "Gode lokale erfaringer med denne opgavetype." }
+        else if (role == .chat ? winner.chatScore : winner.agentScore) > 0 { basis = "Tidligere modeltest indgår i valget." }
+        else if winner.model.favorite { basis = "En af dine lokale favoritter." }
+        else if winner.model.defaultChoice { basis = "Din lokale standardmodel." }
+        else { basis = "Klar på iPhone." }
+        let ram = "Anslået \(winner.cost(role)) MiB af \(availableMiB) MiB ledig RAM."
+        return .init(candidate: winner.model, reason: "\(role.title) · \(basis) \(ram)")
     }
 }
 
@@ -293,9 +338,14 @@ enum PhoneSpecialistRouter {
             return PhoneSpecialistOption(model: item, chatMiB: cost, taskMiB: cost)
         }
     }
-    static func isXXS(_ id: String) -> Bool {
+    // A runtime capability, not a permission or a model-quality claim.
+    static func supportsAgentProfile(_ id: String) -> Bool {
+        GGUFPhoneModel.installed(id: id)?.supportsAdaptiveAgent == true
+    }
+
+    static func usesCompactPrompt(_ id: String) -> Bool {
         guard let file = GGUFPhoneModel.installed(id: id) else { return false }
-        return file.url.lastPathComponent == "Qwen3.5-9B-UD-IQ3_XXS.gguf" && file.bytes == 4_016_235_744
+        return file.usesCompactQwenProfile || file.supportsAdaptiveAgent
     }
 
     static func partner(for model: String, role: PhoneSpecialistRole,
@@ -303,20 +353,24 @@ enum PhoneSpecialistRouter {
         let snapshot = history
         guard role != .vision, snapshot.overrideID(for: role) == nil,
               snapshot.overrideID(for: .review) == nil,
-              model == "apple" || isXXS(model) else { return nil }
+              model == "apple" || supportsAgentProfile(model) else { return nil }
         let memory = LocalCompute.headroom / 1_048_576
         let alternatives = candidates.filter { candidate in
             candidate.location == .phone && candidate.ready &&
-            (model == "apple" ? isXXS(candidate.id) : candidate.id == "apple")
+            (model == "apple" ? supportsAgentProfile(candidate.id) : candidate.id == "apple")
         }
-        return options(alternatives).first { item in
+        let safe = options(alternatives).filter { item in
             item.taskMiB <= memory && (!snapshot.learningEnabled ||
                 !snapshot.stats.contains { $0.role == .review && $0.modelID == item.model.id && $0.adjustment < -10 })
-        }?.model.id
+        }
+        // Do not let enumeration order decide which approved reviewer to load.
+        return PhoneSpecialistPolicy.choose(.review, options: safe, history: snapshot,
+            availableMiB: memory, useOverride: false)?.candidate.id
     }
 
     static func select(role: PhoneSpecialistRole, text: String, candidates: [ModelRouter.Candidate],
-                       fallback: ModelRouter.Selection?, conserve: Bool = false, thorough: Bool = false) -> ModelRouter.Selection? {
+                       fallback: ModelRouter.Selection?, conserve: Bool = false, thorough: Bool = false,
+                       additionalScalars: Int = 0) -> ModelRouter.Selection? {
         let pin = history.overrideID(for: role)
         if pin == nil, thorough, !conserve, role == .research || role == .agent || role == .code,
            UserDefaults.standard.bool(forKey: SwiftletPack.thoroughKey),
@@ -325,10 +379,13 @@ enum PhoneSpecialistRouter {
             return .init(candidate: large, reason: "Grundig · du har valgt 35B til krævende opgaver.")
         }
         let allowed = candidates.filter { !SwiftletPack.supports($0.id) || pin == $0.id }
+        let detailed = thorough || (!conserve && PhoneSpecialistPolicy.demanding(role, text: text,
+                                                                              additionalScalars: additionalScalars))
         return PhoneSpecialistPolicy.choose(role, options: options(allowed), history: history,
                                       availableMiB: LocalCompute.headroom / 1_048_576,
-                                      fallbackID: fallback?.candidate.id, long: text.utf8.count > 1_000,
-                                      conserve: conserve, thorough: thorough)
+                                      fallbackID: fallback?.candidate.id,
+                                      long: PhoneSpecialistPolicy.longInput(text, additionalScalars: additionalScalars),
+                                      conserve: conserve, thorough: detailed)
     }
     static func recommendations() -> [PhoneSpecialistRole: ModelRouter.Selection] {
         let list = candidates(for: .chat).filter { !SwiftletPack.supports($0.id) }
@@ -348,6 +405,10 @@ enum PhoneSpecialistRouter {
     // Desktop screening is a weak prior only. Filename + size identify a
     // likely match, not a cryptographic guarantee or an iPhone measurement.
     private static func tested(_ file: GGUFPhoneModel) -> (chat: Int, agent: Int, note: String)? {
+        // A PC run is a weak prior only. Device availability and measured outcomes still win.
+        if file.isQwenHauhau {
+            return (7, 15, "PC-prøve · 47/50 i alt · 30/30 med flere trin")
+        }
         let chat, agent: Int
         let extended: Bool
         switch (file.url.lastPathComponent, file.bytes) {
@@ -369,7 +430,8 @@ enum PhoneSpecialistRouter {
         // lower-memory model wins a tie. Only XXS has the larger 240/300 run.
         let chatPrior = chat >= 13 ? 12 : max(1, chat - 6)
         let agentPrior = min(15, max(-8, agent - 13) + (extended ? 4 : 0))
-        return (chatPrior, agentPrior, "PC-test · korte svar \(chat)/18 · agentopgaver \(agent)/36")
+        let comparison = extended ? "PC-prøve · 48/50 i alt · 29/30 med flere trin. Tidligere prøve · " : "PC-test · "
+        return (chatPrior, agentPrior, comparison + "korte svar \(chat)/18 · agentopgaver \(agent)/36")
     }
     static func testSummary(for file: GGUFPhoneModel) -> String? { tested(file)?.note }
     static func testSummary(for modelID: String) -> String? {

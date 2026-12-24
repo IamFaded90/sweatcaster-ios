@@ -40,7 +40,11 @@ private struct RenderingWidget: Widget {
     }
 
     private func icon(_ context: ActivityViewContext<RenderActivityAttributes>) -> String {
-        context.state.surface?.symbol ?? (context.attributes.kind == .code ? "terminal" : "film")
+        if context.state.surface == .assistant && !context.isStale {
+            if (context.state.approvalsPending ?? 0) > 0 { return "hand.raised.fill" }
+            return context.state.isRunning == true ? "brain.head.profile" : "clock"
+        }
+        return context.state.surface?.symbol ?? (context.attributes.kind == .code ? "terminal" : "film")
     }
 
     private func link(_ context: ActivityViewContext<RenderActivityAttributes>) -> URL? {
@@ -89,6 +93,10 @@ private struct RenderingWidget: Widget {
     @ViewBuilder private func progressLabel(_ context: ActivityViewContext<RenderActivityAttributes>) -> some View {
         if context.isStale {
             Text("…").accessibilityLabel("Afventer opdatering")
+        } else if context.state.surface == .assistant, let count = context.state.approvalsPending, count > 0 {
+            Text(String(count)).monospacedDigit().accessibilityLabel("Afventer godkendelse")
+        } else if context.state.surface == .assistant && context.state.isRunning == true {
+            ProgressView().controlSize(.small).accessibilityLabel("Arbejder")
         } else if context.state.surface == .cast, context.state.progressIsKnown == false, let playing = context.state.playing {
             Image(systemName: playing ? "play.fill" : "pause.fill").accessibilityLabel(context.state.phase)
         } else if context.state.progressIsKnown == false {

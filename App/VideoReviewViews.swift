@@ -109,12 +109,13 @@ struct PCVideoReview: Decodable {
                 FadedDetailText("Ret replikkerne. Ryd tekstfeltet for at fjerne en replik.")
                 ForEach(lines.indices, id: \.self) { index in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Ved \(review.lines[index].start.formatted(.number.precision(.fractionLength(1)))) sek.")
-                            .font(.caption)
+                        FadedFieldLabel("Replik \(index + 1) · \(review.lines[index].start.formatted(.number.precision(.fractionLength(1)))) sek.")
                         TextField("Replik \(index + 1)", text: $lines[index], axis: .vertical)
                             .lineLimit(2...4)
-                            .padding(10)
-                            .fadedGlassSurface()
+                            .textFieldStyle(.fadedTask)
+                        if lines[index].unicodeScalars.count > 280 {
+                            FadedDetailText("Forkort replikken til højst 280 tegn. Den tæller nu \(lines[index].unicodeScalars.count).")
+                        }
                     }
                 }
             }
@@ -134,6 +135,9 @@ struct PCVideoReview: Decodable {
                 FadedSecondaryButton("Slet videoprøve", icon: "trash", role: .destructive) {
                     deletePreview(review)
                 }.disabled(operation != nil)
+            }
+            if let index = lines.firstIndex(where: { $0.unicodeScalars.count > 280 }) {
+                FadedDetailText("Ret replik \(index + 1), før du laver en videoprøve.")
             }
             FadedSecondaryButton("Lav videoprøve", icon: "play.rectangle") {
                 let draft = lines

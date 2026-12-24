@@ -172,7 +172,7 @@ import SwiftUI
         do {
             try proposal.validate(source: text)
             guard try store.loadPending().contains(where: { $0.id == proposal.id }) else { throw CapturedInsight.Failure.format }
-            _ = try AgentMemory.Store(botID: bot.id).remember(proposal.kind.title + ": " + proposal.text + "\nKilde: “" + proposal.quote + "”", sourceTurnID: nil)
+            _ = try AgentMemory.Store(botID: bot.id).remember(proposal.kind.title + ": " + proposal.text + "\nKilde: “" + proposal.quote + "”", sourceTurnID: nil, origin: .capture)
             let result = "Gemt i \(bot.name)s hukommelse"
             receipts[proposal.id] = result
             archive(proposal.id, receipt: result)

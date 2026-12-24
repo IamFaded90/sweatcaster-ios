@@ -11,6 +11,7 @@ import SwiftUI
     @State private var listID = ""
     @State private var fallbackListID: String?
     @State private var excluded = Set<String>()
+    @State private var details: [String: ShoppingDetailsDraft] = [:]
     @State private var available: [String]?
     @State private var problem: String?
     @State private var busy = false
@@ -46,6 +47,12 @@ import SwiftUI
                     Toggle(name, isOn: Binding(get: { !excluded.contains(name) }, set: { included in
                         if included { excluded.remove(name) } else { excluded.insert(name) }
                     }))
+                    if !excluded.contains(name) {
+                        DisclosureGroup("Varedetaljer") {
+                            ShoppingDetailsEditor(draft: Binding(get: { details[name] ?? ShoppingDetailsDraft() },
+                                                                set: { details[name] = $0 }))
+                        }
+                    }
                 }
                 .disabled(busy)
                 Button("Føj til Påmindelser", systemImage: "cart.badge.plus") {
@@ -54,7 +61,7 @@ import SwiftUI
                     let items = candidates
                     Task { await save(items, to: selected) }
                 }
-                .disabled(selected == nil || busy || candidates.isEmpty)
+                .disabled(selected == nil || busy || candidates.isEmpty || candidates.contains { details[$0]?.invalid == true })
             }
             if let problem { Text(problem).font(.callout) }
             if busy { ProgressView().accessibilityLabel("Opdaterer indkøbslisten") }
@@ -100,7 +107,11 @@ import SwiftUI
         let rows = await Self.rows(in: list, store: store)
         guard !Task.isCancelled, listID == list.calendarIdentifier else { return }
         guard let rows else { problem = "Listen kunne ikke læses. Prøv igen."; return }
-        let titles = rows.filter { !$0.done && (!fallback || $0.isShopping) }.flatMap { AgentShoppingRequest.titles(in: $0.title) }
+        let titles = rows.filter { !$0.done && (!fallback || $0.isShopping) }.flatMap { row -> [String] in
+            let names = AgentShoppingRequest.titles(in: row.title)
+            guard names.count == 1, let info = row.details?.display, !info.isEmpty else { return names }
+            return names.map { $0 + " · " + info }
+        }
         var seen = Set<String>()
         available = titles.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
             .filter { seen.insert(AgentShoppingRequest.key($0)).inserted }
@@ -112,7 +123,12 @@ import SwiftUI
             store.fetchReminders(matching: predicate) { reminders in
                 continuation.resume(returning: reminders?.compactMap { reminder in
                     guard let title = reminder.title, !title.isEmpty else { return nil }
-                    return AgentShoppingRow(title: title, marker: reminder.url?.absoluteString, done: reminder.isCompleted)
+                    var row = AgentShoppingRow(title: title, marker: reminder.url?.absoluteString, done: reminder.isCompleted)
+                    if row.marker?.hasPrefix("fadedai://shopping/") == true,
+                       let notes = reminder.notes, notes.hasPrefix("FadedAI-item-v1:"), notes.utf8.count <= 2048 {
+                        row.details = try? JSONDecoder().decode(AgentShoppingRow.Details.self, from: Data(notes.dropFirst("FadedAI-item-v1:".count).utf8))
+                    }
+                    return row
                 })
             }
         }
@@ -140,6 +156,10 @@ import SwiftUI
                 reminder.title = item.title
                 reminder.calendar = list
                 reminder.url = URL(string: item.marker)
+                if let draft = details[item.title], let info = draft.value {
+                    let bytes = try JSONEncoder().encode(info)
+                    reminder.notes = "FadedAI-item-v1:" + String(decoding: bytes, as: UTF8.self)
+                }
                 try store.save(reminder, commit: false)
             }
             if !plan.additions.isEmpty { try store.commit() }
@@ -159,5 +179,36 @@ import SwiftUI
         if plan.additions.isEmpty { receipt = [] }
         if !plan.existing.isEmpty { receipt.append("Allerede registreret: " + plan.existing.joined(separator: ", ") + ".") }
         finish(receipt.joined(separator: "\n"))
+    }
+}
+
+private struct ShoppingDetailsDraft {
+    var variant = "", condition = "", seller = "", price = "", currency = "DKK"
+    var amount: Decimal? {
+        guard !price.isEmpty, price.utf8.count <= 12, price.range(of: #"^[0-9]+([.,][0-9]{1,2})?$"#, options: .regularExpression) != nil else { return nil }
+        return Decimal(string: price.replacingOccurrences(of: ",", with: "."), locale: Locale(identifier:"en_US_POSIX"))
+    }
+    var invalid: Bool {
+        (!price.isEmpty && amount == nil) || [variant,condition,seller].contains { $0.utf8.count > 180 || $0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }
+    }
+    var value: AgentShoppingRow.Details? {
+        guard !invalid, ![variant,condition,seller,price].allSatisfy({ $0.isEmpty }) else { return nil }
+        return .init(variant: variant, condition: condition, seller: seller, price: amount, currency: amount == nil ? nil : currency)
+    }
+}
+private struct ShoppingDetailsEditor: View {
+    @Binding var draft: ShoppingDetailsDraft
+    var body: some View {
+        VStack {
+            TextField("Variant", text: $draft.variant)
+            TextField("Stand", text: $draft.condition)
+            TextField("Forhandler", text: $draft.seller)
+            TextField("Pris", text: $draft.price).keyboardType(.decimalPad)
+            Picker("Valuta", selection: $draft.currency) {
+                ForEach(["DKK","SEK","NOK","EUR","USD"], id: \.self) { Text($0) }
+            }
+            if draft.invalid { Text("Forkort teksten eller skriv prisen som 129,95.").font(.caption) }
+            Text("Detaljerne gemmes i påmindelsens noter.").font(.caption)
+        }
     }
 }

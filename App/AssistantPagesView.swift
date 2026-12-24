@@ -50,7 +50,7 @@ import SwiftUI
                                 Label("Hvad vil du følge?", systemImage: "target").font(.headline)
                                 Spacer()
                                 Image(systemName: "plus").foregroundStyle(palette.iris)
-                            }.padding().fadedGlassSurface(radius: 18)
+                            }.padding().fadedGlassSurface(radius: FadedRadius.card)
                         }.buttonStyle(.plain).disabled(creating)
                         if !ownPages.contains(where: { $0.id == AssistantPage.mineBilfundID }) {
                             Button("Brug bilskabelon", systemImage: "car") { createMineBilfund(demo: false) }.disabled(creating)
@@ -72,16 +72,20 @@ import SwiftUI
                     Form {
                         Section("Hvad vil du følge?") {
                             TextField("Sidens navn", text: $topic)
+                                .textFieldStyle(.fadedTask)
                             TextField("Beskriv, hvad du vil følge og hvilke kilder der skal bruges", text: $instruction, axis: .vertical).lineLimit(3...8)
+                                .textFieldStyle(.fadedTask)
+                            if let problem = newPageProblem {
+                                Label(problem, systemImage: "info.circle").font(.footnote)
+                            }
                         }
-                        Text("Siden gemmes lokalt. Vælg Opdater nu på siden for at starte det første opslag.")
+                        Text("Indsæt gerne et offentligt link, eller skriv et regnestykke. Siden gemmes lokalt. Tryk på »Opdatér nu« på siden for at starte.")
                         if let notice { Text(notice) }
                     }.navigationTitle("Ny side")
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) { Button("Annuller") { adding = false }.disabled(creating) }
                             ToolbarItem(placement: .confirmationAction) {
-                                Button("Opret") { makePage() }.disabled(creating || AssistantPage.slug(topic).isEmpty ||
-                                    instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                Button("Opret") { makePage() }.disabled(creating || newPageProblem != nil)
                             }
                         }
                 }.interactiveDismissDisabled(creating)
@@ -182,8 +186,18 @@ import SwiftUI
         }
     }
 
+    private var newPageProblem: String? {
+        let name = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        if AssistantPage.slug(name).isEmpty { return "Giv siden et navn med bogstaver eller tal." }
+        if name.count > 120 || name.utf8.count > 480 { return "Forkort navnet til højst 120 tegn." }
+        if prompt.isEmpty { return "Skriv, hvad FadedAI skal undersøge eller beregne." }
+        if prompt.utf8.count > 4_000 { return "Forkort instruktionen. Den fylder mere end 4.000 byte." }
+        return nil
+    }
+
     private func makePage() {
-        guard loaded, !creating else { return }
+        guard loaded, !creating, newPageProblem == nil else { return }
         let title = topic.trimmingCharacters(in: .whitespacesAndNewlines)
         let prompt = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = String(AssistantPage.slug(title).prefix(80)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
@@ -331,7 +345,9 @@ import SwiftUI
             FadedCard(size: .compact) { Label(notice, systemImage: "info.circle") }
                 .accessibilityAddTraits(.updatesFrequently)
         }
-        if !page.content.summary.isEmpty { summary(page.content.summary) }
+        if !page.content.summary.isEmpty && !(page.lastRefreshProblem != nil && page.content.summary == "Afventer første opdatering.") {
+            summary(page.content.summary)
+        }
         if let changes = page.comparison { comparisonCard(changes, page: page) }
         if !page.content.kpis.isEmpty { kpis(page.content.kpis) }
         ForEach(page.content.charts, id: \.id) { data in
@@ -388,11 +404,15 @@ import SwiftUI
                 Label(runName(problem.state), systemImage: "exclamationmark.triangle")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.warning)
-                Text("Forsøg \(problem.startedAt.formatted(date: .abbreviated, time: .shortened)) · Gemte data er bevaret.")
+                let first = page.lastSuccessfulRunAt == nil && page.content.summary == "Afventer første opdatering."
+                Text("Forsøg \(problem.startedAt.formatted(date: .abbreviated, time: .shortened)) · " +
+                     (first ? "Siden er gemt. Der er endnu ingen resultater." : "Gemte data er bevaret."))
                     .font(.caption).foregroundStyle(palette.secondary)
                 if let reason = problem.message, !reason.isEmpty {
-                    Text(reason).font(.subheadline)
+                    Text(reason.replacingOccurrences(of: "\nSidste gemte resultat er bevaret.", with: "")).font(.subheadline)
                 }
+                Button("Ret instruktion og kilder", systemImage: "pencil") { editingSchedule = page }
+                    .frame(minHeight: 44).disabled(deleting)
             }
         }
         if page.canRefresh {
@@ -630,7 +650,8 @@ import SwiftUI
         Button(previous == nil ? "Tilføj tilbud på min Polo" : "Vis, ret eller slet tilbud", systemImage: "car") {
             editingOffer = .init(page: page, listing: car, previous: previous)
         }
-        .font(.subheadline.weight(.semibold)).tint(palette.cyan)
+        // UX S9: ingen lokal tint-overstyring — rodens accent gælder.
+        .font(.subheadline.weight(.semibold))
         .frame(minHeight: 44).disabled(updating || deleting)
     }
 
@@ -664,7 +685,7 @@ import SwiftUI
                                 changeFavorite(favorite, alreadyFavorite: selected)
                             }
                             .font(.subheadline.weight(.semibold))
-                            .tint(palette.cyan)
+                            // UX S9: ingen lokal tint-overstyring — rodens accent gælder.
                             .frame(minHeight: 44)
                             .disabled(savingFavorite || deleting)
                             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -699,14 +720,29 @@ import SwiftUI
                     VStack(alignment: .leading, spacing: FadedSpacing.m) {
                         ForEach(page.history.sorted { $0.version > $1.version }, id: \.version) { snapshot in
                             VStack(alignment: .leading, spacing: FadedSpacing.xs) {
-                                Text("Version \(snapshot.version) · \(snapshot.timestamp.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(snapshot.summary).foregroundStyle(palette.secondary)
-                                ForEach(snapshot.kpis.indices, id: \.self) { index in
-                                    let metric = snapshot.kpis[index]
-                                    Text("\(metric.label) · \(metric.value)").font(.caption)
+                                VStack(alignment: .leading, spacing: FadedSpacing.xs) {
+                                    Text("Version \(snapshot.version) · \(snapshot.timestamp.formatted(date: .abbreviated, time: .shortened))")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text(snapshot.summary).foregroundStyle(palette.secondary)
+                                    ForEach(snapshot.kpis.indices, id: \.self) { index in
+                                        let metric = snapshot.kpis[index]
+                                        Text("\(metric.label) · \(metric.value)").font(.caption)
+                                    }
+                                }.accessibilityElement(children: .combine)
+                                // 09C (Plan 5): gendannelse som ny version,
+                                // når snapshotet har det fulde indhold med.
+                                // Ældre snapshots har kun resuméet bevaret.
+                                if snapshot.content != nil {
+                                    Button("Gendan som ny version", systemImage: "arrow.uturn.backward") {
+                                        restoreSnapshot(snapshot, page: page)
+                                    }
+                                    .frame(minHeight: 44)
+                                    .disabled(updating || deleting || page.refreshing || page.isDemo)
+                                } else {
+                                    Text("Kun resumé er bevaret for denne version — den kan ikke gendannes.")
+                                        .font(.caption).foregroundStyle(palette.secondary)
                                 }
-                            }.accessibilityElement(children: .combine)
+                            }
                         }
                         if !page.history.isEmpty && !page.runs.isEmpty { Divider() }
                         ForEach(Array(page.runs.reversed())) { run in
@@ -823,6 +859,24 @@ import SwiftUI
             } catch {
                 notice = error.localizedDescription
                 await load()
+            }
+        }
+    }
+
+    /// 09C (Plan 5): gendan via AssistantPageStore.restore — gendannelsen
+    /// bliver selv en ny version, og den nuværende version bevares i
+    /// historikken, så der ikke er brug for en ekstra bekræftelsesdialog.
+    private func restoreSnapshot(_ snapshot: AssistantPage.Snapshot, page: AssistantPage) {
+        guard !updating, !deleting, !page.isDemo else { return }
+        updating = true
+        notice = nil
+        Task {
+            defer { updating = false }
+            do {
+                _ = try await store.restore(id: id, owner: owner, version: snapshot.version)
+                await load()
+            } catch {
+                notice = error.localizedDescription
             }
         }
     }

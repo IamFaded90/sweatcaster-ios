@@ -44,6 +44,27 @@ import UIKit
                                         Text(sale.stateTitle).font(.subheadline)
                                         Text(AgentTraderaItem.money(sale.asking, sale.currency))
                                             .foregroundStyle(.secondary)
+                                        // Runde D (15A/15B/15D/15E): kun felter fra
+                                        // selve sagen — fotos, fragttekst, næste
+                                        // handling og total ved kendt fragt.
+                                        Text("\(sale.photoCount) fotos · " + sale.shipping)
+                                            .font(.caption).foregroundStyle(.secondary)
+                                        Text(sale.shippingSummary).font(.caption).foregroundStyle(.secondary)
+                                        if let total = sale.totalWithKnownShipping {
+                                            Text("I alt med fragt: " + AgentTraderaItem.money(total, sale.currency))
+                                                .font(.subheadline.weight(.semibold))
+                                        }
+                                        // QoL 15.3: bud ses direkte på kortet.
+                                        // Message har intet "nyt"-flag, så teksten
+                                        // siger ærligt "Bud" — ikke "Nyt bud".
+                                        let offers = sale.messages.filter { $0.kind == "offer" }
+                                        if let firstOffer = offers.first, let amount = firstOffer.amount {
+                                            Label("Bud: " + AgentTraderaItem.money(amount, sale.currency) + (offers.count > 1 ? " · \(offers.count) bud i alt" : ""),
+                                                  systemImage: "hand.raised")
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                        Label("Næste: " + sale.nextAction, systemImage: "arrow.right.circle")
+                                            .font(.caption.weight(.semibold))
                                         if let note = sale.note { Text(note).font(.caption).foregroundStyle(.secondary) }
                                     }.frame(maxWidth: .infinity, alignment: .leading)
                                 }
@@ -55,7 +76,7 @@ import UIKit
                             operatorOpen = true
                         }
                         .sheet(isPresented: $operatorOpen) {
-                            AgentWindowHelp(api: api, botName: bot.name,
+                            AgentWindowHelp(api: api, botName: bot.name, bot: bot,
                                             prompt: "Hjælp mig med at oprette min annonce på Tradera i mit valgte vindue.")
                         }
                     } else {
@@ -130,6 +151,13 @@ import UIKit
     @State private var questions: [String] = []
     @State private var selectingCategory = false
     @State private var notice: String?
+    // QoL 15.1/15.2: kladde (titel/pris/kategori) og sidst brugte
+    // forsendelse bevares i AppStorage, til annoncen er gemt. Kun for
+    // nye salg — redigering af en eksisterende sag rører ikke kladden.
+    @AppStorage("salesDraft.title") private var draftTitle = ""
+    @AppStorage("salesDraft.asking") private var draftAsking = ""
+    @AppStorage("salesDraft.categoryID") private var draftCategoryID = 0
+    @AppStorage("salesDraft.lastProviderID") private var lastProviderID = 0
 
     init(api: LiveAPI, bot: VillageBot, prompt: String, existing: AgentSale? = nil) {
         self.api = api
@@ -176,7 +204,17 @@ import UIKit
                     if !seed.currency.isEmpty { currency = seed.currency }
                 }
                 catalog = try? await api.moduleJSON("sales/catalog", timeout: 25)
+                if existing == nil {
+                    if title.isEmpty, !draftTitle.isEmpty { title = draftTitle }
+                    if asking.isEmpty, !draftAsking.isEmpty { asking = draftAsking }
+                    if categoryID == 0, draftCategoryID != 0 { categoryID = draftCategoryID }
+                    if providerID == 0, lastProviderID != 0 { providerID = lastProviderID }
+                }
             }
+            .onChange(of: title) { _, value in if existing == nil { draftTitle = value } }
+            .onChange(of: asking) { _, value in if existing == nil { draftAsking = value } }
+            .onChange(of: categoryID) { _, value in if existing == nil { draftCategoryID = value } }
+            .onChange(of: providerID) { _, value in if existing == nil, value != 0 { lastProviderID = value } }
             .task(id: categoryID) {
                 guard categoryID != 0 else { return }
                 let reply: AgentSaleAttributes? = try? await api.moduleJSON("sales/catalog",
@@ -354,6 +392,7 @@ import UIKit
             defer { busy = false }
             do {
                 let _: AgentSale = try await api.saleAction("sales/" + id.uuidString, body: body, bot: bot.id)
+                if existing == nil { draftTitle = ""; draftAsking = ""; draftCategoryID = 0 }
                 dismiss()
             } catch { notice = (error as? APIError)?.title ?? "Salgskladden kunne ikke gemmes." }
         }

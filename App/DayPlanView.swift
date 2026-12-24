@@ -29,6 +29,8 @@ import SwiftUI
     @State private var browsing = DayPlan.Browsing()
     @State private var removingPlan: DayPlan.Draft?
     @State private var loaded = false
+    // Plan 5 (01C): rulle-mål ved genåbning — kladdens lastTaskID.
+    @State private var scrollTarget: UUID?
     @Environment(\.dismiss) private var dismiss
     private var library: DayPlan.Store { .init(botID: bot.id) }
     private var calendar: Calendar { .autoupdatingCurrent }
@@ -45,6 +47,7 @@ import SwiftUI
     }
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             List {
                 weekHeader.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 if let request, calendar.isDate(request.day, inSameDayAs: draft.day) {
@@ -91,6 +94,9 @@ import SwiftUI
                             if let request { draft = DayPlan.adding(request, to: draft, calendar: calendar) }
                         }
                     } catch { notice = error.localizedDescription }
+                    // 01C: efter indlæsning er rulle-målet kladdens
+                    // sidst rørte opgave (nil for gamle kladder).
+                    scrollTarget = draft.lastTaskID
                 }
                 .onChange(of: draft.tasks) { _, _ in invalidate() }
                 .onChange(of: draft.start) { _, _ in invalidate() }.onChange(of: draft.end) { _, _ in invalidate() }.onChange(of: draft.pause) { _, _ in invalidate() }
@@ -101,6 +107,12 @@ import SwiftUI
                         onSaved: { receipt in if let index = draft.tasks.firstIndex(where: { $0.id == request.task.id }) { draft.tasks[index].receipt = receipt; save(); checkedDay = nil; plan = nil } }, onApplied: {})
                     } else { Text("Forslaget eller adgangen er ændret. Tjek tiderne igen.") }
                 }
+                // Plan 5 (01C): rul tilbage til den sidst rørte opgave,
+                // når kladden genåbnes med et gemt lastTaskID.
+                .onChange(of: scrollTarget) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .center) }
+                }
+            }
         }
     }
     private var timeControls: some View {
@@ -159,6 +171,10 @@ import SwiftUI
                     }
                     if task.reminderID != nil { Text("Kilde: Påmindelser · originalen bevares").font(.caption).foregroundStyle(.secondary) }
                 }.padding(.vertical, 5).disabled(loading).buttonStyle(.borderless)
+                    // 01C: rækken er rulle-målet, og et tryk på rækken
+                    // markerer opgaven som den sidst rørte i kladden.
+                    .id(task.id)
+                    .simultaneousGesture(TapGesture().onEnded { draft.lastTaskID = task.id })
                     .swipeActions(allowsFullSwipe: false) {
                         Button("Fjern fra planen", role: .destructive) {
                             let id = task.id
@@ -383,7 +399,11 @@ import SwiftUI
     private func add() {
         let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !loading, (1...240).contains(text.count), draft.tasks.count < 24 else { return }
-        draft.tasks.append(.init(title: text)); title = ""; plan = nil
+        let task = DayPlan.Task(title: text)
+        draft.tasks.append(task)
+        // 01C: den nytilføjede opgave er den sidst rørte.
+        draft.lastTaskID = task.id
+        title = ""; plan = nil
     }
     private func save() { do { try library.save(draft); saved = try library.load(); notice = "Kladden er gemt. Kalenderen ændres først ved en gennemgået booking." } catch { notice = error.localizedDescription } }
     private func arrange() {
@@ -452,11 +472,14 @@ import SwiftUI
 }
 
 @MainActor struct DayPlanEntry: View {
+    // Plan 4 runde A (01): ejeren følger med fra kalderen, så knappen i en
+    // bots eget overblik åbner den bots dagsplan — ikke altid hovedbottens.
+    var owner: UUID = ChatView.mainPreferenceOwnerID
     @State private var showing = false
     var body: some View {
         Button("Lav en realistisk dagsplan", systemImage: "calendar.badge.clock") { showing = true }.frame(minHeight: 44)
             .sheet(isPresented: $showing) {
-                DayPlanDestination(owner: ChatView.mainPreferenceOwnerID)
+                DayPlanDestination(owner: owner)
             }
     }
 }

@@ -229,7 +229,7 @@ enum AssistantPDFProfileField: String, Codable, CaseIterable, Identifiable {
                     VStack(alignment: .leading, spacing: 4) {
                         Label(field.label, systemImage: field.value.isEmpty ? "circle" : "checkmark.circle")
                             .font(.subheadline)
-                        TextField(field.label, text: $field.value, axis: .vertical).lineLimit(1...3).textFieldStyle(.roundedBorder)
+                        TextField(field.label, text: $field.value, axis: .vertical).lineLimit(1...3).textFieldStyle(.fadedTask)
                     }
                 }
             }
@@ -413,7 +413,7 @@ enum AssistantPDFProfileField: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-private struct AssistantPDFPreview: UIViewRepresentable {
+struct AssistantPDFPreview: UIViewRepresentable {
     let data: Data
     var configure: ((PDFDocument) -> Void)? = nil
     var onPlacement: ((Int, CGPoint) -> Void)? = nil

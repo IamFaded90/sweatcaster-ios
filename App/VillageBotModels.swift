@@ -383,6 +383,12 @@ struct VillageSpritePhoto: Transferable {
         Group {
             if let name = VillagePortraitIdentity.name(for: bot), let image = VillageProductionArt.portrait(name) {
                 Image(uiImage: image).resizable().scaledToFill()
+            } else if let image = FadedMascotFigure.portraitImage(bot.villageFigure) {
+                // Maskotintegration: har botten en af de tre nye maskotfigurer,
+                // vises figurens eget portræt fra Mascots-mappen. Opslaget
+                // giver nil for alle landsbyfigurer, så deres visning er
+                // uændret; statiske lister viser altid kun portrættet.
+                Image(uiImage: image).resizable().scaledToFill()
             } else if let image = VillageProductionArt.still(character: bot.villageFigure) {
                 Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
             } else {

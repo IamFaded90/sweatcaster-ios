@@ -272,7 +272,7 @@ import UniformTypeIdentifiers
 
     func share(_ file: BotComputerFile, with recipient: VillageBot, client: BotComputerClient) async -> BotComputerFile? {
         guard owner == client.botID, recipient.id != client.botID, canSend,
-              catalogError == nil, files.contains(where: { $0.id == file.id }) else { return nil }
+              catalogError == nil, files.contains(where: { $0.id == file.id && $0.name == file.name && $0.bytes == file.bytes }) else { return nil }
         var copy: BotComputerFile?
         await perform(client) {
             try await client.share(fileID: file.id, with: recipient.id)

@@ -43,6 +43,35 @@ extension AgentPhoneChat {
         saveDraft()
     }
 
+    private func createInlineImage(_ prompt: String, original: String, onPC: Bool) {
+        guard !onPC || (api != nil && prompt.count <= 1000) else {
+            notice = "Forbind PC’en og brug højst 1.000 tegn til billedet."
+            return
+        }
+        let selection = UserDefaults.standard.string(forKey: AppStorageKeys.offlineStudioImageModel) ?? StudioImageModel.stableDiffusion.id
+        guard let model: StudioImageModel = onPC ? .stableDiffusion : FadedModelRegistry.chatImage(preferred: selection) else {
+            notice = "Hent en billedmodel i Downloadcenter → Billeder. Din besked er stadig her."
+            return
+        }
+        appleDictation.stop()
+        composerFocused = false
+        activity = "Laver billedet"
+        activityRoute = onPC ? "PC · Billede" : "iPhone · " + model.title
+        notice = nil
+        running = Task {
+            defer { running = nil; activityRoute = "" }
+            do {
+                let turn = try await AgentImageWorkbench.createImage(bot: bot, api: onPC ? api : nil, text: prompt,
+                                                                     selected: model, pc: onPC)
+                guard turn.botID == bot.id else { return }
+                turns.append(turn)
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == original { draft = ""; saveDraft() }
+            } catch {
+                notice = Task.isCancelled ? "Billedet blev stoppet." : "Billedet kunne ikke laves. " + error.localizedDescription
+            }
+        }
+    }
+
     func stopCurrentResponse() {
         if let activePhoneTaskID { PhoneAgentCoordinator.shared.stop(activePhoneTaskID) }
         running?.cancel()
@@ -287,6 +316,21 @@ extension AgentPhoneChat {
             return
         }
         let unifiedPhone = source == .phone && keepHistory && bot.id != VillageBot.lumiID
+        if unifiedPhone, !useWeb, !asCard, resumedWorkspaceTask == nil, nextDocument == nil,
+           attachedPhoto == nil, imageRevision == nil,
+           AgentMailEvidence.asksForAccessStatus(message) || ChatRequestPolicy.asksAboutWeb(message) {
+            appleDictation.stop()
+            composerFocused = false
+            let turn = PrivateChatTurn(prompt: message, reply: ChatRequestPolicy.asksAboutWeb(message)
+                                       ? AgentInternetTools.webStatus(owner: bot.id) : PhoneServiceAccess.gmailStatus(owner: bot.id),
+                                       source: PhoneServiceAccess.statusSource, botID: bot.id)
+            turns.append(turn)
+            persistChatTurn(turn)
+            draft = ""
+            notice = nil
+            saveDraft()
+            return
+        }
         let isMethod = AgentSkillLibrary.hasPhoneMethod(message)
         if isMethod {
             guard !useWeb, !asCard, resumedWorkspaceTask == nil else {
@@ -318,7 +362,19 @@ extension AgentPhoneChat {
             ? message : AgentChatIntent.lookupGoal(message, previousPrompt: turns.last?.prompt, previousReply: turns.last?.reply)
         let intent: AgentChatIntent = internet || asCard || resumedWorkspaceTask != nil
             ? .automatic : AgentChatIntent.classify(goal, hasSharedMaterial: hasSharedMaterial)
-        let conversationOnly = intent == .conversation
+        let mailProvider: ChatView.ReplySource? = source != .composio ? nil :
+            (OpenRouterCloud.preferredModels.contains(model) ? .openrouter :
+                (NvidiaCloud.preferredModels.contains(model) ? .nvidia : .composio))
+        let mailFollowUp = PhoneAgentCoordinator.shared.isMailFollowUp(goal, taskID: turns.last?.phoneTaskID,
+                                                                     owner: bot.id, provider: mailProvider?.rawValue)
+        let phoneMailbox = keepHistory && bot.id != VillageBot.lumiID && source != .pc && !hasSharedMaterial &&
+            !internet && !asCard && resumedWorkspaceTask == nil && !isMethod &&
+            (AgentMailEvidence.requestsLookup(goal) || mailFollowUp)
+        let connectedLookup = unifiedPhone && !asCard && !internet && !isMethod && resumedWorkspaceTask == nil &&
+            !AgentConnectionAccess.requested(goal).isEmpty
+        let preferenceOnly = !isMethod && !internet && !asCard && !hasSharedMaterial && resumedWorkspaceTask == nil &&
+            ChatRequestPolicy.personalPreference(message)
+        let conversationOnly = (intent == .conversation || preferenceOnly) && !phoneMailbox && !connectedLookup
         if !isMethod, resumedWorkspaceTask == nil {
             // Handle explicit owner instructions here as well as on PC. The
             // unified phone route intentionally bypasses the old intent router.
@@ -345,7 +401,7 @@ extension AgentPhoneChat {
                 return
             }
             if !unifiedPhone, !useWeb, !asCard, attachedPhoto == nil, handleWorkspaceRequest(message) { return }
-            if !useWeb, !asCard, handleSongJob(message) { return }
+            if !useWeb, !asCard, handleMediaJob(message, source: source) { return }
             if !useWeb, !asCard, attachedPhoto == nil, handleWorkingRevision(message, source: source, model: model) { return }
             if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
                let request = FilmPlaybackRequest.parse(message) {
@@ -429,9 +485,11 @@ extension AgentPhoneChat {
                 interactiveTool = .workspace(command.kind, command.input)
                 return
             }
-            if running == nil, keepHistory, nextDocument == nil, !asCard, !useWeb,
+            if running == nil, keepHistory, nextDocument == nil, !asCard, !internet,
+               attachedPhoto == nil, imageRevision == nil, resumedWorkspaceTask == nil,
                let request = AgentImageWorkbench.request(message) {
-                interactiveTool = .images(request, nil)
+                if source == .composio { notice = "Vælg iPhone eller PC til billeder." }
+                else { createInlineImage(request, original: message, onPC: source == .pc) }
                 return
             }
             if running == nil, keepHistory, nextDocument == nil, !asCard,
@@ -445,7 +503,7 @@ extension AgentPhoneChat {
                 startAgentAction(intent, prompt: message)
                 return
             }
-            if !unifiedPhone, running == nil, !internet, shouldCheckGmail(message) {
+            if !unifiedPhone, !phoneMailbox, running == nil, !internet, shouldCheckGmail(message) {
                 startGmailCheck(message)
                 return
             }
@@ -468,30 +526,31 @@ extension AgentPhoneChat {
             return
         }
         let extendedHistory = source == .phone && GGUFPhoneModel.installed(id: model).map(OfflineAgentModels.matches) == true
-        // Only local replies in this view register a durable task. The cloud chooser
-        // can select several providers, so it cannot inherit a private task transcript.
+        // The cloud chooser can select several providers. Never include a
+        // private task transcript in a new cloud request.
         let historyScope = AgentWorkProjection.HistoryIndex(source == .phone && turns.contains { $0.phoneTaskID != nil }
             ? PhoneAgentCoordinator.shared.records : [])
         let scopedHistory = turns.filter { turn in
-            (source == .phone || turn.phoneTaskID == nil) &&
+            turn.source != PhoneServiceAccess.statusSource && (source == .phone || turn.phoneTaskID == nil) &&
                 historyScope.permitsTaskContext(turn.phoneTaskID, owner: bot.id, destination: nil)
         }
         let eligibleHistory = scopedHistory.filter {
-            AgentReplyDriver.isConversationText($0.reply) && $0.imageName == nil && $0.documentSources == nil && $0.agentAction == nil &&
+            AgentReplyDriver.isConversationText($0.reply) && $0.mediaJobID == nil && $0.imageName == nil && $0.documentSources == nil && $0.agentAction == nil &&
                 (source != .composio || !AgentLocalTool.asksAboutOwnCalendar($0.prompt))
         }
-        let history = AgentReplyQuality.distinctHistoryIndices(eligibleHistory.map(\.reply), limit: extendedHistory ? 8 : 4)
+        let historyPool = AgentReplyQuality.distinctHistoryIndices(eligibleHistory.map(\.reply), limit: source == .phone ? 20 : 4)
             .map { eligibleHistory[$0] }
             .map { PhoneModels.ChatExchange(prompt: $0.prompt, reply: $0.reply)
                 .excerpt(promptLimit: extendedHistory ? 480 : source == .pc ? 400 : 220,
                          replyLimit: extendedHistory || source == .pc ? 1_200 : 280) }
+        let history = source == .phone ? PhoneModels.ChatExchange.candidates(historyPool, for: message) : historyPool
         let useWishes = keepHistory && PhoneAgentToolAccess.allowed("memory_search", owner: bot.id)
         let wishes = useWishes ? AgentChatPreferences.instructions(for: bot.id, question: message) : ""
         let verification = keepHistory ? "Meld kun en handling som udført, hvis værktøjet har bekræftet resultatet af netop den opgave. Mangler der en bekræftelse, så sig kort, hvad der faktisk er sket.\n" : ""
         let corrections = keepHistory && document == nil ? AgentReplyQuality.correctionContext(prompts: scopedHistory.map(\.prompt) + [message]) : ""
         let recalled = keepHistory && document == nil && !internet ? AgentConversationRecall.context(question: message, botID: bot.id,
             records: scopedHistory.map { .init(id: $0.id, botID: $0.botID, prompt: $0.prompt,
-                excluded: $0.agentAction != nil || $0.imageName != nil || $0.documentSources != nil) }) : ""
+                excluded: $0.mediaJobID != nil || $0.agentAction != nil || $0.imageName != nil || $0.documentSources != nil) }) : ""
         let identity = keepHistory ? personalityInstructions : ""
         let phoneContext = keepHistory && document == nil ? AgentPhoneContext.Store().instructions(bot.id, question: message) : ""
         let savedLanguage = useWishes ? AgentChatPreferences.responseLanguage(for: bot.id, request: message) : nil
@@ -588,7 +647,13 @@ extension AgentPhoneChat {
                         + String(result.context.prefix(source == .pc ? 740 : 1_400))
                 }
                 let allowMemory = source != .phone || PhoneAgentToolAccess.allowed("memory_search", owner: bot.id)
-                let memory = allowMemory && !isMethod && keepHistory && document == nil ? await OrdinaryAgentMemory.context(botID: bot.id, question: message) : AgentMemory.Context(items: [])
+                // Plan 5 (18F, grænsetilfælde — ét argument i ét kald):
+                // trådens id sendes med, så en pauset tråd ingen
+                // hukommelseskontekst får. AgentPhoneChat har ingen
+                // separat sessions-UUID; dens transskription bruger
+                // bot.id som sessionsnøgle (ChatTranscriptFollow
+                // session: bot.id), så det er den id, der sendes her.
+                let memory = allowMemory && !isMethod && keepHistory && document == nil ? await OrdinaryAgentMemory.context(botID: bot.id, question: message, threadID: transcriptSessionID) : AgentMemory.Context(items: [])
                 try Task.checkCancellation()
                 let route: AgentModelContract.Route = source == .pc ? .computer : source == .composio ? .cloud : .phone
                 let packed = try AgentModelContract.pack([
@@ -622,6 +687,16 @@ extension AgentPhoneChat {
                 let reply: String
                 if intent == .clarifyWeather {
                     reply = AgentChatIntent.weatherQuestion
+                } else if unifiedPhone && !internet && !asCard && !hasSharedMaterial && !isMethod &&
+                            resumedWorkspaceTask == nil && !phoneMailbox && !connectedLookup &&
+                            ChatRequestPolicy.initialSearch(goal) != nil {
+                    activity = "Forbereder opslag på nettet"
+                    reply = try await PhoneAgentCoordinator.shared.respond(owner: bot.id, goal: goal,
+                        prompt: goal, model: model, history: history, allowInitialSearch: true, registered: driver.onTask)
+                } else if phoneMailbox || (connectedLookup && document == nil) {
+                    reply = try await PhoneAgentCoordinator.shared.respond(owner: bot.id, goal: goal,
+                        prompt: goal, model: model, history: [], cloud: mailProvider,
+                        previousTaskID: mailFollowUp ? driver.previousTaskID : nil, registered: driver.onTask)
                 } else if usesNvidia && intent == .publicLookup && document == nil && !internet && !asCard {
                     reply = try await PhoneAgentCoordinator.shared.respond(owner: bot.id, goal: goal,
                         prompt: goal, model: model, history: history, cloud: .nvidia,
@@ -657,7 +732,11 @@ extension AgentPhoneChat {
                     turns[index].replyCard = card
                     turns[index].webSources = sources.isEmpty ? nil : sources
                     turns[index].documentSources = documentSources
-                    turns[index].memorySources = memory.items.isEmpty || !packed.included.contains("memory") ? nil : memory.items.map(\.id)
+                    let includedItems = packed.included.contains("memory") ? Array(memory.promptItems) : []
+                    turns[index].memorySources = includedItems.isEmpty ? nil : includedItems.map(\.id)
+                    turns[index].memorySourceVersions = includedItems.isEmpty ? nil : includedItems.reduce(into: [String:Int]()) {
+                        $0[$1.id.uuidString] = $1.version
+                    }
                 }
                 if keepHistory, document == nil || localDocumentTask,
                    let completed = turns.first(where: { $0.id == turn.id }), !completed.reply.isEmpty {

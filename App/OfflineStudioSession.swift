@@ -171,11 +171,7 @@ extension OfflineStudio {
     private func configureSessionPreferences() {
         var preferences = StudioSessionPreferences()
         preferences.textModel = privateDefaultTextModel
-        preferences.imageModel = if StudioImageModel(rawValue: savedImageModel)?.isInstalled == true {
-            savedImageModel
-        } else {
-            StudioImageModel.allCases.first(where: \.isInstalled)?.id ?? savedImageModel
-        }
+        preferences.imageModel = FadedModelRegistry.chatImage(preferred: savedImageModel)?.id ?? savedImageModel
         sessionPreferences = preferences
         privateDeadline = nil
         resetIdleTimer()

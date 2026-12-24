@@ -593,6 +593,17 @@ struct MusicLinkedCover: View {
 extension MusicView {
     private var libraryContent: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if library.saved.favorites.isEmpty && library.saved.downloads.isEmpty && library.saved.playlists.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Dit bibliotek er tomt endnu").font(.headline)
+                    Text("Find musik under Søg, eller opret din første playliste. Sange, du gemmer som favorit eller henter til offline, vises her.")
+                        .font(.footnote).foregroundStyle(palette.secondary)
+                    Button("Søg i musik", systemImage: "magnifyingglass") { section = .search }
+                        .frame(minHeight: 44)
+                    Button("Opret playliste", systemImage: "text.badge.plus") { showPlaylistName = true }
+                        .frame(minHeight: 44)
+                }.padding(14).fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
+            }
             DisclosureGroup("Favoritter · \(library.saved.favorites.count)") {
                 ForEach(library.saved.favorites) { track in
                     trackRow(track) { player.play(library.saved.favorites, at: library.saved.favorites.firstIndex(of: track) ?? 0) }

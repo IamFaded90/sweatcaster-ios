@@ -3,9 +3,7 @@ import CryptoKit
 import UIKit
 
 enum CreativeProjectExport {
-    static func pdf(_ project: CreativeProject, store: CreativeProject.Store) throws -> URL {
-        try store.save(project)
-        guard let target = store.asset(project.id, name: "project.pdf") else { throw CreativeProject.Failure.invalid }
+    static func pdfData(_ project: CreativeProject) throws -> Data {
         let size = CGSize(width: 595, height: 842)
         let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size))
         let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = 5
@@ -39,9 +37,22 @@ enum CreativeProjectExport {
             } while offset < text.length && pages < 30
         }
         guard !truncated, offset >= text.length else { throw CreativeProject.Failure.invalid }
-        try data.write(to: target, options: .atomic); return target
+        return data
     }
-    static func publishRoom(_ project: CreativeProject, bot: VillageBot) throws -> UUID {
+    struct RoomReview {
+        let previous: AgentRoom?
+        let room: AgentRoom
+        let artwork: Data
+        let digest: String
+
+        func publish() throws {
+            let current = AgentRoomCache.list(server: "phone").first { $0.id == room.id }
+            guard current == previous else { throw CreativeProject.ReviewError.changed }
+            try AgentRoomCache.save(room, server: "phone", image: artwork, digest: digest)
+        }
+    }
+
+    static func prepareRoom(_ project: CreativeProject, bot: VillageBot) throws -> RoomReview {
         guard let name = project.imageName, let file = StudioImageFiles.savedImage(name) else { throw CreativeProject.Failure.invalid }
         let data = try AgentRoomImages.sketch(Data(contentsOf: file))
         guard let image = UIImage(data: data), let pixels = image.cgImage else { throw CreativeProject.Failure.invalid }
@@ -54,8 +65,7 @@ enum CreativeProjectExport {
         let room = AgentRoom(id: project.id, botID: bot.id, title: project.title.isEmpty ? "Mit agentrum" : project.title, brief: project.brief,
             state: .published, created: existing?.created ?? project.updated.timeIntervalSince1970, revision: revision, publishedRevision: revision,
             versions: Array((existing?.versions ?? []).suffix(23)) + [version], notice: nil)
-        try AgentRoomCache.save(try room.validated(), server: "phone", image: data, digest: digest)
-        return room.id
+        return try RoomReview(previous: existing, room: room.validated(), artwork: data, digest: digest)
     }
 }
 
