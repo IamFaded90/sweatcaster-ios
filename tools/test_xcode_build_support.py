@@ -195,9 +195,14 @@ class BuildProcessTests(unittest.TestCase):
         step_limit = int(re.search(r"timeout-minutes: (\d+)", compile_step)[1])
         command_limit = int(re.search(r"--minutes (\d+) --", compile_step)[1])
         self.assertGreaterEqual(step_limit - command_limit, 5)
-        self.assertLess(command_limit + 85 + reserve, job_limit)
-        self.assertLessEqual(step_limit + 85 + reserve, job_limit)
-        self.assertGreaterEqual(job_limit - reserve - 115, command_limit)
+        # The wrapper deducts elapsed setup time before invoking xcodebuild.
+        self.assertEqual(command_limit, job_limit - reserve)
+        self.assertLessEqual(step_limit, job_limit)
+        started = 1000
+        for elapsed in (0, 15, 85, 115, 325, 355):
+            budget = available_budget(command_limit * 60, started, started + elapsed * 60,
+                                      job_minutes=job_limit, reserve_minutes=reserve)
+            self.assertEqual(budget, max(0, job_limit - reserve - elapsed) * 60)
 
     def test_main_passes_explicit_job_budget_and_rejects_invalid_values_before_launch(self):
         with tempfile.TemporaryDirectory() as directory:

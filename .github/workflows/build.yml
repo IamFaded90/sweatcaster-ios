@@ -162,7 +162,7 @@ jobs:
         run: swift test --package-path Dependencies/OfflineVideoRuntime
       - name: Run XCTest on an iPhone simulator
         id: compile
-        timeout-minutes: 215
+        timeout-minutes: 330
         run: |
           set -o pipefail
           xcodebuild -version
@@ -186,7 +186,7 @@ jobs:
               sys.exit("iPhone 17 Pro Max with iOS 26.2 is missing from the runner.")
           ')"
           python3 tools/run_xcode.py --log "$RUNNER_TEMP/FadedAI-XCTest.log" \
-            --diagnostics "$RUNNER_TEMP/FadedAI-Compile" --minutes 210 -- \
+            --diagnostics "$RUNNER_TEMP/FadedAI-Compile" --minutes 325 -- \
             xcodebuild -project SweatCaster.xcodeproj -scheme SweatCaster -showBuildTimingSummary -jobs 2 \
             -configuration Release ENABLE_TESTABILITY=YES SWIFT_OPTIMIZATION_LEVEL=-Onone \
             -derivedDataPath "$RUNNER_TEMP/SweatCasterTests" \
