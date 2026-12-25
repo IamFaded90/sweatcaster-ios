@@ -25,11 +25,15 @@ final class VillageLifeContractTests: XCTestCase {
 
     @MainActor
     func testGrokTemplatesOnlyOpenOfficialHTTPSLinks() {
-        XCTAssertNotNil(GrokBotTemplateView.officialURL("https://x.ai/bot/example"))
-        XCTAssertNotNil(GrokBotTemplateView.officialURL("https://grok.com/example"))
-        XCTAssertNil(GrokBotTemplateView.officialURL("http://grok.com/example"))
-        XCTAssertNil(GrokBotTemplateView.officialURL("https://x.ai.other.example/bot"))
-        XCTAssertNil(GrokBotTemplateView.officialURL("https://name:password@x.ai/bot"))
+        let legacy = "https://x.ai/bot/0123456789abcdef"
+        let market = "https://grok.com/marketplace/bots/example"
+        XCTAssertEqual(GrokBotTemplateView.officialURL(legacy)?.absoluteString, legacy)
+        XCTAssertEqual(GrokBotTemplateView.officialURL(market)?.absoluteString, market)
+        XCTAssertNil(GrokBotTemplateView.officialURL("https://x.ai/bot/example"))
+        XCTAssertNil(GrokBotTemplateView.officialURL("https://grok.com/example"))
+        XCTAssertNil(GrokBotTemplateView.officialURL("http://grok.com/marketplace/bots/example"))
+        XCTAssertNil(GrokBotTemplateView.officialURL("https://x.ai.other.example/bot/0123456789abcdef"))
+        XCTAssertNil(GrokBotTemplateView.officialURL("https://name:password@x.ai/bot/0123456789abcdef"))
     }
 
     @MainActor
