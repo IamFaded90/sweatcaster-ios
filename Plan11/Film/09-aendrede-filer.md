@@ -22,5 +22,12 @@ Udgangspunkt for alle filer: `07fbee5`. Ingen filer slettet, ingen nye kodefiler
 | `Dependencies/CastBrowser/Sources/CastBrowserFeature/LibraryProfile.swift` | ny, 835 | Biblioteksprofiler: `LibrarySite` (5 katalogbiblioteker), `LibraryProfileStore` (levende webview-udtræk), `LibraryDetailStore` (Cinejoy-detaljeberigelse), `LibraryProfileContent`/`LibraryProfileView`, `LibraryHeroView`, `LibraryRow`, `LibraryPosterCard`, `LibraryDetailView`, `LibraryBrandCard` |
 | `Dependencies/CastBrowser/Sources/CastBrowserFeature/AppScreens.swift` | 1164 → 1178 | `HomeScreen`: Cinejoy-indhold indsat efter historikken; profil-sheet; bibliotekskort (`LibraryBrandCard`) i stedet for screenshot-fliser for de fem katalogbiblioteker |
 
+## FMHY-fasen (kode-commit `2177e4a`)
+
+| Fil | Linjer | Indhold |
+|---|---:|---|
+| `Dependencies/CastBrowser/Sources/CastBrowserFeature/LibraryProfile.swift` | 835 → 1300 | FMHY-registerprofil: `FMHYRegister` (genkendelse af fmhy.net-bogmærker), `FMHYRegisterStore` (levende webview-udtræk af fmhy.net/video, Swift-validering og mærke-parsing), `FMHYRegisterView` ("Dine biblioteker" + kategorisektioner i glas), `FMHYEntryRow` (mærker som chips), `FMHYRegisterCard` (oversigtskort i stedet for screenshot-flise) |
+| `Dependencies/CastBrowser/Sources/CastBrowserFeature/AppScreens.swift` | 1178 → 1187 | `HomeScreen`: fmhy.net-bogmærker viser `FMHYRegisterCard` og åbner registerprofilen som sheet (`showFMHYRegister`) |
+
 Dokumentation (denne mappe, `Plan11/Film/`): README + 01–11, tilføjet i
 dokumentations-committene oven på kode-committene.

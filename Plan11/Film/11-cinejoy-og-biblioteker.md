@@ -6,6 +6,7 @@ tilknyttet bibliotek får sin egen levende "profil"-forside i det godkendte desi
 Cinejoy-skitsen i 04 er brugerens godkendte designreference.
 
 Kode-commit: `eaea083` på `muse/film` (oven på `0e86f5f`).
+FMHY-opfølgning: kode-commit `2177e4a` på `muse/film` (se §9).
 
 ## 1. Bibliotekerne i koden (fuld liste)
 
@@ -19,8 +20,8 @@ plus startpakken `castbrowser.fmhyStarterBookmarksV1`:
 | PopcornMovies | https://popcornmovies.ac/ | Titelkatalog | 🔶 Generisk profil aktiveret (§4) |
 | 7Movies | https://7movies.ac/ | Titelkatalog | 🔶 Generisk profil aktiveret (§4) |
 | Atlantic | https://atlantic.st/ | Titelkatalog | 🔶 Generisk profil aktiveret (§4) |
-| FMHY Video | https://fmhy.net/video | Linkregister, intet titellkatalog | ⛔ Ingen profil — beholder sin flise og åbner i browser som i dag |
-| P-Stream Forks | https://fmhy.net/video#p-stream-forks | Anker på FMHY, samme vurdering | ⛔ Som FMHY |
+| FMHY Video | https://fmhy.net/video | Linkregister, intet titelkatalog | ✅ Register-profil (se §9) — egen form til et register: kategorier + funktionsmærker, hentet levende |
+| P-Stream Forks | https://fmhy.net/video#p-stream-forks | Anker på FMHY, samme side | ✅ Åbner samme register-profil (P-Stream Forks er en kategori på siden) |
 | Vidora | vidora.ac (embed-ruter) | Afspiller, ikke et bibliotek | ⛔ Ingen profil — bruges via "Åbn filmlink" som i dag |
 
 ## 2. Den genbrugelige profil-skabelon
@@ -182,3 +183,63 @@ Codex-opgaver (K1/M2/M5) er løst.
   parallel struktur, som genbrugsreglen siger, man skal undgå. Funktionelt
   dækker det mere (sektioner/hero/rating), men konvergens er noteret som
   Codex-opgave §7.6 i stedet for at blive fortiet.
+
+## 9. FMHY-registerprofilen (opfølgning, kode-commit `2177e4a`)
+
+Brugeren delte selv det officielle link (https://fmhy.net/video) og bad om,
+at FMHY fik samme premium-behandling som de øvrige biblioteker. FMHY er
+ikke et katalog med plakater — det er et kategoriseret linkregister over
+streaming-sites med funktionsmærker. Derfor fik det ikke en plakatprofil i
+runde 02, men nu sin egen form, der passer til indholdet:
+
+- **`FMHYRegisterStore`** henter registeret LEVENDE ved åbning i en skjult
+  WKWebView med ikke-persisterende datalager — samme mønster som
+  `LibraryProfileStore`/`FavoritePreviewStore`. Polling i op til 10 forsøg,
+  det fyldigste resultat beholdes, timeout 30 sek. Der gemmes intet.
+- **Udtræk (JS, strukturbaseret):** H2/H3-overskrifter på siden er
+  kategorierne (Stream Aggregators, P-Stream Forks, Dedicated-Server,
+  Multi-Server m.fl.); hvert topniveau-`<li>` er én registerpost, hvis
+  første links er sitet selv (plus navngivne spejle, der deler postens
+  mærker, præcis som FMHY grupperer dem). Links til community-/statussider
+  (Discord, Telegram, Reddit, GitHub, Rentry) afslutter sitets egne links;
+  nummererede spejllinks springes over.
+- **Validering og mærker i Swift, aldrig i JS alene:** vært ≠ fmhy.net,
+  navn 2–60 tegn, og posten skal have mindst ét kendt mærke for at tælle
+  som et site — prosa-links på siden bliver aldrig til sites. Mærkerne
+  parses kun fra teksten efter postens første " - " og kun fra et fast
+  ordforråd, som er FMHY's egne: opløsning (4K/1080p/720p/480p),
+  "Dual Audio", "Undertekster" (External Subs), "Reklame til/fra"
+  (Ad-Toggle), "Ingen popups" (Popup/Pop up + Redirect Free). Et mærke
+  vises kun, når FMHY selv anfører det.
+- **"Dine biblioteker" øverst:** Brugerens egne biblioteker fremhæves i en
+  egen sektion, når registeret anfører dem. Genkendelsen sker på
+  registerets egne sitenavne mod `LibrarySite.catalogs` — ikke på domæner,
+  for FMHY anfører bl.a. Movy som movy.sc, PopcornMovies som
+  popcornmovies.st og 7Movies som 7movies.mn. Favoritter åbner deres egen
+  biblioteksprofil, uanset hvor i registeret de trykkes; alle øvrige sites
+  åbner i Browser-fanen via `model.open`.
+- **Oversigten:** fmhy.net-bogmærker (FMHY Video og P-Stream Forks) viser
+  nu `FMHYRegisterCard` (accentgradient + monogram, samme form som
+  `LibraryBrandCard`) i stedet for screenshot-flisen; contextMenu bevarer
+  "Åbn i browser" og "Fjern favoritside".
+- **Ærlig tom tilstand:** Kan registeret ikke læses, viser profilen
+  "Registeret kunne ikke hentes" med "Prøv igen" og "Åbn i browser" —
+  aldrig opdigtede sites eller mærker.
+
+### Verifikation og selvkritik — FMHY-delen
+
+- Sidens struktur er verificeret mod det levende site 2026-12-26:
+  kategorierne og alle fem bruger-biblioteker står i Stream Aggregators
+  med de mærker, profilen viser. Selve DOM-udtrækket (`.vp-doc`-container,
+  overskrift + `<li>`-struktur) kan først bekræftes på en enhed — samme
+  åbne risiko som katalogudtrækket i §7.1, og den hører med i Codex'
+  enhedstest. Ingen kompilering, ingen enhedstest — som resten af runden.
+- Kendte svagheder: (a) En registerpost helt uden kendte mærker (kun
+  fritekst-note) udelades — fejlen er fravær, aldrig opfundet indhold.
+  (b) Navngivne spejle i samme post deler postens mærker; det er FMHY's
+  egen gruppering, men et spejl kan i praksis afvige. (c) Loft på
+  14 kategorier og 60 poster pr. kategori holder profilen rolig; det
+  fulde register er længere og læses i browseren.
+- Sletning: Profilen opretter og gemmer intet (ikke-persisterende
+  webview), så repoets sletteregel udløses ikke; den eksisterende
+  "Fjern favoritside" på kortet er bevaret uændret.

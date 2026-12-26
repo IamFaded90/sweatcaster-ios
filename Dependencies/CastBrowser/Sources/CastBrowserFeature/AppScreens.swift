@@ -18,6 +18,7 @@ struct HomeScreen: View {
     @AppStorage("castbrowser.filmSearchSite") private var searchSite = "https://cinejoy.pk/"
     @StateObject private var cinejoyStore = LibraryProfileStore(site: .cinejoy)
     @State private var profileSite: LibrarySite?
+    @State private var showFMHYRegister = false
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 250 : 146), spacing: Style.space)]
     }
@@ -69,7 +70,12 @@ struct HomeScreen: View {
                     } else {
                         LazyVGrid(columns: columns, spacing: Style.space) {
                             ForEach(model.bookmarks) { link in
-                                if let site = LibrarySite.matching(link.url) {
+                                if FMHYRegister.isRegisterLink(link.url) {
+                                    FMHYRegisterCard(link: link,
+                                                     openProfile: { showFMHYRegister = true },
+                                                     open: { model.open(link) },
+                                                     remove: { model.removeBookmark(link) })
+                                } else if let site = LibrarySite.matching(link.url) {
                                     LibraryBrandCard(link: link, site: site,
                                                      posters: site.id == LibrarySite.cinejoy.id ? cinejoyStore.posterPreview : [],
                                                      openProfile: { profileSite = site },
@@ -101,6 +107,9 @@ struct HomeScreen: View {
             }
             .sheet(item: $profileSite) { site in
                 LibraryProfileView(site: site, model: model).filmPresentation()
+            }
+            .sheet(isPresented: $showFMHYRegister) {
+                FMHYRegisterView(model: model).filmPresentation()
             }
         }
     }
