@@ -15,5 +15,12 @@ Udgangspunkt for alle filer: `07fbee5`. Ingen filer slettet, ingen nye kodefiler
 | `App/EntertainmentView.swift` | 1142 → 1187 | Serier: "Næste usete" som primær knap; M6: auto-berigelse i `FilmViewingAdd` (`add` returnerer `UUID`, ny `enrich`-lukning, `enrichAfterSave`) |
 | `App/PhoneFilmCompanionView.swift` | 522 → 528 | M7-del: `PhoneFilmResume.release(playerID:)` kaldes i nil-grenen |
 
-Dokumentation (denne mappe, `Plan11/Film/`): README + 01–10, tilføjet i
-dokumentations-committen oven på kode-committen.
+## Cinejoy-fasen (kode-commit `eaea083`)
+
+| Fil | Linjer | Indhold |
+|---|---:|---|
+| `Dependencies/CastBrowser/Sources/CastBrowserFeature/LibraryProfile.swift` | ny, 835 | Biblioteksprofiler: `LibrarySite` (5 katalogbiblioteker), `LibraryProfileStore` (levende webview-udtræk), `LibraryDetailStore` (Cinejoy-detaljeberigelse), `LibraryProfileContent`/`LibraryProfileView`, `LibraryHeroView`, `LibraryRow`, `LibraryPosterCard`, `LibraryDetailView`, `LibraryBrandCard` |
+| `Dependencies/CastBrowser/Sources/CastBrowserFeature/AppScreens.swift` | 1164 → 1178 | `HomeScreen`: Cinejoy-indhold indsat efter historikken; profil-sheet; bibliotekskort (`LibraryBrandCard`) i stedet for screenshot-fliser for de fem katalogbiblioteker |
+
+Dokumentation (denne mappe, `Plan11/Film/`): README + 01–11, tilføjet i
+dokumentations-committene oven på kode-committene.

@@ -13,9 +13,9 @@
 | Dokumentation | ✅ Denne mappe |
 | Build / enhedstest | ❌ Ikke udført — alt er statisk kodekontrol |
 
-**Kode-commit:** `0e86f5f2bf2398fc1a9d47d0142432eac3162d1b`
-([se på GitHub](https://github.com/IamFaded90/sweatcaster-ios/commit/0e86f5f2bf2398fc1a9d47d0142432eac3162d1b))
-**Dokumentations-commit:** denne commit (se grenens log oven på kode-committen).
+**Kode-commits:** `0e86f5f` (runde 02-kernen) og `eaea083` (Cinejoy og
+biblioteksprofiler) — se 09 og 11.
+**Dokumentations-commit:** denne commit (se grenens log oven på kode-committene).
 
 ## Læsevejledning
 
@@ -29,11 +29,14 @@
 - **08** — resterende opgaver til Codex (backend, fælles arkitektur, pakker)
 - **09** — komplet liste over ændrede filer
 - **10** — selvkritik: egne fund, rettelser og ærlige forbehold
+- **11** — Cinejoy og biblioteksprofiler: bibliotekslisten fra koden, den
+  genbrugelige profil-skabelon, pr.-site status, scores og selvkritik
 
 ## Ærlig afstand til 95/100
 
-Snit efter denne runde: **77/100** (før: 67), statisk vurderet. De ombyggede flader
-(fjernbetjening, Videoer, seriedetaljer, indstillinger) ligger på 78–82.
+Snit efter denne runde: **78/100** (før: 67), statisk vurderet. De ombyggede flader
+(fjernbetjening, Videoer, seriedetaljer, indstillinger) ligger på 78–82, og
+forsiden er med Cinejoy-fasen løftet til 84 (se 11).
 Resten kræver: serie-model i pakken (K1), én fælles fremdriftskilde (M2),
 Live Activity til film/cast (K4 i 08), delt designsystem (M5) — og frem for alt
 et build og en fysisk iPhone-test hos Codex. Intet i denne runde er kompileret

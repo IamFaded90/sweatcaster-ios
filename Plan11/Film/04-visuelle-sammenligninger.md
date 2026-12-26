@@ -10,6 +10,10 @@ Mappe: `~/workspace/fadedai-plan11-levering-film/04-foer-efter/`
 | `efter-filmdetalje.webp` | Detaljeside: baggrundsbillede der flyder ind i baggrunden, plakat, handlinger uden kasser-på-kasser |
 | `efter-serieside.webp` | Serieside: sæsonvælger, episoder med miniaturer, næste-episode-knap |
 | `efter-tv-fjernbetjening.webp` | TV-fjernbetjening: glaskontroller, spor-menu, resttid |
+| `media-generation-…-b33831ad-….webp` | **Cinejoy-forsiden (brugerens godkendte designreference):** hero med "#2 på Cinejoy i dag", provider-chips, Fortsæt med at se, Top 10, Trending — det er denne forside, Cinejoy-profilen i 11 er bygget efter |
+| `media-generation-…-ba45e558-….webp` | **Browser-fanen (designreference):** glas-adressepille med cinejoy.pk, flydende værktøjslinje med PiP, hastighed (1×) og afspil på telefon |
+| `media-generation-…-386e038a-….webp` | **Videoer-fanen (designreference):** Køen øverst med "Spil næste fra køen", Mine videoer med "+ Kø" og fremdriftslinjer |
+| `media-generation-…-f1dc6123-….webp` | **TV-fanen (designreference):** "Stue TV · Forbundet", stort artwork-kort, "Slutter kl. · min tilbage", ±10 sek., lydstyrke, "Lyd og undertekster", lås |
 
 **Ærlighed om billederne:** De er designillustrationer genereret i boardets stil
 med eksempel-plakater. De er ikke screenshots og ikke appens data. De viser

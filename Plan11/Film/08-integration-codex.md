@@ -1,5 +1,9 @@
 # 08 — Resterende integrationsopgaver til Codex
 
+**Tillæg:** Cinejoy-fasen har sine egne Codex-opgaver i 11 §7 (enhedstest af
+webview-udtrækket, TMDB-vejen med nøgle, collage til alle bibliotekskort,
+detalje-dybde, sektionsnavne fra logo-alt-tekst).
+
 Alt her kræver backend, fælles arkitektur, pakkeintegration eller områder uden
 for Film-rundens arbejdsområde. Format: fil/symbol · forventet adfærd · acceptkriterier.
 
