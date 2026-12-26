@@ -12,7 +12,7 @@ Base: `07fbee5ba455715f52304fca99501b99425f0500`.
 | B | [`15b09a6`](https://github.com/IamFaded90/sweatcaster-ios/commit/15b09a635a018ec4dfe933040545ac6070508b7f) | Galleri: søgning, sortering, tag-samlinger, baggrundsfjernelse, ærlig 4K-tekst |
 | B | [`9c15fd2`](https://github.com/IamFaded90/sweatcaster-ios/commit/9c15fd27269545a6ef4a317be117494498194441) | Lumi → galleri, værksted-metadata + negativ prompt |
 | Rettelse | [`c335f95`](https://github.com/IamFaded90/sweatcaster-ios/commit/c335f959998d8c456067c0d320c3eecbf6e91fa2) | Selvkritik S1: "Forbedr kvalitet" → "Forstør til 4K" |
-| Dokumentation | _denne mappe — se branchens seneste commit_ | 01–12 + denne README |
+| Dokumentation | [`d612453`](https://github.com/IamFaded90/sweatcaster-ios/commit/d6124532bf6e5203fbbd461869a55ddc6c4c23ee) | 01–12 + denne README (README-reference opdateret i det efterfølgende commit) |
 
 ## Dokumenter
 1. `01-komplet-kortlaegning.md` — verificeret kortlægning før runden
