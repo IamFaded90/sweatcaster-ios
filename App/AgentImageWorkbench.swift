@@ -46,6 +46,10 @@ import UIKit
     let api: LiveAPI?
     let created: (PrivateChatTurn) -> Void
     @State private var prompt: String
+    // Plan 11 Runde 04 (B): negativ prompt i værkstedet som i studiet.
+    // Sendes med i telefon-renderen; PC-kaldet har ingen parameter til
+    // den (se createImage og teksten under feltet).
+    @State private var negativePrompt = ""
     @State private var first: Data?
     @State private var second: Data?
     @State private var firstLoading = false
@@ -105,6 +109,14 @@ import UIKit
                             TextField("Beskriv billedet eller ændringen", text: $prompt, axis: .vertical).lineLimit(3...8)
                                 .padding(14)
                                 .background(palette.inputFill, in: .rect(cornerRadius: 16))
+                            // Plan 11 Runde 04 (B): negativ prompt som i studiet.
+                            TextField("Negativ prompt (valgfri) — hvad billedet ikke skal indeholde", text: $negativePrompt, axis: .vertical).lineLimit(1...3)
+                                .padding(14)
+                                .background(palette.inputFill, in: .rect(cornerRadius: 16))
+                            if onPC && !negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text("Negativ prompt sendes ikke med på PC her: PC-kaldet har ingen parameter til den. Den bruges kun, når billedet laves på telefonen.")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
                             ChatPhotoPicker(photo: $first, loading: $firstLoading, onError: { notice = $0 }, addTitle: "Reference 1", replaceTitle: "Skift reference 1")
                             if first != nil {
                                 ChatPhotoPicker(photo: $second, loading: $secondLoading, onError: { notice = $0 }, addTitle: "Reference 2", replaceTitle: "Skift reference 2")
@@ -226,19 +238,28 @@ import UIKit
             && (onPC ? api != nil && first == nil : model.isInstalled && (second == nil || model == .fluxKlein))
     }
     static func createImage(bot: VillageBot, api: LiveAPI?, text: String, selected: StudioImageModel,
-                            pc: Bool, reference: Data? = nil, reference2: Data? = nil) async throws -> PrivateChatTurn {
+                            pc: Bool, reference: Data? = nil, reference2: Data? = nil,
+                            negativePrompt: String = "") async throws -> PrivateChatTurn {
         guard !pc || api != nil else { throw PhoneModelError.unavailable }
         try Task.checkCancellation()
         try StudioImageFiles.prepare(StudioImageFiles.library)
+        let negative = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let bytes: Data
+        // Plan 11 Runde 04 (B): seed kendes kun for telefon-renderen og
+        // gemmes i metadata nedenfor; PC-vejen har ingen kendt seed.
+        var usedSeed: UInt32?
         if pc, let api {
             try PCBotToolScope(owner: bot.id, target: api.queueTargetID).require("generate_image", on: api.queueTargetID)
+            // Ærlig grænse: LiveAPI.v2GenerateImage(prompt:) har ingen
+            // negativ-prompt-parameter, så den negative prompt sendes
+            // ikke med på PC her — kun på telefonen nedenfor.
             bytes = try await api.v2GenerateImage(prompt: text)
         }
         else {
             let seed = UInt32.random(in: 0...UInt32.max)
+            usedSeed = seed
             let output = try await StudioImageGeneration.whileDeviceReady(model: selected, protectBattery: true) {
-                try await StudioImageGeneration.render(model: selected, prompt: text, seed: seed,
+                try await StudioImageGeneration.render(model: selected, prompt: text, negative: negative, seed: seed,
                     source: reference, referenceMode: reference == nil ? nil : .edit, secondReference: reference2)
             }
             guard let output else { throw PhoneModelError.emptyResponse }; bytes = output
@@ -247,6 +268,24 @@ import UIKit
         guard UIImage(data: bytes) != nil else { throw PhoneModelError.emptyResponse }
         let file = try LocalFileStore.safeWriteURL(StudioImageFiles.destination(in: StudioImageFiles.library), within: StudioImageFiles.library)
         try LocalFileStore.writeBytes(bytes, to: file, within: StudioImageFiles.library)
+        // Plan 11 Runde 04 (B): sidecar-metadata til værkstedsbilleder, så
+        // de bliver fulde galleri-borgere (søgning på prompt/model/tags,
+        // info-ark, favoritter). Samme StudioImageDetails-format og samme
+        // .json-sidecar, som studiet og galleriet bruger — ingen ny model.
+        // Model er kun kendt på telefonen; på PC er den server-side og
+        // registreres derfor ikke. Fejl ved metadata må ikke vælte et
+        // ellers færdigt billede, så de logges kun; sletning af billedet
+        // fjerner også sidecar-filen (StudioImageFiles.deleteSavedImage).
+        let details = StudioImageDetails(prompt: text,
+                                         negativePrompt: negative.isEmpty ? nil : negative,
+                                         seed: usedSeed,
+                                         model: pc ? nil : selected.title)
+        do {
+            let metadata = try JSONEncoder().encode(details)
+            guard metadata.count <= 32_768 else { throw LocalFileStore.Failure.tooLarge }
+            try LocalFileStore.writeBytes(metadata, to: file.appendingPathExtension("json"),
+                                          within: StudioImageFiles.library)
+        } catch { AppDiagnostics.record(error) }
         let turn = PrivateChatTurn(prompt: text, reply: "Billede lavet.", imageName: file.lastPathComponent,
             source: pc ? "PC" : "iPhone", botID: bot.id, replyModelName: pc ? nil : selected.title)
         do { try MigratedAppData.shared.saveRegularStudioTurns(MigratedAppData.shared.regularStudioTurns() + [turn]) }
@@ -263,6 +302,7 @@ import UIKit
     private func generate(_ count: Int) {
         guard ready else { return }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let negative = negativePrompt
         let reference = first, reference2 = second, selected = model, pc = onPC
         notice = nil
         task = Task {
@@ -273,7 +313,8 @@ import UIKit
                     try Task.checkCancellation()
                     progress = "Laver billede \(i + 1) af \(count)…"
                     let turn = try await Self.createImage(bot: bot, api: api, text: text,
-                        selected: selected, pc: pc, reference: reference, reference2: reference2)
+                        selected: selected, pc: pc, reference: reference, reference2: reference2,
+                        negativePrompt: negative)
                     results.append(turn); created(turn); completed += 1
                 }
                 notice = count == 1 ? "Billedet er også i chatten." : "Fire forslag er klar og gemt i chatten."

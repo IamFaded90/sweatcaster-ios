@@ -53,6 +53,13 @@ import UIKit
     @State var picture: Data?
     @State var pictureFile: URL?
     @State var pictureReference: Data?
+    // Plan 11 Runde 04 (B): prompt/model for det viste mode 1-billede, så
+    // "Gem i galleri" kan skrive ægte sidecar-metadata, og et mærke for at
+    // dette billede allerede er gemt, så der ikke laves dubletter ved
+    // gentagne tryk.
+    @State var picturePrompt = ""
+    @State var pictureModelTitle = ""
+    @State var pictureSavedToGallery = false
     @State var sceneMedia = LumiSceneMedia()
     @State var attachedPhoto: Data?
     @State var secondChatPhoto: Data?
@@ -336,6 +343,16 @@ import UIKit
                         Label("Gem eller del billede", systemImage: "square.and.arrow.up")
                             .frame(minHeight: 44)
                     }
+                    // Plan 11 Runde 04 (B): bevidst "Gem i galleri" — billedet
+                    // kopieres til StudioImages-biblioteket med metadata og
+                    // bliver i galleriet, til det slettes der. Scratch-kopien
+                    // her slettes stadig ved sessionsluk som hidtil.
+                    Button(pictureSavedToGallery ? "Gemt i galleri" : "Gem i galleri",
+                           systemImage: "photo.on.rectangle.angled") { saveLumiPictureToGallery() }
+                        .frame(minHeight: 44)
+                        .disabled(busy || pictureSavedToGallery)
+                    Text("Billedet ligger i en midlertidig mappe og slettes, når Lumi lukkes — medmindre du gemmer det i galleriet her. En gemt kopi bliver i galleriet, til du sletter den der.")
+                        .font(.caption).foregroundStyle(palette.secondary)
                     Button("Slet billede på iPhone", systemImage: "trash", role: .destructive) { deletePreview(isVideo: false) }
                         .frame(minHeight: 44)
                         .disabled(busy)

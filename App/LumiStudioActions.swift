@@ -357,6 +357,11 @@ extension LumiStudio {
                         picture = data
                         pictureFile = file
                         pictureReference = reference
+                        // Plan 11 Runde 04 (B): husk den prompt og model,
+                        // billedet faktisk blev lavet med, til galleri-metadata.
+                        picturePrompt = imageInput
+                        pictureModelTitle = selectedImageModel.title
+                        pictureSavedToGallery = false
                     }
                 } else {
                     let receipt: LumiVideoJob
@@ -503,11 +508,44 @@ extension LumiStudio {
                 picture = nil
                 pictureFile = nil
                 pictureReference = nil
+                picturePrompt = ""
+                pictureModelTitle = ""
+                pictureSavedToGallery = false
             }
             notice = isVideo ? "Videoen er slettet fra iPhone." : "Billedet er slettet fra iPhone."
         } catch {
             AppDiagnostics.record(error)
             notice = "Filen kunne ikke slettes. Prøv igen, mens iPhone er låst op."
+        }
+    }
+
+    /// Plan 11 Runde 04 (B): "Gem i galleri" for Lumi-billeder (mode 1).
+    /// Skriver billeddata til det samme StudioImages-bibliotek, som
+    /// galleriet læser, via StudioImageFiles, og lægger sidecar-metadata
+    /// (samme StudioImageDetails-format og samme .json-sidecar som
+    /// galleriets egen storeImageDetails skriver) med prompt og modelnavn
+    /// fra det valgte StudioPCImageModel. Scratch-flowet er uændret:
+    /// forhåndsvisningen her slettes stadig ved sessionsluk, men kopien i
+    /// galleriet bliver, til brugeren sletter den i galleriet.
+    func saveLumiPictureToGallery() {
+        guard !busy, let picture else { return }
+        do {
+            try StudioImageFiles.prepare(StudioImageFiles.library)
+            let file = try LocalFileStore.safeWriteURL(StudioImageFiles.destination(in: StudioImageFiles.library),
+                                                       within: StudioImageFiles.library)
+            try LocalFileStore.writeBytes(picture, to: file, within: StudioImageFiles.library)
+            let details = StudioImageDetails(prompt: picturePrompt.isEmpty ? nil : picturePrompt,
+                                             model: pictureModelTitle.isEmpty ? nil : pictureModelTitle,
+                                             tags: ["Lumi"])
+            let bytes = try JSONEncoder().encode(details)
+            guard bytes.count <= 32_768 else { throw LocalFileStore.Failure.tooLarge }
+            try LocalFileStore.writeBytes(bytes, to: file.appendingPathExtension("json"),
+                                          within: StudioImageFiles.library)
+            pictureSavedToGallery = true
+            notice = "Billedet er gemt i galleriet. Scratch-kopien slettes stadig, når Lumi lukkes."
+        } catch {
+            AppDiagnostics.record(error)
+            notice = "Billedet kunne ikke gemmes i galleriet. Prøv igen, mens iPhone er låst op."
         }
     }
 
@@ -572,6 +610,9 @@ extension LumiStudio {
         picture = nil
         pictureFile = nil
         pictureReference = nil
+        picturePrompt = ""
+        pictureModelTitle = ""
+        pictureSavedToGallery = false
         sceneMedia = LumiSceneMedia()
         attachedPhoto = nil
         imageReference = nil
