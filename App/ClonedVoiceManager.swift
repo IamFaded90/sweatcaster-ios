@@ -11,6 +11,9 @@ import SwiftUI
     @Published private(set) var partial = false
     @Published private(set) var progress: Double?
     @Published var notice: String?
+    /// Bumpes, når et stemmebillede sættes eller fjernes, så lister tegner igen,
+    /// selv om selve stemmelisten er uændret.
+    @Published private(set) var imageRevision = 0
     private var downloading: Task<Void, Never>?
     init() { refresh() }
     static func ready() -> Bool {
@@ -77,7 +80,92 @@ import SwiftUI
         }
         try Task.checkCancellation(); try store.save(voice)
         guard store.ready(voice.id) else { throw ClonedVoice.Failure.missing }
-        committed = true; refresh(); return voice
+        committed = true
+        // Gem en sangreference ved siden af stemmen, så den senere kan bruges
+        // som sangstemme. Det er den eksisterende klargøring fra sangstudiet
+        // (WAV 44,1 kHz stereo, højst 30 sek. = det format, SongDraft.voice
+        // forventer på PC-ruten). Fejler klargøringen, er stemmen stadig
+        // oprettet til chat — men uden sangreference, og det siges ærligt.
+        do {
+            let data = try await SongReferenceAudio.prepare(reference, seconds: 30)
+            try Task.checkCancellation()
+            try data.write(to: store.reference(voice.id), options: [.atomic, .completeFileProtection])
+        } catch {
+            if !Task.isCancelled {
+                notice = "Stemmen er oprettet, men sangreferencen kunne ikke gemmes. Stemmen virker til chat, men kan ikke vælges som sangstemme, før den oprettes igen fra optagelsen."
+            }
+        }
+        refresh(); return voice
+    }
+
+    // MARK: - Klonet stemme som sangstemme (datasti til sangstudiet)
+
+    /// Den gemte sangreference for en stemme, valideret som ægte WAV-lyd.
+    /// Returnerer nil — aldrig voice.safetensors eller anden forkert lyd —
+    /// når stemmen ikke har en gemt reference (fx oprettet før referencer
+    /// blev gemt), eller filen er væk, for stor eller ikke WAV.
+    private func songReferenceURL(_ voice: ClonedVoice.Voice) -> URL? {
+        guard let url = try? ClonedVoice.Store().reference(voice.id),
+              let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true,
+              let size = values.fileSize, (45...12_000_000).contains(size),
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 12), header.count == 12,
+              header.prefix(4) == Data("RIFF".utf8), header[8..<12] == Data("WAVE".utf8) else { return nil }
+        return url
+    }
+
+    func hasSongReference(_ voice: ClonedVoice.Voice) -> Bool { songReferenceURL(voice) != nil }
+
+    /// Offentlig hjælper til sangstudiet: returnerer stemmens gemte lydprøve
+    /// som Data i præcis det format, SongDraft.voice forventer på PC-ruten
+    /// (WAV, klargjort af SongReferenceAudio.prepare ved oprettelsen).
+    /// Sangstudiet kalder: `ClonedVoiceManager.shared.songReferenceData(for: voice)`
+    /// og sætter resultatet som `draft.voice` (og stemmens navn som voiceName).
+    /// Fejler ærligt med nil; brug songReferenceNote(for:) til en forklaring,
+    /// der kan vises til brugeren.
+    func songReferenceData(for voice: ClonedVoice.Voice) -> Data? {
+        guard let url = songReferenceURL(voice), let data = try? Data(contentsOf: url),
+              data.count >= 45, data.count <= 12_000_000,
+              data.prefix(4) == Data("RIFF".utf8), data[8..<12] == Data("WAVE".utf8) else { return nil }
+        return data
+    }
+
+    /// Dansk forklaring, når songReferenceData(for:) er nil — ellers nil.
+    func songReferenceNote(for voice: ClonedVoice.Voice) -> String? {
+        guard songReferenceData(for: voice) == nil else { return nil }
+        return "Denne stemme har ingen gemt sangreference på iPhone. Opret stemmen igen fra optagelsen i Stemmestudiet, så gemmes en sangreference ved siden af stemmen."
+    }
+
+    // MARK: - Stemmebillede (egen fil i stemmens mappe, ikke i voice.json)
+
+    func voiceImageData(_ voice: ClonedVoice.Voice) -> Data? {
+        guard let url = try? ClonedVoice.Store().image(voice.id),
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              (1...2_000_000).contains(size) else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    /// Gemmer billedet normaliseret (samme CameraGuideImage.normalize, som
+    /// resten af appen bruger: JPEG, højst 1.280 px og 2 MB).
+    func setVoiceImage(_ voice: ClonedVoice.Voice, data: Data) {
+        do {
+            let normalized = try CameraGuideImage.normalize(data)
+            let url = try ClonedVoice.Store().image(voice.id)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try normalized.write(to: url, options: [.atomic, .completeFileProtection])
+            imageRevision &+= 1
+        } catch { notice = "Billedet kunne ikke gemmes til stemmen. Prøv et andet billede." }
+    }
+
+    /// Fjerner kun billedfilen — stemmen og dens lyddata bevares.
+    func removeVoiceImage(_ voice: ClonedVoice.Voice) {
+        do {
+            let url = try ClonedVoice.Store().image(voice.id)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            imageRevision &+= 1
+        } catch { notice = error.localizedDescription }
     }
     static func audio(_ text: String, id: UUID, language: String) async throws -> Data {
         guard Self.ready(), ClonedVoice.Store().ready(id) else { throw ClonedVoice.Failure.missing }

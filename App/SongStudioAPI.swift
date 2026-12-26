@@ -297,9 +297,26 @@ extension LiveAPI {
         } else {
             outgoing.lyricsChoice = nil
         }
-        if draft.enhancePrompt { outgoing.prompt = SongPrompt.expanded(draft.prompt, instrumental: draft.instrumental) }
-        return try await moduleJSON("song-studio/jobs/" + draft.id.uuidString.lowercased(),
+        // The advanced fields (bpm, toneart, taktart, vokalstil) reach the PC
+        // engine through the prompt itself: the backend only reads its known
+        // keys and ignores the raw fields, so promptWithMetadata() is what
+        // gives them real effect on this route. The metadata is folded in
+        // before expansion so it is part of the request the expansion sees;
+        // the backend's 1.500-character prompt limit is then re-checked,
+        // because a metadata line can push an already long prompt over it
+        // (expansion only caps its own output when it appends text).
+        let enriched = draft.promptWithMetadata()
+        outgoing.prompt = draft.enhancePrompt ? SongPrompt.expanded(enriched, instrumental: draft.instrumental) : enriched
+        if outgoing.prompt.count > 1_500 { outgoing.prompt = String(outgoing.prompt.prefix(1_500)) }
+        var job: SongJob = try await moduleJSON("song-studio/jobs/" + draft.id.uuidString.lowercased(),
             upload: JSONEncoder().encode(outgoing), timeout: 45)
+        // Every job returned here was just created through the paired PC's
+        // ACE-Step route, whatever caller asked. Stamp that fact once, here
+        // at the boundary; fetches (songStudio/songJob/findSongReceipt) are
+        // deliberately not stamped, so older PC jobs keep engineLabel nil
+        // and honestly show as "Ukendt motor".
+        if job.engineLabel == nil { job.engineLabel = SongEngineLabel.pc }
+        return job
     }
     func songJob(_ id: UUID) async throws -> SongJob {
         try await moduleJSON("song-studio/jobs/" + id.uuidString.lowercased())

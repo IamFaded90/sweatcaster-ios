@@ -40,7 +40,16 @@ struct SongVersion: Codable, Equatable {
 }
 
 enum SongRevisionPlan {
-    static func draft(source: SongJob, instruction: String, id: UUID = UUID(), language: String = "da") throws -> SongDraft {
+    /// Build the remix draft for a revision. Without `revisedLyrics` the
+    /// source lyrics are copied and — because the draft keeps the default
+    /// recorded-vocal remix — the original recorded vocal is preserved and
+    /// mixed over the new backing on both the phone and PC routes.
+    /// With `revisedLyrics` the edited text is used instead, and recorded-
+    /// vocal preservation is explicitly turned off: changed words cannot be
+    /// sung by the preserved vocal, so the revision becomes a full
+    /// regeneration with a newly generated voice.
+    static func draft(source: SongJob, instruction: String, id: UUID = UUID(), language: String = "da",
+                      revisedLyrics: String? = nil) throws -> SongDraft {
         let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard source.state == "completed", source.seconds.isFinite, (10...180).contains(source.seconds),
               (1...800).contains(text.count), id != source.id else { throw CocoaError(.fileReadCorruptFile) }
@@ -49,6 +58,14 @@ enum SongRevisionPlan {
         draft.prompt = "Requested change: " + text + "\nOriginal style: " + String(source.prompt.prefix(600))
         draft.lyrics = source.lyrics; draft.mode = .remix; draft.seconds = source.seconds
         draft.instrumental = source.instrumental; draft.language = language; draft.enhancePrompt = false
+        if let revisedLyrics {
+            let trimmed = revisedLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !source.instrumental, !trimmed.isEmpty, revisedLyrics.count <= 6_000 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            draft.lyrics = revisedLyrics
+            if revisedLyrics != source.lyrics { draft.preserveRecordedVocal = false }
+        }
         return draft
     }
 }
