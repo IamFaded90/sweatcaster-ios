@@ -265,6 +265,7 @@ import UIKit
                     .lineLimit(3...6).textFieldStyle(.fadedTask).focused($editing)
                 FadedDetailText("Beskriv motiv, bevægelse og kamera. Du godkender før afsendelse.")
                 StudioVideoPromptCoach(prompt: $prompt, photoCount: mode?.photos ?? 0, rendering: submitting != nil)
+                StudioCameraPresetPicker(prompt: $prompt, disabled: locked)
                 if let mode, mode.photos > 0 {
                     if let continuationFrame, mode.photos == 1, photos.isEmpty {
                         HStack {
@@ -624,12 +625,61 @@ import UIKit
         job = result
         jobStatusNotice = nil
         missingReceipt = false
+        observeStudioCompletion(result, target: api.queueTargetID)
         if var tracked = receipt, tracked.id == UUID(uuidString: result.id), !tracked.accepted {
             do { try receipts.confirm(tracked, for: api.queueTargetID) }
             catch { AppDiagnostics.record(error) }
             tracked.accepted = true
             receipt = tracked
             pendingInput = nil
+        }
+    }
+
+    /// Mirrors Model.observeCompletions for PC studio jobs: a job id is
+    /// remembered while it works, and a terminal observation of a remembered
+    /// id posts through JobNotifications with the existing "video" /
+    /// "video-failed" kinds, so the existing settings toggles and the video
+    /// category apply. The notification is a fixed title only — never the
+    /// prompt or any result content. Lumi-owned (private) scopes never
+    /// notify: the bot scope is the privacy signal this view receives, the
+    /// same guard the image studio applies to private work. Polling only
+    /// runs while this view is alive, so a completion is reported when the
+    /// app next observes it (on return, reload checks the saved receipt).
+    private func observeStudioCompletion(_ result: PCStudioVideoJob, target: String) {
+        guard pcBotTools?.owner != VillageBot.lumiID else { return }
+        let kinds = ["video", "video-failed"]
+        if result.state == .working {
+            for kind in kinds {
+                let key = AppStorageKeys.notificationsActive(kind, server: target)
+                var active = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+                if active.insert(result.id).inserted {
+                    UserDefaults.standard.set(Array(active), forKey: key)
+                }
+            }
+            return
+        }
+        var wasActive = false
+        for kind in kinds {
+            let key = AppStorageKeys.notificationsActive(kind, server: target)
+            var active = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+            if active.remove(result.id) != nil {
+                wasActive = true
+                UserDefaults.standard.set(Array(active), forKey: key)
+            }
+        }
+        guard wasActive else { return }
+        let kind = result.state == .ready ? "video" : "video-failed"
+        let title = result.state == .ready ? "Din video er klar" : "Videoen blev ikke færdig"
+        Task { await JobNotifications.shared.completed(kind: kind, server: target, id: result.id, title: title) }
+    }
+
+    private func forgetStudioCompletion(_ id: String, target: String) {
+        for kind in ["video", "video-failed"] {
+            let key = AppStorageKeys.notificationsActive(kind, server: target)
+            var active = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+            if active.remove(id) != nil {
+                UserDefaults.standard.set(Array(active), forKey: key)
+            }
         }
     }
 
@@ -739,6 +789,7 @@ import UIKit
                 try Task.checkCancellation()
                 if job?.id == id {
                     if let receipt, receipt.id == UUID(uuidString: id) { removeReceipt(receipt, from: api) }
+                    forgetStudioCompletion(id, target: api.queueTargetID)
                     clearFile()
                     job = nil
                     refresh += 1
@@ -754,6 +805,54 @@ import UIKit
             if case .http(_, let problem) = failure, let message = problem?.message { notice = message }
             else { notice = failure.title }
         } else { notice = "PC’en svarede ikke. Opdatér status, og prøv igen." }
+    }
+}
+
+/// Visual camera choices shared by the PC form and the iPhone panel. A
+/// preset only rewrites the prompt text through StudioCameraPreset (one
+/// positive camera sentence, removable by tapping the chip again); the
+/// caption says plainly that it is prompt wording, not an engine setting.
+@MainActor struct StudioCameraPresetPicker: View {
+    @Binding var prompt: String
+    var disabled = false
+    @Environment(\.fadedPalette) private var palette
+
+    private var selected: StudioCameraPreset? { StudioCameraPreset.detected(in: prompt) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+            FadedSectionLabel("Kamera")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: FadedSpacing.s) {
+                    ForEach(StudioCameraPreset.allCases) { preset in
+                        chip(preset)
+                    }
+                }
+            }
+            FadedDetailText("Kameravalget skrives ind i beskrivelsen som tekst. Det er ikke en indstilling i videomotoren.")
+        }
+    }
+
+    private func chip(_ preset: StudioCameraPreset) -> some View {
+        let isSelected = selected == preset
+        return Button {
+            if isSelected {
+                prompt = StudioCameraPreset.removingCameraPhrases(from: prompt)
+            } else {
+                prompt = preset.applying(to: prompt)
+            }
+        } label: {
+            Label(preset.title, systemImage: preset.systemImage)
+                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(isSelected ? palette.cyan.opacity(0.25) : palette.raised, in: Capsule())
+                .overlay { Capsule().stroke(isSelected ? palette.cyan : palette.border) }
+                .foregroundStyle(palette.text)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 }
 
