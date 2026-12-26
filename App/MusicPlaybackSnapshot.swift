@@ -28,6 +28,9 @@ struct MusicPlaybackSnapshot: Codable, Equatable {
     let index: Int
     let position: Double
     let repeats: Bool
+    /// Plan 11 (M2): gentag-sang som selvstændigt flag ved siden af
+    /// gentag-kø, så gamle snapshots uden nøglen stadig læses.
+    var repeatsOne = false
     var miniPlayerDismissed = false
     var playlistID: UUID? = nil
     var valid: Bool {
@@ -73,6 +76,7 @@ extension MusicPlaybackSnapshot {
         index = try values.decode(Int.self, forKey: .index)
         position = try values.decode(Double.self, forKey: .position)
         repeats = try values.decode(Bool.self, forKey: .repeats)
+        repeatsOne = try values.decodeIfPresent(Bool.self, forKey: .repeatsOne) ?? false
         // Older saved queues did not distinguish pause from closing the player.
         miniPlayerDismissed = try values.decodeIfPresent(Bool.self, forKey: .miniPlayerDismissed) ?? false
         playlistID = try values.decodeIfPresent(UUID.self, forKey: .playlistID)

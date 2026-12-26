@@ -16,6 +16,13 @@ import UIKit
     @Published private(set) var position = 0.0
     @Published private(set) var duration = 0.0
     @Published private(set) var repeatAll = false
+    /// Plan 11 (M2): gentag den aktuelle sang ved naturlig afslutning.
+    /// Gensidigt udelukkende med `repeatAll`; snapshot gemmer begge flag.
+    @Published private(set) var repeatOne = false
+    /// Plan 11 (M1): shuffle som tilstand. Den oprindelige kø gemmes ved
+    /// første blanding, så den kan gendannes nøjagtigt, når der slås fra.
+    @Published private(set) var isShuffled = false
+    private var queueBeforeShuffle: [MusicTrack]?
     @Published private(set) var playlistID: UUID?
     @Published var notice: String?
     @Published private(set) var sleepUntil: Date?
@@ -43,6 +50,11 @@ import UIKit
     private var lastSavedPosition = -10.0
     private var preparedTrackID: String?
     private var preparedAt: Date?
+    /// Plan 11 (K3): det aktuelle nummers cover til låseskærmen, hentet én
+    /// gang pr. sang-id og genbrugt ved hver Now Playing-opdatering.
+    private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var nowPlayingArtworkID: String?
+    private var nowPlayingArtworkFetch: Task<Void, Never>?
     private var preparation: Task<URL, Error>?
     private var transitionBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var transitionID: UUID?
@@ -54,7 +66,7 @@ import UIKit
     private init() {
         if let saved = try? MusicPlaybackSnapshot.load() {
             queue = saved.queue; index = saved.index; position = saved.resumePosition
-            duration = saved.queue[saved.index].duration; repeatAll = saved.repeats; restoreAt = saved.resumePosition
+            duration = saved.queue[saved.index].duration; repeatAll = saved.repeats; repeatOne = saved.repeatsOne; restoreAt = saved.resumePosition
             miniPlayerDismissed = saved.miniPlayerDismissed
             playlistID = saved.playlistID
         }
@@ -128,6 +140,7 @@ import UIKit
         guard tracks.indices.contains(selected) else { return }
         MusicHost.shared.clear()
         cancelPreparation()
+        resetShuffle()
         self.playlistID = playlistID
         queue = tracks
         restoreAt = nil
@@ -138,6 +151,7 @@ import UIKit
         guard !tracks.isEmpty else { return }
         MusicHost.shared.configure(announcements, voice: voice)
         playlistID = nil
+        resetShuffle()
         cancelPreparation()
         restoreAt = nil; queue = tracks; index = 0; load()
     }
@@ -163,8 +177,24 @@ import UIKit
     }
     func setRepeatAll(_ enabled: Bool) {
         repeatAll = enabled
+        if enabled { repeatOne = false }
         prepareNextTrack()
         savePlayback()
+    }
+    /// Plan 11 (M2): gentag-sang til/fra. Slår gentag-kø fra, så de to
+    /// tilstande aldrig er aktive samtidig.
+    func setRepeatOne(_ enabled: Bool) {
+        repeatOne = enabled
+        if enabled { repeatAll = false }
+        prepareNextTrack()
+        savePlayback()
+    }
+    /// Plan 11 (M2): tretrins-vælgeren fra boardets transport —
+    /// fra → gentag kø → gentag sang → fra.
+    func cycleRepeat() {
+        if repeatOne { setRepeatOne(false) }
+        else if repeatAll { setRepeatOne(true) }
+        else { setRepeatAll(true) }
     }
     /// Only edits to the playlist being played affect this listening session.
     /// Append without replacing the queue, preserving shuffle and the current position.
@@ -233,12 +263,39 @@ import UIKit
         prepareNextTrack()
         savePlayback()
     }
+    /// Plan 11 (M1): shuffle er nu en tilstand, ikke en engangs-omrokering.
+    /// Første tryk gemmer den oprindelige rækkefølge og blander resten af
+    /// køen efter det aktuelle nummer; næste tryk gendanner rækkefølgen.
     func shuffle() {
-        guard let current else { return }
+        if isShuffled { restoreQueueOrder(); return }
+        guard queue.count > 1, let current else { return }
+        queueBeforeShuffle = queue
         queue = [current] + queue.enumerated().filter { $0.offset != index }.map(\.element).shuffled()
         index = 0
+        isShuffled = true
         prepareNextTrack()
         savePlayback()
+    }
+    private func restoreQueueOrder() {
+        guard let original = queueBeforeShuffle, let current else {
+            isShuffled = false
+            queueBeforeShuffle = nil
+            return
+        }
+        // Numre fjernet under blandingen udelades; numre tilføjet under
+        // blandingen beholdes til sidst i den rækkefølge, de står i køen.
+        let kept = original.filter { track in queue.contains { $0.id == track.id } }
+        let added = queue.filter { track in !original.contains { $0.id == track.id } }
+        queue = kept + added
+        index = queue.firstIndex { $0.id == current.id } ?? 0
+        isShuffled = false
+        queueBeforeShuffle = nil
+        prepareNextTrack()
+        savePlayback()
+    }
+    private func resetShuffle() {
+        isShuffled = false
+        queueBeforeShuffle = nil
     }
     func pause() {
         playbackIntent = .paused
@@ -290,6 +347,13 @@ import UIKit
         if sleepAfterCurrentTrack {
             sleepAfterCurrentTrack = false
             pause()
+            return
+        }
+        // Plan 11 (M2): gentag-sang starter samme nummer forfra i stedet
+        // for at gå videre i køen. seek(0) genbruger den eksisterende
+        // spolesti, som genoptager afspilningen, når der spilles.
+        if repeatOne {
+            seek(0)
             return
         }
         next(recordSkip: false)
@@ -580,19 +644,48 @@ import UIKit
             let first = max(0, min(index, queue.count - 200))
             let savedQueue = Array(queue.dropFirst(first).prefix(200))
             try MusicPlaybackSnapshot(queue: savedQueue, index: index - first, position: position,
-                                      repeats: repeatAll, miniPlayerDismissed: miniPlayerDismissed,
+                                      repeats: repeatAll, repeatsOne: repeatOne, miniPlayerDismissed: miniPlayerDismissed,
                                       playlistID: playlistID).save()
             lastSavedPosition = position
         } catch { notice = "Afspilningen kunne ikke gemmes til næste gang." }
     }
     private func updateNowPlaying(showSelection: Bool = false) {
         guard !miniPlayerDismissed, let track = current, showSelection || player.currentItem != nil else { return }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0
         ]
+        // Plan 11 (K3): samme cover som appen viser (track.artwork). Er det
+        // ikke hentet endnu, startes ét hent for sangen, og Now Playing
+        // opdateres igen, når billedet er klar — afspilningen venter ikke.
+        // Fejler hentningen, udelades coveret; der vises aldrig et forkert.
+        if nowPlayingArtworkID == track.id, let artwork = nowPlayingArtwork {
+            info[MPMediaItemPropertyArtwork] = artwork
+        } else {
+            fetchNowPlayingArtwork(for: track)
+        }
+        if let album = track.album, !album.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = album
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+    private func fetchNowPlayingArtwork(for track: MusicTrack) {
+        guard nowPlayingArtworkID != track.id else { return }
+        nowPlayingArtworkID = track.id
+        nowPlayingArtwork = nil
+        nowPlayingArtworkFetch?.cancel()
+        guard let url = track.artwork else { return }
+        let id = track.id
+        nowPlayingArtworkFetch = Task { [weak self] in
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  let image = UIImage(data: data), !Task.isCancelled else { return }
+            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            guard let self, self.nowPlayingArtworkID == id, self.current?.id == id else { return }
+            self.nowPlayingArtwork = artwork
+            self.updateNowPlaying()
+        }
     }
     private func configureCommands() {
         let center = MPRemoteCommandCenter.shared()

@@ -16,7 +16,9 @@ struct MusicMiniPlayer: View {
             HStack(spacing: 12) {
                 Button(action: open) {
                     HStack(spacing: 10) {
-                        MusicLinkedCover(url: track.artwork, side: 34)
+                        // Plan 11: større cover (34 → 44), så mini-afspilleren
+                        // bærer billedet som resten af musikdesignet.
+                        MusicLinkedCover(url: track.artwork, side: 44)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                             Text(player.loading ? player.loadingStatus : track.artist + timeSuffix).font(.caption).foregroundStyle(palette.secondary).lineLimit(1)

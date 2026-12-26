@@ -98,6 +98,9 @@ enum LocalAudioPeaks {
     @State private var peaks: [Float] = []
     @State private var scrubTrackID: String?
     @State private var showMix = false
+    // Plan 11 (K1): vej til kunstner- og albumsider fra afspilleren.
+    @State private var artistRoute: MusicArtistRoute?
+    @State private var albumRoute: MusicAlbumRoute?
     private var scrubbing: Bool { player.current?.id == scrubTrackID && scrubTrackID != nil }
 
     var body: some View {
@@ -105,6 +108,13 @@ enum LocalAudioPeaks {
             ScrollView {
                 VStack(spacing: 20) {
                     if let track = player.current {
+                        // Plan 11: maskottens musiktilstand øverst i
+                        // afspilleren, som på boardet — samme statusboble
+                        // som resten af appen bruger, med musik-pose/klip.
+                        if palette.theme == .faded {
+                            FadedStatusBubble(status: player.playing ? "Spiller musik" : "Musik på pause",
+                                              tone: player.playing ? .music : .waiting)
+                        }
                         artwork(track)
                         waveform(track)
                         seekControls(track)
@@ -132,6 +142,12 @@ enum LocalAudioPeaks {
                     peaks = found
                 }
                 .onChange(of: player.current?.id) { scrubTrackID = nil }
+                .navigationDestination(item: $artistRoute) { route in
+                    MusicArtistPage(route: route)
+                }
+                .navigationDestination(item: $albumRoute) { route in
+                    MusicAlbumPage(route: route)
+                }
                 .navigationTitle("Spiller nu").navigationBarTitleDisplayMode(.inline)
                 .sheet(isPresented: $showMix) { MusicMixView() }
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
@@ -166,7 +182,20 @@ enum LocalAudioPeaks {
         VStack(spacing: 4) {
             Text(track.title).font(.system(.title, design: palette.theme == .faded ? .default : .serif, weight: .bold))
                 .multilineTextAlignment(.center)
-            Text(track.artist).foregroundStyle(palette.secondary)
+            // Plan 11 (K1): kunstnernavnet åbner kunstnersiden; albummet
+            // vises kun, når kilden reelt oplyser det (MusicTrack.album).
+            Button { artistRoute = MusicArtistRoute(artist: track.artist, seed: track) } label: {
+                Text(track.artist).foregroundStyle(MusicEdition.accent(palette))
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel("Mere fra " + track.artist)
+            if let album = track.album, !album.isEmpty {
+                Button { albumRoute = MusicAlbumRoute(title: album, artist: track.artist, seed: track) } label: {
+                    Text(album).font(.subheadline).foregroundStyle(palette.secondary)
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel("Åbn albummet " + album)
+            }
         }
     }
 
@@ -230,22 +259,41 @@ enum LocalAudioPeaks {
             }.font(.system(size: 52)).foregroundStyle(MusicEdition.accent(palette))
             Button { player.next() } label: {
                 Label("Næste", systemImage: "forward.end.fill").frame(minWidth: 44, minHeight: 44)
-            }.disabled(player.index + 1 >= player.queue.count && !player.repeatAll)
+            }.disabled(player.index + 1 >= player.queue.count && !player.repeatAll && !player.repeatOne)
             MusicFavoriteButton(track: track).font(.title2)
         }.labelStyle(.iconOnly).buttonStyle(.plain).font(.title).frame(minHeight: 60)
     }
 
+    /// Plan 11 (M2): gentag er en tretrins-knap (fra → kø → sang) i stedet
+    /// for en tekst-Toggle, og shuffle viser sin tilstand. I Dark bor begge
+    /// i selve transporten (MusicDarkTransport); kortet her samler dem for
+    /// Normal/Light sammen med AirPlay.
     @ViewBuilder private var queueOptions: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 14))
         layout {
             if palette.theme != .faded {
-                Button("Bland", systemImage: "shuffle") { player.shuffle() }.frame(minHeight: 44)
+                Button { player.shuffle() } label: {
+                    Label("Bland", systemImage: "shuffle")
+                }.frame(minHeight: 44)
+                    .foregroundStyle(player.isShuffled ? MusicEdition.accent(palette) : palette.text)
                     .disabled(player.queue.count < 3)
+                    .accessibilityValue(player.isShuffled ? "Bland er slået til" : "Bland er slået fra")
+                Button { player.cycleRepeat() } label: {
+                    Label(repeatLabel, systemImage: player.repeatOne ? "repeat.1" : "repeat")
+                }.frame(minHeight: 44)
+                    .foregroundStyle(player.repeatAll || player.repeatOne ? MusicEdition.accent(palette) : palette.text)
+                    .accessibilityLabel("Gentagelse")
+                    .accessibilityValue(repeatLabel)
             }
-            Toggle("Gentag kø", isOn: Binding(get: { player.repeatAll }, set: { player.setRepeatAll($0) }))
             MusicAirPlayPicker().frame(width: 44, height: 44).accessibilityLabel("Vælg lydudgang")
         }.padding(.horizontal, 12).padding(.vertical, 4)
             .fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
+    }
+
+    private var repeatLabel: String {
+        if player.repeatOne { return "Gentag sang" }
+        if player.repeatAll { return "Gentag kø" }
+        return "Gentag fra"
     }
 
     @ViewBuilder private var sleepControls: some View {
@@ -284,13 +332,25 @@ enum LocalAudioPeaks {
         // Sangtekst for egne sange: findes den med tidskoder
         // (SongJob.timedLyrics), ruller den med afspilningen via
         // FollowLyrics; ellers vises den rene tekst uden rul.
-        if let lines = SongLibrary().storedJob(track.id)?.timedLyrics, !lines.isEmpty {
-            Text("Automatisk genkendt sangtekst").font(.caption)
-            FollowLyrics(lines: lines, seconds: scrubbing ? position : player.position).id(track.id)
-            if let original = SongLibrary().storedJob(track.id)?.lyrics, !original.isEmpty {
+        // Plan 11 (K2): visningen er samlet på én glasflade. Til
+        // katalogsange findes der ingen tekstkilde endnu, så sektionen
+        // udebliver helt — der vises aldrig en opdigtet tekst. Den
+        // manglende kilde er dokumenteret som backend-opgave i 08.
+        let job = SongLibrary().storedJob(track.id)
+        if let lines = job?.timedLyrics, !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Sangtekst", systemImage: "music.note").font(.headline)
+                FollowLyrics(lines: lines, seconds: scrubbing ? position : player.position).id(track.id)
+                Text("Automatisk genkendt tekst til din egen sang.")
+                    .font(.caption).foregroundStyle(palette.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
+            if let original = job?.lyrics, !original.isEmpty {
                 MusePanel("Vis den originale tekst", icon: "pencil") { Text(original).textSelection(.enabled) }
             }
-        } else if let job = SongLibrary().storedJob(track.id), !job.lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        } else if let job, !job.lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             MusePanel("Sangtekst · uden tidskoder", icon: "music.note") {
                 Text(job.lyrics).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
@@ -325,17 +385,39 @@ enum LocalAudioPeaks {
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
             .fadedGlassSurface(radius: 14, tint: MusicEdition.surface(palette))
         }
-        Text("Kø").font(.system(.title2, design: .serif, weight: .bold))
-            .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
-        ForEach(Array(player.queue.enumerated()), id: \.offset) { i, track in
-            HStack {
-                Button { player.selectQueueTrack(at: i) } label: {
-                    Label(track.title, systemImage: i == player.index ? "speaker.wave.2.fill" : "music.note")
-                        .frame(maxWidth: .infinity, alignment: .leading).lineLimit(2)
-                }.buttonStyle(.plain)
-                Button("Fjern fra kø", systemImage: "minus.circle") { player.remove(at: i) }
-                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
-            }.padding(10).fadedGlassSurface(radius: 14, tint: MusicEdition.surface(palette))
+        // Plan 11 (M14): køen er ÉN samlet flade med skilletegn i stedet
+        // for en glaskasse pr. række, og overskriften følger temaets
+        // skrift — serif kun i Normal/Light, aldrig i Dark.
+        if !player.queue.isEmpty {
+            Text("Kø").font(.system(.title2, design: palette.theme == .faded ? .default : .serif, weight: .bold))
+                .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(Array(player.queue.enumerated()), id: \.offset) { i, track in
+                    HStack(spacing: 10) {
+                        MusicLinkedCover(url: track.artwork, side: 40)
+                        Button { player.selectQueueTrack(at: i) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.title)
+                                    .font(.subheadline.weight(i == player.index ? .bold : .regular))
+                                    .lineLimit(2)
+                                Text(track.artist).font(.caption).foregroundStyle(palette.secondary).lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        if i == player.index {
+                            Image(systemName: "speaker.wave.2.fill")
+                                .foregroundStyle(MusicEdition.accent(palette))
+                                .accessibilityHidden(true)
+                        }
+                        Button("Fjern fra kø", systemImage: "minus.circle") { player.remove(at: i) }
+                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    }.padding(.horizontal, 10).padding(.vertical, 6)
+                    if i < player.queue.count - 1 {
+                        Divider().padding(.leading, 60)
+                    }
+                }
+            }.fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
         }
     }
 

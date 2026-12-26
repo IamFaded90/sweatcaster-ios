@@ -44,10 +44,21 @@ import CastBrowserFeature
     @State private var playlistName = ""
     @State private var deletingPlaylist: MusicLibrary.Playlist?
     @State private var deletingTrack: MusicTrack?
+    // Plan 11 (K1): kunstner- og albumsider som navigation fra Musik.
+    @State private var artistRoute: MusicArtistRoute?
+    @State private var albumRoute: MusicAlbumRoute?
+    // Plan 11 (M12): treff i eget bibliotek ved siden af katalogresultater.
+    @State private var localResults: [MusicTrack] = []
 
     var body: some View {
         NavigationStack {
             musicPages
+                .navigationDestination(item: $artistRoute) { route in
+                    MusicArtistPage(route: route)
+                }
+                .navigationDestination(item: $albumRoute) { route in
+                    MusicAlbumPage(route: route)
+                }
                 .foregroundStyle(palette.text)
                 .background { MusicBackdrop() }
                 .navigationTitle("Musik")
@@ -79,8 +90,11 @@ import CastBrowserFeature
                     }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if section != .home { MusicPlaybackBar { showPlayer = true } }
-                    else if !overviewControlsVisible { MusicPlaybackBar { showPlayer = true } }
+                    // Plan 11 (M3): Musik-siden bruger nu den SAMME
+                    // mini-afspiller som docken (MusicMiniPlayer) i stedet
+                    // for sin egen MusicPlaybackBar-implementation.
+                    if section != .home { MusicMiniPlayer { showPlayer = true } }
+                    else if !overviewControlsVisible { MusicMiniPlayer { showPlayer = true } }
                 }
                 .alert("Ny playliste", isPresented: $showPlaylistName) {
                     TextField("Navn", text: $playlistName)
@@ -172,7 +186,9 @@ import CastBrowserFeature
         return VStack(alignment: .leading, spacing: 0) {
             shelfTitle(palette.theme == .faded ? "Senest spillet" : "Spillet for nylig").padding(.bottom, 4)
             let illustrated = palette.theme == .faded && !typeSize.isAccessibilitySize
-            let limit = illustrated ? 2 : 3
+            // Plan 11 (L6): Dark viser 6 seneste som kompakte kort, som
+            // boardets skærm 11 — ikke kun 2.
+            let limit = illustrated ? 6 : 3
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: illustrated ? 2 : 1), spacing: 8) {
                 ForEach(Array(tracks.prefix(showAllRecent ? tracks.count : limit).enumerated()), id: \.element.id) { index, track in
                     trackRow(track, compact: true) { player.play(tracks, at: index) }
@@ -295,6 +311,16 @@ import CastBrowserFeature
                 FadedDetailText(notice)
             }
             if !searched { exploreShelf }
+            // Plan 11 (M12): eget bibliotek søges med og vises først —
+            // favoritter, downloads, playlister og seneste er brugerens
+            // egne sange og skal ikke kræve en katalogsøgning at finde.
+            if searched, !localResults.isEmpty {
+                shelfTitle("I dit bibliotek")
+                ForEach(localResults) { track in
+                    trackRow(track) { player.play(localResults, at: localResults.firstIndex(of: track) ?? 0) }
+                }
+                if !results.isEmpty { shelfTitle("Fra kataloget") }
+            }
             ForEach(results) { track in
                 trackRow(track) { player.play(results, at: results.firstIndex(of: track) ?? 0) }
             }
@@ -309,6 +335,7 @@ import CastBrowserFeature
         search?.cancel()
         search = nil
         results = []
+        localResults = []
         searched = false
         searching = false
         notice = nil
@@ -335,15 +362,15 @@ import CastBrowserFeature
             shelfTitle("Gå på opdagelse")
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10),
                                      count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
-                genre("Dansk musik", icon: "sparkles", color: palette.green)
-                genre("Hip-hop", icon: "mic.fill", color: palette.purple)
-                genre("Pop", icon: "bolt.fill", color: palette.coralText)
-                genre("House", icon: "waveform", color: MusicEdition.accent(palette))
+                genre("Dansk musik", icon: "sparkles", art: .vinyl, color: palette.green)
+                genre("Hip-hop", icon: "mic.fill", art: .mic, color: palette.purple)
+                genre("Pop", icon: "bolt.fill", art: .pop, color: palette.coralText)
+                genre("House", icon: "waveform", art: .headphones, color: MusicEdition.accent(palette))
             }
         }
     }
 
-    private func genre(_ title: String, icon: String, color: Color) -> some View {
+    private func genre(_ title: String, icon: String, art: MuseTool, color: Color) -> some View {
         Button {
             query = title
             performSearch()
@@ -357,9 +384,20 @@ import CastBrowserFeature
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
             .foregroundStyle(palette.text)
-            .background(LinearGradient(colors: [color.opacity(palette.isDark ? 0.22 : 0.08), .clear],
-                                       startPoint: .topTrailing, endPoint: .bottomLeading),
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            // Plan 11 (L1): illustration fra MuseTool-arket som fyld i
+            // stedet for et generisk SF-symbol alene, som resten af siden.
+            // Mangler arket på enheden, faldes der tilbage til farvevasken.
+            .background {
+                if let image = art.artwork {
+                    image.resizable().scaledToFill()
+                        .overlay(LinearGradient(colors: [color.opacity(0.35), palette.card.opacity(0.72)],
+                                                startPoint: .topTrailing, endPoint: .bottomLeading))
+                } else {
+                    LinearGradient(colors: [color.opacity(palette.isDark ? 0.22 : 0.08), .clear],
+                                   startPoint: .topTrailing, endPoint: .bottomLeading)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .fadedGlassSurface(radius: 18, interactive: true)
         }.buttonStyle(.plain)
             .accessibilityHint("Søger efter musik i kataloget")
@@ -743,7 +781,7 @@ struct MusicVinylArt: View {
                 Button("Åbn afspiller og kø", systemImage: "music.note.list", action: open)
                 Button("Forrige sang", systemImage: "backward.end.fill") { player.previous() }
                 Button("Næste sang", systemImage: "forward.end.fill") { player.next() }
-                    .disabled(player.index + 1 >= player.queue.count && !player.repeatAll)
+                    .disabled(player.index + 1 >= player.queue.count && !player.repeatAll && !player.repeatOne)
                 Button("Bland køen", systemImage: "shuffle") { player.shuffle() }
                     .disabled(player.queue.count < 3)
                 MusicDismissAction()
@@ -870,13 +908,23 @@ struct MusicVinylArt: View {
         Button { player.next() } label: {
             Label("Næste sang", systemImage: "forward.end.fill")
                 .frame(width: 44, height: 44).contentShape(Rectangle())
-        }.disabled(player.index + 1 >= player.queue.count && !player.repeatAll)
+        }.disabled(player.index + 1 >= player.queue.count && !player.repeatAll && !player.repeatOne)
     }
 
     @ViewBuilder private var options: some View {
+        // Plan 11 (M1/M2): transporten viser nu bland- og gentag-tilstand
+        // som på boardet — shuffle lyser, når den er slået til, og gentag
+        // går fra → kø → sang med repeat.1-ikon i sidste tilstand.
         Button { player.shuffle() } label: {
             Label("Bland køen", systemImage: "shuffle").frame(width: 44, height: 44).contentShape(Rectangle())
-        }.foregroundStyle(palette.text).disabled(player.queue.count < 3)
+        }.foregroundStyle(player.isShuffled ? MusicEdition.accent(palette) : palette.text)
+            .disabled(player.queue.count < 3)
+            .accessibilityValue(player.isShuffled ? "Bland er slået til" : "Bland er slået fra")
+        Button { player.cycleRepeat() } label: {
+            Label("Gentagelse", systemImage: player.repeatOne ? "repeat.1" : "repeat")
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }.foregroundStyle(player.repeatAll || player.repeatOne ? MusicEdition.accent(palette) : palette.text)
+            .accessibilityValue(player.repeatOne ? "Gentag sang" : (player.repeatAll ? "Gentag kø" : "Gentag fra"))
         MusicFavoriteButton(track: track)
     }
 }
@@ -890,62 +938,6 @@ struct MusicVinylArt: View {
     }
 }
 
-@MainActor private struct MusicPlaybackBar: View {
-    let open: () -> Void
-    @ObservedObject private var player = MusicPlayer.shared
-    @Environment(\.fadedPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        if player.showsMiniPlayer, let track = player.current {
-            let dark = palette.theme == .faded
-            let spacious = dark && typeSize.isAccessibilitySize
-            HStack(spacing: 4) {
-                Button(action: open) {
-                    HStack {
-                        if !typeSize.isAccessibilitySize {
-                            MusicLinkedCover(url: track.artwork, side: 42)
-                        }
-                        VStack(alignment: .leading) {
-                            Text(track.title).lineLimit(spacious ? 2 : 1).font(.subheadline.bold())
-                            if !spacious || player.loading {
-                                Text(player.loading ? player.loadingStatus : track.artist)
-                                    .lineLimit(spacious ? 2 : 1).font(.caption).foregroundStyle(palette.secondary)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(minHeight: 44)
-                }.buttonStyle(.plain).accessibilityLabel("Åbn musikafspilleren · " + track.title + " · " + track.artist)
-                Button { player.toggle() } label: {
-                    Image(systemName: player.canPause ? "pause.fill" : "play.fill")
-                        .foregroundStyle(dark ? MusicEdition.accent(palette) : palette.text)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel(player.canPause ? "Pause" : "Afspil")
-                .disabled(player.loading && !player.canPause)
-                Button { player.next() } label: {
-                    Image(systemName: "forward.end.fill")
-                        .foregroundStyle(dark ? MusicEdition.accent(palette) : palette.text)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }.accessibilityLabel("Næste sang")
-                    .disabled(dark && player.index + 1 >= player.queue.count && !player.repeatAll)
-            }.buttonStyle(.plain)
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .foregroundStyle(palette.text)
-                .fadedGlassSurface(radius: 18, tint: MusicEdition.surface(palette))
-                .overlay(alignment: .bottom) {
-                    if player.duration.isFinite, player.duration > 0, player.position.isFinite {
-                        ProgressView(value: max(0, min(player.position, player.duration)), total: player.duration)
-                            .tint(MusicEdition.accent(palette))
-                            .padding(.horizontal, 14).padding(.bottom, 3)
-                            .accessibilityHidden(true)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .modifier(MusicMiniPlayerDismissal { player.dismissMiniPlayer() })
-                .padding(.horizontal, 12).padding(.bottom, 6)
-        }
-    }
-}
 
 extension MusicView {
     private var libraryContent: some View {
@@ -961,6 +953,14 @@ extension MusicView {
                         .frame(minHeight: 44)
                 }.padding(14).fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
             }
+            // Plan 11 (K1): biblioteket får den struktur, boardet lover —
+            // kunstnere og albummer at gå på opdagelse i, bygget af
+            // bibliotekets egne sange. Albummer vises kun, når mindst én
+            // sang reelt har albumdata.
+            artistSection
+            albumSection
+            // Plan 11: MusePanel har sin egen flade — den tidligere
+            // ekstra fadedGlassSurface udenpå var dobbelt indpakning.
             MusePanel("Favoritter · \(library.saved.favorites.count)", icon: "heart") {
                 ForEach(library.saved.favorites) { track in
                     trackRow(track) { player.play(library.saved.favorites, at: library.saved.favorites.firstIndex(of: track) ?? 0) }
@@ -968,13 +968,13 @@ extension MusicView {
                 if library.saved.favorites.isEmpty {
                     Text("Vælg Gem favorit i en sangs menu for at finde den her.").font(.footnote)
                 }
-            }.padding(14).fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
+            }
             MusePanel("Hentet · \(library.saved.downloads.count)", icon: "headphones") {
                 ForEach(library.saved.downloads) { track in
                     trackRow(track) { player.play(library.saved.downloads, at: library.saved.downloads.firstIndex(of: track) ?? 0) }
                 }
                 if library.saved.downloads.isEmpty { Text("Hent en sang fra dens menu for at lytte offline.").font(.footnote) }
-            }.padding(14).fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
+            }
             ForEach(library.saved.playlists) { playlist in
                 DisclosureGroup(playlist.name + " · \(playlist.tracks.count)") {
                     Button("Afspil playliste", systemImage: "play.fill") { player.play(playlist.tracks, playlistID: playlist.id) }
@@ -990,6 +990,72 @@ extension MusicView {
                 }.padding(14).fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
             }
             Button("Opret playliste", systemImage: "text.badge.plus") { showPlaylistName = true }.frame(minHeight: 44)
+        }
+    }
+
+    /// Plan 11 (K1): alle kunstnere i brugerens eget bibliotek med antal
+    /// sange og vej til kunstnersiden.
+    private var artistSection: some View {
+        let artists = MusicCollection.artists(in: MusicCollection.allTracks(in: library))
+        return Group {
+            if !artists.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    shelfTitle("Kunstnere")
+                    ForEach(artists, id: \.name) { entry in
+                        Button {
+                            artistRoute = MusicArtistRoute(artist: entry.name, seed: entry.tracks[0])
+                        } label: {
+                            HStack(spacing: 12) {
+                                MusicLinkedCover(url: entry.tracks.first(where: { $0.artwork != nil })?.artwork, side: 48)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.name).font(.headline).lineLimit(1)
+                                    Text(entry.tracks.count == 1 ? "1 sang" : "\(entry.tracks.count) sange")
+                                        .font(.caption).foregroundStyle(palette.secondary)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right").foregroundStyle(palette.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(minHeight: 56).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                            .accessibilityHint("Åbner kunstnersiden")
+                    }
+                }
+                .padding(14).fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
+            }
+        }
+    }
+
+    /// Plan 11 (K1): albumgitter over de albummer, brugerens sange reelt
+    /// har albumdata for. Vises ikke, før kataloget leverer albumfelter.
+    private var albumSection: some View {
+        let albums = MusicCollection.albums(in: MusicCollection.allTracks(in: library))
+        return Group {
+            if !albums.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    shelfTitle("Albummer")
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12),
+                                             count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 12) {
+                        ForEach(albums, id: \.id) { album in
+                            Button {
+                                albumRoute = MusicAlbumRoute(title: album.title, artist: album.artist, seed: album.tracks[0])
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    MusicCover(url: album.tracks.first(where: { $0.artwork != nil })?.artwork, vinylPlaceholder: true)
+                                        .aspectRatio(1, contentMode: .fit)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    Text(album.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                        .foregroundStyle(palette.text)
+                                    Text(album.artist).font(.caption).foregroundStyle(palette.secondary).lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }.buttonStyle(.plain)
+                                .accessibilityHint("Åbner albummet")
+                        }
+                    }
+                }
+                .padding(14).fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
+            }
         }
     }
 
@@ -1039,6 +1105,15 @@ extension MusicView {
             Menu {
                 Button("Afspil", systemImage: "play.fill", action: play)
                 Button("Føj til kø", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue(track) }
+                // Plan 11 (K1): vej til kunstner- og albumsider fra hver sang.
+                Button("Mere fra \(track.artist)", systemImage: "person.crop.circle") {
+                    artistRoute = MusicArtistRoute(artist: track.artist, seed: track)
+                }
+                if let album = track.album, !album.isEmpty {
+                    Button("Åbn albummet »\(album)«", systemImage: "square.stack") {
+                        albumRoute = MusicAlbumRoute(title: album, artist: track.artist, seed: track)
+                    }
+                }
                 Button(library.saved.favorites.contains(where: { $0.id == track.id }) ? "Fjern favorit" : "Gem favorit",
                        systemImage: "heart") { library.toggleFavorite(track) }
                 Menu("Føj til playliste", systemImage: "text.badge.plus") {
@@ -1094,6 +1169,11 @@ extension MusicView {
         searching = true
         searched = true
         results = []
+        // Plan 11 (M12): lokale treff er klar med det samme, før
+        // katalogsvaret kommer.
+        localResults = MusicCollection.allTracks(in: library).filter {
+            $0.title.localizedCaseInsensitiveContains(input) || $0.artist.localizedCaseInsensitiveContains(input)
+        }
         notice = nil
         openSection(.search)
         search = Task {
@@ -1102,7 +1182,7 @@ extension MusicView {
                 let tracks = try await MusicCatalog.search(input)
                 try Task.checkCancellation()
                 results = tracks
-                if tracks.isEmpty { notice = "Ingen sange fundet. Prøv kunstnerens navn eller en anden titel." }
+                if tracks.isEmpty && localResults.isEmpty { notice = "Ingen sange fundet. Prøv kunstnerens navn eller en anden titel." }
             } catch is CancellationError { return }
             catch { if !Task.isCancelled { notice = error.localizedDescription } }
         }
@@ -1173,5 +1253,358 @@ struct MusicBackdrop: View {
         } else {
             palette.background.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
         }
+    }
+}
+
+// MARK: - Plan 11 (K1): Kunstner- og albumsider
+
+/// Navigationsmål til kunstnersiden. `seed` er den sang, brugeren kom fra,
+/// så siden også virker for en sang, der endnu ikke ligger i biblioteket
+/// (fx et katalogresultat). Hashable sammenligner kun på sangens id.
+struct MusicArtistRoute: Hashable {
+    let artist: String
+    let seed: MusicTrack
+    static func == (a: Self, b: Self) -> Bool { a.artist == b.artist && a.seed.id == b.seed.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(artist); hasher.combine(seed.id) }
+}
+
+/// Navigationsmål til albumsiden, se MusicArtistRoute.
+struct MusicAlbumRoute: Hashable {
+    let title: String
+    let artist: String
+    let seed: MusicTrack
+    static func == (a: Self, b: Self) -> Bool {
+        a.title == b.title && a.artist == b.artist && a.seed.id == b.seed.id
+    }
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(title); hasher.combine(artist); hasher.combine(seed.id)
+    }
+}
+
+/// Gruppering af brugerens egne sange i kunstnere og albummer. Bygger kun
+/// på MusicLibrarys gemte data (favoritter, downloads, playlister,
+/// seneste) plus eventuelle frø-sange fra navigationen — ingen data
+/// opfindes, og albummer opstår kun, hvor MusicTrack.album reelt er sat.
+enum MusicCollection {
+    struct ArtistEntry {
+        let name: String
+        let tracks: [MusicTrack]
+    }
+    struct AlbumEntry {
+        let title: String
+        let artist: String
+        var tracks: [MusicTrack]
+        var id: String { title + "\u{1F}" + artist }
+    }
+
+    static func allTracks(in library: MusicLibrary, extra: [MusicTrack] = []) -> [MusicTrack] {
+        var seen = Set<String>()
+        var result: [MusicTrack] = []
+        func add(_ tracks: [MusicTrack]) {
+            for track in tracks where seen.insert(track.id).inserted { result.append(track) }
+        }
+        add(library.saved.favorites)
+        add(library.saved.downloads)
+        for playlist in library.saved.playlists { add(playlist.tracks) }
+        add(library.recent)
+        add(extra)
+        return result
+    }
+
+    static func sameArtist(_ a: String, _ b: String) -> Bool {
+        a.localizedCaseInsensitiveCompare(b) == .orderedSame
+    }
+
+    static func artists(in tracks: [MusicTrack]) -> [ArtistEntry] {
+        var names: [String] = []
+        var grouped: [String: [MusicTrack]] = [:]
+        for track in tracks {
+            let key = track.artist.folding(options: .caseInsensitive, locale: nil)
+            if grouped[key] == nil { names.append(track.artist); grouped[key] = [] }
+            grouped[key]?.append(track)
+        }
+        return names
+            .map { ArtistEntry(name: $0, tracks: grouped[$0.folding(options: .caseInsensitive, locale: nil)] ?? []) }
+            .sorted {
+                $0.tracks.count != $1.tracks.count
+                    ? $0.tracks.count > $1.tracks.count
+                    : $0.name.localizedCompare($1.name) == .orderedAscending
+            }
+    }
+
+    static func albums(in tracks: [MusicTrack]) -> [AlbumEntry] {
+        var order: [String] = []
+        var grouped: [String: AlbumEntry] = [:]
+        for track in tracks {
+            guard let album = track.album, !album.isEmpty else { continue }
+            let key = (album + "\u{1F}" + track.artist).folding(options: .caseInsensitive, locale: nil)
+            if var entry = grouped[key] {
+                entry.tracks.append(track)
+                grouped[key] = entry
+            } else {
+                order.append(key)
+                grouped[key] = AlbumEntry(title: album, artist: track.artist, tracks: [track])
+            }
+        }
+        return order.compactMap { grouped[$0] }
+    }
+
+    static func tracks(forArtist artist: String, in tracks: [MusicTrack]) -> [MusicTrack] {
+        tracks.filter { sameArtist($0.artist, artist) }
+    }
+
+    static func tracks(forAlbum title: String, artist: String, in tracks: [MusicTrack]) -> [MusicTrack] {
+        tracks.filter {
+            ($0.album ?? "").localizedCaseInsensitiveCompare(title) == .orderedSame && sameArtist($0.artist, artist)
+        }
+    }
+}
+
+/// Én sangrække til kunstner- og albumsiderne: cover, titel, favorit og en
+/// lille menu (afspil, kø, playliste). Sletning bor fortsat i biblioteket,
+/// hvor omfanget forklares i dialogerne.
+@MainActor private struct MusicSongRow: View {
+    let track: MusicTrack
+    var number: Int? = nil
+    let play: () -> Void
+    @ObservedObject private var library = MusicLibrary.shared
+    @ObservedObject private var player = MusicPlayer.shared
+    @Environment(\.fadedPalette) private var palette
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let number {
+                Text("\(number)").font(.subheadline.monospacedDigit())
+                    .foregroundStyle(palette.secondary).frame(width: 22)
+            }
+            MusicLinkedCover(url: track.artwork, side: 44)
+            Button(action: play) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    Text(subtitle).font(.caption).foregroundStyle(palette.secondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if player.current?.id == track.id {
+                Image(systemName: "speaker.wave.2.fill")
+                    .foregroundStyle(MusicEdition.accent(palette))
+                    .accessibilityHidden(true)
+            }
+            MusicFavoriteButton(track: track)
+            Menu {
+                Button("Afspil", systemImage: "play.fill", action: play)
+                Button("Føj til kø", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue(track) }
+                if !library.saved.playlists.isEmpty {
+                    Menu("Føj til playliste", systemImage: "text.badge.plus") {
+                        ForEach(library.saved.playlists) { list in
+                            Button(list.name) { library.add(track, to: list.id) }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis").font(.body.bold())
+                    .foregroundStyle(palette.text)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("Sangvalg for " + track.title)
+        }
+    }
+
+    private var subtitle: String {
+        if let album = track.album, !album.isEmpty { return album }
+        return track.artist
+    }
+}
+
+/// Kunstnerside: stort headerbillede fra kunstnerens eget covermateriale,
+/// afspil/bland, albummer (når de kendes) og alle kunstnerens sange fra
+/// brugerens bibliotek.
+@MainActor struct MusicArtistPage: View {
+    let route: MusicArtistRoute
+    @ObservedObject private var library = MusicLibrary.shared
+    @ObservedObject private var player = MusicPlayer.shared
+    @Environment(\.fadedPalette) private var palette
+
+    private var tracks: [MusicTrack] {
+        MusicCollection.tracks(forArtist: route.artist,
+                               in: MusicCollection.allTracks(in: library, extra: [route.seed]))
+    }
+    private var albums: [MusicCollection.AlbumEntry] { MusicCollection.albums(in: tracks) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                header
+                if !albums.isEmpty { albumShelf }
+                songList
+            }
+            .padding(.horizontal, FadedSpacing.edge).padding(.vertical, 16)
+            .frame(maxWidth: 720)
+            .frame(maxWidth: .infinity)
+        }
+        .foregroundStyle(palette.text)
+        .background { MusicBackdrop() }
+        .navigationTitle(route.artist)
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(MusicEdition.accent(palette))
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MusicCover(url: tracks.first(where: { $0.artwork != nil })?.artwork, vinylPlaceholder: true)
+                .frame(height: 180)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(palette.border) }
+            Text(route.artist).font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+            Text(tracks.count == 1 ? "1 sang i dit bibliotek" : "\(tracks.count) sange i dit bibliotek")
+                .foregroundStyle(palette.secondary)
+            HStack(spacing: 10) {
+                playButton("Afspil", systemImage: "play.fill") { player.play(tracks) }
+                playButton("Bland", systemImage: "shuffle") {
+                    player.play(tracks)
+                    player.shuffle()
+                }
+            }
+        }
+    }
+
+    private func playButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.onIris)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background(MusicEdition.accent(palette), in: Capsule())
+        }.buttonStyle(.plain)
+            .disabled(tracks.isEmpty)
+    }
+
+    private var albumShelf: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Albummer").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(albums, id: \.id) { album in
+                        NavigationLink(value: MusicAlbumRoute(title: album.title, artist: album.artist,
+                                                              seed: album.tracks[0])) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                MusicCover(url: album.tracks.first(where: { $0.artwork != nil })?.artwork,
+                                           vinylPlaceholder: true)
+                                    .frame(width: 132, height: 132)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                Text(album.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                    .foregroundStyle(palette.text)
+                                Text(album.tracks.count == 1 ? "1 sang" : "\(album.tracks.count) sange")
+                                    .font(.caption).foregroundStyle(palette.secondary)
+                            }.frame(width: 132, alignment: .leading)
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }.scrollIndicators(.hidden)
+        }
+    }
+
+    private var songList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Sange").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                    MusicSongRow(track: track) { player.play(tracks, at: index) }
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                    if index < tracks.count - 1 { Divider().padding(.leading, 64) }
+                }
+            }.fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
+        }
+    }
+}
+
+/// Albumsider: stort cover, kunstnerlink, ærlig oversigt (antal sange og
+/// samlet tid kun ud fra kendte varigheder) og sporliste i gemt rækkefølge.
+@MainActor struct MusicAlbumPage: View {
+    let route: MusicAlbumRoute
+    @ObservedObject private var library = MusicLibrary.shared
+    @ObservedObject private var player = MusicPlayer.shared
+    @Environment(\.fadedPalette) private var palette
+
+    private var tracks: [MusicTrack] {
+        MusicCollection.tracks(forAlbum: route.title, artist: route.artist,
+                               in: MusicCollection.allTracks(in: library, extra: [route.seed]))
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                header
+                trackList
+            }
+            .padding(.horizontal, FadedSpacing.edge).padding(.vertical, 16)
+            .frame(maxWidth: 720)
+            .frame(maxWidth: .infinity)
+        }
+        .foregroundStyle(palette.text)
+        .background { MusicBackdrop() }
+        .navigationTitle(route.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(MusicEdition.accent(palette))
+    }
+
+    private var header: some View {
+        VStack(spacing: 12) {
+            MusicCover(url: tracks.first(where: { $0.artwork != nil })?.artwork, vinylPlaceholder: true)
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: 300)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .shadow(color: MusicEdition.coverShadow(palette), radius: 12, y: 6)
+            Text(route.title).font(.title.bold())
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+            NavigationLink(value: MusicArtistRoute(artist: route.artist, seed: route.seed)) {
+                Text(route.artist)
+                    .foregroundStyle(MusicEdition.accent(palette))
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel("Mere fra " + route.artist)
+            Text(summary).foregroundStyle(palette.secondary)
+            HStack(spacing: 10) {
+                playButton("Afspil alle", systemImage: "play.fill") { player.play(tracks) }
+                playButton("Bland", systemImage: "shuffle") {
+                    player.play(tracks)
+                    player.shuffle()
+                }
+            }
+        }.frame(maxWidth: .infinity)
+    }
+
+    private var summary: String {
+        var parts = [tracks.count == 1 ? "1 sang" : "\(tracks.count) sange"]
+        let total = tracks.reduce(0) { $0 + $1.duration }
+        if total > 0, tracks.allSatisfy({ $0.duration > 0 }) {
+            parts.append(MusicEdition.time(total))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func playButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.onIris)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background(MusicEdition.accent(palette), in: Capsule())
+        }.buttonStyle(.plain)
+            .disabled(tracks.isEmpty)
+    }
+
+    private var trackList: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                MusicSongRow(track: track, number: index + 1) { player.play(tracks, at: index) }
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                if index < tracks.count - 1 { Divider().padding(.leading, 92) }
+            }
+        }.fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
     }
 }
