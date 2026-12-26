@@ -153,6 +153,7 @@ struct OfflineStudio: View {
     @State var basePhoto: PhotosPickerItem?
     @State var homeReferenceItem: PhotosPickerItem?
     @State var importReferenceFile = false
+    @State var loadingHomeReference = false
     @AppStorage("fadedai.studio.customStyles.v1") var customStylesData = Data()
     @State var customStyleName = ""
     @State var customStyleAddition = ""

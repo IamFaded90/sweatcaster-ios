@@ -132,6 +132,16 @@ extension OfflineStudio {
                 }
                 PhotosPicker(selection: $homeReferenceItem, matching: .images, photoLibrary: .shared()) {
                     homeTileLabel("Brug referencebillede", symbol: "photo.badge.plus", colors: [palette.lime, palette.cyan])
+                        .overlay(alignment: .topTrailing) {
+                            // Plan 11 Runde 04 (opfølgning): lille drejende hjul på
+                            // flisen, mens referencebilledet hentes — samme
+                            // loadingBaseImage-mønster som komponistens vælger.
+                            if loadingHomeReference {
+                                ProgressView().tint(.white)
+                                    .padding(10)
+                                    .accessibilityLabel("Henter referencebillede")
+                            }
+                        }
                 }
                 .disabled(task != nil && !generatingImages)
                 .accessibilityLabel("Brug referencebillede fra Fotos")
@@ -161,11 +171,18 @@ extension OfflineStudio {
             Button {
                 importReferenceFile = true
             } label: {
-                Label("Importér reference fra Filer", systemImage: "folder")
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                if loadingHomeReference {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Indlæser referencebillede…")
+                    }.frame(maxWidth: .infinity, minHeight: 44)
+                } else {
+                    Label("Importér reference fra Filer", systemImage: "folder")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
             }
             .buttonStyle(.bordered)
-            .disabled(task != nil && !generatingImages)
+            .disabled((task != nil && !generatingImages) || loadingHomeReference)
             .accessibilityHint("Vælg et referencebillede fra appen Filer i stedet for Fotos.")
             if !history.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -246,7 +263,17 @@ extension OfflineStudio {
     /// (original bevares på telefonen), ellers StudioPhotoInput-miniaturen.
     private func loadHomeReference() async {
         guard let item = homeReferenceItem else { return }
-        defer { if homeReferenceItem == item { homeReferenceItem = nil } }
+        // Plan 11 Runde 04 (opfølgning): vis arbejdet, mens billedet hentes
+        // (kan tage sekunder fra iCloud/store filer). Nulstillingen er
+        // identitets-guarded som loadBasePhoto, så et nyt valg ikke slukker
+        // indikatoren for den igangværende hentning.
+        loadingHomeReference = true
+        defer {
+            if homeReferenceItem == item {
+                homeReferenceItem = nil
+                loadingHomeReference = false
+            }
+        }
         do {
             if privateSession {
                 let session = temporaryImagesID
@@ -275,6 +302,10 @@ extension OfflineStudio {
         let isPrivate = privateSession
         let session = temporaryImagesID
         Task { @MainActor in
+            // Samme indikator som foto-hentningen ovenfor: filen læses og
+            // nedskaleres i baggrunden, og brugeren skal kunne se arbejdet.
+            loadingHomeReference = true
+            defer { loadingHomeReference = false }
             do {
                 let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
                     let scoped = url.startAccessingSecurityScopedResource()

@@ -29,3 +29,24 @@ Base `07fbee5` → alle commits på `muse/billedstudie`. **Intet er kompileret e
 
 ## Rettelse fra selvkritikken
 **Commit [`c335f95`](https://github.com/IamFaded90/sweatcaster-ios/commit/c335f959998d8c456067c0d320c3eecbf6e91fa2)** — forsidens flise "Forbedr kvalitet" omdøbt til "Forstør til 4K" (samme ærlighedsrettelse som B's galleritekst). Se 12, fund S1.
+
+## Opfølgning efter brugerønske — små arbejdsindikatorer
+
+Brugeren bad om små funktionelle feedback-animationer, hvor en handling starter arbejde: et synligt tegn (fx et drejende hjul), mens appen arbejder — og ro på skærme uden arbejde. Alle rundens flader er gennemgået mod det ønske. **Intet er kompileret eller enhedstestet** (se 07).
+
+**Tilføjet (det eneste reelle hul):**
+- **Referencehentning på forsiden** (`App/OfflineStudioImages.swift` + én `@State` i `App/OfflineStudio.swift`): Forsidens "Brug referencebillede" (Fotos) og "Importér reference fra Filer" hentede via `loadHomeReference`/`loadReferenceFile`, som først gav besked, *når* billedet var hentet — under selve hentningen (kan tage sekunder fra iCloud eller store filer) stod skærmen stille. Ny `loadingHomeReference`-tilstand viser nu et lille `ProgressView` på referenceflisen og i Filer-knappen ("Indlæser referencebillede…"), med identitets-guarded nulstilling spejlet fra komponistens `loadBasePhoto`. Samme mønster som komponistens `loadingBaseImage`-hjul i `StudioImageControls.swift` — intet nyt animationssystem.
+
+**Efterprøvet — havde allerede synlig feedback, derfor urørt:**
+- Generering (også variationer ×4): forsidens statuskort + `imagePhaseHeading` med `ProgressView`, køtekst og Stop-knap.
+- Fjern baggrund (studie + galleri) og Forstør til 4K: kører via `run(…)`, som sætter `task` — `studioOperationStatus` viser `ChatWorkStatus` (hjul + tid + Stop) øverst på siden; 4K har desuden sin egen procentbar (`upscaleProgress`).
+- Model-download/installation: `StudioImageDownloadProgress` med procent, pause og annullér; modelindlæsning i hukommelsen viser lineært hjul i `studioOperationStatus`.
+- Komponistens referencevælgere: `ProgressView` ved `loadingBaseImage`/`loadingSecondBase` og `ChatPhotoPicker`s egne loading-tilstande.
+- Lumi: `busy` driver `fadedWorkingBeam` og tænke-trinnet; referencevælgerne har egne hjul.
+- Værkstedet: `ProgressView(progress)` + fremdriftstekst ("Laver billede i af n…") + Stop.
+
+**Bevidst uden animation:**
+- "Gem i galleri" (Lumi): synkron lokal filskrivning, der fuldføres med det samme og bekræftes af en notice-tekst — et hjul ville aldrig nå at blive vist, og en asynkron omskrivning alene for syns skyld er fravalgt.
+- Fremviserens Del/Favorit/Info og galleriets miniaturer: øjeblikkelige handlinger og pladsholder-ikoner — ingen ventetid at vise.
+- Modelregistrets PC-statustjek: automatisk baggrundstjek med statusteksten "Tjekker status på PC'en…" — ikke en brugerstartet venten.
+- Rolige skærme uden arbejde har intet fået tilføjet: ingen dekorative eller vedvarende bevægelser (hensyn til brugerens hovedpine; de eksisterende mønstre respekterer allerede `calmMotion`/`reduceMotion`, hvor de bruges).

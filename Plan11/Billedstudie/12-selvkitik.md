@@ -26,3 +26,11 @@
 ## Ærlige rester
 - **0 builds, 0 tests** (se 07). Alt ovenfor er læse-verificeret, ikke kørt.
 - Chat-billedflowet er uberørt; R1/R2/R3 er åbne; ingen hastighed er målt; stilfliserne mangler ægte eksempler. Se 08 og 09.
+
+## Opfølgning (små arbejdsindikatorer) — egenkontrol
+
+- Diffen er bevidst lille: én ny `@State` (`loadingHomeReference` i `OfflineStudio.swift`), flag-sætning i de to eksisterende hentefunktioner (`loadHomeReference`, `loadReferenceFile`) og to visningssteder i `studioHomeFront` (hjul på referenceflisen + hjul/tekst i Filer-knappen). Ingen signaturer er ændret, intet er fjernet, ingen andre kodefiler er rørt.
+- Parentesbalance (rå tælling, samme metode som ovenfor): `OfflineStudio.swift` 0 i difference på alle tegn; `OfflineStudioImages.swift` kun matchede par (+6 klammer, +13 parenteser) fra de tilføjede blokke.
+- Nulstillingen i `loadHomeReference` er identitets-guarded (`homeReferenceItem == item`) som `loadBasePhoto`s `loadingBaseImage`, så et hurtigt nyt valg ikke slukker hjulet for den nye hentning; i `loadReferenceFile` nulstiller en `defer` i selve tasken.
+- Gennemgangen af de øvrige flader (generering, baggrundsfjernelse, 4K, downloads, Lumi, værksted) er læse-verificeret mod de konkrete visningssteder, som er listet i 05 — ikke antaget ud fra funktionsnavne.
+- **Ikke kompileret eller enhedstestet** — som resten af runden er kontrollen læsning og tælling, ikke en build.
