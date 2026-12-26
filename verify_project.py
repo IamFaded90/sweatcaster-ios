@@ -75,7 +75,10 @@ extension_targets = [row for row in rows.values() if 'productType = "com.apple.p
 assert len(extension_targets) == 3
 assert {row.split("name = ", 1)[1].split(";", 1)[0] for row in extension_targets} == {"FadedAIWidgets", "FadedAIShare", "FadedAIBroadcast"}
 extension_source = (root / "Widgets/FadedAIWidgets.swift").read_text(encoding="utf-8")
-assert extension_source.count("ActivityConfiguration(") == 1
+assert extension_source.count("ActivityConfiguration(") == 2
+for kind, widget in (("RenderActivityAttributes", "RenderingWidget"), ("MusicIslandAttributes", "MusicIslandWidget")):
+    assert extension_source.count(f"ActivityConfiguration(for: {kind}.self)") == 1
+    assert f"{widget}()" in extension_source.split("@main struct FadedAIWidgets: WidgetBundle")[1]
 assert "StaticConfiguration(" not in extension_source and "AppIntentConfiguration(" not in extension_source
 assert {path.name for path in (root / "App").rglob("*.appiconset")} == {"AppIcon.appiconset"}
 

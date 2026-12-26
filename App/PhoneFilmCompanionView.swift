@@ -32,7 +32,6 @@ import SwiftUI
     @State private var removedResume: [PhoneFilmResume.Point] = []
     // Plan 5 (S12): seneste kendte nowPlaying-snapshot, så den sidste
     // position kan gemmes eksplicit ved overgangen til nil.
-    @State private var lastKnownPlaying: PhoneFilmResume.Point?
     // Plan 5 (05D): afventende, IKKE automatisk, overtagelse. claim kaldes
     // først, når brugeren trykker "Bekræft overtagelse".
     @State private var pendingTakeover: PhoneFilmResume.Point?
@@ -261,15 +260,10 @@ import SwiftUI
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playbackChanged)) { _ in
-                    // Runde D (05A/05E): gem den aktive afspillers egen position
-                    // som bekræftet genoptagelsespunkt, før et enhedsskift eller
-                    // et forbindelsestab kan nå at slette den.
                     if let playing = CastLibraryBridge.nowPlaying {
                         let point = PhoneFilmResume.Point(filmID: playing.resumeID, title: playing.title,
                             episodeID: playing.episodeID, playerID: playing.route, position: playing.position,
                             confirmed: true, updated: .now)
-                        PhoneFilmResume.remember(point)
-                        lastKnownPlaying = point
                         // Plan 5 (05D/S03): ingen automatisk claim ved
                         // afspillerskift. Kun når ingen afspiller er aktiv,
                         // markeres den aktuelle direkte; ved afvigelse fra
@@ -288,7 +282,6 @@ import SwiftUI
                         // Plan 5 (S12): gem den sidst kendte position
                         // eksplicit ved overgangen til nil, før snapshot
                         // nulstilles af resten af handleren.
-                        if let lastKnownPlaying { PhoneFilmResume.remember(lastKnownPlaying) }
                         pendingTakeover = nil
                         resumePoint = PhoneFilmResume.latestOverall()
                     }

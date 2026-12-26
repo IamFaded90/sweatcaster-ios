@@ -554,6 +554,8 @@ struct SettingsDownloadedVoices: View {
                 }.museRowSurface()
                 Section("Dynamic Island og låseskærm") {
                     Toggle(isOn: $live) { MuseControlLabel(title: "Vis aktivitet", icon: "moon.stars") }
+                        .onChange(of: live) { _, value in MusicPlayer.shared.refreshIsland(stop: !value) }
+                    MusicIslandSetting().disabled(!live)
                     Toggle("Vis filmens titel", isOn: $title).disabled(!live)
                     Text("Andre kan se titlen. iOS kan stadig vise overførsler.")
                         .font(.footnote).foregroundStyle(.secondary)

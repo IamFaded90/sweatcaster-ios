@@ -56,16 +56,21 @@ enum PhoneFilmResume {
     /// Gem seneste bekræftede position. Kaldes ved tabt forbindelse og ved
     /// enhedsskift, så positionen overlever begge dele.
     static func remember(_ point: Point, defaults: UserDefaults = .standard) {
-        guard point.position.isFinite, point.position >= 0, !point.filmID.isEmpty, !point.playerID.isEmpty else { return }
+        guard point.confirmed, point.updated.timeIntervalSince1970.isFinite, point.position.isFinite, point.position > 0, !point.filmID.isEmpty, !point.playerID.isEmpty else { return }
         // Plan 5 (S12): et nyt playbackChanged med position tæt på 0 må ikke
         // overskrive et markant længere bekræftet punkt for samme
         // film+episode+afspiller — det er typisk afspillerens nulstilling ved
         // forbindelsestab, ikke et reelt nyt afspilningsforløb fra start.
-        if let existing = points(defaults: defaults).first(where: { $0.id == point.id }),
-           existing.position - point.position > 10, point.position < existing.position * 0.75 {
-            return
+        let history = points(defaults: defaults)
+        let sameEpisode = history.filter { $0.filmID == point.filmID && $0.episodeID == point.episodeID && $0.confirmed }
+        if let latest = sameEpisode.max(by: { $0.updated < $1.updated }) {
+            guard point.updated >= latest.updated else { return }
+            if latest.playerID != point.playerID && latest.position > 15 && point.position < 3 { return }
+            if latest.playerID == point.playerID && latest.position == point.position { return }
         }
-        var values = points(defaults: defaults).filter { $0.id != point.id }
+        if let existing = sameEpisode.first(where: { $0.playerID == point.playerID }),
+           existing.position - point.position > 10, point.position < existing.position * 0.75 { return }
+        var values = history.filter { $0.id != point.id }
         values.append(point)
         save(values, defaults: defaults)
     }

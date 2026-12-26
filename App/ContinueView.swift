@@ -203,13 +203,7 @@ private struct WorkSticker: Shape {
         Color.clear.frame(width: 0, height: 0)
                 .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playbackChanged)) { _ in
                     cast = CastLibraryBridge.nowPlaying
-                    // Plan 5 (05A): gem bekræftet genoptagelsespunkt også
-                    // her på den egentlige Fortsæt-flade, ikke kun i filmvennen.
-                    if let playing = CastLibraryBridge.nowPlaying {
-                        PhoneFilmResume.remember(.init(filmID: playing.resumeID, title: playing.title,
-                            episodeID: playing.episodeID, playerID: playing.route, position: playing.position,
-                            confirmed: true, updated: .now))
-                    } else {
+                    if cast == nil {
                         refreshFilms()
                     }
                 }

@@ -23,6 +23,7 @@ enum MusePose: Int, CaseIterable {
         return tiles
     }()
 
+    var portraitTile: UIImage? { Self.tiles[rawValue] }
     var image: Image {
         if let tile = Self.tiles[rawValue] { return Image(uiImage: tile) }
         return FadedYNStill.idle.image

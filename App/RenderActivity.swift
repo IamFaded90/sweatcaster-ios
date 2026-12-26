@@ -384,17 +384,22 @@ private struct SurfaceWork: Equatable {
 
     private func withPortrait(_ state: RenderActivityAttributes.ContentState,
                               figure: String) -> RenderActivityAttributes.ContentState {
-        guard let jpeg = portrait(for: figure) else { return state }
+        let pose = state.surface == .cast && state.playing == true && figure == "youngYN" ? "youngYN-film" : figure
+        guard let jpeg = portrait(for: pose) else { return state }
         var result = state
         result.portraitJPEG = jpeg
         guard let data = try? JSONEncoder().encode(result), data.count <= 3200 else { return state }
         return result
     }
 
-    private func portrait(for figure: String) -> Data? {
+    func portrait(for figure: String) -> Data? {
         if let data = portraits[figure] { return data }
         let source: UIImage?
-        if FadedMascotFigure.isFigure(figure) {
+        if figure == "youngYN-film" {
+            source = MusePose.cinema.portraitTile ?? FadedYNStill.approvedPortrait
+        } else if figure == "youngYN-music" {
+            source = MusePose.music.portraitTile ?? FadedYNStill.approvedPortrait
+        } else if FadedMascotFigure.isFigure(figure) {
             source = FadedMascotFigure.portraitImage(figure)
         } else if figure == "youngYN" {
             source = FadedYNStill.approvedPortrait ?? UIImage(named: FadedMascot.defaultPortraitName)

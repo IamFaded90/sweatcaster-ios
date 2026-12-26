@@ -34,7 +34,7 @@ struct MusicPlaybackSnapshot: Codable, Equatable {
     var miniPlayerDismissed = false
     var playlistID: UUID? = nil
     var valid: Bool {
-        !queue.isEmpty && queue.count <= 200 && queue.indices.contains(index)
+        !queue.isEmpty && queue.indices.contains(index)
             && position.isFinite && position >= 0 && position < 86_400
             && queue.allSatisfy { Self.validTrackID($0.id) && $0.duration.isFinite && $0.duration >= 0 }
     }
@@ -49,18 +49,22 @@ struct MusicPlaybackSnapshot: Codable, Equatable {
     }
     static func load(from file: URL = Self.file) throws -> Self? {
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 1_000_000 else { return nil }
         let data = try Data(contentsOf: file)
         guard data.count < 1_000_000 else { return nil }
         let value = try JSONDecoder().decode(Self.self, from: data)
         return value.valid ? value : nil
     }
     func save(to file: URL = Self.file) throws {
-        guard valid else { return }
+        guard valid else { throw CocoaError(.fileWriteUnknown) }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(self).write(to: file, options: .atomic)
+        let bytes = try JSONEncoder().encode(self)
+        guard bytes.count < 1_000_000 else { throw CocoaError(.fileWriteUnknown) }
+        try bytes.write(to: file, options: .atomic)
     }
 
     private static func validTrackID(_ id: String) -> Bool {
+        if MusicTrack.importName(id) != nil { return true }
         let localPrefix = "faded-song-"
         if id.hasPrefix(localPrefix) {
             return UUID(uuidString: String(id.dropFirst(localPrefix.count))) != nil

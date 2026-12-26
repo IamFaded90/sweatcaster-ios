@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
     @State private var showLink = false
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    @State private var tracksToDelete: [String: URL]?
     @State private var previewID: UUID?
     private enum Removal {
         case mix(URL), model(String), workspace
@@ -246,6 +247,14 @@ import UniformTypeIdentifiers
                     }
                     Text("Vokal, trommer, bas og øvrige instrumenter. Start gerne med 30 sekunder.").font(.caption).foregroundStyle(palette.secondary)
                 } else {
+                    Button("Slet de fire spor", systemImage: "trash", role: .destructive) {
+                        tracksToDelete = bench.stems
+                    }.disabled(bench.busy)
+                    .confirmationDialog("Slet sporene og behold originalen?", isPresented: Binding(
+                        get: { tracksToDelete != nil }, set: { if !$0 { tracksToDelete = nil } }
+                    ), presenting: tracksToDelete) { files in
+                        Button("Slet spor", role: .destructive) { bench.deleteSeparatedTracks(files) }
+                    }
                     stem("Vokal", key: "vocals", value: $bench.mix.vocals)
                     stem("Trommer", key: "drums", value: $bench.mix.drums)
                     stem("Bas", key: "bass", value: $bench.mix.bass)

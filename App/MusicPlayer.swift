@@ -1,8 +1,17 @@
+import ActivityKit
 import AVFAudio
 import AVFoundation
 import MediaPlayer
 import SwiftUI
 import UIKit
+
+@MainActor struct MusicIslandSetting: View {
+    @AppStorage(MusicPlayer.islandKey) private var enabled = false
+    var body: some View {
+        Toggle("Musik i Dynamic Island", isOn: $enabled)
+            .onChange(of: enabled) { _, value in MusicPlayer.shared.refreshIsland(stop: !value) }
+    }
+}
 
 // Native adaptation of Spotube's iOS playback and media-session behaviour.
 // Source: team-spotube/spotube, IosMediaSession.kt and AudioPlayerQueue.kt.
@@ -63,7 +72,55 @@ import UIKit
     var current: MusicTrack? { queue.indices.contains(index) ? queue[index] : nil }
     var showsMiniPlayer: Bool { current != nil && !miniPlayerDismissed }
 
+    private var islandTask: Task<Void, Never>?
+    private var islandTrackID: String?
+    private var islandPlaying = false
+    private var lastIslandRefresh = Date.distantPast
+    static let islandKey = "fadedai.music.live.v1"
+
+    func refreshIsland(stop: Bool = false) {
+        let defaults = UserDefaults.standard
+        let allowed = defaults.bool(forKey: Self.islandKey)
+            && defaults.object(forKey: AppStorageKeys.liveActivityEnabled) as? Bool != false
+            && ActivityAuthorizationInfo().areActivitiesEnabled
+        let track = current
+        let visible = !stop && allowed && !miniPlayerDismissed && track != nil &&
+            (playing || (islandTrackID != nil && (loading || islandTrackID == track?.id)))
+        islandTrackID = visible ? track?.id : nil
+        islandPlaying = playing
+        lastIslandRefresh = Date()
+        let previous = islandTask
+        previous?.cancel()
+        let active = playing
+        islandTask = Task { @MainActor in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            let existing = Activity<MusicIslandAttributes>.activities
+            guard visible, let track else {
+                for activity in existing { await activity.end(nil, dismissalPolicy: .immediate) }
+                return
+            }
+            let figure = defaults.string(forKey: "fadedai.mascot.status.v1") ?? "youngYN"
+            var state = MusicIslandAttributes.ContentState(title: String(track.title.prefix(72)),
+                artist: String(track.artist.prefix(48)), playing: active,
+                portrait: RenderLiveActivity.shared.portrait(for: figure == "youngYN" && active ? "youngYN-music" : figure))
+            if ((try? JSONEncoder().encode(state).count) ?? 4096) > 3700 {
+                state = .init(title: String(track.title.prefix(32)), artist: String(track.artist.prefix(20)),
+                              playing: active, portrait: nil)
+            }
+            let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(active ? 150 : 300))
+            if let activity = existing.first {
+                await activity.update(content)
+                for duplicate in existing.dropFirst() { await duplicate.end(nil, dismissalPolicy: .immediate) }
+            } else if active && UIApplication.shared.applicationState == .active {
+                do { _ = try Activity.request(attributes: MusicIslandAttributes(), content: content) }
+                catch { self.notice = "Musikstatus kunne ikke vises i Dynamic Island." }
+            }
+        }
+    }
+
     private init() {
+        defer { refreshIsland(stop: true) }
         if let saved = try? MusicPlaybackSnapshot.load() {
             queue = saved.queue; index = saved.index; position = saved.resumePosition
             duration = saved.queue[saved.index].duration; repeatAll = saved.repeats; repeatOne = saved.repeatsOne; restoreAt = saved.resumePosition
@@ -82,17 +139,28 @@ import UIKit
                 if self.restoreAt == nil, time.isFinite, self.position != max(0, time) {
                     self.position = max(0, time)
                 }
-                let isPlaying = self.player.rate > 0
+                let isPlaying = self.player.timeControlStatus == .playing
                 if wasPlaying != isPlaying { self.playing = isPlaying }
                 if isPlaying { self.finishTransition() }
+                if isPlaying && self.islandTrackID != nil && Date().timeIntervalSince(self.lastIslandRefresh) >= 90 {
+                    self.refreshIsland()
+                }
                 let length = item.duration.seconds
                 let seconds = length.isFinite ? max(0, length) : self.current?.duration ?? 0
                 if previousDuration != seconds { self.duration = seconds }
                 if self.playing { self.prepareNextTrack() }
+                if isPlaying && self.restoreAt == nil && self.seekID == nil {
+                    self.beginFadeIfNeeded(item, time: time, length: length)
+                    guard self.player.currentItem === item else { return }
+                }
                 if wasPlaying != self.playing || previousDuration != self.duration { self.updateNowPlaying() }
                 if self.playing && self.restoreAt == nil && abs(self.position - self.lastSavedPosition) >= 10 { self.savePlayback() }
             }
         }
+        notifications.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshIsland() }
+        })
         notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
                                                                      object: nil, queue: .main) { [weak self] note in
             Task { @MainActor in
@@ -131,7 +199,12 @@ import UIKit
         })
         configureCommands()
         notifications.append(NotificationCenter.default.addObserver(forName: Notification.Name("FadedAILocalVideoPlaying"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in if self?.canPause == true { self?.pause() } }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.canPause { self.pause() }
+                self.ownsMusicSession = false
+                self.refreshIsland(stop: true)
+            }
         })
     }
 
@@ -217,6 +290,32 @@ import UIKit
         playlistID = nil
         savePlayback()
     }
+    func playNext(_ track: MusicTrack) {
+        guard queue.indices.contains(index) else { enqueue(track); return }
+        queue.insert(track, at: index + 1)
+        finishQueueEdit()
+    }
+    func shiftTrack(_ source: Int, by offset: Int) {
+        let target = source + offset
+        guard queue.indices.contains(source), queue.indices.contains(target) else { return }
+        queue.swapAt(source, target)
+        if index == source { index = target } else if index == target { index = source }
+        finishQueueEdit()
+    }
+    func clearOtherTracks() {
+        guard let current else { return }
+        queue = [current]; index = 0
+        finishQueueEdit()
+    }
+    private func finishQueueEdit() {
+        lastRemoved = nil
+        playlistID = nil
+        resetShuffle()
+        cancelPreparation()
+        prepareNextTrack()
+        savePlayback()
+    }
+
     func enqueue(_ track: MusicTrack) {
         let startsPlayback = queue.isEmpty
         queue.append(track)
@@ -304,6 +403,7 @@ import UIKit
     }
 
     private func suspendPlayback() {
+        cancelFade()
         MusicHost.shared.stop()
         operation?.cancel()
         operation = nil
@@ -315,7 +415,8 @@ import UIKit
         finishTransition()
         player.pause()
         playing = false
-        updateNowPlaying()
+        if player.currentItem == nil { refreshIsland(stop: true) }
+        else { updateNowPlaying() }
     }
     func toggle() { if canPause { pause() } else { resume() } }
     func retry() { restoreAt = position; load() }
@@ -337,7 +438,7 @@ import UIKit
     private func playRequestedItem() {
         guard canPause else { return }
         player.play()
-        playing = player.rate > 0
+        playing = player.timeControlStatus == .playing
         updateNowPlaying()
     }
     func playbackDidEnd(_ item: AVPlayerItem) {
@@ -394,6 +495,7 @@ import UIKit
         else { seek(0) }
     }
     func seek(_ seconds: Double) {
+        cancelFade()
         guard current != nil, seconds.isFinite, duration.isFinite, duration > 0 else { return }
         position = min(max(0, seconds), duration)
         restoreAt = position
@@ -422,6 +524,17 @@ import UIKit
             }
         }
     }
+    func tearDown() {
+        stop()
+        setSleep(minutes: nil)
+        nowPlayingArtworkFetch?.cancel()
+        if let observer { player.removeTimeObserver(observer); self.observer = nil }
+        for token in notifications { NotificationCenter.default.removeObserver(token) }
+        notifications.removeAll()
+        for (command, token) in commands { command.removeTarget(token) }
+        commands.removeAll()
+    }
+
     func stop() {
         playbackIntent = .paused
         MusicHost.shared.stop()
@@ -445,6 +558,7 @@ import UIKit
     }
 
     private func clearPlaybackItem() {
+        cancelFade()
         operation?.cancel()
         operation = nil
         loadingID = nil
@@ -461,6 +575,8 @@ import UIKit
         position = 0
         duration = 0
         notice = nil
+        releaseAudio()
+        refreshIsland(stop: true)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
     /// Runde D (04F): slå stop-efter-nummeret til eller fra uden at røre sovetimeren.
@@ -478,7 +594,60 @@ import UIKit
         }
     }
 
-    private func load() {
+    private var fadeTail: AVAudioPlayer?
+    private var fadeTask: Task<Void, Never>?
+    private var fadeAttempt: ObjectIdentifier?
+
+    private func cancelFade() {
+        guard fadeTail != nil else { return }
+        fadeTask?.cancel()
+        fadeTask = nil
+        fadeTail?.stop()
+        fadeTail = nil
+        player.volume = 1
+    }
+
+    private func beginFadeIfNeeded(_ item: AVPlayerItem, time: Double, length: Double) {
+        let seconds = UserDefaults.standard.integer(forKey: "faded.music.fade.seconds")
+        let remaining = length - time
+        guard player.timeControlStatus == .playing, !player.isMuted, player.volume == 1,
+              [3, 6, 12].contains(seconds), length.isFinite, length > Double(seconds * 2),
+              remaining > 0.6, remaining <= Double(seconds), fadeTail == nil,
+              fadeAttempt != ObjectIdentifier(item), canPause, !repeatOne, !sleepAfterCurrentTrack,
+              !MusicHost.shared.hasAnnouncements, !player.isExternalPlaybackActive,
+              AVAudioSession.sharedInstance().currentRoute.outputs.allSatisfy({ $0.portType != .airPlay }),
+              queue.indices.contains(index + 1), let current,
+              let file = MusicLibrary.shared.localURL(current),
+              MusicLibrary.shared.localURL(queue[index + 1]) != nil,
+              queue[index + 1].duration > Double(seconds * 2) else { return }
+        fadeAttempt = ObjectIdentifier(item)
+        guard let tail = try? AVAudioPlayer(contentsOf: file), tail.prepareToPlay() else { return }
+        let currentTime = player.currentTime().seconds
+        guard currentTime.isFinite, currentTime >= 0 else { return }
+        tail.currentTime = currentTime
+        let span = tail.duration - tail.currentTime
+        guard span > 0.5, span <= Double(seconds) + 0.5, tail.play() else { return }
+        fadeTail = tail
+        tail.setVolume(0, fadeDuration: span)
+        player.volume = 0
+        index += 1
+        restoreAt = nil
+        load(preservingFade: true)
+        fadeTask = Task { @MainActor [weak self] in
+            let start = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                guard let self, self.fadeTail === tail else { return }
+                let fraction = (ProcessInfo.processInfo.systemUptime - start) / span
+                if fraction >= 1 || !tail.isPlaying { self.cancelFade(); return }
+                self.player.volume = Float(max(0, fraction))
+                try? await Task.sleep(nanoseconds: 40_000_000)
+            }
+        }
+    }
+
+    private func load(preservingFade: Bool = false) {
+        if !preservingFade { cancelFade() }
+        fadeAttempt = nil
         guard let track = current else { return }
         miniPlayerDismissed = false
         MusicHost.shared.stop()
@@ -491,6 +660,8 @@ import UIKit
         completionWatch = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
+        // Preserve the activity across track changes. The next song can start
+        // in the background where iOS cannot create a replacement activity.
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         status = nil
         loading = true
@@ -499,6 +670,7 @@ import UIKit
         loadingID = requestID
         beginTransition(requestID)
         playing = false
+        if islandTrackID != nil { refreshIsland() }
         notice = nil
         position = resumePosition
         duration = track.duration
@@ -551,12 +723,11 @@ import UIKit
                         Task { @MainActor in
                             guard let self, self.player.currentItem === item else { return }
                             self.notice = "Sangen kunne ikke afspilles. Prøv en anden udgave eller en ny søgning."
-                            self.playing = false
                             self.playbackIntent = .paused
-                            self.completionWatch?.cancel()
-                            self.completionWatch = nil
-                            self.cancelPreparation()
-                            self.finishTransition()
+                            self.suspendPlayback()
+                            self.refreshIsland(stop: true)
+                            self.releaseAudio()
+                            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
                         }
                     }
                 }
@@ -565,12 +736,20 @@ import UIKit
                 if restoreAt == nil { playRequestedItem() }
                 else { updateNowPlaying() }
             } catch is CancellationError {
+                guard loadingID == requestID else { return }
+                cancelFade()
+                playbackIntent = .paused
+                refreshIsland(stop: true)
+                releaseAudio()
                 if transitionID == requestID { finishTransition() }
                 return
             }
             catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, loadingID == requestID else { return }
+                cancelFade()
                 playbackIntent = .paused
+                refreshIsland(stop: true)
+                releaseAudio()
                 notice = error.localizedDescription
                 finishTransition()
             }
@@ -628,11 +807,22 @@ import UIKit
         UIApplication.shared.endBackgroundTask(task)
     }
 
+    private var ownsMusicSession = false
+    private func releaseAudio() {
+        guard ownsMusicSession else { return }
+        ownsMusicSession = false
+        let session = AVAudioSession.sharedInstance()
+        guard session.category == .playback, session.routeSharingPolicy == .longFormAudio else { return }
+        do { try session.setActive(false, options: .notifyOthersOnDeactivation) }
+        catch { notice = "Lydsessionen kunne ikke afsluttes." }
+    }
+
     private func activateAudio() throws {
         VillageSpeechMotion.shared.stopSpeaking()
         let audio = AVAudioSession.sharedInstance()
         try audio.setCategory(.playback, mode: .default, policy: .longFormAudio)
         try audio.setActive(true)
+        ownsMusicSession = true
         NotificationCenter.default.post(name: Notification.Name("FadedAIMusicPlaying"), object: nil)
     }
     private func savePlayback() {
@@ -641,9 +831,7 @@ import UIKit
                 if FileManager.default.fileExists(atPath: MusicPlaybackSnapshot.file.path) { try FileManager.default.removeItem(at: MusicPlaybackSnapshot.file) }
                 return
             }
-            let first = max(0, min(index, queue.count - 200))
-            let savedQueue = Array(queue.dropFirst(first).prefix(200))
-            try MusicPlaybackSnapshot(queue: savedQueue, index: index - first, position: position,
+            try MusicPlaybackSnapshot(queue: queue, index: index, position: position,
                                       repeats: repeatAll, repeatsOne: repeatOne, miniPlayerDismissed: miniPlayerDismissed,
                                       playlistID: playlistID).save()
             lastSavedPosition = position
@@ -669,6 +857,8 @@ import UIKit
         if let album = track.album, !album.isEmpty {
             info[MPMediaItemPropertyAlbumTitle] = album
         }
+        MPRemoteCommandCenter.shared().likeCommand.isActive = MusicLibrary.shared.saved.favorites.contains { $0.id == track.id }
+        if playing != islandPlaying || (playing && islandTrackID != track.id) { refreshIsland() }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
     private func fetchNowPlayingArtwork(for track: MusicTrack) {
@@ -679,8 +869,13 @@ import UIKit
         guard let url = track.artwork else { return }
         let id = track.id
         nowPlayingArtworkFetch = Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  let image = UIImage(data: data), !Task.isCancelled else { return }
+            let data: Data?
+            if url.isFileURL {
+                data = await Task.detached { try? Data(contentsOf: url) }.value
+            } else {
+                data = try? await URLSession.shared.data(from: url).0
+            }
+            guard let data, let image = UIImage(data: data), !Task.isCancelled else { return }
             let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             guard let self, self.nowPlayingArtworkID == id, self.current?.id == id else { return }
             self.nowPlayingArtwork = artwork
@@ -701,6 +896,22 @@ import UIKit
         add(center.togglePlayPauseCommand) { [weak self] in if self?.showsMiniPlayer == true { self?.toggle() } }
         add(center.nextTrackCommand) { [weak self] in if self?.showsMiniPlayer == true { self?.next() } }
         add(center.previousTrackCommand) { [weak self] in if self?.showsMiniPlayer == true { self?.previous() } }
+        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.preferredIntervals = [15]
+        add(center.skipForwardCommand) { [weak self] in
+            guard let self, self.showsMiniPlayer else { return }
+            self.seek(self.position + 15)
+        }
+        add(center.skipBackwardCommand) { [weak self] in
+            guard let self, self.showsMiniPlayer else { return }
+            self.seek(max(0, self.position - 15))
+        }
+        center.likeCommand.localizedTitle = "Favorit"
+        add(center.likeCommand) { [weak self] in
+            guard let self, self.showsMiniPlayer, let track = self.current else { return }
+            MusicLibrary.shared.toggleFavorite(track)
+            self.updateNowPlaying()
+        }
         let seek = center.changePlaybackPositionCommand
         let token = seek.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }

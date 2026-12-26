@@ -8,6 +8,7 @@ import SwiftUI
     @State private var measuring = false
     @State private var showModels = false
     @State private var showModelStorage = false
+    @State private var showMusicLibrary = false
     @State private var showVoices = false
     @State private var hasGameSaves = false
     @State private var confirmGameCleanup = false
@@ -46,6 +47,9 @@ import SwiftUI
                     }
                     NavigationLink { Plan6DownloadCenterView() } label: {
                         storageAction("Downloadcenter", symbol: "arrow.down.circle", picture: MusePlace.network.darkArtwork)
+                    }
+                    Button { showMusicLibrary = true } label: {
+                        storageAction("Musikbibliotek", symbol: "music.note", picture: MuseTool.mic.artwork)
                     }
                     Button { showVoices = true } label: {
                         storageAction("Stemmer", symbol: "waveform", picture: MuseTool.mic.artwork)
@@ -105,6 +109,9 @@ import SwiftUI
             // the storage figures must not stay stale when the sheet closes.
             .sheet(isPresented: $showModels, onDismiss: { refresh += 1 }) { PhoneModelsView() }
             .sheet(isPresented: $showModelStorage, onDismiss: { refresh += 1 }) { PhoneModelsView(initialStorage: true) }
+            .sheet(isPresented: $showMusicLibrary, onDismiss: { refresh += 1 }) {
+                MusicView(onBack: { showMusicLibrary = false }, startInLibrary: true)
+            }
             .sheet(isPresented: $showVoices, onDismiss: { refresh += 1 }) {
                 NavigationStack {
                     SettingsDownloadedVoices()

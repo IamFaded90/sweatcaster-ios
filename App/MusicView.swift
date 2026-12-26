@@ -1,15 +1,25 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import Kingfisher
 import CastBrowserFeature
 
 @MainActor struct MusicView: View {
+    @State private var playlistExport: URL?
+    @AppStorage("faded.music.fade.seconds") private var fadeSeconds = 0
+    @State private var importMusic = false
+    @State private var unknownAudio: URL?
     private enum Section: String, CaseIterable {
         case home = "Oversigt", search = "Søg", library = "Mit bibliotek"
     }
 
     let onBack: () -> Void
     let api: LiveAPI?
-    init(onBack: @escaping () -> Void, api: LiveAPI? = nil) { self.onBack = onBack; self.api = api }
+    init(onBack: @escaping () -> Void, api: LiveAPI? = nil, startInLibrary: Bool = false) {
+        self.onBack = onBack; self.api = api
+        _section = State(initialValue: startInLibrary ? .library : .home)
+        self.startInLibrary = startInLibrary
+    }
+    private let startInLibrary: Bool
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
     // Only the playback controls and notice observe the frequently changing
@@ -70,7 +80,7 @@ import CastBrowserFeature
                         Button("Tilbage", systemImage: "chevron.left") {
                             searchFocused = false
                             if let previous = previousSections.popLast() { section = previous }
-                            else if section != .home { section = .home }
+                            else if section != .home && !startInLibrary { section = .home }
                             else { onBack() }
                         }
                     }
@@ -80,6 +90,10 @@ import CastBrowserFeature
                             Button("Dit mix · lokal AI", systemImage: "music.note.list") { showMix = true }
                             MusicDismissAction()
                             Button("Ny playliste", systemImage: "text.badge.plus") { showPlaylistName = true }
+                            Picker("Krydsfade · lokale sange", selection: $fadeSeconds) {
+                                Text("Fra").tag(0)
+                                ForEach([3, 6, 12], id: \.self) { seconds in Text("\(seconds) sek.").tag(seconds) }
+                            }
                             Menu("Sovetimer", systemImage: "moon.zzz") {
                                 ForEach([15, 30, 45, 60], id: \.self) { minutes in
                                     Button("\(minutes) minutter") { player.setSleep(minutes: minutes) }
@@ -942,6 +956,37 @@ struct MusicVinylArt: View {
 extension MusicView {
     private var libraryContent: some View {
         VStack(alignment: .leading, spacing: 14) {
+            Button(library.importing ? "Importerer …" : "Importér lydfil", systemImage: "waveform.badge.plus") {
+                importMusic = true
+            }
+            .disabled(library.importing)
+            .onAppear { library.scanAudio() }
+            .sheet(isPresented: Binding(get: { playlistExport != nil }, set: { if !$0 { playlistExport = nil } })) {
+                if let playlistExport {
+                    VStack {
+                        ShareLink(item: playlistExport) { Label("Del playliste", systemImage: "square.and.arrow.up") }
+                        Text("Lokale lydfiler skal ligge ved siden af listen.").font(.footnote)
+                    }.presentationDetents([.medium])
+                }
+            }
+            .fileImporter(isPresented: $importMusic, allowedContentTypes: [.mp3, .mpeg4Audio, .wav]) { result in
+                switch result {
+                case .success(let url): Task { await library.importAudio(url) }
+                case .failure(let error): library.notice = error.localizedDescription
+                }
+            }
+            .confirmationDialog("Slet den ukendte fil fra appen?", isPresented: Binding(
+                get: { unknownAudio != nil }, set: { if !$0 { unknownAudio = nil } }
+            ), presenting: unknownAudio) { file in
+                Button("Slet " + file.lastPathComponent, role: .destructive) { library.deleteUnlisted(file) }
+            }
+            if !library.unlisted.isEmpty {
+                DisclosureGroup("Ukendte musikfiler") {
+                    ForEach(library.unlisted, id: \.self) { file in
+                        Button(file.lastPathComponent, systemImage: "trash", role: .destructive) { unknownAudio = file }
+                    }
+                }
+            }
             if library.saved.favorites.isEmpty && library.saved.downloads.isEmpty && library.saved.playlists.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Dit bibliotek er tomt endnu").font(.headline)
@@ -977,6 +1022,26 @@ extension MusicView {
             }
             ForEach(library.saved.playlists) { playlist in
                 DisclosureGroup(playlist.name + " · \(playlist.tracks.count)") {
+                    if !playlist.tracks.isEmpty {
+                        Button("Eksportér M3U", systemImage: "square.and.arrow.up") {
+                            do {
+                                let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+                                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                                let file = folder.appending(path: "Playliste.m3u")
+                                var lines = ["#EXTM3U"]
+                                for song in playlist.tracks {
+                                    let name = (song.artist + " - " + song.title).components(separatedBy: .newlines).joined(separator: " ")
+                                    if let local = library.localURL(song) {
+                                        lines += ["#EXTINF:-1," + name, "./" + local.lastPathComponent]
+                                    } else if song.id.range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil {
+                                        lines += ["#EXTINF:-1," + name, "https://www.youtube.com/watch?v=" + song.id]
+                                    } else { lines.append("# Mangler: " + name) }
+                                }
+                                try lines.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+                                playlistExport = file
+                            } catch { library.notice = "Eksport mislykkedes." }
+                        }
+                    }
                     Button("Afspil playliste", systemImage: "play.fill") { player.play(playlist.tracks, playlistID: playlist.id) }
                         .disabled(playlist.tracks.isEmpty).frame(minHeight: 44)
                     ForEach(playlist.tracks) { track in
@@ -1101,9 +1166,19 @@ extension MusicView {
                 .frame(minHeight: 44).contentShape(Rectangle())
                 }
             }.buttonStyle(MusePress()).accessibilityHint("Afspiller sangen")
-            if library.downloading.contains(track.id) { ProgressView().padding(.trailing, illustrated ? 46 : 0) }
+            if library.downloading.contains(track.id) {
+                HStack(spacing: 4) {
+                    ProgressView().controlSize(.small)
+                    Text(library.transferred[track.id].map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Henter …")
+                        .font(.caption2.monospacedDigit())
+                }.padding(.trailing, illustrated ? 46 : 0)
+            }
             Menu {
                 Button("Afspil", systemImage: "play.fill", action: play)
+                Button("Spil næste", systemImage: "text.insert") { player.playNext(track) }
+                if let file = library.localURL(track) {
+                    ShareLink(item: file) { Label("Del lydfil", systemImage: "square.and.arrow.up") }
+                }
                 Button("Føj til kø", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue(track) }
                 // Plan 11 (K1): vej til kunstner- og albumsider fra hver sang.
                 Button("Mere fra \(track.artist)", systemImage: "person.crop.circle") {
@@ -1297,7 +1372,7 @@ enum MusicCollection {
         var id: String { title + "\u{1F}" + artist }
     }
 
-    static func allTracks(in library: MusicLibrary, extra: [MusicTrack] = []) -> [MusicTrack] {
+    @MainActor static func allTracks(in library: MusicLibrary, extra: [MusicTrack] = []) -> [MusicTrack] {
         var seen = Set<String>()
         var result: [MusicTrack] = []
         func add(_ tracks: [MusicTrack]) {
@@ -1394,6 +1469,10 @@ enum MusicCollection {
             MusicFavoriteButton(track: track)
             Menu {
                 Button("Afspil", systemImage: "play.fill", action: play)
+                Button("Spil næste", systemImage: "text.insert") { player.playNext(track) }
+                if let file = library.localURL(track) {
+                    ShareLink(item: file) { Label("Del lydfil", systemImage: "square.and.arrow.up") }
+                }
                 Button("Føj til kø", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue(track) }
                 if !library.saved.playlists.isEmpty {
                     Menu("Føj til playliste", systemImage: "text.badge.plus") {

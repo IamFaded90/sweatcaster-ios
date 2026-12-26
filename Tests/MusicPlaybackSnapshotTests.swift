@@ -104,6 +104,20 @@ final class MusicPlaybackSnapshotTests: XCTestCase {
         XCTAssertFalse(MusicPlaybackSnapshot(queue: [malformedLocal], index: 0, position: 0, repeats: false).valid)
         XCTAssertFalse(MusicPlaybackSnapshot(queue: [], index: 8, position: .infinity, repeats: false).valid)
     }
+    func testLargeImportedQueueKeepsSelectionAndAlbum() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let tracks = (0..<210).map { i in
+            MusicTrack(id: "import-" + UUID().uuidString + ".mp3", title: String(i),
+                       artist: "Test", duration: 30, album: "Album")
+        }
+        let state = MusicPlaybackSnapshot(queue: tracks, index: 205, position: 5, repeats: false, repeatsOne: true)
+        try state.save(to: file)
+        XCTAssertEqual(try MusicPlaybackSnapshot.load(from: file), state)
+        XCTAssertNil(MusicTrack.importName("import-../bad.mp3"))
+        XCTAssertNil(MusicTrack.importName("import-" + UUID().uuidString + ".exe"))
+    }
+
     func testResumeIsClampedBeforeEnd() {
         let track = MusicTrack(id: "abcdefghijk", title: "", artist: "", duration: 20)
         XCTAssertEqual(MusicPlaybackSnapshot(queue: [track], index: 0, position: 25, repeats: false).resumePosition, 19)

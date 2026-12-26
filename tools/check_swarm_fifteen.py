@@ -58,7 +58,9 @@ def main():
           "removed decorative media artwork")
     check('videoConfirmed(by: id)' in film and 'if let url = video.verifiedPosterURL' in film
           and 'compactControls' in film and 'hasDuration' in film, "film artwork is conditional")
-    check("MusicOverviewPlayer(" in music and "if section != .home { MusicPlaybackBar" in music
+    check("MusicOverviewPlayer(" in music and "if section != .home { MusicMiniPlayer" in music
+          and "else if !overviewControlsVisible { MusicMiniPlayer" in music
+          and "struct MusicPlaybackBar" not in music
           and re.search(r'if !privateStudioPresented && space != \.notes\s*\{\s*HStack[^\n]*\n\s*if space != \.music \{ MusicMiniPlayer', nav),
           "single music controls and clear chat")
     check("Hent pakken først" not in chat + read(app, "AgentChatContent") + read(app, "OfflineStudioChat") + plan,

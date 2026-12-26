@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Plan 5 (04B): lydtoppe fra nummerets EGEN lokale fil med AVAssetReader
 /// (samme mønster som PhoneVideoStudio bruger til videorammer). Numre uden
@@ -97,6 +98,7 @@ enum LocalAudioPeaks {
     // Plan 5 (04B): bølgeform kun for numre med en lokal fil på telefonen.
     @State private var peaks: [Float] = []
     @State private var scrubTrackID: String?
+    @State private var confirmClear = false
     @State private var showMix = false
     // Plan 11 (K1): vej til kunstner- og albumsider fra afspilleren.
     @State private var artistRoute: MusicArtistRoute?
@@ -332,10 +334,7 @@ enum LocalAudioPeaks {
         // Sangtekst for egne sange: findes den med tidskoder
         // (SongJob.timedLyrics), ruller den med afspilningen via
         // FollowLyrics; ellers vises den rene tekst uden rul.
-        // Plan 11 (K2): visningen er samlet på én glasflade. Til
-        // katalogsange findes der ingen tekstkilde endnu, så sektionen
-        // udebliver helt — der vises aldrig en opdigtet tekst. Den
-        // manglende kilde er dokumenteret som backend-opgave i 08.
+        // Øvrige numre kan bruge brugerens egen TXT- eller LRC-fil.
         let job = SongLibrary().storedJob(track.id)
         if let lines = job?.timedLyrics, !lines.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
@@ -357,6 +356,8 @@ enum LocalAudioPeaks {
                 Text("Teksten har ingen tidskoder, så den ruller ikke med sangen.")
                     .font(.caption).foregroundStyle(palette.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            PersonalSongWords(track: track, seconds: scrubbing ? position : player.position).id(track.id)
         }
     }
 
@@ -389,9 +390,15 @@ enum LocalAudioPeaks {
         // for en glaskasse pr. række, og overskriften følger temaets
         // skrift — serif kun i Normal/Light, aldrig i Dark.
         if !player.queue.isEmpty {
+            if player.queue.count > 1 {
+                Button("Ryd kø", systemImage: "trash") { confirmClear = true }
+                    .confirmationDialog("Behold kun det aktuelle nummer?", isPresented: $confirmClear) {
+                        Button("Ryd kø", role: .destructive) { player.clearOtherTracks() }
+                    }
+            }
             Text("Kø").font(.system(.title2, design: palette.theme == .faded ? .default : .serif, weight: .bold))
                 .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(Array(player.queue.enumerated()), id: \.offset) { i, track in
                     HStack(spacing: 10) {
                         MusicLinkedCover(url: track.artwork, side: 40)
@@ -410,6 +417,11 @@ enum LocalAudioPeaks {
                                 .foregroundStyle(MusicEdition.accent(palette))
                                 .accessibilityHidden(true)
                         }
+                        Menu {
+                            Button("Flyt op", systemImage: "arrow.up") { player.shiftTrack(i, by: -1) }.disabled(i == 0)
+                            Button("Flyt ned", systemImage: "arrow.down") { player.shiftTrack(i, by: 1) }.disabled(i + 1 >= player.queue.count)
+                        } label: { Image(systemName: "arrow.up.arrow.down").frame(width: 44, height: 44) }
+                        .accessibilityLabel("Flyt i køen")
                         Button("Fjern fra kø", systemImage: "minus.circle") { player.remove(at: i) }
                             .labelStyle(.iconOnly).frame(width: 44, height: 44)
                     }.padding(.horizontal, 10).padding(.vertical, 6)
@@ -426,9 +438,64 @@ enum LocalAudioPeaks {
     }
 }
 
-private struct MusicAirPlayPicker: UIViewRepresentable {
+struct MusicAirPlayPicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView { AVRoutePickerView() }
     func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+
+private struct PersonalSongWords: View {
+    let track: MusicTrack
+    let seconds: Double
+    @State private var choosing = false
+    @State private var words = ""
+    @State private var timed: [SongJob.TimedLine] = []
+    @State private var error: String?
+    private var file: URL {
+        let key = Data(track.id.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_")
+        return URL.applicationSupportDirectory.appending(path: "FadedMusic").appending(path: "words-" + key + ".txt")
+    }
+    private func display(_ value: String) {
+        words = value
+        let rows: [(Double, String)] = value.components(separatedBy: .newlines).compactMap { row in
+            guard row.first == "[", let end = row.firstIndex(of: "]") else { return nil }
+            let parts = row[..<end].dropFirst().split(separator: ":")
+            guard parts.count == 2, let min = Double(parts[0]), let sec = Double(parts[1]),
+                  min >= 0, min < 1440, sec >= 0, sec < 60 else { return nil }
+            return (min * 60 + sec, String(row[row.index(after: end)...]))
+        }.sorted { $0.0 < $1.0 }
+        timed = rows.indices.map { i in
+            let end = i + 1 < rows.count ? rows[i + 1].0 : max(track.duration, rows[i].0 + 10)
+            return SongJob.TimedLine(start: rows[i].0, end: end, text: rows[i].1)
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading) {
+            if !timed.isEmpty { FollowLyrics(lines: timed, seconds: seconds).id(words) }
+            else if !words.isEmpty { MusePanel("Min sangtekst", icon: "music.note") { Text(words).textSelection(.enabled) } }
+            Button(words.isEmpty ? "Tilføj egen tekst" : "Skift tekst", systemImage: "doc.badge.plus") { choosing = true }
+            if !words.isEmpty {
+                Button("Fjern tekst fra appen", role: .destructive) {
+                    do { try FileManager.default.removeItem(at: file); display(""); error = nil }
+                    catch { self.error = "Teksten kunne ikke fjernes." }
+                }
+            }
+            if let error { Text(error).font(.caption) }
+        }
+        .onAppear { if let value = try? String(contentsOf: file, encoding: .utf8) { display(value) } }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.plainText, UTType(filenameExtension: "lrc") ?? .text]) { result in
+            guard case .success(let url) = result else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            do {
+                guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                      (1...128000).contains(size) else { throw CocoaError(.fileReadCorruptFile) }
+                let value = try String(contentsOf: url, encoding: .utf8)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try value.write(to: file, atomically: true, encoding: .utf8)
+                display(value); error = nil
+            } catch { self.error = "Vælg en UTF-8-tekst eller LRC-fil på højst 128 KB." }
+        }
+    }
 }
 
 private struct FollowLyrics: View {
@@ -448,7 +515,7 @@ private struct FollowLyrics: View {
                 }
                 .frame(height: 155)
                 .simultaneousGesture(DragGesture().onChanged { _ in follow = false })
-                .onChange(of: active) { _, i in
+                .onChange(of: active, initial: true) { _, i in
                     if follow, let i { reader.scrollTo(i, anchor: .center) }
                 }
                 if !follow {

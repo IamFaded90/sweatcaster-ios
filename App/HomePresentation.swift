@@ -81,6 +81,12 @@ extension Home {
             if value == .background { LocalCompute.suspend() }
             if value == .active { LocalCompute.resume() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playbackChanged)) { _ in
+            guard !model.isDemo, !privateStudioPresented, let playing = CastLibraryBridge.nowPlaying else { return }
+            PhoneFilmResume.remember(.init(filmID: playing.resumeID, title: playing.title,
+                episodeID: playing.episodeID, playerID: playing.route, position: playing.position,
+                confirmed: true, updated: .now))
+        }
         .background {
             RenderActivityMonitor(model: model, pcRevision: renderActivityKey, pairing: renderActivityPairing,
                                   enabled: liveActivityEnabled && !privateStudioPresented && !model.isDemo)

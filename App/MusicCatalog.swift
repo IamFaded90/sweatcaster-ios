@@ -1,7 +1,22 @@
 import Foundation
 import YouTubeKit
 
+protocol MusicCatalogProvider: Sendable {
+    func search(_ query: String) async throws -> [MusicTrack]
+    func audio(_ track: MusicTrack, status: @escaping @Sendable (String) -> Void) async throws -> URL
+}
+
 enum MusicCatalog {
+    private static let provider: any MusicCatalogProvider = ExistingMusicProvider()
+    typealias Failure = ExistingMusicProvider.Failure
+    static func search(_ query: String) async throws -> [MusicTrack] { try await provider.search(query) }
+    static func audio(_ track: MusicTrack, status: @escaping @Sendable (String) -> Void = { _ in }) async throws -> URL {
+        try await provider.audio(track, status: status)
+    }
+    static func tracks(in html: String) throws -> [MusicTrack] { try ExistingMusicProvider.tracks(in: html) }
+}
+
+struct ExistingMusicProvider: MusicCatalogProvider {
     enum Failure: LocalizedError {
         case unavailable, noAudio, badResponse
         var errorDescription: String? {
@@ -13,7 +28,7 @@ enum MusicCatalog {
         }
     }
 
-    static func search(_ query: String) async throws -> [MusicTrack] {
+    func search(_ query: String) async throws -> [MusicTrack] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 250 else { return [] }
         var parts = URLComponents(string: "https://www.youtube.com/results")!
@@ -26,7 +41,8 @@ enum MusicCatalog {
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200, data.count < 8_000_000,
               let html = String(data: data, encoding: .utf8) else { throw Failure.unavailable }
-        return try tracks(in: html)
+        do { return try Self.tracks(in: html) }
+        catch { throw Failure.badResponse }
     }
 
     // Read the same public video catalogue used by Spotube's built-in NewPipe provider.
@@ -63,24 +79,30 @@ enum MusicCatalog {
             if let item = value as? [String: Any] {
                 if let video = item["videoRenderer"] as? [String: Any],
                    let id = video["videoId"] as? String, id.range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil,
-                   seen.insert(id).inserted {
+                   !seen.contains(id) {
                     let title = label(video["title"])
                     let duration = label(video["lengthText"]).split(separator: ":").reduce(0.0) { $0 * 60 + (Double($1) ?? 0) }
                     let images = (video["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]]
                     let artwork = images?.last?["url"] as? String
-                    if !title.isEmpty {
+                    if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        seen.insert(id)
                         result.append(.init(id: id, title: title, artist: label(video["ownerText"]),
-                                            artwork: artwork.flatMap(URL.init(string:)), duration: duration))
+                                            artwork: artwork.flatMap(URL.init(string:)), duration: duration.isFinite && duration >= 0 && duration < 86400 ? duration : 0,
+                                            album: ((video["album"] as? String) ?? label(video["album"])).split(separator: "\n", maxSplits: 1).first.map(String.init).flatMap {
+                                                let title = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                                                return title.isEmpty ? nil : title
+                                            }))
                     }
                 }
                 for key in item.keys.sorted() { if let child = item[key] { visit(child, depth: depth + 1) } }
             } else if let items = value as? [Any] { items.forEach { visit($0, depth: depth + 1) } }
         }
         visit(value, depth: 0)
+        if result.isEmpty && html.contains("\"videoRenderer\"") { throw Failure.badResponse }
         return result
     }
 
-    static func audio(_ track: MusicTrack, status: @escaping @Sendable (String) -> Void = { _ in }) async throws -> URL {
+    func audio(_ track: MusicTrack, status: @escaping @Sendable (String) -> Void) async throws -> URL {
         guard track.id.range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil else { throw Failure.noAudio }
         // Spotube selects audio streams separately from video. Use an iPhone-compatible
         // extractor and AAC/MP4 selection so AVPlayer handles background playback.

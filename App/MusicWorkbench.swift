@@ -113,6 +113,25 @@ import UIKit
         if busy, !FadedBackgroundWork.isRunning(.mix, id: operation) { cancel() }
         stopPlayback()
     }
+    func deleteSeparatedTracks(_ expected: [String: URL]) {
+        guard !busy, stemsMatch, let key = stemKey, stems == expected, cache.files(for: key) == expected else {
+            notice = "Sporene er ændret. Vælg dem igen."; return
+        }
+        let directory = cache.directory(for: key)
+        guard expected.values.allSatisfy({ $0.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL }) else { return }
+        if let playing, expected.values.contains(playing) { stopPlayback() }
+        do {
+            let names = Set(expected.values.map { $0.lastPathComponent }).union(["complete.json"])
+            let contents = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            guard Set(contents) == names,
+                  directory.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/")
+            else { notice = "Mappen indeholder andre filer. Ingen spor blev slettet."; return }
+            try FileManager.default.removeItem(at: directory)
+            stems = [:]; stemKey = nil; mix = SongMixSettings()
+            notice = "De fire spor er slettet. Originalen er bevaret."
+        } catch { notice = "Sporene kunne ikke slettes." }
+    }
+
     func stopPlayback() {
         playbackEnd?.cancel()
         playbackEnd = nil

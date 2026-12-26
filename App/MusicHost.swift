@@ -9,6 +9,7 @@ import SwiftUI
     private var operation: Task<Void, Never>?
     private var originalVolume: Float?
     func configure(_ values: [String: String], voice: String) { announcements = values; voiceID = voice }
+    var hasAnnouncements: Bool { !announcements.isEmpty || announcementID != nil }
     func clear() { announcements = [:]; stop() }
     func stop() {
         announcementID = nil; operation?.cancel(); operation = nil; speech.stop()

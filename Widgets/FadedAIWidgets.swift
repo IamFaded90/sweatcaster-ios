@@ -222,9 +222,45 @@ private struct RenderingWidget: Widget {
     }
 }
 
+private struct MusicIslandWidget: Widget {
+    typealias State = MusicIslandAttributes.ContentState
+    @ViewBuilder private func face(_ state: State, _ size: CGFloat) -> some View {
+        if let data = state.portrait, let image = UIImage(data: data) {
+            Image(uiImage: image).renderingMode(.original).resizable().scaledToFill()
+                .frame(width: size, height: size).clipShape(Circle())
+        } else { Image(systemName: "headphones").foregroundStyle(.cyan) }
+    }
+    private func symbol(_ context: ActivityViewContext<MusicIslandAttributes>) -> String {
+        context.isStale ? "clock" : (context.state.playing ? "waveform" : "pause.fill")
+    }
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: MusicIslandAttributes.self) { context in
+            HStack {
+                face(context.state, 42)
+                VStack(alignment: .leading) {
+                    Text(context.state.title).font(.headline)
+                    Text(context.state.artist).font(.subheadline).foregroundStyle(.secondary)
+                }.lineLimit(1).privacySensitive()
+                Spacer()
+                Image(systemName: symbol(context)).foregroundStyle(.cyan)
+            }.padding()
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) { face(context.state, 40) }
+                DynamicIslandExpandedRegion(.center) { Text(context.state.title).lineLimit(1).privacySensitive() }
+                DynamicIslandExpandedRegion(.trailing) { Image(systemName: symbol(context)).foregroundStyle(.cyan) }
+                DynamicIslandExpandedRegion(.bottom) { Text(context.state.artist).lineLimit(1).privacySensitive() }
+            } compactLeading: { face(context.state, 26) }
+              compactTrailing: { Image(systemName: symbol(context)).foregroundStyle(.cyan) }
+              minimal: { face(context.state, 18) }
+        }
+    }
+}
+
 @main struct FadedAIWidgets: WidgetBundle {
     var body: some Widget {
         RenderingWidget()
+        MusicIslandWidget()
         AssistantDraftControl()
         FadedCameraControl()
     }

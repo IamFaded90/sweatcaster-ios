@@ -2,6 +2,15 @@ import ActivityKit
 import AppIntents
 import Foundation
 
+struct MusicIslandAttributes: ActivityAttributes {
+    struct ContentState: Codable, Hashable {
+        let title: String
+        let artist: String
+        let playing: Bool
+        let portrait: Data?
+    }
+}
+
 struct RenderActivityAttributes: ActivityAttributes {
     enum Kind: String, Codable, Hashable { case video, code }
 

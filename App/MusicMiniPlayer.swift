@@ -1,7 +1,15 @@
 import SwiftUI
+import AVFAudio
+import Combine
 
 struct MusicMiniPlayer: View {
     let open: () -> Void
+    @State private var outputName: String?
+    private func refreshOutput() {
+        outputName = AVAudioSession.sharedInstance().currentRoute.outputs.first {
+            $0.portType != .builtInSpeaker && $0.portType != .builtInReceiver
+        }?.portName
+    }
     @ObservedObject private var player = MusicPlayer.shared
     @Environment(\.fadedPalette) private var palette
     /// Elapsed/total time from the one shared player, shown only when a real
@@ -13,7 +21,7 @@ struct MusicMiniPlayer: View {
     var body: some View {
         if player.showsMiniPlayer, let track = player.current {
             VStack(spacing: 2) {
-            HStack(spacing: 12) {
+            HStack(spacing: 4) {
                 Button(action: open) {
                     HStack(spacing: 10) {
                         // Plan 11: større cover (34 → 44), så mini-afspilleren
@@ -22,9 +30,15 @@ struct MusicMiniPlayer: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                             Text(player.loading ? player.loadingStatus : track.artist + timeSuffix).font(.caption).foregroundStyle(palette.secondary).lineLimit(1)
+                            if let outputName {
+                                Label(outputName, systemImage: "hifispeaker")
+                                    .font(.caption2).foregroundStyle(MusicEdition.accent(palette)).lineLimit(1)
+                            }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(minHeight: 48)
                 }.buttonStyle(.plain).accessibilityLabel("Åbn musikafspilleren · " + track.title)
+                    .accessibilityValue(outputName ?? "")
+                MusicAirPlayPicker().frame(width: 44, height: 44).accessibilityLabel("Vælg lydudgang")
                 Button(player.canPause ? "Pause" : "Afspil", systemImage: player.canPause ? "pause.fill" : "play.fill") { player.toggle() }
                     .labelStyle(.iconOnly).frame(width: 48, height: 48)
                 Button("Næste", systemImage: "forward.end.fill") { player.next() }.labelStyle(.iconOnly).frame(width: 44, height: 48)
@@ -47,6 +61,10 @@ struct MusicMiniPlayer: View {
             }.padding(.horizontal, 12)
                 .foregroundStyle(palette.text).tint(MusicEdition.accent(palette))
                 .fadedGlassSurface(radius: 18, tint: MusicEdition.surface(palette))
+                .onAppear { refreshOutput() }
+                .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { _ in
+                    refreshOutput()
+                }
                 .modifier(MusicMiniPlayerDismissal { player.dismissMiniPlayer() })
         }
     }

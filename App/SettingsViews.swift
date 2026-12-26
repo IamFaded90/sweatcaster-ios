@@ -408,6 +408,8 @@ extension Home {
                 Section("Notifikationer") {
                     JobNotificationSettings()
                     Toggle("Liveaktivitet på låseskærmen", isOn: $liveActivityEnabled)
+                        .onChange(of: liveActivityEnabled) { _, value in MusicPlayer.shared.refreshIsland(stop: !value) }
+                    MusicIslandSetting().disabled(!liveActivityEnabled)
                 }.listRowBackground(palette.card)
                 Section("Medier") {
                     Toggle("Gem almindelige billeder i Fotos", isOn: $saveImagesToPhotos)
