@@ -143,6 +143,14 @@ Codex-opgaver (K1/M2/M5) er løst.
 5. **Sektions-prioritering:** "Movies on [provider]"-rækker har udbydernavnet
    i et logo, ikke i overskriftsteksten; på enheden kan rækkenavne derfor være
    ufuldstændige. Løs evt. ved at læse logoets alt-tekst.
+6. **Konvergér kortudtrækket:** Pakken har allerede et JS-kortudtræk til
+   søgeresultater — `FilmSearchResults.js` (synlige `a[href]`, titel/plakat/år
+   fra kort) med Swift-validering i `FilmSearchResult.validated(_:query:site:)`
+   (`FilmPlaybackRequest.swift:109`). Profil-udtrækket i `LibraryProfileStore`
+   er bygget som et søster-mønster (samme webview-teknik, men med sektioner,
+   hero og rating ovenpå) i stedet for at udvide det eksisterende. Saml de to:
+   ét delt kortudtræk + én validering, så søgning og forsider ikke driver fra
+   hinanden, næste gang et site ændrer DOM.
 
 ## 8. Selvkritik — Cinejoy-delen
 
@@ -167,3 +175,10 @@ Codex-opgaver (K1/M2/M5) er løst.
   (`FilmSiteSearch.canLinkPage/canUsePage/host`, `model.open/removeBookmark`,
   `MediaArtwork`, `Style`, `filmSurface`, `filmPresentation`) er verificeret
   mod pakken. Ingen kompilering, ingen enhedstest — som resten af runden.
+- **Parallel struktur (opdaget i efterfølgende kodekortlægning):**
+  `FilmSearchResults.js` + `FilmSearchResult.validated` fandtes allerede som
+  kortudtræk til søgning. Profil-udtrækket genbruger webview-mønsteret og
+  `FilmSiteSearch`-valideringen, men ikke selve JS-udtrækket — det er en
+  parallel struktur, som genbrugsreglen siger, man skal undgå. Funktionelt
+  dækker det mere (sektioner/hero/rating), men konvergens er noteret som
+  Codex-opgave §7.6 i stedet for at blive fortiet.
