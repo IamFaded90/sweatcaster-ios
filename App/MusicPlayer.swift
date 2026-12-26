@@ -326,6 +326,7 @@ import UIKit
     func previous() {
         if position > 3 { seek(0) }
         else if index > 0 { restoreAt = nil; index -= 1; load() }
+        else if repeatAll, !queue.isEmpty { restoreAt = nil; index = queue.count - 1; load() }
         else { seek(0) }
     }
     func seek(_ seconds: Double) {

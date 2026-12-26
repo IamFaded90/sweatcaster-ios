@@ -281,9 +281,9 @@ enum LocalAudioPeaks {
     }
 
     @ViewBuilder private func songWords(_ track: MusicTrack) -> some View {
-        // Runde D (04C): sangtekst findes kun som ren tekst uden
-        // tidskoder i SongJob.lyrics for egne sange. Uden tidskoder
-        // vises teksten som ren tekst og følger ikke afspilningen.
+        // Sangtekst for egne sange: findes den med tidskoder
+        // (SongJob.timedLyrics), ruller den med afspilningen via
+        // FollowLyrics; ellers vises den rene tekst uden rul.
         if let lines = SongLibrary().storedJob(track.id)?.timedLyrics, !lines.isEmpty {
             Text("Automatisk genkendt sangtekst").font(.caption)
             FollowLyrics(lines: lines, seconds: scrubbing ? position : player.position).id(track.id)

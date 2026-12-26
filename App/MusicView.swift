@@ -102,7 +102,7 @@ import CastBrowserFeature
                 } message: { track in
                     Text(track.id.hasPrefix("faded-song-")
                          ? "»\(track.title)« slettes med lydfil, omslag, lokal remixreference og eventuelt lokalt sangforsøg. Sangen fjernes fra kø, seneste, favoritter og playlister. Andre versioner, PC-filer og eksporter bevares."
-                         : "Kun offlinekopien af »\(track.title)« fjernes. Sangen bliver i favoritter og playlister, og kan hentes igen, hvis kilden stadig findes.")
+                         : "Offlinekopien af »\(track.title)« slettes, og sangen fjernes fra kø, seneste, favoritter og playlister. Den kan hentes igen, hvis kilden stadig findes.")
                 }
                 .sheet(isPresented: $showPlayer) { MusicPlayingView() }
                 .sheet(isPresented: $showMix) { MusicMixView() }
@@ -117,7 +117,7 @@ import CastBrowserFeature
         VStack(spacing: 0) {
             if palette.theme == .faded && section == .home {
                 HStack {
-                    Text("Bibliotek og din egen radio").font(.subheadline).foregroundStyle(palette.secondary)
+                    Text("Bibliotek og dit eget mix").font(.subheadline).foregroundStyle(palette.secondary)
                     Spacer()
                     Button("Søg", systemImage: "magnifyingglass") { openSection(.search) }
                         .font(.subheadline.bold()).frame(minHeight: 44)
@@ -222,7 +222,7 @@ import CastBrowserFeature
             shortcut("Bibliotek", art: .vinyl, symbol: "music.note.list") {
                 openSection(.library)
             }
-            shortcut(dark ? "Min radio" : "Radio og mix", art: .radio, symbol: "antenna.radiowaves.left.and.right") {
+            shortcut("Dit mix", art: .radio, symbol: "antenna.radiowaves.left.and.right") {
                 showMix = true
             }.accessibilityHint("Lav et mix med din egen musik")
             shortcut("Lav sang", art: .mic, symbol: "sparkles") {
