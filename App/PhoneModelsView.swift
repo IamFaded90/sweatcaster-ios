@@ -369,6 +369,7 @@ import UniformTypeIdentifiers
                 FadedDetailText("Afslut eller stop teksthentningen, før du henter eller afprøver en billedmodel.")
             }
             StudioImageDownloadsView(canStart: !mutationBusy)
+            StudioImageModelRegistryView(pcAPI: pcAPI)
         case .storage:
             if !storageAtTop { storageSection }
             downloadedTextModelsSection

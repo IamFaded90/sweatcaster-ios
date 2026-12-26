@@ -92,7 +92,9 @@ enum NvidiaCloud {
     static let translationTitle = "Riva Translate 4B"
     static let translationDetail = "Oversætter engelsk, tysk, svensk eller norsk til dansk. Teksten sendes til NVIDIA."
     static let imageModel = "black-forest-labs/flux-3-image-klein"
-    static let imageTitle = "FLUX 3 Image Klein"
+    // Visningsnavnet bærer vej og udbyder, så modellen ikke forveksles med
+    // WanGP-profilen "FLUX.3 Klein" på PC'en — det er to forskellige endpoints.
+    static let imageTitle = "FLUX 3 Image Klein · Cloud (NVIDIA)"
     static let imageDetail = "Laver ét billede fra tekst over internet. NVIDIA modtager din billedbeskrivelse."
     static let preferredModels = [glmFlash, "nvidia/nemotron-3.5-bolt-e4b",
                                   "nvidia/nemotron-3.5-super-vl-120b-a12b"]

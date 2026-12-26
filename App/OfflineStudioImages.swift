@@ -29,6 +29,7 @@ extension OfflineStudio {
     private var studioImageScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if !idleAsleep { studioHomeFront }
                 if showsImageAttempt || (imageURL == nil && (privateSession || palette.theme != .faded)) {
                     imageProjectCard
                 }
@@ -86,6 +87,278 @@ extension OfflineStudio {
         }
         .scrollDismissesKeyboard(.interactively)
         .onScrollPhaseChange { _, phase in if phase == .interacting { resetIdleTimer() } }
+    }
+
+    // MARK: - Visuel studie-forside (Plan 11 Runde 04, Implementering A)
+    //
+    // Store fliser i Faded-designet øverst på Billeder-fanen. Hver flise er
+    // bundet til en ægte, eksisterende handling — ingen opdigtede billeder:
+    // fliser uden ægte fotoindhold bruger palettens farver og et ikon.
+    // Normal/Light følger med, fordi alt går gennem paletten og glasfladerne.
+    @ViewBuilder private var studioHomeFront: some View {
+        let latest = history.first
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "photo.stack").foregroundStyle(palette.cyan).accessibilityHidden(true)
+                Text("Billedstudie").font(.title3.bold()).foregroundStyle(palette.text)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            if generatingImages {
+                FadedCard(size: .compact) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            ProgressView().tint(palette.iris).accessibilityHidden(true)
+                            Text(imagePhase.title).font(.headline).accessibilityAddTraits(.updatesFrequently)
+                        }
+                        if !status.isEmpty { Text(status).font(.subheadline).foregroundStyle(palette.secondary) }
+                        if !pendingImages.isEmpty {
+                            Text("Yderligere \(pendingImages.count) i kø").font(.caption).foregroundStyle(palette.secondary)
+                        }
+                        FadedSecondaryButton(pendingImages.isEmpty ? "Stop billedet" : "Stop hele billedkøen", icon: "stop.fill") {
+                            stopStudioImageQueue()
+                        }.disabled(task?.isCancelled == true)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Igangværende billedopgave")
+            }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                homeTile("Skab et billede", symbol: "wand.and.stars", colors: [palette.cyan, palette.purple]) {
+                    imagePromptFocused = true
+                }
+                homeTile("Redigér et billede", symbol: "pencil.and.outline", colors: [palette.purple, palette.coral],
+                         disabled: latest == nil || task != nil) {
+                    if let latest { editStudioImage(latest) }
+                }
+                PhotosPicker(selection: $homeReferenceItem, matching: .images, photoLibrary: .shared()) {
+                    homeTileLabel("Brug referencebillede", symbol: "photo.badge.plus", colors: [palette.lime, palette.cyan])
+                        .overlay(alignment: .topTrailing) {
+                            // Plan 11 Runde 04 (opfølgning): lille drejende hjul på
+                            // flisen, mens referencebilledet hentes — samme
+                            // loadingBaseImage-mønster som komponistens vælger.
+                            if loadingHomeReference {
+                                ProgressView().tint(.white)
+                                    .padding(10)
+                                    .accessibilityLabel("Henter referencebillede")
+                            }
+                        }
+                }
+                .disabled(task != nil && !generatingImages)
+                .accessibilityLabel("Brug referencebillede fra Fotos")
+                homeTile("Skab variationer", symbol: "square.grid.2x2", colors: [palette.warning, palette.coral],
+                         disabled: !StudioImageDraft(imagePrompt, knownTitles: customStyleNames).hasSubject) {
+                    var batch = studioImageRequest
+                    batch.count = 4
+                    generateImage(batch)
+                }
+                homeTile("Forstør til 4K", symbol: "arrow.up.left.and.arrow.down.right", colors: [palette.iris, palette.cyan],
+                         disabled: latest == nil || task != nil) {
+                    if let latest { upscaleImage(latest) }
+                }
+                homeTile("Fjern baggrund", symbol: "person.crop.rectangle.badge.minus", colors: [palette.green, palette.lime],
+                         disabled: latest == nil || task != nil) {
+                    if let latest { removeImageBackground(latest) }
+                }
+                homeTile("Mine billeder", symbol: "photo.stack", colors: [palette.purple, palette.iris]) {
+                    galleryFilter = .all
+                    studioPage = .gallery
+                }
+                homeTile("Favoritter", symbol: "star.fill", colors: [palette.sunset, palette.warning]) {
+                    galleryFilter = .favorites
+                    studioPage = .gallery
+                }
+            }
+            Button {
+                importReferenceFile = true
+            } label: {
+                if loadingHomeReference {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Indlæser referencebillede…")
+                    }.frame(maxWidth: .infinity, minHeight: 44)
+                } else {
+                    Label("Importér reference fra Filer", systemImage: "folder")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled((task != nil && !generatingImages) || loadingHomeReference)
+            .accessibilityHint("Vælg et referencebillede fra appen Filer i stedet for Fotos.")
+            if !history.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Seneste").font(.headline).foregroundStyle(palette.text)
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            ForEach(Array(history.prefix(8)), id: \.self) { file in
+                                Button { selectHistoryImage(file) } label: {
+                                    Color.clear.frame(width: 84, height: 84).overlay {
+                                        if let thumb = studioThumbnail(file, maxPixelSize: 240) {
+                                            Image(uiImage: thumb).resizable().scaledToFill()
+                                        } else {
+                                            Image(systemName: "photo").foregroundStyle(palette.secondary)
+                                        }
+                                    }
+                                    .clipShape(.rect(cornerRadius: 14))
+                                }
+                                .buttonStyle(MusePress())
+                                .accessibilityLabel("Vælg seneste billede")
+                            }
+                        }
+                    }.scrollIndicators(.hidden)
+                }
+            }
+        }
+        .task(id: homeReferenceItem) { await loadHomeReference() }
+    }
+
+    private func homeTileLabel(_ title: String, symbol: String, colors: [Color]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: symbol).font(.title3).foregroundStyle(.white).accessibilityHidden(true)
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                .multilineTextAlignment(.leading)
+        }
+        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
+        .padding(12)
+        .background {
+            ZStack {
+                LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .opacity(palette.isDark ? 0.85 : 0.75)
+                LinearGradient(colors: [.clear, .black.opacity(0.28)], startPoint: .top, endPoint: .bottom)
+            }
+        }
+        .clipShape(.rect(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18).strokeBorder(palette.border).allowsHitTesting(false)
+        }
+    }
+
+    private func homeTile(_ title: String, symbol: String, colors: [Color], disabled: Bool = false,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) { homeTileLabel(title, symbol: symbol, colors: colors) }
+            .buttonStyle(MusePress())
+            .disabled(disabled)
+            .opacity(disabled ? 0.45 : 1)
+            .accessibilityLabel(title)
+    }
+
+    /// Samme fortsæt-flow som galleriets "Viderebyg på billede": billedet
+    /// lægges som reference, så brugeren kan beskrive ændringen i komponisten.
+    private func editStudioImage(_ file: URL) {
+        guard sessionUnlocked, studioPhase == .active else { return }
+        guard let data = studioThumbnail(file, maxPixelSize: 768)?.jpegData(compressionQuality: 0.9) else {
+            status = "Billedet kunne ikke åbnes til redigering."
+            return
+        }
+        let photo = privateImages[file].map { StudioEditingPhoto(bytes: $0, preview: data) }
+        guard acceptStudioImageDrop(data, editingPhoto: photo) else { return }
+        if !privateSession { studioImageRoute = .phone }
+        Task { @MainActor in
+            await Task.yield()
+            imagePromptFocused = true
+        }
+    }
+
+    /// Forsidens foto-vælger til referencebillede. Samme indlæsning som den
+    /// eksisterende referencevælger: privat session får StudioEditingPhoto
+    /// (original bevares på telefonen), ellers StudioPhotoInput-miniaturen.
+    private func loadHomeReference() async {
+        guard let item = homeReferenceItem else { return }
+        // Plan 11 Runde 04 (opfølgning): vis arbejdet, mens billedet hentes
+        // (kan tage sekunder fra iCloud/store filer). Nulstillingen er
+        // identitets-guarded som loadBasePhoto, så et nyt valg ikke slukker
+        // indikatoren for den igangværende hentning.
+        loadingHomeReference = true
+        defer {
+            if homeReferenceItem == item {
+                homeReferenceItem = nil
+                loadingHomeReference = false
+            }
+        }
+        do {
+            if privateSession {
+                let session = temporaryImagesID
+                let photo = try await item.loadTransferable(type: StudioEditingPhoto.self)
+                try Task.checkCancellation()
+                guard isCurrentPrivateSession(session), let photo else { return }
+                setReferenceImage(photo.preview, editingPhoto: photo)
+            } else {
+                let photo = try await item.loadTransferable(type: StudioPhotoInput.self)
+                try Task.checkCancellation()
+                guard let photo else { throw CocoaError(.fileReadCorruptFile) }
+                setReferenceImage(photo.data)
+            }
+            status = "Referencebilledet er valgt."
+        } catch is CancellationError {
+            return
+        } catch {
+            AppDiagnostics.record(error)
+            status = "Billedet kunne ikke læses fra Fotos."
+        }
+    }
+
+    /// Reference fra appen Filer (billedtyper). Genbruger samme nedskalering
+    /// og privat-original-håndtering som foto-vælgeren ovenfor.
+    func loadReferenceFile(_ url: URL) {
+        let isPrivate = privateSession
+        let session = temporaryImagesID
+        Task { @MainActor in
+            // Samme indikator som foto-hentningen ovenfor: filen læses og
+            // nedskaleres i baggrunden, og brugeren skal kunne se arbejdet.
+            loadingHomeReference = true
+            defer { loadingHomeReference = false }
+            do {
+                let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try LocalFileStore.readBytes(from: url, maximumBytes: 24_000_000)
+                }.value
+                guard let preview = StudioPhotoInput.downsample(data) else { throw CocoaError(.fileReadCorruptFile) }
+                if isPrivate {
+                    guard isCurrentPrivateSession(session) else { return }
+                    setReferenceImage(preview, editingPhoto: StudioEditingPhoto(bytes: data, preview: preview))
+                } else {
+                    setReferenceImage(preview)
+                }
+                status = "Referencebilledet fra Filer er valgt."
+            } catch {
+                AppDiagnostics.record(error)
+                status = "Billedet kunne ikke læses fra Filer."
+            }
+        }
+    }
+
+    /// Fjern baggrund på telefonen (LocalBackgroundRemoval/Vision). Resultatet
+    /// gemmes som et NYT billede i StudioImages-biblioteket med metadata;
+    /// originalen ændres aldrig. Det nye billede kan slettes igen fra
+    /// galleriet som alle andre studie-billeder.
+    private func removeImageBackground(_ file: URL) {
+        let isPrivate = privateSession
+        let sessionID = temporaryImagesID
+        let input = isPrivate ? privateImages[file] : nil
+        guard !isPrivate || input != nil else { return }
+        let folder = isPrivate ? privateImageFolder : historyFolder
+        let destination = imageDestination(in: folder)
+        let details = imageDetails(file)
+        run("Fjerner baggrund…") {
+            let data: Data
+            if let input { data = input }
+            else { data = try LocalFileStore.readBytes(from: file, maximumBytes: 80_000_000) }
+            let result = try await LocalBackgroundRemoval.remove(data)
+            try Task.checkCancellation()
+            if isPrivate {
+                guard isCurrentPrivateSession(sessionID) else { throw CancellationError() }
+                try storePrivateImage(result, for: destination)
+            } else {
+                try prepareImageFolder(folder)
+                try LocalFileStore.writeBytes(result, to: destination, within: folder)
+            }
+            var saved = details
+            saved.model = "Baggrund fjernet lokalt"
+            storeImageDetails(saved, for: destination)
+            selectHistoryImage(destination)
+            status = "Baggrunden er fjernet. Det nye billede er gemt i studiet — originalen er urørt."
+            offlineSuccessHaptic()
+        }
     }
 
     @ViewBuilder private var imageStartingPoints: some View {
@@ -169,62 +442,136 @@ extension OfflineStudio {
         }
     }
 
+    // MARK: - Visuel stilvælger (Plan 11 Runde 04, Implementering A)
+    //
+    // Alle indbyggede stile fra StudioImageStyle.builtIn plus brugerens egne
+    // gemte stile i samme gitter. Fliserne er ikon/gradient-baserede i
+    // Faded-paletten — ægte samme-motiv-forhåndsvisninger kræver en
+    // asset-pipeline (Codex-opgave) og loves derfor ikke her.
+    // Kun én stil er aktiv ad gangen; tryk på den aktive fjerner den igen
+    // (samme toggling-mekanisme som før, nu med alle titler + egne navne).
+    private var customStyles: [StudioCustomStyle] {
+        (try? JSONDecoder().decode([StudioCustomStyle].self, from: customStylesData)) ?? []
+    }
+
+    private var customStyleNames: [String] { customStyles.map(\.name) }
+
+    private func saveCustomStyles(_ styles: [StudioCustomStyle]) {
+        if let data = try? JSONEncoder().encode(styles) { customStylesData = data }
+    }
+
+    private func toggleStudioStyle(_ title: String) {
+        let draft = StudioImageDraft(imagePrompt, knownTitles: customStyleNames)
+        let updated = draft.toggling(title)
+        guard updated.count <= 2_000 else { return }
+        imagePrompt = updated
+        if palette.theme != .faded { imagePromptFocused = true }
+    }
+
     private var studioStyleChoices: some View {
-        let count = studioTypeSize.isAccessibilitySize ? 1 : 3
-        let columns = palette.theme == .faded
-            ? Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
-            : [GridItem(.adaptive(minimum: studioTypeSize.isAccessibilitySize ? 152 : 88), spacing: 9)]
-        return LazyVGrid(columns: columns, spacing: 9) {
-            styleTile("Foto", .photo)
-            styleTile("Akvarel", .watercolor)
-            styleTile("Tegning", .sketch)
+        let draft = StudioImageDraft(imagePrompt, knownTitles: customStyleNames)
+        return VStack(alignment: .leading, spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: studioTypeSize.isAccessibilitySize ? 210 : 104), spacing: 9)], spacing: 9) {
+                ForEach(StudioImageStyle.builtIn) { style in
+                    styleTile(style, selected: draft.style == style.title) {
+                        toggleStudioStyle(style.title)
+                    }
+                }
+                ForEach(customStyles) { style in
+                    styleTile(StudioImageStyle(title: style.name, addition: style.addition,
+                                               symbol: "person.crop.circle.badge.star",
+                                               colors: [palette.iris, palette.purple]),
+                              selected: draft.style == style.name) {
+                        toggleStudioStyle(style.name)
+                    }
+                }
+            }
+            customStyleEditor
         }
     }
 
-    private func styleTile(_ title: String, _ tool: MuseTool) -> some View {
-        let draft = StudioImageDraft(imagePrompt)
-        let selected = draft.style == title
-        let updated = draft.toggling(title)
-        return Button {
-            imagePrompt = updated
-            if palette.theme != .faded { imagePromptFocused = true }
-        } label: {
+    private func styleTile(_ style: StudioImageStyle, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             VStack(spacing: 5) {
-                if palette.theme == .faded, let picture = MuseBoardPhoto.style(tool) {
-                    let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    Color.clear.aspectRatio(studioTypeSize.isAccessibilitySize ? 2.5 : 1, contentMode: .fit)
-                        .overlay { picture.resizable().scaledToFill() }
-                        .clipShape(shape)
-                        .overlay {
-                            shape.strokeBorder(selected ? palette.cyan : palette.border, lineWidth: selected ? 3 : 1)
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            if selected {
+                ZStack {
+                    LinearGradient(colors: style.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: style.symbol).font(.title3).foregroundStyle(.white)
+                        .accessibilityHidden(true)
+                    if selected {
+                        VStack {
+                            HStack {
+                                Spacer()
                                 Image(systemName: "checkmark.circle.fill").font(.title3)
-                                    .foregroundStyle(palette.onIris, palette.cyan)
+                                    .foregroundStyle(.white, palette.cyan)
                                     .padding(6).accessibilityHidden(true)
                             }
+                            Spacer()
                         }
-                        .shadow(color: palette.cyan.opacity(selected ? 0.26 : 0), radius: 7)
-                        .animation(reduceMotion || calmMotion || studioPhase != .active ? nil : .easeOut(duration: 0.15),
-                                   value: selected)
-                } else if let picture = tool.artwork {
-                    MuseThumbnail(image: picture, height: 88)
-                        .overlay(alignment: .topTrailing) {
-                            if selected {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.onIris, palette.iris)
-                                    .padding(5).accessibilityHidden(true)
-                            }
-                        }
+                    }
                 }
-                Text(title).font(.subheadline.weight(selected ? .semibold : .regular))
+                .frame(height: 56)
+                .clipShape(.rect(cornerRadius: 13))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 13)
+                        .strokeBorder(selected ? palette.cyan : palette.border, lineWidth: selected ? 3 : 1)
+                }
+                .shadow(color: palette.cyan.opacity(selected ? 0.26 : 0), radius: 7)
+                Text(style.title).font(.subheadline.weight(selected ? .semibold : .regular))
                     .foregroundStyle(selected ? palette.iris : palette.text)
+                    .lineLimit(2).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
-        }.buttonStyle(MusePress()).disabled(updated.count > 2000)
-            .accessibilityLabel(title)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityHint(selected ? "Fjern stilen" : "Brug denne stil til dit motiv")
+        }
+        .buttonStyle(MusePress())
+        .accessibilityLabel(style.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint(selected ? "Fjern stilen" : "Brug denne stil til dit motiv")
+    }
+
+    /// Egne stile: gem aktuel prompt-tilføjelse (navn + tekst) og slet igen.
+    /// Sletning står lige ved stilen, jf. AGENTS.md om sletning af gemt indhold.
+    private var customStyleEditor: some View {
+        DisclosureGroup("Mine stilarter") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(customStyles) { style in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(style.name).font(.subheadline.weight(.semibold))
+                            Text(style.addition).font(.caption).foregroundStyle(palette.secondary).lineLimit(2)
+                        }
+                        Spacer(minLength: 0)
+                        Button("Slet stil", systemImage: "trash", role: .destructive) {
+                            let draft = StudioImageDraft(imagePrompt, knownTitles: customStyleNames)
+                            saveCustomStyles(customStyles.filter { $0.name != style.name })
+                            if draft.style == style.name { imagePrompt = draft.subject }
+                        }
+                        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                        .accessibilityLabel("Slet stilen \(style.name)")
+                    }
+                }
+                TextField("Navn på din stil", text: $customStyleName, axis: .vertical)
+                    .textFieldStyle(.fadedTask).lineLimit(1...2).frame(minHeight: 44)
+                TextField("Prompt-tilføjelse (engelsk virker bedst)", text: $customStyleAddition, axis: .vertical)
+                    .textFieldStyle(.fadedTask).lineLimit(1...3).frame(minHeight: 44)
+                FadedSecondaryButton("Gem stil", icon: "plus") {
+                    let name = customStyleName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let addition = customStyleAddition.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty, !addition.isEmpty, name.count <= 40, addition.count <= 300,
+                          !StudioImageStyle.knownTitles.contains(name),
+                          !customStyles.contains(where: { $0.name == name }) else {
+                        status = "Giv stilen et nyt navn og en kort prompt-tilføjelse."
+                        return
+                    }
+                    saveCustomStyles(customStyles + [StudioCustomStyle(name: name, addition: addition)])
+                    customStyleName = ""
+                    customStyleAddition = ""
+                    status = "Stilen \"\(name)\" er gemt."
+                }
+                .disabled(customStyleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          || customStyleAddition.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                FadedDetailText("Din stil vises i vælgeren herover og kan vælges og slettes igen. Den gemmes kun på denne iPhone.")
+            }.padding(.top, 8)
+        }
     }
 
     private var showsImageAttempt: Bool {
@@ -318,6 +665,7 @@ extension OfflineStudio {
         let blocker = imageBlocker(for: request)
         let draft = StudioImageDraft(imagePrompt)
         return VStack(alignment: .leading, spacing: 8) {
+            promptBuilder
             if !privateSession {
                 if palette.theme == .faded {
                     studioRouteMenu(request)
@@ -377,6 +725,99 @@ extension OfflineStudio {
         .padding(12).background(palette.card, in: RoundedRectangle(cornerRadius: 22))
         .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(privateSession ? palette.purple : palette.border).allowsHitTesting(false) }
         .padding(.horizontal, 12).padding(.vertical, 6)
+    }
+
+
+    // MARK: - Beskrivelsesbygger (Plan 11 Runde 04, Implementering A)
+    //
+    // En simpel, ærlig hjælper — ikke "AI-forbedring": valgte chips for
+    // motiv-type, lys/stemning og kameravinkel plus den aktive stils engelske
+    // tilføjelse samles til en SYNLIG prompt i tekstfeltet, som brugeren kan
+    // rette, før der genereres. Dansk tekst oversættes ikke automatisk;
+    // det kræver chatmotoren (Codex-opgave).
+    private var promptBuilder: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 10) {
+                builderChipRow("Motiv", options: [
+                    ("Portræt af en person", "portræt af en person"),
+                    ("Landskab", "et landskab"),
+                    ("Bybillede", "et bybillede"),
+                    ("Dyr", "et dyr"),
+                    ("Stilleben", "et stilleben"),
+                    ("Abstrakt motiv", "et abstrakt motiv")
+                ], selection: $builderMotif)
+                builderChipRow("Lys og stemning", options: [
+                    ("Gyldent aftenlys", "i gyldent aftenlys"),
+                    ("Blødt dagslys", "i blødt dagslys"),
+                    ("Dramatisk lys", "med dramatisk lys og skygger"),
+                    ("Neonlys", "i neonlys om natten"),
+                    ("Rolig stemning", "med en rolig og fredelig stemning"),
+                    ("Mørk stemning", "med en mørk og mystisk stemning")
+                ], selection: $builderLight)
+                builderChipRow("Kameravinkel", options: [
+                    ("Tæt på", "set tæt på"),
+                    ("Vidvinkel", "set i vidvinkel"),
+                    ("Fugleperspektiv", "set oppefra i fugleperspektiv"),
+                    ("Frøperspektiv", "set nedefra i frøperspektiv"),
+                    ("Lige forfra", "set lige forfra")
+                ], selection: $builderAngle)
+                FadedSecondaryButton("Byg beskrivelse", icon: "text.badge.plus") { buildPromptFromChips() }
+                FadedDetailText("Resultatet lægges i tekstfeltet herunder, så du kan se og rette det, før du laver billedet.")
+            }.padding(.top, 8)
+        } label: {
+            Label("Beskrivelsesbygger", systemImage: "text.badge.plus")
+                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+        }
+    }
+
+    private func builderChipRow(_ title: String, options: [(label: String, phrase: String)],
+                                selection: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(palette.secondary)
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                        let isSelected = selection.wrappedValue == option.phrase
+                        Button(option.label) {
+                            selection.wrappedValue = isSelected ? "" : option.phrase
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(isSelected ? palette.cyan : nil)
+                        .frame(minHeight: 44)
+                        .accessibilityLabel(option.label)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+            }.scrollIndicators(.hidden)
+        }
+    }
+
+    private func buildPromptFromChips() {
+        let draft = StudioImageDraft(imagePrompt, knownTitles: customStyleNames)
+        var parts: [String] = []
+        let subject = draft.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !subject.isEmpty { parts.append(subject) }
+        for phrase in [builderMotif, builderLight, builderAngle] where !phrase.isEmpty {
+            if !parts.contains(where: { $0.localizedCaseInsensitiveContains(phrase) }) {
+                parts.append(phrase)
+            }
+        }
+        var built = parts.joined(separator: ", ")
+        // Den aktive stils engelske tilføjelse lægges synligt til sidst.
+        let addition = StudioImageStyle.named(draft.style)?.addition
+            ?? customStyles.first { $0.name == draft.style }?.addition
+        if let addition, !built.localizedCaseInsensitiveContains(addition) {
+            built = built.isEmpty ? addition : built + ", " + addition
+        }
+        if let style = draft.style {
+            built = built.isEmpty ? style + ": " : style + ": " + built
+        }
+        guard built.count <= 2_000 else {
+            status = "Beskrivelsen blev for lang. Forkort prompten, og byg igen."
+            return
+        }
+        imagePrompt = built
+        imagePromptFocused = true
     }
 
     // This is the selected route for the next request, not a PC heartbeat.
@@ -737,6 +1178,14 @@ extension OfflineStudio {
                 Spacer(minLength: 0)
             }.disabled(task != nil && !generatingImages)
             if !privateSession && studioImageRoute != .pc { imageReferencePicker }
+            Button {
+                importReferenceFile = true
+            } label: {
+                Label("Importér reference fra Filer", systemImage: "folder")
+                    .frame(minHeight: 44)
+            }
+            .accessibilityHint("Vælg et referencebillede fra appen Filer i stedet for Fotos.")
+            .disabled(task != nil && !generatingImages)
             if supportsSeed && studioSeed != nil {
                 HStack(spacing: 10) {
                     if let studioSeed { Text("Seed: \(String(studioSeed)) låst") }

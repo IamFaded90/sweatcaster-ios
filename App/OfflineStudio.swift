@@ -151,6 +151,15 @@ struct OfflineStudio: View {
     @AppStorage(AppStorageKeys.offlineStudioImageBatteryProtection) var imageBatteryProtection = true
     @State var studioSeed: UInt32?
     @State var basePhoto: PhotosPickerItem?
+    @State var homeReferenceItem: PhotosPickerItem?
+    @State var importReferenceFile = false
+    @State var loadingHomeReference = false
+    @AppStorage("fadedai.studio.customStyles.v1") var customStylesData = Data()
+    @State var customStyleName = ""
+    @State var customStyleAddition = ""
+    @State var builderMotif = ""
+    @State var builderLight = ""
+    @State var builderAngle = ""
     @State var baseImage: Data?
     @State var baseEditingPhoto: StudioEditingPhoto?
     @State var secondBaseImage: Data?
@@ -495,6 +504,9 @@ struct OfflineStudio: View {
             }
             .fileImporter(isPresented: $importLoRA, allowedContentTypes: [.data]) { result in
                 if case .success(let url) = result { loadLoRA(url) }
+            }
+            .fileImporter(isPresented: $importReferenceFile, allowedContentTypes: [.image]) { result in
+                if case .success(let url) = result { loadReferenceFile(url) }
             }
             .confirmationDialog("Slet dette billede permanent?", isPresented: Binding(
                 get: { pendingImageDeletion != nil }, set: { if !$0 { pendingImageDeletion = nil } }

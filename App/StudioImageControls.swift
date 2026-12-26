@@ -114,6 +114,18 @@ enum StudioPCImageCatalog {
         }
     }
 
+    /// Ærlig statustekst til modeloversigten (registeret). Ændrer ikke
+    /// `allows`: RealVisXL-ruten åbnes uden forudgående tjek, så dens status
+    /// fremstår ikke som bekræftet — den kendes først ved en generering.
+    func registryStatus(for model: StudioPCImageModel) -> String {
+        if model == .realvis { return "Status bekræftes først ved generering" }
+        switch self {
+        case .checking: return "Tjekker status på PC’en…"
+        case .unreachable: return "Status kunne ikke tjekkes — ingen forbindelse til PC’en"
+        case .available: return allows(model) ? "Tilgængelig på PC’en" : "Ikke klar på PC’en"
+        }
+    }
+
     func pairModel(preferred: StudioPCImageModel) -> StudioPCImageModel? {
         if preferred.isFlux && allows(preferred) { return preferred }
         return [.flux2, .flux2Adult].first(where: allows)
@@ -170,6 +182,123 @@ struct StudioPCImageModelPicker: View {
                 Button("Kontrollér PC igen", systemImage: "arrow.clockwise", action: refresh)
                     .frame(minHeight: 44)
             }
+        }
+    }
+}
+
+/// Samlet oversigt over alle billedmodeller på tværs af iPhone, PC og cloud.
+/// Viser kun fakta, der står i koden: telefonmodellernes størrelse og
+/// indstillinger kommer fra `StudioImageModel`, PC-status fra
+/// `StudioPCImageCatalog`, WanGP-profilernes navne fra
+/// `PCMediaProfiles.Kind.choices` (deres status hentes og vises af
+/// `PCMediaProfiles` selv — her duplikeres hverken hentning eller visning),
+/// og cloud-status fra `NvidiaCloudAccount.enabled`. Ingen hastighed er
+/// målt i produktionskoden, så det står ærligt på hver række.
+@MainActor struct StudioImageModelRegistryView: View {
+    let pcAPI: LiveAPI?
+    @ObservedObject private var nvidiaAccount = NvidiaCloudAccount.shared
+    @State private var pcCatalog: StudioPCImageCatalog?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            FadedSectionHeader("Alle billedmodeller",
+                               detail: "Samlet oversigt over billedmodeller på iPhone, PC og i cloud. Hastighed er ikke målt for nogen af modellerne.")
+            ForEach(StudioImageModel.allCases) { model in phoneRow(model) }
+            ForEach(StudioPCImageModel.allCases) { model in pcRow(model) }
+            ForEach(PCMediaProfiles.Kind.image.choices, id: \.0) { choice in wanGPRow(choice) }
+            if let pcAPI {
+                // Genbruger den eksisterende PC-hentning og -visning af
+                // profilerne (samme knap og ark som i billedstudiet).
+                PCMediaProfiles(kind: .image, api: pcAPI, scope: nil, initialPrompt: "")
+            }
+            cloudRow
+        }
+        .task(id: pcAPI?.queueTargetID) {
+            guard let pcAPI else { pcCatalog = nil; return }
+            let catalog = await StudioPCImageCatalog.inspect(pcAPI)
+            if !Task.isCancelled { pcCatalog = catalog }
+        }
+    }
+
+    private func phoneRow(_ model: StudioImageModel) -> some View {
+        let bytes = model.downloadFiles.reduce(Int64(0)) { $0 + $1.bytes }
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
+        return registryRow(
+            title: model.title, location: "iPhone",
+            lines: [
+                "Opgaver: Generering og redigering med referencebillede",
+                "Download: Ca. \(size) at hente",
+                model.isInstalled ? "Status: Installeret på iPhone" : "Status: Ikke hentet til iPhone",
+                "Indstillinger: \(model.renderSize) × \(model.renderSize) · \(model.renderSteps) trin ved generering",
+                "Hastighed er ikke målt"
+            ])
+    }
+
+    private func pcRow(_ model: StudioPCImageModel) -> some View {
+        var lines = [
+            "Opgaver: Generering og redigering med referencebillede",
+            "Download: Størrelse oplyses af PC’en",
+            "Status: \(pcStatusText(for: model))"
+        ]
+        // Den negative prompt har ingen virkning på PC-FLUX: motoren
+        // nulstiller den (ConditioningZeroOut) — det skal stå på rækken.
+        if model.isFlux { lines.append("Negativ prompt virker ikke på denne motor") }
+        lines.append("Hastighed er ikke målt")
+        return registryRow(title: model.title + " · PC", location: "PC", lines: lines)
+    }
+
+    private func pcStatusText(for model: StudioPCImageModel) -> String {
+        if model == .realvis { return "Status bekræftes først ved generering" }
+        guard pcAPI != nil else { return "Ingen PC forbundet — status er ikke tjekket" }
+        guard let pcCatalog else { return "Tjekker status på PC’en…" }
+        return pcCatalog.registryStatus(for: model)
+    }
+
+    /// Indstillingerne spejler PCProfileEditor.details i SongStudioAPI.swift
+    /// (512 × 512 med profilens trintal); den fil ejes af et andet hold.
+    private func wanGPSettings(for id: String) -> String? {
+        if id == "flux2_klein_4b" { return "512 × 512 · 4 trin" }
+        if id == "flux3_klein" { return "512 × 512 · 16 trin" }
+        if id == "qwen_image_21_turbo_7B" { return "512 × 512 · 8 trin" }
+        return nil
+    }
+
+    private func wanGPRow(_ choice: (String, String)) -> some View {
+        let settings = wanGPSettings(for: choice.0)
+        var lines = [
+            "Opgaver: Generering fra tekst",
+            "Download: Størrelse oplyses af PC’en",
+            pcAPI == nil
+                ? "Status: Ingen PC forbundet — profilen hentes først fra PC’en"
+                : "Status: Hentes fra PC’en — se »Flere modeller på PC« herunder"
+        ]
+        if let settings { lines.append("Indstillinger: \(settings)") }
+        lines.append("Hastighed er ikke målt")
+        // Vej og udbyder i visningsnavnet, så profilen ikke forveksles med
+        // NVIDIA-modellen "FLUX 3 Image Klein · Cloud (NVIDIA)".
+        let title = choice.0 == "flux3_klein" ? "FLUX.3 Klein · PC" : choice.1
+        return registryRow(title: title, location: "PC · WanGP", lines: lines)
+    }
+
+    private var cloudRow: some View {
+        registryRow(
+            title: NvidiaCloud.imageTitle, location: "Cloud",
+            lines: [
+                "Opgaver: Generering fra tekst",
+                "Download: Størrelse oplyses af udbyderen",
+                nvidiaAccount.enabled ? "Status: NVIDIA er forbundet" : "Status: NVIDIA er ikke forbundet",
+                "Indstillinger: 1024 × 1024 · 24 trin",
+                "Hastighed er ikke målt"
+            ])
+    }
+
+    private func registryRow(title: String, location: String, lines: [String]) -> some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(title, systemImage: "photo").font(.headline)
+                FadedDetailText("Placering: \(location)")
+                ForEach(lines, id: \.self) { line in FadedDetailText(line) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

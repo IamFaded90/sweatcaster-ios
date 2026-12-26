@@ -1,0 +1,19 @@
+# 08 · Integrationsopgaver til Codex (præcise, med fil/symbol)
+
+Rundens kode er bevidst bygget på eksisterende veje. Følgende kræver tværgående ændringer og er **ikke** gjort i runden:
+
+1. **Chatmotorens billedflow + metadata:** `ChatTransport.generateChatImage` (hovedchatten) skal skrive samme `StudioImageDetails`-sidecar (`<billede>.png.json` i StudioImages-biblioteket) som studiet/galleriet/værkstedet nu bruger, så chatbilleder kan søges, favorittes og inspiceres. Saml desuden de 4 genereringsveje (`ChatTransport`, `AgentImageWorkbench.createImage`, `generateQueuedImages`, `LumiStudioActions.renderLumiPicture`) bag én fælles afsendelse på sigt.
+2. **Ægte format-/opløsningsvalg:** `MediaGenerationPipeline.Configuration` sættes i dag fast pr. motor (`applyRenderProfile` i `App/OfflineStudioImageProcessing.swift`: `configuration.controls = []`, fast `renderSize`/`renderSteps`). Tilføj navngivne formater (Firkant/Høj/Bred) som brugerindstilling og før dem hele vejen til motorerne.
+3. **AI-opskalering:** Erstat/supplér CILanczos i `upscaleImage` (`App/OfflineStudioImageProcessing.swift`) med Real-ESRGAN Core ML (BSD-3, ~59–67 MB) som valgfri model-download; behold den ærlige tekst, til den er landet.
+4. **Versionshistorik i fremviseren:** Udvid `StudioImageViewer`/`StudioImageSidecar` (`App/OfflineStudioTypes.swift`) med versionskæde (original → afledte), så "Fjern baggrund"/"Forstør" kan spores tilbage; i dag er afledte kun nye, løse filer.
+5. **Mapper i datamodellen:** `StudioImageDetails` har kun `tags: [String]`. Ægte mapper kræver et felt + migration af sidecar-formatet + galleri-UI; rundens tag-"Samlinger" er bevidst kun en bro.
+6. **Maskot-billedtilstand + Live Activity-fremdrift:** Maskotten i hovedappen reagerer ikke på billedjobs, og der er ingen Live Activity for generering. Knyt billedkøen (`generateQueuedImages`) til maskottens tilstandsmaskine og en Live Activity.
+7. **Ægte fremdrifts-% fra MediaGenerationKit:** Studiet viser faser, ikke procent. Motoren skal eksportere trin-fremdrift, så UI kan vise reel %.
+8. **SongStudioAPI's FLUX.3-navn i PCMediaProfiles:** `PCMediaProfiles.Kind.image.choices` i `App/SongStudioAPI.swift` viser stadig "FLUX.3 Klein" uden vej; registeret omdøber kun i sin egen visning. Ret visningsnavnet ved kilden (fx "FLUX.3 Klein · PC"), så alle flader er enige.
+9. **PC-backend privat-oprydning (R1):** Private referencer, der sendes til PC-ruten, slettes kun best-effort på backend'en. Gør oprydningen garanteret/verificerbar, eller advar brugeren før afsendelse fra privat session.
+10. **Arkiv-kryptering (R2):** `PrivateStudioResume`-arkivet ligger ukrypteret på disk, når auto-ryd er slået fra. Krypter med en nøgle i Keychain (fx `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` + AES-GCM).
+11. **Passcode-fallback (R3):** Privat studie bruger kun biometri-policy. Tilføj enhedens passcode som fallback-policy, så brugeren ikke låses ude ved biometri-fejl.
+12. **Hastighedsmåling i produktionskode:** Ingen model har målt hastighed. Mål genereringstid pr. model/enhed, gem lokalt, og vis målt (ikke gættet) tid i `StudioImageModelRegistryView` i stedet for "Hastighed er ikke målt".
+13. **Fælles slette-koordinering chat/galleri:** Sletning af et billede i galleriet koordinerer ikke med chat-turns, der refererer filen (`PrivateChatTurn.imageName`). Indfør én slettevej, der rydder begge steder.
+14. **Stil-miniaturer som ægte assets:** Generér samme-motiv/samme-seed-miniaturer for alle 19 stile med den model, knappen bruger, og brug dem i `studioStyleChoices` (`App/OfflineStudioImages.swift`) i stedet for ikon/gradient-fliser; genindfør også board-fotoerne for Foto/Akvarel/Tegning, som vælgeren viste før runden (se 12, fund S2).
+15. **Steps/guidance/sampler som "Avanceret"-skærm:** Kun hvis ønsket — research-mønsteret er formular over motor, ikke rå tal som standard.

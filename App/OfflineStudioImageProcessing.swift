@@ -538,6 +538,15 @@ extension OfflineStudio {
         if photosDenied { status += " Billedet er gemt i studiet. Tjek tilladelsen til Fotos." }
         offlineSuccessHaptic()
         imagePhase = .completed
+        // Færdig-notifikation med samme mønster som billedmodel-downloads
+        // (StudioImageDownloads). Kun ikke-private sessioner: et privat job
+        // må aldrig notificere, og titlen indeholder aldrig prompt eller
+        // andet indhold fra billedet.
+        if !created.isEmpty, !request.isPrivate, !privateSession {
+            await JobNotifications.shared.completed(kind: "image", server: "studio",
+                                                    id: created[0].lastPathComponent,
+                                                    title: "Billedet er klar")
+        }
     }
 
     private func renderStudioImageOnPhone(_ request: StudioImageRequest, model: StudioImageModel, seed: UInt32,
@@ -589,7 +598,10 @@ extension OfflineStudio {
         let png = try await api.v2GenerateImage(prompt: request.prompt)
         try Task.checkCancellation()
         try LocalFileStore.writeBytes(png, to: destination, within: folder)
-        return StudioImageDetails(prompt: request.prompt, model: StudioImageModel.stableDiffusion.title)
+        // Den generiske PC-vej (v2) oplyser ikke, hvilken model PC'en brugte.
+        // Tidligere blev resultatet stemplet "Stable Diffusion 1.5", selv om
+        // det ikke var dokumenteret — metadata skal være ærlig.
+        return StudioImageDetails(prompt: request.prompt, model: "PC · generisk")
     }
 
     func studioImageErrorMessage(_ error: Error, model: String) -> String {
