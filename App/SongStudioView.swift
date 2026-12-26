@@ -572,10 +572,10 @@ import UIKit
                     set: { draft.bpm = $0 ? (draft.bpm ?? 120) : nil }))
                 if draft.bpm != nil {
                     Stepper("BPM · \(draft.bpm ?? 120)", value: Binding(
-                        get: { draft.bpm ?? 120 }, set: { draft.bpm = $0 }), in: 30...300)
+                        get: { draft.bpm ?? 120 }, set: { draft.bpm = $0 }), in: 40...240)
                     Slider(value: Binding(
                         get: { Double(draft.bpm ?? 120) }, set: { draft.bpm = Int($0) }),
-                           in: 30...300, step: 1)
+                           in: 40...240, step: 1)
                         .accessibilityLabel("BPM")
                 }
                 Picker("Toneart", selection: Binding(
@@ -692,7 +692,7 @@ import UIKit
             Button("Slet " + voice.name, role: .destructive) { voiceManager.remove(voice) }
             Button("Annuller", role: .cancel) {}
         } message: { voice in
-            Text("»\(voice.name)« og dens lyddata slettes fra denne iPhone. Sange, der allerede er lavet, bevares.")
+            Text("»\(voice.name)« og dens lyddata, en gemt sangreference og et stemmebillede slettes fra denne iPhone. Sange, der allerede er lavet, bevares.")
         }
     }
 
@@ -852,20 +852,14 @@ import UIKit
         .accessibilityAddTraits(isFavorite ? .isSelected : [])
     }
 
-    /// No duplicate helper exists yet (checked SongStudio/SongStudioSession),
-    /// so the new draft is constructed here from the job's own fields. The
-    /// original song is untouched; audio references are not copied.
+    /// Uses the model layer's duplicate helper (SongDraft.fromJob): the job's
+    /// prompt is already the expanded engine prompt, so the copy keeps
+    /// enhancePrompt off, and it gets a fresh id. The original song is
+    /// untouched; audio references are not copied (the helper restores none).
     private func duplicateProject(_ job: SongJob) {
         guard !locked else { return }
         stopSongPreview()
-        var copy = SongDraft()
-        copy.title = String(job.title.prefix(100))
-        copy.prompt = job.prompt
-        copy.lyrics = job.lyrics
-        copy.favorite = job.favorite
-        copy.mode = job.mode
-        copy.seconds = job.seconds
-        copy.instrumental = job.instrumental
+        let copy = SongDraft.fromJob(job)
         session.startEditing(copy); previous = nil
         showingSongs = false; showStudioHome = false; panel = .details
         notice = "Projektet er kopieret til en ny kladde. Den oprindelige sang er uændret."
