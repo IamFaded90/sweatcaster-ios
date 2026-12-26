@@ -833,3 +833,468 @@ struct LibraryBrandCard: View {
         }
     }
 }
+
+// MARK: - FMHY register profile
+//
+// FMHY (fmhy.net/video) is not a title catalogue — it is a categorized
+// register of streaming sites, each listed with FMHY's own feature marks
+// (resolution, dual audio, external subs, ad-toggle, popup-free). It
+// therefore gets its own profile form instead of a poster profile: the
+// register's categories as calm glass sections, one row per site, marks
+// as chips. Content is extracted live from the rendered page at open
+// time, with the same hidden WKWebView pattern as the catalogue profiles
+// and FavoritePreviewStore. Marks are parsed in Swift from each entry's
+// own text and limited to a known vocabulary — a mark is only shown when
+// FMHY itself lists it. The user's own libraries, when the register lists
+// them, are highlighted on top and open their own profiles; every other
+// site opens in the Browser tab. If the register cannot be read, the
+// profile says so and offers the browser instead. Nothing is hardcoded,
+// and nothing is stored — the register is read, never downloaded.
+
+enum FMHYRegister {
+    static let home = URL(string: "https://fmhy.net/video")!
+
+    /// The FMHY Video bookmark (and its P-Stream Forks anchor on the same
+    /// page) opens the register profile instead of a screenshot tile.
+    static func isRegisterLink(_ urlString: String) -> Bool {
+        guard let url = URL(string: urlString), let host = FilmSiteSearch.host(url) else { return false }
+        return host == "fmhy.net"
+    }
+}
+
+struct FMHYEntry: Identifiable, Equatable {
+    var id: String { url.absoluteString }
+    let name: String
+    let url: URL
+    /// Danish display labels for FMHY's own marks, e.g. "4K", "Dual Audio",
+    /// "Undertekster". Empty only when FMHY lists no known mark.
+    let marks: [String]
+    var host: String { FilmSiteSearch.host(url) ?? "" }
+}
+
+struct FMHYCategory: Identifiable, Equatable {
+    var id: String { title }
+    let title: String
+    let entries: [FMHYEntry]
+}
+
+struct FMHYFavorite: Identifiable {
+    var id: String { site.id }
+    let site: LibrarySite
+    let entry: FMHYEntry
+}
+
+@MainActor
+final class FMHYRegisterStore: NSObject, ObservableObject, @preconcurrency WKNavigationDelegate {
+    enum LoadState: Equatable { case idle, loading, loaded, failed }
+
+    @Published private(set) var state: LoadState = .idle
+    @Published private(set) var categories: [FMHYCategory] = []
+
+    private var webView: WKWebView?
+    private var pollTask: Task<Void, Never>?
+    private var bestRaw: [RawCategory] = []
+
+    /// The user's own libraries that also appear in the register, matched
+    /// by the register's own site names — never by guessing domains (FMHY
+    /// lists some of them under mirror domains). Returned in the user's
+    /// own library order.
+    var favorites: [FMHYFavorite] {
+        var bySite: [String: FMHYEntry] = [:]
+        for category in categories {
+            for entry in category.entries {
+                if let site = LibrarySite.catalogs.first(where: { $0.name.lowercased() == entry.name.lowercased() }),
+                   bySite[site.id] == nil {
+                    bySite[site.id] = entry
+                }
+            }
+        }
+        return LibrarySite.catalogs.compactMap { site in
+            bySite[site.id].map { FMHYFavorite(site: site, entry: $0) }
+        }
+    }
+
+    func loadIfNeeded() {
+        guard state == .idle else { return }
+        start()
+    }
+
+    func reload() {
+        pollTask?.cancel()
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView = nil
+        bestRaw = []
+        categories = []
+        state = .idle
+        start()
+    }
+
+    private func start() {
+        state = .loading
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.mediaTypesRequiringUserActionForPlayback = .all
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        view.navigationDelegate = self
+        webView = view
+        view.load(URLRequest(url: FMHYRegister.home, cachePolicy: .reloadIgnoringLocalCacheData))
+        // A slow or broken page must never wedge the profile.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self, weak view] in
+            guard let self, let view, self.webView === view, self.state == .loading else { return }
+            self.finish()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        pollTask?.cancel()
+        pollTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            // FMHY is server-rendered, but hydration can lag the first
+            // paint; poll briefly and keep the fullest register seen.
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(1000))
+                guard !Task.isCancelled, self.webView === webView else { return }
+                if let raw = await self.extract(from: webView) {
+                    let count = raw.reduce(0) { $0 + $1.sites.count }
+                    let best = self.bestRaw.reduce(0) { $0 + $1.sites.count }
+                    if count > best { self.bestRaw = raw }
+                    if count >= 60 { break }
+                }
+            }
+            self.finish()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if webView === self.webView { finish() }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if webView === self.webView { finish() }
+    }
+
+    private func finish() {
+        pollTask?.cancel()
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView = nil
+        let built = Self.build(bestRaw)
+        categories = built
+        state = built.isEmpty ? .failed : .loaded
+    }
+
+    // MARK: Extraction
+
+    private struct RawSite: Decodable {
+        let name: String
+        let url: String
+        let text: String
+    }
+    private struct RawCategory: Decodable {
+        let title: String
+        let sites: [RawSite]
+    }
+
+    private func extract(from webView: WKWebView) async -> [RawCategory]? {
+        let value = try? await webView.callAsyncJavaScript(
+            Self.extractScript, arguments: [:], in: nil, contentWorld: .page)
+        guard let json = value as? String, let data = json.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode([RawCategory].self, from: data)
+    }
+
+    /// Structure-based extraction of the register: headings name the
+    /// categories; each top-level list item is one register entry whose
+    /// first links are the site itself (plus any named mirrors) and whose
+    /// text carries FMHY's marks. Links to community/status pages end the
+    /// site's own links in an entry, and numbered mirror links are skipped.
+    /// All validation and mark parsing happens in Swift, below.
+    private static let extractScript = #"""
+    (() => {
+      const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+      const main = document.querySelector('.vp-doc') || document.querySelector('main') || document.body;
+      const extraHosts = ['discord.gg', 'discord.com', 't.me', 'telegram.me',
+                          'reddit.com', 'github.com', 'rentry.co', 'rar.to'];
+      const skipNames = new Set(['mirrors', 'status', 'clones']);
+      const categories = [];
+      const seen = new Set();
+      let current = null;
+      const walker = document.createTreeWalker(main, NodeFilter.SHOW_ELEMENT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (node.tagName === 'H2' || node.tagName === 'H3') {
+          const t = clean(node.innerText).replace(/\s*#\s*$/, '');
+          if (t) { current = { title: t, sites: [] }; categories.push(current); }
+          continue;
+        }
+        if (node.tagName !== 'LI' || !current) continue;
+        if (node.parentElement && node.parentElement.closest('li')) continue;
+        const text = clean(node.innerText);
+        for (const a of node.querySelectorAll('a')) {
+          const href = a.href || '';
+          if (!href.startsWith('http')) continue;
+          let host = '';
+          try { host = new URL(href).hostname; } catch (e) { continue; }
+          if (host === 'fmhy.net' || host.endsWith('.fmhy.net')) continue;
+          if (extraHosts.includes(host)) break;
+          const name = clean(a.innerText || a.textContent);
+          if (!name || name.length > 60) continue;
+          if (/^\d+$/.test(name)) continue;
+          if (skipNames.has(name.toLowerCase())) continue;
+          if (seen.has(href)) continue;
+          seen.add(href);
+          current.sites.push({ name, url: href, text });
+          if (current.sites.length >= 80) break;
+        }
+      }
+      return JSON.stringify(categories.filter(c => c.sites.length > 0));
+    })()
+    """#
+
+    // MARK: Building models (all validation happens here, in Swift)
+
+    private static func build(_ raw: [RawCategory]) -> [FMHYCategory] {
+        var result: [FMHYCategory] = []
+        var seen = Set<String>()
+        for rawCategory in raw {
+            var entries: [FMHYEntry] = []
+            for rawSite in rawCategory.sites {
+                guard let url = URL(string: rawSite.url),
+                      let host = FilmSiteSearch.host(url), host != "fmhy.net",
+                      seen.insert(url.absoluteString).inserted else { continue }
+                let name = rawSite.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard name.count >= 2, name.count <= 60 else { continue }
+                // An entry only counts as a register site when FMHY lists
+                // at least one known mark for it — prose links elsewhere on
+                // the page never become sites, and no mark is invented.
+                let marks = marks(in: rawSite.text)
+                guard !marks.isEmpty else { continue }
+                entries.append(FMHYEntry(name: name, url: url, marks: marks))
+                if entries.count >= 60 { break }
+            }
+            let title = rawCategory.title.trimmingCharacters(in: .whitespaces)
+            if !entries.isEmpty, !title.isEmpty {
+                result.append(FMHYCategory(title: title, entries: entries))
+            }
+            if result.count >= 14 { break }
+        }
+        return result
+    }
+
+    /// FMHY writes an entry's marks after the first " - " separator, as a
+    /// " / "-separated list. Only this known vocabulary is recognised, and
+    /// the labels are FMHY's own terms in Danish dress.
+    private static func marks(in text: String) -> [String] {
+        guard let separator = text.range(of: " - ") else { return [] }
+        let tail = String(text[separator.upperBound...]).lowercased()
+        var found: [String] = []
+        for quality in ["4k", "1080p", "720p", "480p"] {
+            if tail.contains(quality) {
+                found.append(quality == "4k" ? "4K" : quality)
+                break
+            }
+        }
+        if tail.contains("dual audio") { found.append("Dual Audio") }
+        if tail.contains("external subs") { found.append("Undertekster") }
+        if tail.contains("ad-toggle") { found.append("Reklame til/fra") }
+        if tail.contains("popup + redirect free") || tail.contains("pop up + redirect free") {
+            found.append("Ingen popups")
+        }
+        return found
+    }
+}
+
+// MARK: - Register sheet
+
+struct FMHYRegisterView: View {
+    @ObservedObject var model: CastAppModel
+    @StateObject private var store = FMHYRegisterStore()
+    @State private var profileSite: LibrarySite?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Style.space) {
+                    Text("FMHY's register over streaming-sites, hentet levende fra fmhy.net/video. Mærkerne er FMHY's egne: opløsning, lyd, undertekster og reklamer.")
+                        .font(Style.body).foregroundStyle(Style.muted)
+                    switch store.state {
+                    case .idle, .loading:
+                        HStack(spacing: Style.small) {
+                            ProgressView()
+                            Text("Henter FMHY…").font(Style.body).foregroundStyle(Style.muted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, Style.small)
+                    case .failed:
+                        VStack(alignment: .leading, spacing: Style.small) {
+                            Text("Registeret kunne ikke hentes").font(Style.title)
+                            Text("FMHY kræver JavaScript og forbindelse. Du kan åbne siden direkte i browseren i stedet.")
+                                .font(Style.body).foregroundStyle(Style.muted)
+                            HStack(spacing: Style.small) {
+                                Button("Prøv igen") { store.reload() }
+                                    .buttonStyle(.bordered)
+                                Button("Åbn i browser") {
+                                    model.open(BrowserLink(title: "FMHY Video", url: FMHYRegister.home.absoluteString))
+                                    dismiss()
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }.controlSize(.large)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Style.space).filmSurface(radius: Style.radius)
+                    case .loaded:
+                        if !store.favorites.isEmpty {
+                            favoritesSection
+                        }
+                        ForEach(store.categories) { category in
+                            categorySection(category)
+                        }
+                    }
+                }
+                .padding(Style.space)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+            }
+            .navigationTitle("FMHY Video")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Luk") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Åbn i browser", systemImage: "safari") {
+                        model.open(BrowserLink(title: "FMHY Video", url: FMHYRegister.home.absoluteString))
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .sheet(item: $profileSite) { site in
+            LibraryProfileView(site: site, model: model).filmPresentation()
+        }
+        .task { store.loadIfNeeded() }
+    }
+
+    private var favoritesSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("Dine biblioteker").font(Style.title).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(Array(store.favorites.enumerated()), id: \.element.id) { index, favorite in
+                    if index > 0 { Divider() }
+                    Button { profileSite = favorite.site } label: {
+                        FMHYEntryRow(entry: favorite.entry, isFavorite: true)
+                    }.buttonStyle(.plain)
+                }
+            }
+            .filmSurface(radius: Style.radius)
+        }
+    }
+
+    private func categorySection(_ category: FMHYCategory) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(category.title).font(Style.title).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(Array(category.entries.enumerated()), id: \.element.id) { index, entry in
+                    if index > 0 { Divider() }
+                    Button { open(entry) } label: {
+                        FMHYEntryRow(entry: entry,
+                                     isFavorite: store.favorites.contains { $0.entry.id == entry.id })
+                    }.buttonStyle(.plain)
+                }
+            }
+            .filmSurface(radius: Style.radius)
+        }
+    }
+
+    /// The user's own libraries open their own profile wherever they are
+    /// tapped; every other register site opens in the Browser tab.
+    private func open(_ entry: FMHYEntry) {
+        if let favorite = store.favorites.first(where: { $0.entry.id == entry.id }) {
+            profileSite = favorite.site
+        } else {
+            model.open(BrowserLink(title: entry.name, url: entry.url.absoluteString))
+            dismiss()
+        }
+    }
+}
+
+struct FMHYEntryRow: View {
+    let entry: FMHYEntry
+    var isFavorite = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                if isFavorite {
+                    Image(systemName: "star.fill").font(.caption).foregroundStyle(Style.accent)
+                }
+                Text(entry.name).font(Style.body.weight(.semibold)).foregroundStyle(Style.ink).lineLimit(1)
+                Spacer()
+                Text(entry.host).font(Style.meta).foregroundStyle(Style.muted).lineLimit(1)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Style.muted)
+            }
+            if !entry.marks.isEmpty {
+                HStack(spacing: 5) {
+                    ForEach(entry.marks, id: \.self) { mark in
+                        Text(mark).font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Style.accent.opacity(0.16), in: Capsule())
+                            .foregroundStyle(Style.ink)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, Style.space)
+        .padding(.vertical, Style.small)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(entry.name + (entry.marks.isEmpty ? "" : ", " + entry.marks.joined(separator: ", ")))
+    }
+}
+
+// MARK: - Overview register card (replaces the site-screenshot tile)
+
+struct FMHYRegisterCard: View {
+    let link: BrowserLink
+    let openProfile: () -> Void
+    let open: () -> Void
+    let remove: () -> Void
+
+    var body: some View {
+        Button(action: openProfile) {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    LinearGradient(colors: [Color(red: 0.55, green: 0.30, blue: 0.95),
+                                            Color(red: 0.55, green: 0.30, blue: 0.95).opacity(0.45)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Text("F")
+                        .font(.system(size: 44, weight: .black, design: .default))
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+                .frame(height: 112)
+                .frame(maxWidth: .infinity)
+                .clipped()
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: Style.small) {
+                    Text(link.title).font(Style.body.weight(.semibold)).lineLimit(1)
+                    Text("FMHY · Se registeret")
+                        .font(Style.meta).foregroundStyle(Style.muted).lineLimit(1)
+                }
+                .padding(.horizontal, Style.small)
+                .padding(.vertical, Style.small)
+            }
+            .filmSurface(radius: Style.radius)
+            .clipShape(RoundedRectangle(cornerRadius: Style.radius))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(link.title + ", register")
+        .accessibilityHint("Åbner FMHY's register over streaming-sites")
+        .contextMenu {
+            Button("Åbn i browser", systemImage: "safari") { open() }
+            Button("Fjern favoritside", systemImage: "trash", role: .destructive) { remove() }
+        }
+    }
+}
