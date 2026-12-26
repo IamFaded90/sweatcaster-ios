@@ -129,21 +129,52 @@ enum StudioCameraPreset: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    static func detected(in prompt: String) -> StudioCameraPreset? {
-        allCases.first { prompt.range(of: $0.promptPhrase, options: .caseInsensitive) != nil }
+    /// The preset in the only form `applying(to:)` ever writes into a
+    /// prompt: a standalone sentence (capitalised phrase + full stop).
+    /// Detection and removal deliberately match ONLY this sentence form.
+    /// Free prose that merely uses the same words mid-sentence is the
+    /// user's own text: an earlier version matched the bare phrase
+    /// anywhere, so tapping a camera chip could delete words out of a
+    /// sentence the user wrote by hand (self-review, Runde 05).
+    var sentence: String {
+        promptPhrase.prefix(1).uppercased() + promptPhrase.dropFirst() + "."
     }
 
-    /// Removes every known camera phrase, whichever preset added it, so
+    /// The range of this preset's standalone sentence in `text`, if any:
+    /// bounded by the start/end of the prompt or by spaces on both sides.
+    func sentenceRange(in text: String) -> Range<String.Index>? {
+        var searchRange = text.startIndex..<text.endIndex
+        while let range = text.range(of: sentence, options: .caseInsensitive, range: searchRange) {
+            let beforeOK = range.lowerBound == text.startIndex
+                || text[text.index(before: range.lowerBound)] == " "
+            let afterOK = range.upperBound == text.endIndex || text[range.upperBound] == " "
+            if beforeOK && afterOK { return range }
+            searchRange = range.upperBound..<text.endIndex
+        }
+        return nil
+    }
+
+    static func detected(in prompt: String) -> StudioCameraPreset? {
+        allCases.first { $0.sentenceRange(in: prompt) != nil }
+    }
+
+    /// Removes every preset sentence, whichever preset added it, so
     /// switching presets never stacks two camera moves in one prompt.
+    /// Only standalone preset sentences are removed; the user's own
+    /// sentences are never rewritten.
     static func removingCameraPhrases(from prompt: String) -> String {
         var text = prompt
         for preset in allCases {
-            for separator in [", ", ". ", " "] {
-                text = text.replacingOccurrences(of: separator + preset.promptPhrase,
-                                                 with: "", options: .caseInsensitive)
+            while let range = preset.sentenceRange(in: text) {
+                var removal = range
+                if removal.lowerBound != text.startIndex,
+                   text[text.index(before: removal.lowerBound)] == " " {
+                    removal = text.index(before: removal.lowerBound)..<removal.upperBound
+                } else if removal.upperBound != text.endIndex, text[removal.upperBound] == " " {
+                    removal = removal.lowerBound..<text.index(after: removal.upperBound)
+                }
+                text.removeSubrange(removal)
             }
-            text = text.replacingOccurrences(of: preset.promptPhrase, with: "",
-                                             options: .caseInsensitive)
         }
         var cleaned = text
         while cleaned.contains("  ") { cleaned = cleaned.replacingOccurrences(of: "  ", with: " ") }
@@ -155,11 +186,10 @@ enum StudioCameraPreset: String, CaseIterable, Identifiable, Sendable {
         return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The prompt with this preset as its single camera sentence. Any camera
-    /// phrase already present is removed first.
+    /// The prompt with this preset as its single camera sentence. Any
+    /// preset sentence already present is removed first.
     func applying(to prompt: String) -> String {
         let base = Self.removingCameraPhrases(from: prompt)
-        let sentence = promptPhrase.prefix(1).uppercased() + promptPhrase.dropFirst() + "."
         guard !base.isEmpty else { return sentence }
         let core = base.hasSuffix(".") || base.hasSuffix("!") || base.hasSuffix("?")
             ? base : base + "."

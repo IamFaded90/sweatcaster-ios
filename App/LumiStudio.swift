@@ -370,7 +370,7 @@ import UIKit
                         .clipShape(.rect(cornerRadius: FadedRadius.media))
                     StudioFrameTimeline(file: videoFile, player: videoPlayer).id(videoFile)
                     ShareLink(item: videoFile) {
-                        Label("Gem eller del video", systemImage: "square.and.arrow.up")
+                        Label("Del video", systemImage: "square.and.arrow.up")
                             .frame(minHeight: 44)
                     }
                     Button("Slet kopi på iPhone", systemImage: "trash", role: .destructive) { deletePreview(isVideo: true) }

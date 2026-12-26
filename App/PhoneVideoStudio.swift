@@ -908,7 +908,7 @@ private enum PhoneVideoExport {
         if let seed = studio.resultSeed {
             Text("Seed: \(seed)").font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
         }
-        ShareLink(item: result) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }
+        ShareLink(item: result) { Label("Del video", systemImage: "square.and.arrow.up") }
             .frame(minHeight: 44)
     }
 

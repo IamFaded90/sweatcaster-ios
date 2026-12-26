@@ -383,7 +383,7 @@ import UIKit
                                 .frame(minHeight: 44)
                                 FadedDetailText("Sæt på pause ved startbilledet. Du starter selv næste scene.")
                             }
-                            ShareLink(item: file) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }.frame(minHeight: 44)
+                            ShareLink(item: file) { Label("Del video", systemImage: "square.and.arrow.up") }.frame(minHeight: 44)
                             StudioClipTransferButton(url: file, title: "Video fra PC", onPause: { player.pause() })
                                 .id(file.absoluteString).disabled(locked)
                             StudioVideoCameraButton(source: file, aspectRatio: previewRatio, beforeOpen: { player.pause() })
