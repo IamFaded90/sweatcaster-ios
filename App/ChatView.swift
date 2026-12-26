@@ -568,19 +568,35 @@ struct ChatView: View {
                     .padding(.horizontal, FadedSpacing.edge)
                     .padding(.top, FadedSpacing.xs)
             }
-            if !demo && !agentMode {
+            if !demo && !agentMode && palette.theme != .faded {
                 sourcePicker
-                    .frame(maxWidth: palette.theme == .faded ? 342 : .infinity)
                     .padding(.horizontal, FadedSpacing.edge).padding(.bottom, FadedSpacing.xs)
-                    .frame(maxWidth: .infinity)
-                    .background {
-                        if palette.theme == .faded { Rectangle().fill(.ultraThinMaterial) }
-                    }.zIndex(1)
             }
             if agentMode {
                 chatAgentWorkspace
             } else {
                 transcriptScroll(userBubbleWidth: userBubbleWidth, proxy: proxy)
+                    // Reserve space at rest, but let messages scroll behind the fixed glass.
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if !demo && palette.theme == .faded {
+                            sourcePicker
+                                .frame(maxWidth: 342)
+                                .padding(.horizontal, FadedSpacing.edge)
+                                .padding(.vertical, FadedSpacing.xs)
+                                .frame(maxWidth: .infinity)
+                                .background {
+                                    Rectangle().fill(.thinMaterial)
+                                        .overlay(palette.cyan.opacity(0.055))
+                                        .padding(.bottom, -14)
+                                        .mask(LinearGradient(stops: [
+                                            .init(color: .black, location: 0),
+                                            .init(color: .black, location: 0.76),
+                                            .init(color: .clear, location: 1)
+                                        ], startPoint: .top, endPoint: .bottom))
+                                        .allowsHitTesting(false)
+                                }
+                        }
+                    }
                     .clipped()
                 if ownerNeedsSelection { chooseChatOwner }
                 else {
