@@ -13,8 +13,8 @@
 | Dokumentation | ✅ Denne mappe |
 | Build / enhedstest | ❌ Ikke udført — alt er statisk kodekontrol |
 
-**Kode-commits:** `0e86f5f` (runde 02-kernen) og `eaea083` (Cinejoy og
-biblioteksprofiler) — se 09 og 11.
+**Kode-commits:** `0e86f5f` (runde 02-kernen), `eaea083` (Cinejoy og
+biblioteksprofiler) og `2177e4a` (FMHY-registerprofil) — se 09 og 11.
 **Dokumentations-commit:** denne commit (se grenens log oven på kode-committene).
 
 ## Læsevejledning
@@ -30,7 +30,8 @@ biblioteksprofiler) — se 09 og 11.
 - **09** — komplet liste over ændrede filer
 - **10** — selvkritik: egne fund, rettelser og ærlige forbehold
 - **11** — Cinejoy og biblioteksprofiler: bibliotekslisten fra koden, den
-  genbrugelige profil-skabelon, pr.-site status, scores og selvkritik
+  genbrugelige profil-skabelon, pr.-site status, scores og selvkritik —
+  plus FMHY-registerprofilen (§9)
 
 ## Ærlig afstand til 95/100
 
