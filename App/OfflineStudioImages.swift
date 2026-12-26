@@ -141,7 +141,7 @@ extension OfflineStudio {
                     batch.count = 4
                     generateImage(batch)
                 }
-                homeTile("Forbedr kvalitet", symbol: "arrow.up.left.and.arrow.down.right", colors: [palette.iris, palette.cyan],
+                homeTile("Forstør til 4K", symbol: "arrow.up.left.and.arrow.down.right", colors: [palette.iris, palette.cyan],
                          disabled: latest == nil || task != nil) {
                     if let latest { upscaleImage(latest) }
                 }
