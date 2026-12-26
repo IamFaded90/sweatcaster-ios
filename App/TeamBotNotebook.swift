@@ -253,7 +253,7 @@ struct TeamBotNotebook: View {
                 Text(item.kind == .memory ? item.text : "\(item.steps.count) trin" + (item.sop == nil ? "" : " · SOP vedlagt"))
                     .font(.subheadline).lineLimit(3).foregroundStyle(palette.secondary)
                 if item.kind == .skill {
-                    DisclosureGroup("Se arbejdsgangen") {
+                    MusePanel("Se arbejdsgangen", icon: "list.bullet.clipboard") {
                         VStack(alignment: .leading, spacing: FadedSpacing.s) {
                             ForEach(Array(item.steps.enumerated()), id: \.offset) { entry in
                                 Text("\(entry.offset + 1). \(entry.element)")

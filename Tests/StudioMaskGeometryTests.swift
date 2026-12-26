@@ -2,6 +2,29 @@ import Foundation
 import XCTest
 @testable import SweatCaster
 
+final class StudioImageDraftTests: XCTestCase {
+    func testStyleAloneDoesNotCountAsSubject() {
+        for value in ["", "   ", "Foto:", "Akvarel: ", "Tegning: \n  "] {
+            XCTAssertFalse(StudioImageDraft(value).hasSubject)
+        }
+    }
+
+    func testChangingStyleKeepsTheWholeSubject() {
+        let subject = "Månen: over en sø\nmed træer"
+        let first = StudioImageDraft(subject).toggling("Foto")
+        let second = StudioImageDraft(first).toggling("Akvarel")
+        XCTAssertEqual(second, "Akvarel: " + subject)
+        XCTAssertEqual(StudioImageDraft(second).toggling("Akvarel"), subject)
+        XCTAssertTrue(StudioImageDraft(second).hasSubject)
+    }
+
+    func testSuggestionKeepsStyleAndSubject() {
+        XCTAssertEqual(StudioImageDraft("Foto: En strand").adding("Blødt lys"), "Foto: En strand, Blødt lys")
+        XCTAssertEqual(StudioImageDraft("Tegning: ").adding("En bil"), "Tegning: En bil")
+        XCTAssertNil(StudioImageDraft("Fotografen i skoven").style)
+    }
+}
+
 final class StudioMaskGeometryTests: XCTestCase {
     func testExifOrientationAndOriginalResolution() throws {
         for orientation in 1...8 {

@@ -147,7 +147,7 @@ struct AssistantCaptureStrip: View {
                     if dictation.active { FadedDetailText("Stop optagelsen for at rette teksten.") }
                     if let transcriptHint { FadedDetailText(transcriptHint) }
                     else { FadedDetailText("\(transcript.count) af 4.000 tegn") }
-                    FadedPrimaryButton("Vis forslag", icon: "list.bullet") {
+                    MusicPictureButton(title: "Vis forslag", art: .feather, symbol: "list.bullet", height: 90) {
                         dictation.stop()
                         guard transcript.count <= 4_000 else { status = "Del teksten op i kortere bidder på højst 4.000 tegn."; return }
                         let suggestions = VoiceInboxParser.suggestions(from: transcript)

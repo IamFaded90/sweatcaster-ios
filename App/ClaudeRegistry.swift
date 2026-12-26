@@ -136,17 +136,20 @@ struct ClaudeCapabilityRegistryView: View {
 
     var body: some View {
         List {
-            Section("Sådan virker det") {
-                Text("Registeret husker, hvornår hver evne sidst lykkedes i virkeligheden. Er sidste succes ældre end 7 dage — eller er der fejlet siden — må botten ikke tilbyde evnen som klar, men skal sige, at den skal testes først.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Text("Hver evne har én af fire tilstande: Klar (en kontrol er lykkedes og er stadig frisk), Ikke kontrolleret endnu, Fejl ved sidste kontrol eller Forældet. Ingen evne starter som klar.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Text("Et nyt evnetjek kan ikke startes herfra: Tjekket skal bruge den aktive chats PC-forbindelse og samtalens værktøjer, som denne side ikke har. En telefon-kun-kørsel herfra ville fejlagtigt melde PC'en som ”manglende” i registeret, så knappen findes bevidst ikke. Kør tjekket fra en chat i stedet — resultaterne lander her af sig selv.")
-                    .font(.callout).foregroundStyle(.secondary)
+            Section("Seneste kontrol") {
+                Label("Denne side viser gemte resultater. Nye kontroller kræver en aktiv chat.", systemImage: "info.circle")
+                    .font(.callout)
+                MusePanel("Hvad betyder symbolerne?", icon: "cpu.fill") {
+                    ForEach([ClaudeCapabilityStatus.ready, .unchecked, .failedLastCheck, .stale], id: \.title) { state in
+                        Label(state.title, systemImage: symbol(for: state)).foregroundStyle(color(for: state))
+                    }
+                    Text("Klar kræver en vellykket kontrol inden for syv dage uden senere fejl.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }.museRowSurface()
             Section("Evner") {
                 if book.records.isEmpty {
-                    Text("Ingen evner registreret endnu. Registeret fyldes, når evnetjekket køres fra en chat, og når handlinger lykkes eller fejler. En evne vises først som klar, når en kontrol faktisk er lykkedes.")
+                    Text("Ingen kontroller er registreret her endnu.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(book.records.sorted { $0.name < $1.name }) { record in
@@ -175,7 +178,6 @@ struct ClaudeCapabilityRegistryView: View {
                         }
                     }
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(record.name). Tilstand: \(status.title).")
                 }
             }.museRowSurface()
         }.musePageSurface()

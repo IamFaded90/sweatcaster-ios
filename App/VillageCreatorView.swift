@@ -50,7 +50,7 @@ struct VillageTraditionStatus: View {
             .padding(12)
             .foregroundStyle(palette.text).fadedGlassSurface(tint: palette.card)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MusePress())
         .accessibilityHint("Åbn landsbybogen og giv en beboer en gave")
     }
 }
@@ -300,8 +300,8 @@ struct VillageTraditionStatus: View {
                         Divider()
                         VillageTraditionStatus(custom: custom, elapsed: book.elapsed, paused: life.paused)
                         Button { onOpenPlace(zone) } label: {
-                            Label("Besøg " + zone.title, systemImage: "map").frame(minHeight: 44)
-                        }
+                            MuseChoice(title: "Besøg " + zone.title, icon: placeIcon(zone), height: 75)
+                        }.buttonStyle(MusePress())
                     }
                     proposals(zone)
                     if book.gathering == nil {
@@ -317,6 +317,15 @@ struct VillageTraditionStatus: View {
             }
         }
     }
+    private func placeIcon(_ zone: VillageZoneID) -> String {
+        switch zone {
+        case .cafe: "person.3.fill"
+        case .sleep: "leaf"
+        case .research: "globe"
+        case .video: "video"
+        }
+    }
+
     private func benefit(_ zone: VillageZoneID) -> String {
         switch zone {
         case .cafe: "En fælles snak giver ekstra fællesskab."
@@ -355,8 +364,9 @@ struct VillageTraditionStatus: View {
                 Text(idea.effect).font(.caption).foregroundStyle(palette.secondary)
             }
             if vote != nil {
-                Button("Lad landsbyen vælge nu") { decide(nil, at: zone) }
-                    .frame(minHeight: 44).disabled(life.paused)
+                Button { decide(nil, at: zone) } label: {
+                    MuseControlLabel(title: "Lad landsbyen vælge nu", icon: "person.3.fill")
+                }.buttonStyle(MusePress()).disabled(life.paused)
             }
         }
     }

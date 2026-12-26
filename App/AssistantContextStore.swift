@@ -25,14 +25,27 @@ import CastBrowserFeature
 
 struct AssistantContextBadge: View {
     let context: AssistantWorkingContext?
+    private func tool(_ kind: AssistantWorkingContext.Kind) -> MuseTool {
+        switch kind {
+        case .song: .vinyl
+        case .film, .clip: .camera
+        case .image: .photo
+        case .document: .feather
+        case .project: .office
+        }
+    }
     var body: some View {
         if let context {
             HStack(spacing: 8) {
-                Label(context.label + " · " + context.title, systemImage: "link")
-                    .font(.caption).lineLimit(1)
+                if let image = tool(context.kind).artwork {
+                    MuseThumbnail(image: image, height: 34, radius: 8)
+                        .frame(width: 46).accessibilityHidden(true)
+                }
+                Text(context.label + " · " + context.title)
+                    .font(.caption).lineLimit(2)
                 Spacer(minLength: 0)
                 Button("Fjern arbejdsvalg", systemImage: "xmark.circle") { AssistantContextStore.shared.dismiss() }
-                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    .labelStyle(.iconOnly).buttonStyle(MusePress()).frame(minWidth: 44, minHeight: 44)
             }.padding(.horizontal, 10).fadedGlassSurface(radius: 14)
                 .accessibilityElement(children: .contain)
         }

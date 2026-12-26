@@ -226,12 +226,12 @@ enum AgentInstagramIntent {
         VStack(alignment: .leading, spacing: 12) {
             Text("Brug \(bot.name)s e-mail. Du vælger brugernavn og godkender kontoen hos Instagram.")
             if let api {
-                DisclosureGroup("Hent agentens e-mail") {
+                MusePanel("Hent agentens e-mail", icon: "envelope") {
                     AgentEmailCard(api: api, bot: bot, request: .address, prompt: "Vis din e-mail")
                 }
             } else { FadedDetailText("Forbind PC’en for at hente agentens adresse.") }
             Link("Opret konto hos Instagram", destination: URL(string: "https://www.instagram.com/accounts/emailsignup/")!)
-            FadedDetailText("Skift kontoen til en professionel konto hos Instagram. Derefter kan du forbinde den, når du laver det første opslag.")
+            FadedDetailText("Skift til en professionel Instagram-konto før første opslag.")
             Button("Lav første Instagram-opslag", systemImage: "camera", action: next)
         }
     }
@@ -438,7 +438,7 @@ struct AgentInstagramPhoto: Transferable, Sendable {
                             Button("Fjern plan og behold kladde", role: .destructive) { cancelSchedule() }
                             Button("Tilbage", role: .cancel) {}
                         } message: {
-                            Text("Kladden og fotokopien på iPhone bevares. Du kan så slette kladden eller selv vælge en fotokopi, et tidspunkt og godkende igen. Intet udgives nu.")
+                            Text("Intet udgives nu. Du kan slette kladden eller godkende igen. Kladden og fotokopien bliver på iPhone.")
                         }
                 }
                 if job.state == "scheduled" {
@@ -504,9 +504,9 @@ struct AgentInstagramPhoto: Transferable, Sendable {
                     FadedDetailText("Kontoen matcher ikke @\(draft.requestedUsername ?? targetName). Forbind den rigtige konto, før du fortsætter.")
                 }
             } else if account?.connected == true {
-                FadedDetailText("Instagram har ikke oplyst kontonavnet. Tjek forbindelsen, og opdatér status.")
+                FadedDetailText("Kontonavnet mangler. Tjek forbindelsen og opdatér.")
             } else if api == nil {
-                FadedDetailText("Redigér foto og tekst på iPhone. Konto, planlægning og udgivelse bruger den forbundne PC med Composio.")
+                FadedDetailText("Redigér på iPhone. Konto, planlægning og udgivelse kræver PC og Composio.")
             }
             if needsConnection { connectionChoices }
             draftFields.disabled(!editing)
@@ -520,16 +520,16 @@ struct AgentInstagramPhoto: Transferable, Sendable {
             InstagramTimingFields(timing: $draft.timing).disabled(!editing)
                 .onChange(of: draft.timing?.notifyEmail) { reportTarget = nil }
             if draft.timing != nil, !draft.hasPhoto {
-                FadedDetailText("Et link kan skifte billede. Vælg et foto fra Fotos og godkend den viste kopi, hvis opslaget skal udgives senere. Din original ændres ikke.")
+                FadedDetailText("Links kan ændre sig. Til senere udgivelse skal du vælge og godkende en kopi fra Fotos. Originalen bevares.")
             }
             if draft.timing?.notifyEmail == true, !isLocked {
                 if let reportTarget { Text(verbatim: "Rapport til " + reportTarget.recipient) }
                 Button("Kontrollér mailadresse på PC", systemImage: "envelope.badge") { checkReportTarget() }
                     .disabled(!editing || api == nil)
-                FadedDetailText("Vælg opfølgning i chatten alene, hvis du ikke ønsker at dele rapporten med Gmail.")
+                FadedDetailText("Vælg kun chat for at holde rapporten ude af Gmail.")
             }
             if !draft.contents.isEmpty {
-                DisclosureGroup("Se hele opslagsteksten") { Text(draft.contents).textSelection(.enabled) }
+                MusePanel("Se hele opslagsteksten", icon: "pencil") { Text(draft.contents).textSelection(.enabled) }
             }
             Button("Gennemgå opslag", systemImage: "checklist") {
                 guard ready, save(draft) else { return }
@@ -554,7 +554,7 @@ struct AgentInstagramPhoto: Transferable, Sendable {
             Text("Forbind Instagram til \(bot.name)").font(.headline)
             Button("Log ind på iPhone", systemImage: "iphone") { connect() }
             Button("Log ind på Windows-PC", systemImage: "desktopcomputer") { connectWindows() }
-            FadedDetailText("Brug en professionel Instagram-konto. Vælg Windows for et nyt privat vindue på den tilsluttede PC. Din adgangskode skal kun indtastes hos tjenesten. Hvert opslag kræver dit ja.")
+            FadedDetailText("Brug en professionel konto. Windows åbner et privat vindue på PC’en. Log kun ind hos tjenesten. Du godkender hvert opslag.")
         }.disabled(!editing || wrongPC)
     }
 
@@ -569,7 +569,7 @@ struct AgentInstagramPhoto: Transferable, Sendable {
                             .accessibilityLabel("Kopien som bliver udgivet")
                     } else {
                         Text(item.draft.imageURL).textSelection(.enabled)
-                        FadedDetailText("Instagram henter det foto, som linket viser ved udgivelsen. Vælg et foto fra iPhone i stedet, hvis billedet skal være låst.")
+                        FadedDetailText("Instagram bruger billedet på linket ved udgivelse. Vælg en lokal kopi for at låse det.")
                     }
                     Text(verbatim: item.draft.contents).textSelection(.enabled)
                     Divider()
@@ -582,11 +582,11 @@ struct AgentInstagramPhoto: Transferable, Sendable {
                                 Text(verbatim: "Opslagstekst og målinger sendes også til " + target.recipient + " via Gmail.")
                             }
                         }
-                        FadedDetailText("PC’en gemmer denne fotokopi, teksten og tidspunktet. Er den slukket, kan opslaget først udgives, når tjenesten kører igen.")
+                        FadedDetailText("PC’en gemmer foto, tekst og tidspunkt. Udgivelse venter, til PC-tjenesten kører.")
                     }
                     FadedDetailText("Dit ja gælder kun dette opslag på @\(item.username). Foto og tekst sendes via PC’en og Composio til Instagram.")
                     if !ready || item != currentReview {
-                        Text("Indhold, konto eller tidspunkt er ændret. Gå tilbage og gennemgå kladden igen.")
+                        Text("Kladden er ændret. Gå tilbage og tjek den igen.")
                     }
                     Button(item.draft.timing == nil ? "Godkend og udgiv nu" : "Godkend tidspunkt og opslag") {
                         submit()
@@ -627,10 +627,10 @@ struct AgentInstagramPhoto: Transferable, Sendable {
                 }
         }
         PhotosPicker(selection: $picker, matching: .images) {
-            Label(jpeg == nil ? "Vælg foto fra iPhone" : "Skift foto", systemImage: "photo")
+            MuseControlLabel(title: jpeg == nil ? "Vælg fra Fotos" : "Skift foto", icon: "photo.fill")
         }
         if !draft.hasPhoto {
-            DisclosureGroup("Brug et billedlink", isExpanded: $showingLink) {
+            MusePanel("Brug et billedlink", icon: "globe", isExpanded: $showingLink) {
                 TextField("Offentligt HTTPS-link til et JPEG-foto", text: $draft.imageURL)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
             }
@@ -642,10 +642,10 @@ struct AgentInstagramPhoto: Transferable, Sendable {
         VStack(alignment: .leading, spacing: 9) {
             let current = draft.edit ?? InstagramPhotoEdit()
             if destination == "iPhone" {
-                Button("Klargør med \(bot.name) på iPhone", systemImage: "wand.and.stars") {
-                    prepareLocally()
-                }
-                FadedDetailText("Tilføjer klarhed på et urørt foto, læser teksten og foreslår overskrift, tekst og hashtags. Du godkender selv opslaget.")
+                Button { prepareLocally() } label: {
+                    MuseControlLabel(title: "Klargør med \(bot.name) på iPhone", icon: "paintbrush")
+                }.buttonStyle(MusePress())
+                FadedDetailText("Gør et urørt foto klarere, læser teksten og foreslår et opslag. Du godkender.")
             }
             Picker("Beskæring", selection: Binding(get: { current.format }, set: { value in
                 var next = current; next.format = value; changeEdit(next)
@@ -664,7 +664,7 @@ struct AgentInstagramPhoto: Transferable, Sendable {
                 Spacer()
                 Button("Nulstil foto") { changeEdit(InstagramPhotoEdit()) }
             }
-            FadedDetailText("Kun kopien ændres. Hele fotoet bevarer alle kanter. Vælg Portræt eller Kvadrat for at beskære.")
+            FadedDetailText("Hele fotoet bevarer kanterne. Beskæring ændrer kun kopien.")
             Button("Læs billedets tekst på iPhone", systemImage: "text.viewfinder") { readPhoto() }
         }
     }

@@ -111,7 +111,7 @@ extension ChatView {
                 Label("Tilbage", systemImage: "chevron.left")
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }.buttonStyle(.plain)
-            DisclosureGroup("Udforsk FadedAI") {
+            MusePanel("Udforsk FadedAI", icon: "person.3.fill") {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         Button {
@@ -223,11 +223,22 @@ extension ChatView {
             composerFocused = false
             showConversationAgents = true
         } label: {
-            HStack(spacing: 5) {
-                Text(title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.7)
-                if !demo { Image(systemName: "chevron.down").font(.caption.bold()).accessibilityHidden(true) }
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text(palette.isDark && !agentMode && (!composerFocused || palette.theme == .faded) ? "Chat" : title)
+                        .font(palette.isDark ? FadedTypography.darkPage : .title2.bold())
+                        .lineLimit(chatTypeSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.7)
+                    if !demo && (palette.theme != .faded || agentMode) { Image(systemName: "chevron.down").font(.caption.bold()).accessibilityHidden(true) }
+                }
+                if palette.isDark && !agentMode && (!composerFocused || palette.theme == .faded) {
+                    Text(title == "Chat" ? (palette.theme == .faded && !ownerNeedsSelection ? (statusBubbleBot?.name ?? "Young YN") : "Din AI-assistent") : title)
+                        .font(.subheadline).foregroundStyle(palette.secondary)
+                        .lineLimit(chatTypeSize.isAccessibilitySize ? nil : 2)
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+            .padding(.horizontal, palette.isDark ? 6 : 0)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: palette.isDark ? .leading : .center)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(demo || task != nil || dictation.active || photoImportBusy || documentImportTask != nil)

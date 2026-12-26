@@ -186,7 +186,7 @@ import UniformTypeIdentifiers
                         comparison(first)
                     }
                     if !version.checks.isEmpty {
-                        DisclosureGroup("PC’ens kontrol") {
+                        MusePanel("PC’ens kontrol", icon: "desktopcomputer") {
                             ForEach(version.checks, id: \.self) { Text($0).font(.caption) }
                         }
                     }

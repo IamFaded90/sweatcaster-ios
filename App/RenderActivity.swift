@@ -19,6 +19,17 @@ import UIKit
     func end(_ id: UUID) { tickets.remove(id) }
 }
 
+@MainActor @Observable final class ChatIslandStatus {
+    static let shared = ChatIslandStatus()
+    private var replies = Set<UUID>()
+    var replying: Bool { !replies.isEmpty }
+    var hasPortrait = false
+
+    func setReply(_ id: UUID, active: Bool) {
+        if active { replies.insert(id) } else { replies.remove(id) }
+    }
+}
+
 private struct SurfaceWork: Equatable {
     var state: RenderActivityAttributes.ContentState
     var observedAt: Date?
@@ -28,11 +39,12 @@ private struct SurfaceWork: Equatable {
 
     init(_ surface: RenderActivityAttributes.Surface, _ phase: String, progress: Double? = nil,
          detail: String? = nil, running: Bool = true, observedAt: Date? = nil,
-         paired: Bool = false, foregroundOnly: Bool = true) {
+         paired: Bool = false, foregroundOnly: Bool = true, songJobID: UUID? = nil) {
         // Avoid sending a new lock-screen update for every network chunk.
         let fraction = progress.flatMap { $0.isFinite ? (min(1, max(0, $0)) * 100).rounded(.down) / 100 : nil }
         state = .init(progress: fraction ?? 0, phase: phase, progressIsKnown: fraction != nil, isRunning: running)
         state.surface = surface
+        state.songJobID = songJobID
         state.detail = detail
         self.observedAt = observedAt
         self.paired = paired
@@ -119,12 +131,20 @@ private struct SurfaceWork: Equatable {
             return SurfaceWork(.localVideo, video.stopping ? "Stopper videoopgaven" : "Arbejder med video",
                                progress: video.fraction)
         }
-        if song.busy && song.showingSongStatus { return SurfaceWork(.song, "Skaber sang på iPhone") }
-        if session.busy { return SurfaceWork(.song, "Sangstudiet arbejder") }
+        if song.busy && song.showingSongStatus {
+            return SurfaceWork(.song, "Skaber sang på iPhone", songJobID: song.generatingSongID)
+        }
+        if session.busy {
+            if let pending = session.pendingPCSubmission, pending.targetID == (model.api as? LiveAPI)?.queueTargetID,
+               pairing != nil {
+                return SurfaceWork(.song, "Tjekker sang på PC", paired: true, songJobID: pending.receipt.id)
+            }
+            return SurfaceWork(.song, "Sangstudiet arbejder")
+        }
         if model.connected, pairing != nil, session.connectionID == (model.api as? LiveAPI)?.queueTargetID,
            !session.pcStatusUnavailable, let stamp = session.lastPCUpdate,
            LiveObservation.fresh(stamp, at: .now), let job = session.catalog?.jobs.first(where: { !$0.finished }) {
-            return SurfaceWork(.song, job.progressTitle, observedAt: stamp, paired: true, foregroundOnly: false)
+            return SurfaceWork(.song, job.progressTitle, observedAt: stamp, paired: true, foregroundOnly: false, songJobID: job.id)
         }
 
         // Never put task text, names, tool inputs or model identifiers in the activity.
@@ -158,6 +178,9 @@ private struct SurfaceWork: Equatable {
         }
         if running > 0 {
             return assistant(running == 1 ? "Arbejder på din opgave" : "Arbejder på dine opgaver", detail: detail, running: true)
+        }
+        if ChatIslandStatus.shared.replying {
+            return SurfaceWork(.assistant, "Skriver svar", running: true, foregroundOnly: true)
         }
         if let download { return download }
         if model.connected, pairing != nil {
@@ -203,6 +226,16 @@ private struct SurfaceWork: Equatable {
 
 @MainActor final class RenderLiveActivity {
     static let shared = RenderLiveActivity()
+    // On cold launch the catalogue may still be empty. Only use the activity
+    // issued for this pairing and this reset generation as a PC lookup hint.
+    func hasPCSong(_ id: UUID, pairing: String?) -> Bool {
+        guard let pairing else { return false }
+        let key = digest("render-activity\n" + pairing)
+        return Activity<RenderActivityAttributes>.activities.contains {
+            $0.attributes.pairingKey == key && $0.content.state.surface == .song &&
+            $0.content.state.songJobID == id
+        }
+    }
     // A cold-started intent must never restore permission from a previous app session.
     private(set) var controlsEnabled = false
 
@@ -255,6 +288,11 @@ private struct SurfaceWork: Equatable {
 
     private func apply(_ snapshot: Snapshot) async {
         let enabled = snapshot.enabled && ActivityAuthorizationInfo().areActivitiesEnabled
+        defer {
+            ChatIslandStatus.shared.hasPortrait = enabled && Activity<RenderActivityAttributes>.activities.contains {
+                $0.activityState == .active && $0.content.state.portraitJPEG != nil
+            }
+        }
         let pairingKey = enabled ? snapshot.pairingKey : nil
         let surface = enabled ? snapshot.work : nil
         if surface?.state.surface != .cast { controlsEnabled = false }
@@ -271,6 +309,19 @@ private struct SurfaceWork: Equatable {
         var current: Activity<RenderActivityAttributes>?
 
         for activity in Activity<RenderActivityAttributes>.activities {
+            if enabled, key == nil, activity.content.state.surface == .song,
+               let id = activity.content.state.songJobID,
+               confirmedSong(id, source: activity.attributes.pairingKey, current: pairingKey) {
+                var result = activity.content.state
+                result.phase = "Sangen er klar"
+                result.progress = 1
+                result.progressIsKnown = true
+                result.isRunning = false
+                result.lastUpdatedAt = .now
+                await activity.end(ActivityContent(state: result, staleDate: nil),
+                                   dismissalPolicy: .after(.now.addingTimeInterval(90)))
+                continue
+            }
             guard enabled, activity.attributes.pairingKey == targetPairing else {
                 await activity.end(nil, dismissalPolicy: .immediate)
                 continue
@@ -356,8 +407,9 @@ private struct SurfaceWork: Equatable {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
-        let box = CGRect(x: 0, y: 0, width: 40, height: 40)
-        let factor = min(box.width / source.size.width, box.height / source.size.height)
+        for side: CGFloat in [72, 56, 40] {
+        let box = CGRect(x: 0, y: 0, width: side, height: side)
+        let factor = max(box.width / source.size.width, box.height / source.size.height)
         let width = source.size.width * factor
         let height = source.size.height * factor
         let image = UIGraphicsImageRenderer(size: box.size, format: format).image { context in
@@ -366,9 +418,22 @@ private struct SurfaceWork: Equatable {
             source.draw(in: CGRect(x: (box.width - width) / 2, y: (box.height - height) / 2,
                                    width: width, height: height))
         }
-        guard let jpeg = image.jpegData(compressionQuality: 0.65), jpeg.count <= 1850 else { return nil }
+        guard let jpeg = image.jpegData(compressionQuality: 0.65), jpeg.count <= 1850 else { continue }
         portraits[figure] = jpeg
         return jpeg
+        }
+        return nil
+    }
+
+    private func confirmedSong(_ id: UUID, source: String?, current: String?) -> Bool {
+        guard let source else {
+            return PhoneSongStudio.shared.songs.contains { $0.id == id && $0.state == "completed" }
+                && SongLibrary().localURL(SongLibrary.trackID(id)) != nil
+        }
+        let session = SongStudioSession.shared
+        guard source == current, !session.pcStatusUnavailable, let stamp = session.lastPCUpdate,
+              LiveObservation.fresh(stamp, at: .now) else { return false }
+        return session.catalog?.jobs.contains { $0.id == id && $0.state == "completed" } == true
     }
 
     private func jobKey(pairing: String, job: RenderWork) -> String {

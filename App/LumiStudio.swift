@@ -15,6 +15,8 @@ import UIKit
     let onVideoActivity: () -> Void
     @Environment(\.dismiss) var dismiss
     @Environment(\.fadedPalette) var palette
+    @Environment(\.dynamicTypeSize) var lumiTextSize
+    @Environment(\.verticalSizeClass) private var studioHeight
     @AppStorage(AppStorageKeys.lumiPendingVideoJob) private var savedVideoJobID = ""
     @State private var privateVideoJobID = ""
     @State var mode = 0
@@ -109,15 +111,37 @@ import UIKit
             .tint(palette.cyan)
     }
 
+    private var compactModes: Bool {
+        studioHeight == .compact || lumiTextSize.isAccessibilitySize || composerFocused
+    }
+
+    @ViewBuilder private var modeControls: some View {
+        if compactModes {
+            Picker("Vælg funktion", selection: $mode) {
+                Text("Samtale").tag(0)
+                Text("Billeder").tag(1)
+                Text("Video").tag(2)
+            }
+            .pickerStyle(.menu)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        } else {
+            HStack(spacing: 8) {
+                modeTile(0, "Samtale", "bubble.left.and.bubble.right", .lofi)
+                modeTile(1, "Billeder", "photo", .watercolor)
+                modeTile(2, "Video", "film", .camera)
+            }
+        }
+    }
+
+    private func modeTile(_ index: Int, _ title: String, _ symbol: String, _ art: MuseTool) -> some View {
+        Button { mode = index } label: {
+            LumiStudioTile(title: title, symbol: symbol, picture: art.artwork, height: 82, selected: mode == index)
+        }.buttonStyle(MusePress())
+    }
+
     private var studioLayout: some View {
         VStack(spacing: 12) {
-            if !videoOnly {
-                Picker("Vælg", selection: $mode) {
-                    Text("Samtale").tag(0)
-                    Text("Billeder").tag(1)
-                    Text("Video").tag(2)
-                }.pickerStyle(.segmented)
-            }
+            if !videoOnly { modeControls }
 
             ScrollViewReader { scroll in
                 ScrollView {
@@ -293,14 +317,6 @@ import UIKit
                         voiceControls
                     }.padding(.top, 12)
                 }.padding(16).fadedGlassSurface(radius: 22)
-                if messages.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Label("Plads til din samtale", systemImage: "bubble.left.and.bubble.right").font(.title3.bold())
-                        Text(api == nil ? "Åbn chat på iPhone for at tale uden PC. Indstillingerne ligger samlet ovenfor."
-                             : "Skriv nedenfor. Du kan læse tilbage uden at blive flyttet, når et nyt svar kommer.")
-                            .font(.subheadline).foregroundStyle(palette.secondary)
-                    }.padding(20).frame(maxWidth: .infinity, alignment: .leading).fadedGlassSurface(radius: 24)
-                }
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(messages) { item in messageCard(item) }
                 }
@@ -325,10 +341,7 @@ import UIKit
                         .disabled(busy)
                 }
             } else {
-                Picker("Videomotor på PC", selection: $videoEngine) {
-                    Text("Hurtig · LTX 0.9.8").tag("fast")
-                    Text("Detaljer · Wan 2.2 5B · langsommere").tag("quality")
-                }.disabled(busy)
+                videoEngineControls
                 if !videoOnly, let api, videoReference == nil, videoInputToPrepare == nil,
                    !loadingVideoReference, pendingVideoJobID.isEmpty {
                     // The private iPhone editor shares videoDraft. Start this separate PC editor empty.
@@ -337,8 +350,11 @@ import UIKit
                                     initialPrompt: "")
                         .disabled(busy)
                 }
-                Button("Lav AI-video på iPhone · uden PC", systemImage: "iphone") { showPhoneVideoStudio = true }
-                    .buttonStyle(MuseStudioButtonStyle())
+                Button { showPhoneVideoStudio = true } label: {
+                    LumiStudioTile(title: "Lav AI-video på iPhone", symbol: "iphone",
+                                   picture: MuseTool.camera.artwork, subtitle: "Uden PC", height: 94)
+                }
+                    .buttonStyle(MusePress())
                     .frame(minHeight: 44)
                     .sheet(isPresented: $showPhoneVideoStudio) {
                         NavigationStack {
@@ -350,7 +366,9 @@ import UIKit
                     }
                 videoReferenceControls
                 if let videoPlayer, let videoFile {
-                    VideoPlayer(player: videoPlayer).frame(height: 300)
+                    StudioFittedVideo(player: videoPlayer).id(ObjectIdentifier(videoPlayer))
+                        .clipShape(.rect(cornerRadius: FadedRadius.media))
+                    StudioFrameTimeline(file: videoFile, player: videoPlayer).id(videoFile)
                     ShareLink(item: videoFile) {
                         Label("Gem eller del video", systemImage: "square.and.arrow.up")
                             .frame(minHeight: 44)
@@ -376,6 +394,25 @@ import UIKit
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var videoEngineControls: some View {
+        let layout = lumiTextSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("Videomotor på PC", systemImage: "desktopcomputer")
+                .font(.headline).accessibilityAddTraits(.isHeader)
+            layout {
+                Button { videoEngine = "fast" } label: {
+                    LumiStudioTile(title: "Hurtig", symbol: "bolt", picture: MuseTool.pop.artwork,
+                                   subtitle: "LTX 0.9.8", selected: videoEngine != "quality")
+                }
+                Button { videoEngine = "quality" } label: {
+                    LumiStudioTile(title: "Flere detaljer", symbol: "sparkles", picture: MuseTool.dawn.artwork,
+                                   subtitle: "Wan 2.2 5B", selected: videoEngine == "quality")
+                }.accessibilityHint("Tager længere tid")
+            }.buttonStyle(MusePress()).disabled(busy)
+        }
+    }
+
     private var phoneChatEntry: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -384,17 +421,19 @@ import UIKit
                 Spacer()
                 Text("Lumi").font(.headline)
             }
-            FadedSecondaryButton("Åbn lokal chat på iPhone", icon: "iphone") {
+            Button {
                 composerFocused = false
                 portraits.interrupt()
                 stopAudio()
                 showPhoneChat = true
+            } label: {
+                LumiStudioTile(title: "Åbn lokal chat på iPhone", symbol: "iphone", picture: MuseTool.garden.artwork,
+                               subtitle: DolphinPhoneRuntime.isInstalled
+                               ? "Dolphin er klar · uden PC" : "Hent Dolphin én gang for at chatte uden PC.", height: 98)
             }
+            .buttonStyle(MusePress())
             .disabled(busy)
-            FadedDetailText(DolphinPhoneRuntime.isInstalled
-                ? "Dolphin er klar. Åbn en ny, lokal samtale uden PC."
-                : "Åbn lokal chat for at hente Dolphin én gang. Derefter kan du chatte uden PC.")
-        }.padding(16).fadedGlassSurface(radius: 22)
+        }
     }
 
     var promptComposer: some View {
@@ -407,8 +446,8 @@ import UIKit
                 Text(notice).font(.footnote).foregroundStyle(palette.coralText)
                     .accessibilityAddTraits(.updatesFrequently)
             } else if api == nil {
-                FadedDetailText(mode == 0 ? "Vælg Chat med Lumi på iPhone ovenfor, eller forbind din PC."
-                    : mode == 1 ? "Forbind PC’en, eller vælg Lav billeder på iPhone." : "Forbind din PC for at fortsætte.")
+                FadedDetailText(mode == 0 ? "Åbn lokal chat på iPhone, eller forbind din PC."
+                    : mode == 1 ? "Forbind PC’en, eller vælg Lav billeder på iPhone." : "Vælg Lav AI-video på iPhone, eller forbind din PC.")
             }
             if busy {
                 FadedThinkingIndicator(title: chatImagePending ? "Lumi laver billedet på PC’en…"
@@ -489,11 +528,14 @@ import UIKit
                     Toggle("Brug min billedstil · " + style.title, isOn: $useImageTaste).disabled(busy)
                 }
             }
-            Button("Lav billeder på iPhone", systemImage: "iphone") {
+            Button {
                 composerFocused = false
                 showPhoneImageStudio = true
+            } label: {
+                LumiStudioTile(title: "Lav billeder på iPhone", symbol: "iphone",
+                               picture: MuseTool.sketch.artwork, subtitle: "Uden PC", height: 94)
             }
-            .buttonStyle(MuseStudioButtonStyle())
+            .buttonStyle(MusePress())
             .disabled(busy)
         }
     }
@@ -519,14 +561,17 @@ import UIKit
 
     private var videoReferenceControls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            FadedDetailText("PC’en laver cirka 8 sekunders video. Tilføj et billede for at bevare motiv og format, og beskriv bevægelsen. Det kan tage flere minutter.")
+            FadedDetailText("Ca. 8 sekunders video på PC. Vælg evt. et billede, og beskriv bevægelsen. Det kan tage flere minutter.")
             mediaReferencePicker(selection: $videoReferenceSelection, reference: $videoReference,
                                  loading: $loadingVideoReference, forVideo: true)
             if let picture, videoReference == nil {
-                FadedSecondaryButton("Brug Lumis seneste billede", icon: "photo.badge.plus") {
+                Button {
                     videoReferenceSelection = nil
                     applyVideoReference(picture)
-                }.disabled(busy)
+                } label: {
+                    LumiStudioTile(title: "Brug Lumis seneste billede", symbol: "photo.badge.plus",
+                                   picture: MuseTool.photo.artwork, height: 96)
+                }.buttonStyle(MusePress()).disabled(busy)
             }
         }
     }

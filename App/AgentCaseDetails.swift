@@ -117,11 +117,11 @@ import UIKit
                 if let chosen = record.receipt {
                     Text(chosen.subject).font(.subheadline.bold())
                     Text(chosen.sender).font(.footnote).foregroundStyle(.secondary)
-                    DisclosureGroup("Læs den valgte mail") {
+                    MusePanel("Læs den valgte mail", icon: "envelope") {
                         Text(chosen.text.isEmpty ? "Mailen har ingen læsbar tekst." : chosen.text)
                             .font(.callout).textSelection(.enabled).padding(.top, 8)
                     }
-                    Text("Mailen bruges som kildehenvisning. De fotos, du vælger nedenfor, vedhæftes selve reklamationen.")
+                    Text("Mailen er en kilde. Valgte fotos vedhæftes.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if record.editable {
@@ -164,7 +164,7 @@ import UIKit
                     }.disabled(busy || unsavedDraft)
                 }
                 if unsavedDraft { Text("Gem først dine tekstændringer til kladden, før du ændrer fotos.").font(.footnote).foregroundStyle(.secondary) }
-                Text("Højst fire fotos. De tilpasses i størrelse og gemmes i sagen på din PC.")
+                Text("Op til fire fotos gemmes i mindre format på PC’en.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -192,12 +192,12 @@ import UIKit
                                 change("draft", extra: ["recipient": recipient, "subject": subject, "body": message])
                             }.disabled(busy || recipient.isEmpty || subject.isEmpty || message.isEmpty)
                         }
-                        Text("Tjek at adressen tilhører kundeservice. En kvittering kan komme fra en adresse, der ikke læser svar.")
+                        Text("Tjek adressen. Butikken læser måske ikke svar på kvitteringer.")
                             .font(.footnote).foregroundStyle(.secondary)
                         FadedPrimaryButton("Gennemse mail og fotos", icon: "paperplane") { reviewing = true }
                             .disabled(busy || unsavedDraft || draft.recipient.isEmpty)
                     } else {
-                        Text("Forslaget bygger på det, du har fortalt, og den kvitteringsmail, du selv vælger.")
+                        Text("Forslaget bruger din beskrivelse og den valgte kvittering.")
                         FadedPrimaryButton("Lav et mailforslag", icon: "square.and.pencil") { change("draft") }
                             .disabled(busy)
                     }
@@ -211,7 +211,7 @@ import UIKit
                         .font(.headline)
                     Text("Til · " + outgoing.recipient)
                     Text(outgoing.subject).font(.subheadline.bold())
-                    DisclosureGroup("Læs den godkendte mail") { Text(outgoing.body).textSelection(.enabled).padding(.top, 8) }
+                    MusePanel("Læs den godkendte mail", icon: "envelope") { Text(outgoing.body).textSelection(.enabled).padding(.top, 8) }
                     Text("\(outgoing.photos.count) fotos var med i godkendelsen.").font(.footnote).foregroundStyle(.secondary)
                     if !outgoing.verified {
                         Text("Vi sender ikke en kopi. Tjek status her eller Sendt i Gmail.")
@@ -230,7 +230,7 @@ import UIKit
                     Toggle("Lad agenten holde øje med svar", isOn: Binding(get: { record.watch }, set: {
                         change("watch", extra: ["enabled": $0])
                     })).disabled(busy)
-                    Text("PC’en tjekker cirka hvert femte minut, når den er tændt. Agenten sender ikke rykkere af sig selv.")
+                    Text("En tændt PC tjekker ca. hvert 5. minut. Ingen automatisk rykker.")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let stamp = record.lastChecked {
                         HStack {
@@ -278,7 +278,7 @@ import UIKit
 
     private var timeline: some View {
         FadedCard {
-            DisclosureGroup("Sagsforløb · \(record.events.count) hændelser") {
+            MusePanel("Sagsforløb · \(record.events.count) hændelser", icon: "archivebox") {
                 ForEach(record.events.reversed()) { event in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(event.text).font(.callout)
@@ -336,7 +336,7 @@ import UIKit
                 FadedCard {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("Er sagen løst, eller vil du stoppe den?").font(.headline)
-                        Text("Du vælger selv. Agenten afslutter ikke en sag, bare fordi en mail siger, at alt er ordnet.")
+                        Text("Kun du kan afslutte sagen.")
                         TextField("Hvorfor afslutter du sagen?", text: $closeReason, axis: .vertical).lineLimit(3...6)
                         FadedPrimaryButton("Afslut sagen", icon: "checkmark.seal") {
                             closeOpen = false
@@ -468,7 +468,7 @@ import UIKit
                         TextField("Hvad er der sket?", text: $problem, axis: .vertical).lineLimit(3...7)
                         TextField("Ønsket løsning", text: $desired, axis: .vertical).lineLimit(2...4)
                         TextField("Ordre-/købsreference", text: $reference)
-                        Text("Lav et nyt mailforslag bagefter, så det bruger dine opdaterede oplysninger.")
+                        Text("Lav et nyt mailforslag for at få rettelserne med.")
                             .font(.footnote).foregroundStyle(.secondary)
                         FadedPrimaryButton("Gem oplysninger", icon: "checkmark") {
                             onSave(["title": title, "merchant": merchant, "problem": problem, "desired": desired, "reference": reference])

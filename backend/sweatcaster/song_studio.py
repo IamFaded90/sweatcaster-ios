@@ -6,6 +6,8 @@ from io import BytesIO
 import json
 import math
 from pathlib import Path
+from tempfile import TemporaryDirectory
+import shutil
 import threading
 import time
 from uuid import UUID
@@ -82,8 +84,11 @@ def fields(body):
             raise SongStudioError("Vælg en gyldig lighed med originalen.")
         extra["coverStrength"] = float(strength)
     if body.get("lyricsChoice") is not None:
-        if body["lyricsChoice"] not in ("original", "new"):
+        if body["lyricsChoice"] not in ("original", "new", "backing"):
             raise SongStudioError("Vælg original eller ny sangtekst.")
+        if body["lyricsChoice"] == "backing" and (
+                mode != "remix" or preserve or body.get("instrumental") or not text("lyrics", 6000)):
+            raise SongStudioError("Vælg et instrumentalspor og tilføj sangteksten til den nye vokal.")
         extra["lyricsChoice"] = body["lyricsChoice"]
         if mode == "remix" and not preserve and not body.get("instrumental") and body["lyricsChoice"] == "original" and not text("lyrics", 6000):
             raise SongStudioError("Tilføj originalens sangtekst før remixet startes.")
@@ -139,7 +144,7 @@ class SongStudio:
     def submit(self, key, body):
         key = identifier(key)
         value = fields(body)
-        if value.get("preserveRecordedVocal") and not self.remix.available():
+        if (value.get("preserveRecordedVocal") or value.get("lyricsChoice") == "backing") and not self.remix.available():
             raise SongStudioError("PC’ens vokaladskillelse er ikke klar. Opdatér PC-delen, og prøv igen.")
         incoming = {}
         for name in ("source", "voice", "styleReference"):
@@ -247,6 +252,12 @@ class SongStudio:
             return True
         folder = self.folder(key)
         pending = False
+        # A hard stop during extraction may have left temporary stems in the job.
+        for scratch in folder.glob("new-vocal-*"):
+            try:
+                shutil.rmtree(scratch)
+            except OSError:
+                pending = True
         for name in ("song.wav", "song.tmp", "mixed.tmp", "source.wav", "source-trimmed.wav", "voice.wav", "styleReference.wav"):
             try:
                 (folder / name).unlink(missing_ok=True)
@@ -344,6 +355,8 @@ class SongStudio:
                     if remix_files:
                         project.update(instrumental=True, lyrics="", prompt=value["prompt"][:1250] +
                             ", instrumental accompaniment only, no vocals, preserve the source tempo, key, chord changes and timing")
+                    elif value.get("lyricsChoice") == "backing":
+                        project["prompt"] = value["prompt"][:1250] + ", sing the supplied lyrics, follow the instrumental tempo, key and phrasing"
                     task = self.engine.submit(project, source_for_engine, voice if voice.exists() else None, **references)
                 finally:
                     try:
@@ -385,7 +398,24 @@ class SongStudio:
                 mixed = destination.with_name("mixed.tmp")
                 self.remix.finish(files["vocals"], destination, mixed, value["seconds"])
                 mixed.replace(destination)
+            elif value.get("lyricsChoice") == "backing":
+                with self.lock:
+                    if self.load(value["id"])["state"] == "removed":
+                        return True
+                    value.update(stage="mixing", updated=time.time(), notice="Lægger den nye vokal over din egen musik…")
+                    self.save(value)
+                # The generated accompaniment is discarded. Keep no cached copies of this take.
+                with TemporaryDirectory(dir=destination.parent, prefix="new-vocal-") as scratch:
+                    files = self.remix.prepare(destination, value["seconds"], scratch=Path(scratch))
+                    with wave.open(str(files["vocals"]), "rb") as vocals:
+                        if not any(vocals.readframes(vocals.getnframes())):
+                            raise SongEngineError("Den nye vokal var lydløs. Din egen musik er bevaret.")
+                    mixed = Path(scratch) / "mixed.wav"
+                    self.remix.finish(files["vocals"], destination.with_name("source.wav"), mixed, value["seconds"])
+                    mixed.replace(destination)
             duration = self.checked_wave(destination)
+            if value.get("lyricsChoice") == "backing" and duration + 0.1 < value["seconds"]:
+                raise SongEngineError("Vokalmixet er for kort. Din egen musik er bevaret.")
             with self.lock:
                 if self.load(value["id"])["state"] == "removed":
                     destination.unlink(missing_ok=True)

@@ -259,7 +259,7 @@ import SwiftUI
             }
             if messages.count > 1 { Text("Vælg den mail, du vil svare på.").font(.subheadline) }
             if !draft.isEmpty {
-                DisclosureGroup("Se og ret det foreslåede svar") {
+                MusePanel("Se og ret det foreslåede svar", icon: "pencil") {
                     TextField("Dit svar", text: $draft, axis: .vertical)
                         .lineLimit(3...9)
                         .textFieldStyle(.fadedTask)

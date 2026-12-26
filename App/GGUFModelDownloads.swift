@@ -93,6 +93,8 @@ enum GGUFHub {
                 bytes == GGUFHub.miniCPM.bytes && sha256 == GGUFHub.miniCPM.sha256
         }
         var catalogFolder: UUID? {
+            if self == GGUFHub.liquid8 { return GGUFHub.liquidFolder }
+            if self == GGUFHub.gemma4E4 { return GGUFHub.gemmaFolder }
             if isCatalogMiniCPM { return GGUFPhoneModel.miniCPMFolder }
             if repository == Qwen35HauhauCS.repository, revision == Qwen35HauhauCS.revision,
                name == Qwen35HauhauCS.filename, bytes == Qwen35HauhauCS.bytes, sha256 == Qwen35HauhauCS.sha256 {
@@ -115,8 +117,21 @@ enum GGUFHub {
     static let dolphin8B = File(repository: Dolphin8B.repository, revision: Dolphin8B.revision,
                                name: Dolphin8B.filename, bytes: Dolphin8B.bytes, sha256: Dolphin8B.sha256)
 
+    static let liquidFolder = UUID(uuidString: "11b96c05-a436-4d54-bd5c-15628c16b870")!
+    static let gemmaFolder = UUID(uuidString: "734e6162-7aa4-402c-90b6-6d3fc83edd22")!
+    static let liquid8 = File(repository: "LiquidAI/LFM2.5-8B-A1B-GGUF",
+        revision: "49c14831707011e64d70b2ebd8462ba08d608434",
+        name: "LFM2.5-8B-A1B-Q4_K_M.gguf", bytes: 5_155_564_768,
+        sha256: "4923ec14f06b968b74d663e5949867d2d9c3bf13a20b8be1a9f9af39989b2bb0")
+    static let gemma4E4 = File(repository: "unsloth/gemma-4-E4B-it-GGUF",
+        revision: "bfc15c382204943c3a8fff0c750b94ae2364d7a3",
+        name: "gemma-4-E4B-it-Q4_K_M.gguf", bytes: 4_977_171_584,
+        sha256: "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87")
+
     static func catalogFile(in folder: UUID) -> File? {
         switch folder {
+        case liquidFolder: liquid8
+        case gemmaFolder: gemma4E4
         case GGUFPhoneModel.miniCPMFolder: miniCPM
         case Qwen35HauhauCS.folder: qwenHauhau
         case Dolphin8B.folder: dolphin8B

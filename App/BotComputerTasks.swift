@@ -69,9 +69,9 @@ extension BotComputerDesk {
                         }
                     }.frame(minHeight: 44).disabled(store.busy)
                     if let taskModel, !localTaskModel(taskModel) {
-                        FadedDetailText("Opgaven og eventuelle bilag sendes til OpenRouter. Kun gratis adgang bruges. PC’en gemmer resultatet i agentens arbejdsrum.")
+                        FadedDetailText("Opgave og bilag sendes til OpenRouter med gratis adgang. PC’en gemmer svaret i bottens arbejdsrum.")
                     } else if taskModel != nil {
-                        FadedDetailText("Modellen kører lokalt på PC’en. Resultatet gemmes i agentens arbejdsrum.")
+                        FadedDetailText("Køres på PC’en og gemmes i bottens arbejdsrum.")
                     }
                 }
                 FadedSecondaryButton("Hverdagsværktøjer", icon: "wrench.and.screwdriver") { showEverydayTools = true }
@@ -115,10 +115,10 @@ extension BotComputerDesk {
                     .frame(minHeight: 44)
                 }
                 if phoneKind == nil && webSearch {
-                    FadedDetailText("PC’en søger ud fra opgaven og viser links til de kilder, agenten brugte.")
+                    FadedDetailText("PC’en søger og viser kilderne.")
                 } else if phoneKind == nil {
                     if taskContext != nil {
-                        FadedDetailText("Ét opslag følger kun denne opgave. Adgangen udløber efter 30 minutter i køen.")
+                        FadedDetailText("Gælder kun én opgave. Udløber efter 30 minutter i kø.")
                         FadedSecondaryButton("Fjern opslag", icon: "xmark") {
                             taskContext = nil
                             store.forgetDraft()
@@ -208,7 +208,7 @@ extension BotComputerDesk {
                 if job.phoneKind != nil {
                     Text(result).foregroundStyle(palette.secondary)
                 } else {
-                    DisclosureGroup("Læs resultat") {
+                    MusePanel("Læs resultat", icon: "desktopcomputer") {
                         Text(result).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         Button("Kopiér resultat", systemImage: "doc.on.doc") {
                             UIPasteboard.general.string = result
@@ -217,7 +217,7 @@ extension BotComputerDesk {
                 }
             }
             if let sources = job.webSources, !sources.isEmpty {
-                DisclosureGroup("Kilder · \(sources.count)") {
+                MusePanel("Kilder · \(sources.count)", icon: "globe") {
                     ForEach(sources) { source in
                         if ["http", "https"].contains(source.url.scheme ?? ""), source.url.host != nil,
                            source.url.user == nil, source.url.password == nil {

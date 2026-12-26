@@ -9,6 +9,34 @@ import PhotosUI
 import SwiftUI
 import UIKit
 import Vision
+import CoreML
+
+private func performLocalVision(_ requests: [VNRequest], data: Data) throws {
+    let handler = VNImageRequestHandler(data: data, options: [:])
+    var changed = false
+    for request in requests {
+        guard let stages = try? request.supportedComputeStageDevices else { continue }
+        for (stage, devices) in stages {
+            for device in devices {
+                if case .neuralEngine = device {
+                    request.setComputeDevice(device, for: stage)
+                    changed = true
+                    break
+                }
+            }
+        }
+    }
+    do { try handler.perform(requests) }
+    catch {
+        guard changed, !Task.isCancelled, !LocalCompute.economical else { throw error }
+        for request in requests {
+            if let stages = try? request.supportedComputeStageDevices {
+                for stage in stages.keys { request.setComputeDevice(nil, for: stage) }
+            }
+        }
+        try VNImageRequestHandler(data: data, options: [:]).perform(requests)
+    }
+}
 
 extension LumiChatImageRequest {
     // A single attachment can be either a question about a photo or an edit of it.
@@ -389,7 +417,7 @@ private enum LocalImageText {
             textRequest.recognitionLevel = .accurate
             textRequest.automaticallyDetectsLanguage = true
             let imageRequest = VNClassifyImageRequest()
-            try VNImageRequestHandler(data: data, options: [:]).perform([textRequest, imageRequest])
+            try performLocalVision([textRequest, imageRequest], data: data)
             try Task.checkCancellation()
             let text = textRequest.results?.prefix(80).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n") ?? ""
             let labels = imageRequest.results?.filter { $0.confidence >= 0.4 }.prefix(3).map(\.identifier) ?? []

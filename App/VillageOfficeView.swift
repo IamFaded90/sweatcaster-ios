@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import PhoneAgentCore
 
 struct VillageMemorial: Codable, Identifiable, Equatable {
     let id: UUID
@@ -93,6 +94,60 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
     @State private var confirmRetirement = false
 
     @State private var selectedTask: VillageDeskIdentity.TaskTarget?
+    @ObservedObject private var coordinator = PhoneAgentCoordinator.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    private var accent: Color { palette.isNormal ? palette.lime : palette.iris }
+
+    private func task(for bot: VillageLifeBot) -> AgentRecord? {
+        guard let owner = UUID(uuidString: bot.id), !bot.isVillageOnly else { return nil }
+        return AgentWorkProjection.latest(owner: owner, tasks: coordinator.records)
+    }
+
+    // A village pose (including local practice) is never evidence of a real job.
+    private func worker(_ bot: VillageLifeBot, index: Int) -> PixelOfficeWorker {
+        let owner = UUID(uuidString: bot.id)
+        let job = owner.flatMap { SimulationEngine.shared.activeJobs[$0] }
+        let record = task(for: bot)
+        var state: PixelOfficeWorker.Status = .idle
+        var source = ""
+        if job == .running {
+            state = .working
+            source = "PC"
+        } else if let record, record.state != .completed {
+            source = record.cloudProvider == nil ? "iPhone" : "Cloud"
+            switch record.state {
+            case .queued: state = .queued
+            case .running: state = record.executing ? .working : .waiting
+            case .paused: state = .paused
+            case .awaitingApproval: state = .approval
+            case .needsHelp: state = .needsHelp
+            case .completed: state = .completed
+            }
+        } else if job == .queued {
+            state = .queued
+            source = "PC"
+        } else if record?.state == .completed {
+            state = .completed
+        }
+        return PixelOfficeWorker(id: bot.id, name: VillageDeskIdentity.title(for: bot, in: bots),
+                                 specialty: source, colorIndex: index, status: state)
+    }
+
+    private var stations: some View {
+        ScrollView {
+            PixelOfficeView(workers: bots.enumerated().map { worker($0.element, index: $0.offset) },
+                            isVisible: true) { selected in
+                if let bot = bots.first(where: { $0.id == selected.id }) { onOpenComputer(bot) }
+            }
+            .padding(FadedSpacing.edge)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
+        }
+        .background { FadedBackground(variant: .village) }
+        .navigationTitle("Botkontor")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 
     private var filteredBots: [VillageLifeBot] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -105,7 +160,9 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                creatorCard
+                NavigationLink { stations } label: { creatorCard }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Åbn botsenes arbejdsstationer")
                 AgentRoomShortcut(bots: bots, openProfile: onOpenProfile)
                 NavigationLink {
                     VillageHexOffice(bots: bots, openProfile: onOpenProfile,
@@ -125,9 +182,6 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
                 Text("Personlige computere")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
-                Text("Hver bot har sit eget rum, også når PC’en er slukket.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 TextField("Find en bot", text: $search)
                     .textInputAutocapitalization(.never)
                     .padding(12)
@@ -145,9 +199,6 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
                 }
                 .buttonStyle(.plain)
                 .fadedGlassSurface(radius: FadedRadius.medium)
-                Text("Nyt liv begynder ungt · voksen efter 7 dage · minder bliver i landsbyen")
-                    .font(.caption)
-                    .foregroundStyle(palette.secondary)
 
                 LazyVStack(spacing: 10) {
                     ForEach(filteredBots) { bot in
@@ -185,6 +236,7 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
 
     private func officeBotRow(_ bot: VillageLifeBot) -> some View {
         let title = VillageDeskIdentity.title(for: bot, in: bots)
+        let desk = worker(bot, index: 0)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 let figure = VillageAssets.newArtName(name: bot.displayName, id: bot.id)
@@ -199,16 +251,15 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
                     if let id = UUID(uuidString: bot.id) {
                         Text(VillageHistory.shared.ageLabel(for: id))
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(FadedBrand.mint)
+                            .foregroundStyle(accent)
                     }
                     Text(title).font(FadedTypography.section).lineLimit(2)
-                    Text(bot.poseLabel + " · " + bot.zoneID.title)
-                        .font(.caption)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(2)
-                    if bot.pcJobRunning, let live = bot.pcLiveLabel {
-                        Text(live).font(.caption2).foregroundStyle(FadedBrand.mint).lineLimit(1)
-                    }
+                    Label(desk.specialty.isEmpty ? desk.status.title : desk.specialty + " · " + desk.status.title,
+                          systemImage: desk.status.symbol)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(desk.status.animates ? accent : palette.secondary)
+                        .contentTransition(.opacity)
+                        .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.22), value: desk.status)
                 }
                 Spacer(minLength: 0)
             }
@@ -230,18 +281,18 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
                     Label("Computer", systemImage: "desktopcomputer")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(palette.isDark ? FadedBrand.mint : palette.text)
+                        .foregroundStyle(accent)
                 }
                 .buttonStyle(.plain)
-                .fadedGlassSurface(radius: FadedRadius.medium, tint: FadedBrand.mint.opacity(0.16),
-                                   border: FadedBrand.mint.opacity(0.45))
+                .fadedGlassSurface(radius: FadedRadius.medium, tint: accent.opacity(0.12),
+                                   border: accent.opacity(0.4))
                 .accessibilityLabel("Åbn computer for \(title)")
             }
-            if let owner = UUID(uuidString: bot.id), let task = bot.phoneTaskID {
+            if let record = task(for: bot) {
                 Button {
-                    selectedTask = .init(owner: owner, id: task)
+                    selectedTask = .init(owner: record.owner, id: record.id)
                 } label: {
-                    Label("Se opgaven", systemImage: "checklist")
+                    Label(record.state == .completed ? "Seneste opgave" : "Se opgaven", systemImage: "checklist")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
@@ -275,22 +326,20 @@ struct VillageMemorial: Codable, Identifiable, Equatable {
                         .accessibilityLabel("Skaberen")
                 }
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("DIG / SKABEREN").font(.caption2.weight(.bold)).foregroundStyle(FadedBrand.mint)
-                    Text("Her begynder livet.").font(.title3.weight(.semibold))
-                    Text("Dit kontor · dit værksted · din landsby")
-                        .font(.caption).foregroundStyle(palette.secondary)
+                    Text("Dit botkontor").font(.title3.weight(.semibold)).foregroundStyle(palette.text)
+                    Text(bots.count == 1 ? "1 bot" : "\(bots.count) bots").font(.caption).foregroundStyle(palette.secondary)
                 }
                 Spacer(minLength: 0)
             }
             VillageInteriorArtwork(name: "office-slice", label: "Skaberens værksted")
                 .frame(height: 180)
             HStack {
-                Text("SKABERVÆRKSTEDET")
+                Label("Åbn arbejdsstationer", systemImage: "desktopcomputer")
                 Spacer()
-                Text("\(bots.count) levende · \(VillageHistory.shared.memorials.count) minder")
+                Image(systemName: "chevron.right")
             }
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(palette.secondary)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(accent)
         }
         .padding(16)
         .fadedGlassSurface(radius: FadedRadius.card)
@@ -378,7 +427,7 @@ private struct VillageCreationScene: View {
                     FadedCard {
                         HStack(spacing: 14) {
                             Image(systemName: "leaf.fill")
-                                .font(.title2).foregroundStyle(FadedBrand.mint)
+                                .font(.title2).foregroundStyle(palette.iris)
                                 .frame(width: 48, height: 58)
                                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 12))
                             VStack(alignment: .leading, spacing: 4) {
@@ -444,7 +493,7 @@ private struct VillageCreationScene: View {
                                     Text(bot.specialtyTitle).font(.caption).foregroundStyle(palette.secondary)
                                 }
                                 Spacer()
-                                Image(systemName: "arrow.right").foregroundStyle(FadedBrand.mint)
+                                Image(systemName: "arrow.right").foregroundStyle(palette.iris)
                             }
                             .frame(minHeight: 44)
                         }

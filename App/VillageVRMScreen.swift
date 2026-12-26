@@ -61,26 +61,34 @@ import WebKit
                     if let failure { FadedDetailText(failure) }
                     if let voiceNotice = pcVoiceTest.notice { FadedDetailText(voiceNotice) }
                     if fileTask != nil { ProgressView("Læser figuren…") }
-                    Button("Vælg VRM fra Filer", systemImage: "square.and.arrow.down") { picker = true }
-                        .frame(minHeight: 44)
+                    Button { picker = true } label: {
+                        MuseControlLabel(title: "Vælg VRM fra Filer", icon: "archivebox")
+                    }.buttonStyle(MusePress())
                         .disabled(fileTask != nil || model?.source == .candidate)
                     if portraitName != nil, !hasCustomFigure, fileTask == nil, model?.source != .candidate {
-                        Button(model?.source == .sample ? "Tilbage til \(bot.name)" : "Prøv 3D-demoen Orbit") {
+                        Button {
                             failure = nil
                             load(preferSample: model?.source != .sample)
-                        }.frame(minHeight: 44)
+                        } label: {
+                            MuseControlLabel(title: model?.source == .sample ? "Tilbage til \(bot.name)" : "Prøv 3D-demoen Orbit", icon: "viewfinder")
+                        }.buttonStyle(MusePress())
                     }
                     if model?.source == .bundled {
-                        Button("Vis det animerede portræt") { load(preferPortrait: true) }.frame(minHeight: 44)
+                        Button { load(preferPortrait: true) } label: {
+                            MuseControlLabel(title: "Vis det animerede portræt", icon: "photo.fill")
+                        }.buttonStyle(MusePress())
                     } else if model == nil, !hasCustomFigure, let portraitName, VillageVRMLibrary.portraitURL(portraitName) != nil {
-                        Button("Vis 3D-portrættet") { load() }.frame(minHeight: 44)
+                        Button { load() } label: {
+                            MuseControlLabel(title: "Vis 3D-portrættet", icon: "photo.fill")
+                        }.buttonStyle(MusePress())
                     }
                     if hasCustomFigure {
-                        Button(model?.source == .sample ? "Vis min figur" : "Vis prøvefiguren Orbit") {
+                        Button {
                             failure = nil
                             load(preferSample: model?.source != .sample)
-                        }
-                        .frame(minHeight: 44)
+                        } label: {
+                            MuseControlLabel(title: model?.source == .sample ? "Vis min figur" : "Vis prøvefiguren Orbit", icon: "viewfinder")
+                        }.buttonStyle(MusePress())
                         .disabled(fileTask != nil || model?.source == .candidate)
                         Button("Fjern min figur", role: .destructive) { promptRemove = true }
                             .frame(minHeight: 44)
@@ -107,10 +115,15 @@ import WebKit
     }
 
     private var speechButton: some View {
-        Button(isPreviewing ? "Stop oplæsning" : "Prøv agentens stemme",
-               systemImage: isPreviewing ? "stop.fill" : "speaker.wave.2",
-               action: previewSpeech)
-            .frame(minHeight: 44)
+        Button(action: previewSpeech) {
+            if isPreviewing {
+                Label("Stop oplæsning", systemImage: "stop.fill")
+                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                    .contentShape(Rectangle())
+            } else {
+                MuseControlLabel(title: "Prøv agentens stemme", icon: "speaker.wave.2")
+            }
+        }.buttonStyle(MusePress())
     }
 
     private func playback(_ model: Selection) -> some View {

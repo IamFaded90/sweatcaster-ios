@@ -20,9 +20,11 @@ import UniformTypeIdentifiers
     var body: some View {
         Form {
             Section("Sikkerhedskopi") {
-                FadedDetailText("Gem almindelige chats, noter, bots, gemte Code Bot-faner, indstillinger, videojob i kø og dit modelvalg.")
-                FadedDetailText("ZIP-filen indeholder personligt indhold. Gem den et sted, du stoler på. Privat Studio, adgangsnøgler og downloadede modeller følger ikke med.")
-                FadedDetailText("En kopi med videojob indeholder deres lokale PC-adresser, så de kan vises det rigtige sted.")
+                MusePanel("Hvad kommer med?", icon: "archivebox") {
+                    FadedDetailText("Chats, noter, bots, Code Bot-faner, indstillinger, videojob i kø og modelvalg.")
+                    FadedDetailText("Privat studie, nøgler og hentede modeller er udeladt.")
+                }
+                FadedDetailText("Gem kopien sikkert. Den indeholder personlige data og evt. videojobbenes PC-adresser.")
                 FadedPrimaryButton(creatingBackup ? "Opretter backup…" : "Opret backup", icon: "square.and.arrow.up") {
                     failure = nil
                     creatingBackup = true
@@ -31,11 +33,12 @@ import UniformTypeIdentifiers
                 if creatingBackup { ProgressView("Pakker dine lokale data…") }
             }.museRowSurface()
             Section("Gendan") {
-                FadedDetailText("Vælg en ZIP-fil fra FadedAI, og beslut, om den skal flettes ind eller erstatte de valgte data på telefonen.")
-                FadedSecondaryButton("Vælg backupfil", icon: "folder") {
+                FadedDetailText("Du vælger selv, hvad der skal flettes eller erstattes.")
+                Button {
                     failure = nil
                     choosingFile = true
-                }
+                } label: { MuseControlLabel(title: "Vælg backupfil", icon: "folder") }
+                .buttonStyle(MusePress())
                 .disabled(creatingBackup)
             }.museRowSurface()
             if let failure {

@@ -78,21 +78,24 @@ struct ClaudeCompactionListView: View {
     var body: some View {
         List {
             Section("Sådan virker det") {
-                Text("Når en samtale bliver lang, samles den ældre del i et struktureret resumé, hvor beslutninger, aftaler og åbne opgaver bevares. De oprindelige beskeder og kvitteringer slettes aldrig.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Text("Resuméerne oprettes af chatmotoren, når en samtale passerer længdegrænsen. Den tilkobling er Codex' del og er ikke aktiv endnu — derfor kan listen være tom, selv efter lange samtaler.")
-                    .font(.callout).foregroundStyle(.secondary)
+                Label("Automatiske resuméer er endnu ikke koblet til chatten.", systemImage: "info.circle")
+                    .font(.callout)
+                MusePanel("Hvad indeholder et resumé?", icon: "bubble.left.and.bubble.right") {
+                    Text("Beslutninger, aftaler og åbne opgaver fra en længere samtale. De oprindelige beskeder og kvitteringer bevares.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }.museRowSurface()
             Section("Gemte resumeer") {
                 if book.summaries.isEmpty {
-                    Text("Ingen resuméer endnu. De opstår, når en samtale bliver lang nok til at blive samlet.")
+                    Text("Ingen gemte resuméer.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(book.summaries.sorted { $0.createdAt > $1.createdAt }) { summary in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(summary.createdAt.formatted(date: .abbreviated, time: .shortened)).font(.headline)
-                        Text("\(summary.coveredMessages) beskeder · \(summary.decisions.count) beslutninger · \(summary.commitments.count) aftaler · \(summary.openTaskKeys.count) åbne opgaver")
-                            .font(.caption).foregroundStyle(.secondary)
+                    MusePanel(summary.createdAt.formatted(date: .abbreviated, time: .shortened), icon: "doc.richtext") {
+                        Label("\(summary.coveredMessages) beskeder", systemImage: "bubble.left")
+                        Label("\(summary.decisions.count) beslutninger", systemImage: "checkmark.circle")
+                        Label("\(summary.commitments.count) aftaler", systemImage: "calendar")
+                        Label("\(summary.openTaskKeys.count) åbne opgaver", systemImage: "checklist")
                     }
                 }
             }.museRowSurface()
@@ -187,8 +190,9 @@ enum ClaudeCheckpointStore {
                         Text("Bot · " + String(job.owner.uuidString.prefix(8))).font(.caption)
                         Text(job.message).font(.callout)
                         if jobs.canResume(job, api: api) {
-                            Button("Hent status på PC") { jobs.resume(job, api: api) }
-                                .buttonStyle(.bordered).frame(minHeight: 44)
+                            Button { jobs.resume(job, api: api) } label: {
+                                MuseControlLabel(title: "Hent status på PC", icon: "desktopcomputer")
+                            }.buttonStyle(MusePress())
                         } else {
                             Text("Forbind til den PC, hvor sangen blev startet.").font(.caption)
                         }
@@ -208,8 +212,10 @@ enum ClaudeCheckpointStore {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if !checkpoint.partialReceiptIDs.isEmpty {
-                            Text("Delresultater: \(checkpoint.partialReceiptIDs.joined(separator: ", "))")
-                                .font(.caption).foregroundStyle(.secondary)
+                            MusePanel("Delresultater · \(checkpoint.partialReceiptIDs.count)", icon: "doc.on.doc") {
+                                Text(checkpoint.partialReceiptIDs.joined(separator: "\n"))
+                                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
                         }
                         Button("Ryd kontrolpunkt", role: .destructive) {
                             book.remove(taskID: checkpoint.taskID)

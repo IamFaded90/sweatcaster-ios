@@ -27,7 +27,8 @@ import SwiftUI
                     if !query.isEmpty && !(3...500).contains(query.trimmingCharacters(in: .whitespacesAndNewlines).count) {
                         FadedDetailText("Skriv mellem 3 og 500 tegn for at søge.")
                     }
-                    Button("Søg på PC’en", systemImage: "magnifyingglass", action: search)
+                    Button(action: search) { MuseControlLabel(title: "Søg på PC’en", icon: "desktopcomputer") }
+                        .buttonStyle(MusePress())
                         .frame(minHeight: 44)
                         .disabled(loading != nil || !(3...500).contains(query.trimmingCharacters(in: .whitespacesAndNewlines).count))
                     if loading != nil { ProgressView("Læser på PC’en…") }

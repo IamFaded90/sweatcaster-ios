@@ -24,7 +24,9 @@ import UIKit
             List {
                 Section("Find en person på din iPhone") {
                     TextField("Navn på kontakt", text: $query).textInputAutocapitalization(.words)
-                    Button("Søg i Kontakter", systemImage: "person.crop.circle.badge.magnifyingglass") { search() }.frame(minHeight: 44).disabled(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button { search() } label: {
+                        MuseControlLabel(title: "Søg i Kontakter", icon: "person.2")
+                    }.buttonStyle(MusePress()).disabled(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if busy { ProgressView("Læser matchende kontakter…"); Button("Stop") { operation?.cancel() } }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                     if denied {

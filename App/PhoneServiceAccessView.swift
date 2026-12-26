@@ -41,7 +41,9 @@ import UIKit
     var body: some View {
         List {
             Section("Lås") {
-                Toggle("Kræv Face ID eller Touch ID for denne side", isOn: biometricLockBinding)
+                Toggle(isOn: biometricLockBinding) {
+                    MuseControlLabel(title: "Kræv Face ID eller Touch ID", icon: "lock.shield")
+                }
                 if isLocked {
                     Text("Siden er låst. Oplås for at se adgang pr. AI.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -50,17 +52,17 @@ import UIKit
                         .frame(minHeight: 44)
                 } else if biometricLockEnabled {
                     // QoL 19.3: låsestatus som tekst, ikke kun som ikon/tilstand.
-                    Text("Låst op med Face ID eller Touch ID. Siden låser igen, når appen går i baggrunden.")
+                    Text("Låst op. Siden låser igen, når appen bliver inaktiv.")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let biometricError { Text(biometricError).font(.footnote).foregroundStyle(.secondary) }
                 }
-            }
+            }.museRowSurface()
             if !isLocked {
             Section {
                 link(ChatView.mainPreferenceOwnerID, "FadedAI", "Almindelig chat")
             } footer: {
-                Text("Adgang gælder den valgte AIs iPhone-opgaver. Du godkender stadig ændringer i kalenderen og dine påmindelser særskilt.")
-            }
+                Text("Adgang gælder kun denne AI på iPhone. Ændringer i kalender og påmindelser kræver særskilt godkendelse.")
+            }.museRowSurface()
             Section("Mine AI’er") {
                 let profiles = VillageBot.list(from: data.villageBots)
                 ForEach(profiles.filter { $0.id != VillageBot.lumiID && $0.id != ChatView.mainPreferenceOwnerID }, id: \.id) { bot in
@@ -70,7 +72,7 @@ import UIKit
                 ForEach(archived.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
                     link(id, "Arkiveret AI", "Fjern gemt adgang · " + id.uuidString.prefix(8))
                 }
-            }
+            }.museRowSurface()
             }
         }
         .scrollContentBackground(.hidden)
@@ -130,7 +132,7 @@ import UIKit
             PhoneServiceOwnerView(owner: owner, name: name)
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(name).font(.headline)
+                MuseControlLabel(title: name, icon: owner == ChatView.mainPreferenceOwnerID ? "bubble.left" : "person")
                 Text(detail).font(.caption).foregroundStyle(.secondary)
                 if agent.records.contains(where: { $0.owner == owner && PhoneServiceAccess.eligible($0) != nil }) {
                     Label("Venter på adgang", systemImage: "key").font(.footnote)
@@ -162,16 +164,16 @@ import UIKit
     var body: some View {
         List {
             Section("iPhone-opgaver") {
-                NavigationLink("Værktøjer og adgang") { PhoneToolPermissionsView(owner: owner) }
-                NavigationLink("Andre tilsluttede konti") {
+                MuseRoute("Værktøjer og adgang", icon: "lock.shield") { PhoneToolPermissionsView(owner: owner) }
+                MuseRoute("Andre tilsluttede konti", icon: "person.2") {
                     AgentConnectionPermissionsView().environment(\.connectionOwner, owner)
                 }
-                Text("Vælg en tjeneste i den opgave, hvor du skal bruge den. Telefonens egne tilladelser og dine valg for hvert værktøj gælder stadig.")
+                Text("Giv adgang i opgaven. Dine valg for hvert værktøj og iPhones tilladelser gælder stadig.")
                     .font(.footnote).foregroundStyle(.secondary)
                 ForEach(AgentReadService.allCases, id: \.self) { service in
                     serviceRow(service)
                 }.id(refreshID)
-            }
+            }.museRowSurface()
             let waiting = tasks.filter { PhoneServiceAccess.eligible($0) != nil }
             if !waiting.isEmpty {
                 Section("Venter på adgang") {
@@ -184,7 +186,7 @@ import UIKit
                 // 19B: historikken skelner mellem TILLADT (en adgang, du
                 // har givet — se tjenesterne ovenfor) og UDFØRT (et kald,
                 // opgaven faktisk har lavet, med eget udfald herunder).
-                Text("Tilladt og udført er to forskellige ting: »Tilladt« er adgangen ovenfor. Herunder ser du kun det, der faktisk er udført, og om resultatet kunne bekræftes.")
+                Text("Ovenfor ser du, hvad du har tilladt. Her ser du, hvad AI’en har gjort, og om resultatet blev bekræftet.")
                     .font(.footnote).foregroundStyle(.secondary)
                 let activity = tasks.filter { !results($0).isEmpty }
                 if activity.isEmpty { Text("Ingen registrerede tjenestekald.").foregroundStyle(.secondary) }
@@ -263,7 +265,7 @@ import UIKit
         let saved = PhoneServiceAccess.saved(owner, service)
         let temporary = PhoneServiceAccess.hasTemporary(owner, service)
         VStack(alignment: .leading, spacing: 4) {
-            Text(service.title).font(.headline)
+            MuseControlLabel(title: service.title, icon: serviceIcon(service))
             ServiceSystemPermission(service: service)
             if let saved {
                 Text("Fast · lokal model" + (saved.account.map { " · …" + String($0.suffix(6)) } ?? ""))
@@ -277,6 +279,15 @@ import UIKit
             }
         }.font(.subheadline)
     }
+    private func serviceIcon(_ service: AgentReadService) -> String {
+        switch service {
+        case .gmail: "envelope"
+        case .calendar: "calendar"
+        case .contacts: "person.2"
+        case .reminders: "list.bullet.clipboard"
+        @unknown default: "lock.shield"
+        }
+    }
 }
 
 @MainActor struct GmailStatusActions: View {
@@ -285,10 +296,13 @@ import UIKit
     @State private var permissions = false
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button(AgentInternetTools.phoneMailAvailable ? "Se Gmail-konti" : "Forbind Gmail",
-                   systemImage: "envelope") { setup = true }
+            Button { setup = true } label: {
+                MuseControlLabel(title: AgentInternetTools.phoneMailAvailable ? "Se Gmail-konti" : "Forbind Gmail", icon: "envelope")
+            }
                 .sheet(isPresented: $setup) { AgentConnectSheet(toolkit: "gmail") }
-            Button("Værktøjer og adgang", systemImage: "key") { permissions = true }
+            Button { permissions = true } label: {
+                MuseControlLabel(title: "Værktøjer og adgang", icon: "lock.shield")
+            }
                 .sheet(isPresented: $permissions) {
                     NavigationStack {
                         PhoneServiceOwnerView(owner: owner, name: "Denne AI")
@@ -409,9 +423,9 @@ import UIKit
                       systemImage: "person.crop.circle.badge.questionmark").font(.footnote)
             }
             if let problem { Text(problem).font(.footnote).foregroundStyle(.secondary) }
-            Button(accounts.isEmpty && !connection.enabled ? "Forbind Gmail" : "Vælg konto og adgang",
-                   systemImage: "person.crop.circle") { showOptions = true }
-                .buttonStyle(.bordered).frame(minHeight: 44).disabled(approving)
+            Button { showOptions = true } label: {
+                MuseControlLabel(title: accounts.isEmpty && !connection.enabled ? "Forbind Gmail" : "Vælg konto og adgang", icon: "envelope")
+            }.buttonStyle(MusePress()).disabled(approving)
         }
         .privacySensitive()
         .sheet(isPresented: $showOptions, onDismiss: cancelAttempt) {
@@ -427,8 +441,13 @@ import UIKit
                                 selected = id
                                 problem = nil
                             } label: {
-                                Label(label(id), systemImage: current == id ? "checkmark.circle.fill" : "circle")
-                            }.disabled(approving)
+                                HStack {
+                                    MuseControlLabel(title: label(id), icon: "envelope")
+                                    Image(systemName: current == id ? "checkmark.circle.fill" : "circle")
+                                        .font(.title2).accessibilityHidden(true)
+                                }
+                            }.buttonStyle(MusePress()).disabled(approving)
+                                .accessibilityAddTraits(current == id ? .isSelected : [])
                         }
                         if checking { ProgressView("Kontrollerer Gmail-konto …") }
                         if approving { ProgressView("Bekræfter adgang …") }
@@ -444,11 +463,11 @@ import UIKit
                     }.museRowSurface()
                     Section("Forbindelser") {
                         if task.pending?.tool != "parcel_status" {
-                            NavigationLink("Forbind eller skift Google-konto") {
+                            MuseRoute("Forbind eller skift Google-konto", icon: "envelope") {
                                 PhoneDirectConnectionsView(serviceID: "gmail")
                             }
                         }
-                        NavigationLink("Forbind eller skift Gmail via Composio") {
+                        MuseRoute("Forbind eller skift Gmail via Composio", icon: "link") {
                             ScrollView {
                                 CatalogAccounts(toolkit: "gmail", title: "Gmail", api: nil, session: session).padding()
                             }
@@ -461,9 +480,11 @@ import UIKit
                             }
                         }
                         if connection.enabled {
-                            Button("Kontrollér Composio-konto igen") { checkComposio() }.disabled(checking)
+                            Button { checkComposio() } label: {
+                                MuseControlLabel(title: "Tjek Composio-konto igen", icon: "network")
+                            }.buttonStyle(MusePress()).disabled(checking)
                         }
-                    }.disabled(approving)
+                    }.museRowSurface().disabled(approving)
                 }.musePageSurface()
                 .privacySensitive()
                 .navigationTitle("Gmail")
@@ -583,7 +604,7 @@ import UIKit
     var body: some View {
         List {
             Section {
-                Text(ownerName).font(.headline)
+                MuseControlLabel(title: ownerName, icon: "person")
                 Text(task.goal)
                 if let pending = task.pending {
                     Text(PhoneAgentTools.specs.first { $0.name == pending.tool }?.title ?? pending.tool).font(.subheadline.bold())
@@ -592,7 +613,7 @@ import UIKit
                 if let provider = task.cloudProvider {
                     Label("Resultatet indgår i samtalen med \(provider).", systemImage: "icloud")
                 } else { Label("Modellen kører på iPhone", systemImage: "iphone") }
-            }
+            }.museRowSurface()
             // 19A + 19E (Runde B): præcis hvad der kan forlade telefonen,
             // vist FØR der gives samtykke — ikke først bagefter.
             Section("Hvad der kan forlade telefonen") {
@@ -603,20 +624,24 @@ import UIKit
                     Text("Intet forlader telefonen ved denne adgang. Modellen kører på iPhone, og \(service.title) læses kun på telefonen.")
                     Text("Der sendes ingen mails, og intet ændres ved en læsning.")
                 }
-            }
-            Section("Adgang i iOS") { ServiceSystemPermission(service: service) }
+            }.museRowSurface()
+            Section("Adgang i iOS") { ServiceSystemPermission(service: service) }.museRowSurface()
             Section {
                 Text("Denne AI kan læse \(service.title) via dine tilladte værktøjer. En ændring kræver stadig særskilt godkendelse.")
                 if let problem { Text(problem).foregroundStyle(.secondary) }
-                Button("Kun denne opgave · fortsæt") { allow(false) }
+                Button { allow(false) } label: {
+                    MuseControlLabel(title: "Kun denne opgave · fortsæt", icon: "clock")
+                }.buttonStyle(MusePress())
                 if task.cloudProvider == nil {
-                    Button("Tillad fremover på iPhone · fortsæt") { allow(true) }
+                    Button { allow(true) } label: {
+                        MuseControlLabel(title: "Tillad fremover på iPhone · fortsæt", icon: "lock.shield")
+                    }.buttonStyle(MusePress())
                 }
             } header: {
                 Text("Læsning i iPhone-opgaver")
             } footer: {
                 Text("Midlertidig adgang udløber ved afslutning, en ny revision eller genstart. Fjern fast adgang i Forbindelser → Adgang og aktivitet.")
-            }
+            }.museRowSurface()
         }
         .scrollContentBackground(.hidden)
         .background { FadedBackground() }

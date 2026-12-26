@@ -13,6 +13,9 @@ struct ArcadeView: View {
     let onBack: () -> Void
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorSchemeContrast) private var heroContrast
+    @Environment(\.accessibilityReduceTransparency) private var solidHero
+    private var openHero: Bool { palette.theme == .faded && heroContrast != .increased && !solidHero }
     @ObservedObject private var library = ArcadeLibrary.shared
     @State private var showImport = false
     @State private var showBrowser = false
@@ -51,21 +54,27 @@ struct ArcadeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                    if palette.isNormal && searchTerm.isEmpty { arcadeHero }
+                    if searchTerm.isEmpty { arcadeHero }
+                    let showcase = palette.theme == .faded && searchTerm.isEmpty
+                    let showClips = searchTerm.isEmpty && selectedConsole == nil && !favoritesOnly
+                    if showcase {
+                        consoleShelf
+                        if showClips { StudioRecentClips(compact: true) }
+                    }
                     librarySearch
                     HStack(spacing: 10) {
                         FadedPrimaryButton("Find spil", icon: "globe") { showBrowser = true }
                         FadedSecondaryButton("Importér spil", icon: "folder") { showImport = true }
                     }.disabled(library.importing)
                     libraryStatus
-                    if searchTerm.isEmpty {
-                        if !palette.isNormal { arcadeHero }
-                        consoleShelf
-                    }
+                    if searchTerm.isEmpty && !showcase { consoleShelf }
                     if !loadingLibrary && library.games.isEmpty { importInfo }
                     gameShelf
                     if !searchTerm.isEmpty { consoleShelf }
                     if let selectedConsole { consoleProfileCard(selectedConsole) }
+                    if showClips && !showcase {
+                        StudioRecentClips(compact: true)
+                    }
                 }
                 .frame(maxWidth: 740)
                 .padding(FadedSpacing.edge)
@@ -74,7 +83,7 @@ struct ArcadeView: View {
             .refreshable { await refreshLibrary() }
             .scrollDismissesKeyboard(.interactively)
             .background { FadedBackground(variant: .arcade) }.foregroundStyle(palette.text)
-            .navigationTitle("Arkade").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Arkade").navigationBarTitleDisplayMode(palette.theme == .faded ? .large : .inline)
             .navigationBarBackButtonHidden(true).toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Tilbage", systemImage: "chevron.left", action: onBack) }
@@ -161,7 +170,7 @@ struct ArcadeView: View {
     }
 
     @ViewBuilder private var arcadeHero: some View {
-        if palette.isNormal && currentGame == nil && selectedConsole == nil {
+        if currentGame == nil && selectedConsole == nil {
             MuseIllustratedHeader("Spil.\nVind.\nGentag.", pose: .arcade)
         } else {
             libraryHero
@@ -172,10 +181,39 @@ struct ArcadeView: View {
         VStack(alignment: .leading, spacing: 12) {
             if currentGame != nil { Text("Spil videre").font(.title2.bold()) }
             VStack(alignment: .leading, spacing: 12) {
-                if let bytes = resumeInfo?.image, let image = UIImage(data: bytes) {
-                    Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: 208)
-                        .background(Color.black).clipShape(RoundedRectangle(cornerRadius: 16))
+                if let currentGame, let bytes = resumeInfo?.image, let image = UIImage(data: bytes) {
+                    Button { play(currentGame) } label: {
+                        Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: 208)
+                            .background(Color.black).clipShape(RoundedRectangle(cornerRadius: 16))
+                            .overlay {
+                                Image(systemName: "play.fill").font(.title2).foregroundStyle(.white)
+                                    .padding(14).background(.black.opacity(0.65), in: Circle())
+                            }
+                    }.buttonStyle(MusePress()).accessibilityLabel("Fortsæt " + currentGame.title)
+                    heroTitle
+                } else if palette.theme == .faded, let currentGame {
+                    Button { play(currentGame) } label: {
+                        Color.black.frame(height: openHero ? 228 : 190)
+                            .overlay {
+                                if let scene = MusePlace.arcade.darkArtwork {
+                                    scene.resizable().scaledToFill().opacity(openHero ? 0.85 : 0.55)
+                                }
+                            }.clipped()
+                            .mask {
+                                if openHero {
+                                    LinearGradient(colors: [.clear, .black, .black, .black, .clear], startPoint: .top, endPoint: .bottom)
+                                } else { Color.black }
+                            }
+                            .overlay {
+                                ArcadeCover(game: currentGame)
+                                    .id(currentGame.id)
+                                    .frame(maxWidth: 162, maxHeight: 166)
+                                    .shadow(color: .black.opacity(0.6), radius: 8, y: 4)
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                    }.buttonStyle(MusePress())
+                        .accessibilityLabel((resumeInfo == nil ? "Spil igen · " : "Fortsæt · ") + currentGame.title)
                     heroTitle
                 } else if currentGame != nil || selectedConsole != nil {
                     HStack { heroTitle; Spacer(); heroIcon }
@@ -201,12 +239,13 @@ struct ArcadeView: View {
                     }
                 }
             }
-            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(openHero ? 0 : 14).frame(maxWidth: .infinity, alignment: .leading)
             // UX S10 (Plan 5): hjørneradius som FadedRadius-token i stedet for 24.
             .foregroundStyle(palette.isNormal ? palette.card : palette.text)
             .background {
                 let base = palette.isNormal ? palette.text : palette.card
                 let glow = palette.isNormal ? palette.sunset : palette.iris
+                if !openHero {
                 RoundedRectangle(cornerRadius: FadedRadius.hero).fill(base)
                     .overlay {
                         RoundedRectangle(cornerRadius: FadedRadius.hero)
@@ -214,6 +253,7 @@ struct ArcadeView: View {
                                                  startPoint: .topTrailing, endPoint: .bottomLeading))
                     }
                     .overlay { RoundedRectangle(cornerRadius: FadedRadius.hero).strokeBorder(palette.border) }
+                }
             }
         }
     }
@@ -303,7 +343,7 @@ struct ArcadeView: View {
                     .font(.subheadline.weight(.semibold))
                 Text("Understøttede formater: \(supportedFormatsText) eller en ZIP med ét spil.")
                     .font(.caption).foregroundStyle(palette.secondary)
-                Text("Filerne importeres lokalt på din iPhone. Originalfilen i Filer bevares, også hvis du sletter spillet her.")
+                Text("Spillet kopieres til iPhone. Originalen i Filer bevares.")
                     .font(.caption).foregroundStyle(palette.secondary)
             }
         }
@@ -312,12 +352,29 @@ struct ArcadeView: View {
     private var consoleShelf: some View {
         let counts = library.games.reduce(into: [ArcadeConsole: Int]()) { $0[$1.console, default: 0] += 1 }
         return VStack(alignment: .leading, spacing: 10) {
-            FadedSectionLabel("Spillemaskiner")
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
-                ForEach(ArcadeConsole.allCases, id: \.self) { console in
-                    consoleButton(console, count: counts[console, default: 0])
+            if palette.theme == .faded && typeSize <= .large {
+                HStack {
+                    FadedSectionLabel("Konsoller")
+                    Spacer()
+                    Button { selectedConsole = nil } label: { Text("Alle spil").frame(minHeight: 44) }
+                        .buttonStyle(MusePress()).accessibilityAddTraits(selectedConsole == nil ? .isSelected : [])
                 }
-                consoleButton(nil, count: library.games.count)
+                let systems = ArcadeConsole.allCases
+                ForEach([Array(systems.prefix(4)), Array(systems.dropFirst(4))], id: \.self) { row in
+                    HStack(spacing: 7) {
+                        ForEach(row, id: \.self) { console in
+                            consoleButton(console, count: counts[console, default: 0])
+                        }
+                    }
+                }
+            } else {
+                FadedSectionLabel("Spillemaskiner")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 220 : 78), spacing: 8)], spacing: 8) {
+                    ForEach(ArcadeConsole.allCases, id: \.self) { console in
+                        consoleButton(console, count: counts[console, default: 0])
+                    }
+                    consoleButton(nil, count: library.games.count)
+                }
             }
         }
     }
@@ -336,20 +393,11 @@ struct ArcadeView: View {
                 }
                 .frame(height: 69)
                 .shadow(color: .black.opacity(palette.isDark ? 0.42 : 0.17), radius: 4, y: 4)
-                Text(console == .nes ? "Nintendo NES" : title)
+                Text(typeSize.isAccessibilitySize ? title : (console.map { shortName($0) } ?? "Alle"))
                     .font(.system(.subheadline, design: .rounded, weight: .bold))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    if let console {
-                        Text(shortName(console))
-                            .font(.system(.caption2, design: .monospaced, weight: .heavy))
-                            .tracking(0.7).foregroundStyle(palette.iris)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(palette.iris.opacity(0.11), in: Capsule())
-                    }
-                    Text("\(count) spil").font(.caption).foregroundStyle(palette.secondary)
-                }
+                Text("\(count) spil").font(.caption).foregroundStyle(palette.secondary)
             }
             .padding(.horizontal, 6).padding(.vertical, 10)
             .frame(maxWidth: .infinity)
@@ -366,7 +414,7 @@ struct ArcadeView: View {
             }
             .contentShape(outline)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MusePress())
         .accessibilityLabel(title)
         .accessibilityValue("\(count) spil")
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -427,23 +475,13 @@ struct ArcadeView: View {
         ZStack(alignment: .topTrailing) {
             Button { play(game) } label: {
                 VStack(alignment: .leading, spacing: 8) {
-                    ArcadeCover(game: game)
-                        .frame(height: 54)
-                        .frame(maxWidth: .infinity, minHeight: 74)
-                        .background {
-                            RoundedRectangle(cornerRadius: 14).fill(LinearGradient(
-                                colors: [palette.cyan.opacity(0.15), palette.purple.opacity(0.12)],
-                                startPoint: .topLeading, endPoint: .bottomTrailing))
-                        }
-                        .accessibilityHidden(true)
+                    ArcadeGamePreview(game: game, playing: playing?.id == game.id)
                     Text(game.title).font(.headline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     Text(game.console.title).font(.caption).foregroundStyle(palette.secondary)
                     if let played = game.lastPlayed {
                         Text("Sidst spillet " + played.formatted(date: .abbreviated, time: .omitted))
                             .font(.caption2).foregroundStyle(palette.secondary)
                     }
-                    // QoL 06-4 (Plan 5): dato for seneste gemte position på kortet.
-                    ArcadeSaveDateLabel(gameID: game.id)
                     if let identity = game.headerIdentity {
                         if let name = identity.title, name.localizedCaseInsensitiveCompare(game.title) != .orderedSame {
                             Text(name).font(.caption).lineLimit(1).accessibilityLabel("Titel fra spilfilen: \(name)")
@@ -458,7 +496,7 @@ struct ArcadeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(10)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MusePress())
             Button(game.favorite ? "Fjern fra favoritter" : "Føj til favoritter", systemImage: game.favorite ? "star.fill" : "star") {
                 Task { await library.toggleFavorite(game) }
             }
@@ -551,7 +589,7 @@ struct ArcadeView: View {
                     ArcadeConsoleProfiles.reset(console)
                     consoleLayout = .standard
                 }.frame(minHeight: 44)
-                Text("Nulstilling gælder kun denne konsol. Dine egne profiler på de enkelte spil bevares.")
+                Text("Kun denne konsol nulstilles. Spilprofiler bevares.")
                     .font(.caption).foregroundStyle(palette.secondary)
             }
         }
@@ -743,22 +781,35 @@ private struct ArcadeConsoleArt: View {
 
 /// QoL 06-4 (Plan 5): viser datoen for spillets seneste gemte position
 /// (resume-pladsen) på bibliotekskortet, når en sådan findes.
-private struct ArcadeSaveDateLabel: View {
-    let gameID: UUID
+private struct ArcadeGamePreview: View {
+    let game: ArcadeGame
+    let playing: Bool
     @Environment(\.fadedPalette) private var palette
-    @State private var savedAt: Date?
+    @State private var resume: ArcadeStorage.SaveInfo?
     var body: some View {
-        Group {
-            if let savedAt {
-                Text("Seneste position gemt " + savedAt.formatted(date: .abbreviated, time: .omitted))
+        VStack(alignment: .leading, spacing: 6) {
+            RoundedRectangle(cornerRadius: 14)
+                .fill(LinearGradient(colors: [palette.cyan.opacity(0.15), palette.purple.opacity(0.12)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .aspectRatio(1.45, contentMode: .fit)
+                .overlay {
+                    if game.coverFileName == nil, let bytes = resume?.image, let image = UIImage(data: bytes) {
+                        Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+                    } else {
+                        ArcadeCover(game: game)
+                    }
+                }
+                .clipShape(.rect(cornerRadius: 14)).accessibilityHidden(true)
+            if let resume {
+                Text("Gemt " + resume.date.formatted(date: .abbreviated, time: .omitted))
                     .font(.caption2).foregroundStyle(palette.secondary)
             }
         }
-        .task(id: gameID) {
-            savedAt = nil
-            guard let saves = try? await ArcadeStorage.shared.saves(gameID),
-                  let resume = saves.first(where: { $0.slot == .resume }), !Task.isCancelled else { return }
-            savedAt = resume.date
+        .task(id: playing ? nil : game.id) {
+            guard !playing else { return }
+            let saves = try? await ArcadeStorage.shared.saves(game.id)
+            guard !Task.isCancelled else { return }
+            resume = saves?.first { $0.slot == .resume }
         }
     }
 }
@@ -826,7 +877,7 @@ private struct ArcadeCover: View {
                         if game.safeCoverFileName != nil {
                             Button("Fjern omslag", role: .destructive) { dropCover = true }.disabled(saving)
                         }
-                    }
+                    }.museRowSurface()
                     Section("Controller") {
                         Picker("Ekstern controller", selection: Binding(
                             get: { self.game?.resolvedLayout ?? .standard },
@@ -841,9 +892,9 @@ private struct ArcadeCover: View {
                             }
                         )) { ForEach(ArcadeControllerLayout.allCases) { Text($0.title).tag($0) } }
                             .disabled(saving)
-                        Text("Gælder dette spil, næste gang du åbner det, på understøttede controllere. Skærmstyring og menu ændres ikke.")
+                        Text("Gælder kompatible controllere ved næste spilstart. Menu og skærmstyring er uændret.")
                             .font(.footnote).foregroundStyle(.secondary)
-                    }
+                    }.museRowSurface()
                     Section("Gemte positioner") {
                         if saves.isEmpty { Text("Ingen gemte positioner endnu.") }
                         ForEach(saves) { save in
@@ -860,12 +911,12 @@ private struct ArcadeCover: View {
                             play(game)
                         }.disabled(saving)
                         if saves.contains(where: { $0.slot == .checkpoint }) {
-                            Text("Et checkpoint vælges inde i spilmenuen. Fortsæt spil åbner den seneste position.")
+                            Text("Fortsæt åbner sidste position. Vælg andre gemte steder i spilmenuen.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
-                    }
+                    }.museRowSurface()
                 }
-                if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
+                if let error { Text(error).font(.footnote).foregroundStyle(.secondary).museRowSurface() }
             }.musePageSurface()
             .navigationTitle(game?.title ?? "Spiloplysninger")
             .navigationBarTitleDisplayMode(.inline)

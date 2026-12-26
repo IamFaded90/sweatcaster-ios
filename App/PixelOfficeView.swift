@@ -3,6 +3,7 @@ import SwiftUI
 struct PixelOfficeWorker: Identifiable, Equatable, Sendable {
     enum Status: String, Equatable, Sendable {
         case working, thinking, ready, offline, queued, chatting, resting, sleeping, loading
+        case idle, waiting, approval, paused, needsHelp, completed
 
         var title: String {
             switch self {
@@ -15,6 +16,12 @@ struct PixelOfficeWorker: Identifiable, Equatable, Sendable {
             case .resting: "Hviler"
             case .sleeping: "Sover"
             case .loading: "Henter status"
+            case .idle: "Ingen registreret opgave"
+            case .waiting: "Afventer næste trin"
+            case .approval: "Afventer dig"
+            case .paused: "På pause"
+            case .needsHelp: "Kræver hjælp"
+            case .completed: "Seneste opgave afsluttet"
             }
         }
 
@@ -29,6 +36,12 @@ struct PixelOfficeWorker: Identifiable, Equatable, Sendable {
             case .resting: "cup.and.saucer"
             case .sleeping: "moon.zzz"
             case .loading: "ellipsis"
+            case .idle: "minus"
+            case .waiting: "hourglass"
+            case .approval: "hand.raised"
+            case .paused: "pause.fill"
+            case .needsHelp: "exclamationmark.triangle"
+            case .completed: "checkmark.circle"
             }
         }
 
@@ -53,23 +66,23 @@ struct PixelOfficeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    @State private var onScreen = false
 
     private let canvasSize = CGSize(width: 320, height: 180)
     private let stationCount = 8
     private let stationSize = CGSize(width: 70, height: 61)
 
     private var animates: Bool {
-        isVisible && scenePhase == .active && !reduceMotion && !calmMotion &&
+        onScreen && isVisible && scenePhase == .active && !reduceMotion && !calmMotion &&
             workers.prefix(stationCount).contains { $0.status.animates }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !workers.isEmpty {
-                FadedSectionHeader("Arbejdsstationer",
-                                   detail: "Tryk på en bot for at åbne dens computer. PC-agenter åbner historik og hukommelse.")
+                FadedSectionHeader("Arbejdsstationer", detail: "Tryk på en bot for at åbne dens computer.")
             }
-            officeScene
+            officeScene.onAppear { onScreen = true }.onDisappear { onScreen = false }
             if workers.isEmpty {
                 FadedEmptyState(icon: "desktopcomputer", title: "Kontoret er tomt",
                                 detail: "Opret en bot under Mine bots nedenfor, eller forbind til PC’en for at se dens agenter.")
@@ -87,8 +100,8 @@ struct PixelOfficeView: View {
 
     @ViewBuilder private var officeScene: some View {
         if animates {
-            TimelineView(.periodic(from: .now, by: 0.65)) { context in
-                officeBoard(blink: Int(context.date.timeIntervalSinceReferenceDate / 0.65).isMultiple(of: 2))
+            TimelineView(.periodic(from: .now, by: 1.2)) { context in
+                officeBoard(blink: Int(context.date.timeIntervalSinceReferenceDate / 1.2).isMultiple(of: 2))
             }
         } else {
             officeBoard(blink: false)
@@ -119,11 +132,13 @@ struct PixelOfficeView: View {
         }
         .aspectRatio(canvasSize.width / canvasSize.height, contentMode: .fit)
         .background(palette.card, in: .rect(cornerRadius: FadedRadius.card))
+        .clipShape(.rect(cornerRadius: FadedRadius.card))
+        .overlay { RoundedRectangle(cornerRadius: FadedRadius.card).strokeBorder(palette.border) }
     }
 
     private func boardCanvas(scale: CGFloat, blink: Bool) -> some View {
         Canvas { context, _ in
-            let board = PixelOfficeDrawing(context: context, scale: scale)
+            let board = PixelOfficeDrawing(context: context, scale: scale, palette: palette)
             board.shell()
             for index in 0..<stationCount {
                 let worker = index < workers.count ? workers[index] : nil
@@ -151,21 +166,21 @@ struct PixelOfficeView: View {
     }
 
     private func workerRow(_ worker: PixelOfficeWorker) -> some View {
-        let accent = PixelOfficeDrawing.workerColor(worker.colorIndex)
+        let accent = PixelOfficeDrawing.workerColor(worker.colorIndex, palette: palette)
         return Button { onSelect(worker) } label: {
             FadedCard(accent: accent) {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: worker.status.symbol)
-                        .font(.headline).foregroundStyle(FadedColors.officeInk)
-                        .frame(width: 36, height: 36).background(accent, in: .rect(cornerRadius: 8))
+                        .font(.headline).foregroundStyle(palette.text)
+                        .frame(width: 44, height: 44).background(accent.opacity(0.20), in: .rect(cornerRadius: 12))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(worker.name).font(FadedTypography.action).foregroundStyle(palette.text)
                         if !worker.specialty.isEmpty {
                             FadedDetailText(worker.specialty)
                         }
-                        Text(worker.status.title).font(.system(.caption, design: .monospaced).weight(.semibold))
-                            .foregroundStyle(palette.secondary)
+                        Text(worker.status.title).font(.caption.weight(.semibold))
+                            .foregroundStyle(worker.status.animates ? palette.iris : palette.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(palette.secondary)
@@ -182,15 +197,21 @@ private struct PixelOfficeDrawing {
     let context: GraphicsContext
     let scale: CGFloat
 
-    private let ink = FadedColors.officeInk
-    private let paper = FadedColors.officePaper
+    let palette: FadedPalette
+    private var ink: Color { palette.isDark ? FadedColors.officeInk : palette.text }
+    private var paper: Color { palette.isDark ? palette.raised : palette.card }
+    private var light: Color { palette.isDark ? palette.text : palette.card }
 
-    static func workerColor(_ index: Int) -> Color {
-        let colors = FadedColors.officeWorkers
+    static func workerColor(_ index: Int, palette: FadedPalette) -> Color {
+        let colors = palette.isNormal ? [palette.sunset, palette.cyan, palette.lime, palette.purple]
+            : palette.isDark ? [palette.cyan, palette.purple, palette.lime, palette.sunset]
+            : [palette.notebookAction, palette.green, palette.cyan, palette.sunset]
         guard !colors.isEmpty else { return FadedColors.cyan }
         let offset = (index % colors.count + colors.count) % colors.count
         return colors[offset]
     }
+
+    private func accent(_ index: Int) -> Color { Self.workerColor(index, palette: palette) }
 
     func shell() {
         fill(0, 0, 320, 180, ink)
@@ -206,16 +227,22 @@ private struct PixelOfficeDrawing {
         window()
         fill(110, 9, 100, 18, ink.opacity(0.25))
         fill(107, 7, 100, 18, ink)
-        label("KONTORET", x: 157, y: 16, color: paper, size: 8, anchor: .center)
+        label("KONTORET", x: 157, y: 16, color: light, size: 8, anchor: .center)
         plant(x: 232, y: 12)
         cabinet(x: 259, y: 7)
     }
 
     private func window() {
-        let sky = Self.workerColor(2)
+        let sky = palette.isDark ? palette.purple : palette.sunset
         fill(13, 10, 72, 18, ink.opacity(0.22))
         fill(10, 7, 72, 18, ink)
         fill(12, 9, 68, 14, sky.opacity(0.6))
+        fill(57, 11, 6, 6, light)
+        for offset in 0..<13 {
+            let h = 2 + offset * 3 % 7
+            fill(12 + offset * 5, 23 - h, 5, h, ink.opacity(0.72))
+            if offset.isMultiple(of: 2) { fill(13 + offset * 5, 24 - h, 1, 1, palette.sunset) }
+        }
         fill(44, 9, 2, 14, ink)
         fill(12, 16, 68, 1, ink)
         fill(17, 12, 19, 1, paper)
@@ -225,10 +252,10 @@ private struct PixelOfficeDrawing {
     private func plant(x: Int, y: Int) {
         fill(x + 5, y + 8, 12, 9, ink.opacity(0.24))
         fill(x + 1, y + 8, 13, 8, ink)
-        fill(x + 3, y + 10, 9, 4, Self.workerColor(0))
+        fill(x + 3, y + 10, 9, 4, accent(0))
         fill(x + 6, y + 2, 3, 7, ink)
-        fill(x + 2, y + 1, 5, 4, Self.workerColor(1))
-        fill(x + 8, y, 6, 4, Self.workerColor(1))
+        fill(x + 2, y + 1, 5, 4, palette.green)
+        fill(x + 8, y, 6, 4, palette.green)
     }
 
     private func cabinet(x: Int, y: Int) {
@@ -237,7 +264,7 @@ private struct PixelOfficeDrawing {
         fill(x + 2, y + 2, 39, 17, paper)
         fill(x + 3, y + 10, 37, 2, ink)
         for offset in [5, 10, 16, 23, 29, 34] {
-            fill(x + offset, y + 4, 3, 6, Self.workerColor(offset))
+            fill(x + offset, y + 4, 3, 6, accent(offset))
         }
         fill(x + 10, y + 14, 23, 2, ink.opacity(0.32))
     }
@@ -245,7 +272,7 @@ private struct PixelOfficeDrawing {
     func station(at point: CGPoint, worker: PixelOfficeWorker?, blink: Bool) {
         let x = Int(point.x)
         let y = Int(point.y)
-        let color = worker.map { Self.workerColor($0.colorIndex) } ?? paper
+        let color = worker.map { accent($0.colorIndex) } ?? paper
         fill(x + 6, y + 32, 60, 18, ink.opacity(0.23))
         fill(x + 2, y + 28, 60, 19, ink)
         fill(x + 4, y + 30, 56, 6, color)
@@ -258,8 +285,7 @@ private struct PixelOfficeDrawing {
         fill(x + 49, y + 23, 3, 3, ink)
         fill(x + 8, y + 32, 20, 2, ink.opacity(0.55))
         guard let worker else { return }
-        let role = worker.specialty.isEmpty ? worker.name : worker.specialty
-        label(String(role.uppercased().prefix(11)), x: x + 2, y: y + 5, color: ink, size: 6, anchor: .leading)
+        label(String(worker.name.uppercased().prefix(11)), x: x + 2, y: y + 5, color: palette.text, size: 6, anchor: .leading)
         for (dx, dy) in [(0, 0), (2, 2), (4, 4), (2, 6), (0, 8)] {
             fill(x + 58 + dx, y + dy, 2, 2, ink)
         }
@@ -273,9 +299,9 @@ private struct PixelOfficeDrawing {
         fill(x + 12, y + 17, 5, 3, ink)
         fill(x + 8, y + 20, 13, 2, ink)
         if status == .working || status == .thinking {
-            fill(x + 5, y + 5, 12, 1, paper)
+            fill(x + 5, y + 5, 12, 1, light)
             fill(x + 5, y + 8, blink ? 17 : 9, 1, color)
-            fill(x + 5, y + 11, 8, 1, paper)
+            fill(x + 5, y + 11, 8, 1, light)
         } else if status == .ready {
             fill(x + 5, y + 6, 7, 2, color)
         }
@@ -291,11 +317,11 @@ private struct PixelOfficeDrawing {
         fill(x + 3, y + 3, 16, 10, color)
         fill(x + 5, y + 5, 12, 5, ink)
         let closed = status == .offline || status.isResting || (status == .thinking && blink)
-        fill(x + 7, y + 6, 2, closed ? 1 : 3, paper)
-        fill(x + 13, y + 6, 2, closed ? 1 : 3, paper)
+        fill(x + 7, y + 6, 2, closed ? 1 : 3, light)
+        fill(x + 13, y + 6, 2, closed ? 1 : 3, light)
         if status == .thinking || status == .chatting {
             fill(x + 19, y - 5, 9, 5, ink)
-            for offset in [1, 4, 7] { fill(x + 19 + offset, y - 3, 1, 1, paper) }
+            for offset in [1, 4, 7] { fill(x + 19 + offset, y - 3, 1, 1, light) }
         }
     }
 

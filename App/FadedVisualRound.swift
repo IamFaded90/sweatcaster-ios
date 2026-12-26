@@ -49,12 +49,35 @@ enum FadedYNStill: String {
 /// Board-temaets fælles farver. Én kilde, så alle flader kan trække på det
 /// samme forløb i stedet for hver sin lokale farve.
 enum FadedBoardTheme {
-    /// Skærmbaggrund på boardsene: dyb blå øverst til violet nederst.
-    static let screenGradient = LinearGradient(
-        colors: [Color(red: 10 / 255, green: 24 / 255, blue: 64 / 255),
-                 Color(red: 38 / 255, green: 32 / 255, blue: 92 / 255),
-                 Color(red: 66 / 255, green: 34 / 255, blue: 108 / 255)],
+    // Sampled across the uncovered areas of boards 01–04. The violet light sits
+    // at the upper right, while the base behind the wheel returns to blue.
+    static let screenGradient = MeshGradient(
+        width: 3, height: 3,
+        points: [[0, 0], [0.48, 0], [1, 0],
+                 [0, 0.55], [0.49, 0.54], [1, 0.54],
+                 [0, 1], [0.49, 1], [1, 1]],
+        colors: [
+            rgb(21, 62, 119), rgb(25, 39, 110), rgb(36, 34, 138),
+            rgb(15, 41, 86), rgb(21, 37, 100), rgb(34, 35, 127),
+            rgb(13, 39, 70), rgb(24, 45, 87), rgb(33, 54, 105)
+        ])
+
+    // A card picks up the surrounding light without a second moving backdrop.
+    static let reflection = LinearGradient(
+        colors: [rgb(192, 230, 255).opacity(0.15), Color.white.opacity(0.083),
+                 rgb(178, 169, 255).opacity(0.13)],
         startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let rim = LinearGradient(
+        colors: [Color.white.opacity(0.39), rgb(184, 225, 255).opacity(0.16),
+                 Color.white.opacity(0.095), rgb(170, 181, 255).opacity(0.25)],
+        startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let action = LinearGradient(
+        colors: [rgb(74, 235, 255), rgb(48, 196, 255), rgb(59, 163, 255)],
+        startPoint: .leading, endPoint: .trailing)
+
+    private static func rgb(_ red: Double, _ green: Double, _ blue: Double) -> Color {
+        Color(.sRGB, red: red / 255, green: green / 255, blue: blue / 255)
+    }
 
     /// Cyan accent fra boardsene (samme værdi som FadedColors.cyan).
     static let accent = FadedColors.cyan
@@ -176,6 +199,8 @@ struct FadedMascotFigureView: View {
         .overlay { Circle().strokeBorder(palette.iris.opacity(0.55), lineWidth: 1) }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .onChange(of: figure) { _, _ in finished = false }
+        .onChange(of: state) { _, _ in finished = false }
         .onAppear { visible = true }
         .onDisappear { visible = false }
     }
@@ -260,6 +285,76 @@ private struct FadedMascotClipView: UIViewRepresentable {
 
     func updateUIView(_ uiView: Surface, context: Context) {}
     static func dismantleUIView(_ uiView: Surface, coordinator: ()) { uiView.stop() }
+}
+
+private enum YNExpression {
+    static let items: [(key: String, title: String)] = [
+        ("arbejder","Arbejder"), ("tommel-op","Tommel op"), ("vinker","Vinker"),
+        ("taenker","Tænker"), ("forvirret","Forvirret"), ("glad","Glad"),
+        ("griner","Griner"), ("stolt","Stolt"), ("fejrer","Fejrer"), ("staerk","Stærk"),
+        ("spiser","Spiser"), ("sulten","Sulten"), ("toerstig","Tørstig"),
+        ("traet","Træt"), ("frisk","Frisk"), ("kold","Fryser"), ("varm","Har det varmt"),
+        ("overrasket","Overrasket"), ("forelsket","Forelsket"), ("sur","Sur"),
+        ("ked-af-det","Ked af det"), ("syg","Syg"), ("breakdance","Breakdance"),
+        ("vinker-griner-tommel-op","Hilsen"), ("arbejder-med-headset-lang","Med headset"),
+        ("sulten-spiser-toerstig","Spisepause"), ("traet-frisk-kold-varm","Dagens gang"),
+        ("udtryks-montage","Flere udtryk")
+    ]
+    static func url(_ key: String, _ ext: String) -> URL? {
+        Bundle.main.url(forResource: key, withExtension: ext, subdirectory: "Mascots/youngYN/udtryk")
+    }
+}
+
+struct YNExpressionGallery: View {
+    @State private var key: String
+    init(initial: String = "vinker") {
+        _key = State(initialValue: initial)
+    }
+    @State private var replay = 0
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    @State private var visible = false
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        ScrollViewReader { proxy in
+          ScrollView {
+            VStack(spacing: 14) {
+                Color.clear.frame(height: 1).id("yn-top")
+                if let clip = YNExpression.url(key, "mp4"), visible, phase == .active, !calm, !reduced {
+                    FadedMascotClipView(url: clip, playsOnce: false, finished: {})
+                        .id(key + String(replay))
+                        .frame(width: 162, height: 288).clipShape(.rect(cornerRadius: 22))
+                } else if let url = YNExpression.url(key, "webp"), let still = UIImage(contentsOfFile: url.path) {
+                    Image(uiImage: still).resizable().scaledToFit().frame(height: 288)
+                } else {
+                    FadedYNStill.idle.image.resizable().scaledToFit().frame(height: 160)
+                    Text("Klippet vises kun med bevægelse slået til.").font(.footnote)
+                }
+                Text(YNExpression.items.first { $0.key == key }?.title ?? "Young YN").font(.headline)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: type.isAccessibilitySize ? 240 : 138))]) {
+                    ForEach(YNExpression.items.indices, id: \.self) { i in
+                        let item = YNExpression.items[i]
+                        Button {
+                            key = item.key
+                            replay += 1
+                            proxy.scrollTo("yn-top", anchor: .top)
+                        } label: {
+                            Label(item.title, systemImage: key == item.key ? "checkmark.circle.fill" :
+                                (YNExpression.url(item.key, "mp4") == nil ? "photo" : "play.circle"))
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }.buttonStyle(.bordered)
+                    }
+                }
+            }.padding()
+          }
+        }
+        .navigationTitle("Young YNs udtryk")
+        .musePageSurface()
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
+    }
 }
 
 /// Young YN er leveret som ti ark med seks billeder pr. ark, 12 billeder/s.
@@ -400,6 +495,7 @@ struct FadedStatusBubble: View {
     let status: String
     var tone: Tone = .waiting
     var bot: VillageBot? = nil
+    var usingHeadsetClip = false
     var previewFigure: String? = nil
     @AppStorage("fadedai.mascot.status.v1") private var selectedFigure = "youngYN"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -426,8 +522,15 @@ struct FadedStatusBubble: View {
             VillageBotAvatar(bot: owner, size: 28, radius: 14)
         } else if tone == .working || tone == .ready || tone == .waiting {
             let pose: FadedYNStill = tone == .ready ? .done : (tone == .waiting ? .idle : .working)
-            YoungYNStatusPortrait(pose: pose, size: 28)
-                .id(tone.mascotState)
+            if tone != .waiting, let url = YNExpression.url(tone == .ready ? "tommel-op" :
+                (usingHeadsetClip ? "arbejder-med-headset-lang" : "arbejder"), "mp4"),
+               !reduceMotion, !calm, phase == .active {
+                FadedMascotClipView(url: url, playsOnce: false, finished: {})
+                    .id(url).frame(width: 34, height: 34).clipShape(Circle())
+            } else {
+                YoungYNStatusPortrait(pose: pose, size: 32)
+                    .id(tone.mascotState)
+            }
         } else {
             tone.youngYNImage.renderingMode(.original).resizable().scaledToFit()
                 .frame(width: 28, height: 28)
@@ -446,21 +549,45 @@ struct FadedStatusBubble: View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(spacing: 7))
+        let inline = palette.theme == .faded && previewFigure == nil
         return layout {
             HStack(spacing: 7) {
-                portrait
-                Image(systemName: tone.icon)
-                    .font(.caption.bold()).foregroundStyle(tone.tint(in: palette))
-                    .symbolEffect(.pulse, options: .repeating.speed(0.7), isActive: animatesSymbol)
-                    .accessibilityHidden(true)
+                if !inline || !ChatIslandStatus.shared.hasPortrait { portrait }
+                if !palette.isDark {
+                    Image(systemName: tone.icon)
+                        .font(.caption.bold()).foregroundStyle(tone.tint(in: palette))
+                        .symbolEffect(.pulse, options: .repeating.speed(0.7), isActive: animatesSymbol)
+                        .accessibilityHidden(true)
+                }
             }
-            Text(status).font(.caption.bold())
+            Text(status).font(palette.isDark ? FadedTypography.darkStatus : .caption.bold())
+                .contentTransition(reduceMotion || calm ? .identity : .opacity)
                 .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+            if palette.isDark {
+                Image(systemName: tone == .working ? "ellipsis" : tone == .waiting ? "circle.fill" : tone == .ready ? "checkmark" : tone.icon)
+                    .font(tone == .waiting ? .caption2 : .subheadline.bold())
+                    .foregroundStyle(tone == .offline ? palette.secondary : palette.cyan)
+                    .shadow(color: palette.cyan.opacity(tone == .offline ? 0 : 0.75), radius: 5)
+                    .symbolEffect(.pulse, options: .repeating.speed(0.7), isActive: animatesSymbol)
+                    .padding(.leading, 5).accessibilityHidden(true)
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .foregroundStyle(palette.text)
-        .fadedGlassSurface(radius: 19, tint: palette.theme == .faded ? FadedBoardTheme.glassTint : palette.card)
+        .frame(minWidth: !inline && palette.isDark && !typeSize.isAccessibilitySize ? 146 : nil)
+        .padding(.leading, inline ? 0 : palette.isDark ? 5 : 10)
+        .padding(.trailing, inline ? 0 : palette.isDark ? 12 : 10)
+        .padding(.vertical, inline ? 0 : palette.isDark ? 4 : 5)
+        .foregroundStyle(palette.isDark ? Color.white : palette.text)
+        .background {
+            if inline {
+                Color.clear
+            } else if palette.isDark {
+                RoundedRectangle(cornerRadius: 19, style: .continuous).fill(.black)
+            } else {
+                Color.clear.fadedGlassSurface(radius: 19, tint: palette.card)
+            }
+        }
+        .animation(reduceMotion || calm || phase != .active ? nil : .easeInOut(duration: 0.18), value: status)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Status: \(status)")
     }

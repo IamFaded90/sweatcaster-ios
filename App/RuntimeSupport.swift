@@ -63,6 +63,12 @@ func pcBusyMessage(_ error: Error) -> String? {
     static var isRunning: Bool { busy }
     static var queuedCount: Int { queue.waiting.count }
     static var activeActivity: LocalComputeQueue.Ticket? { queue.running }
+    static var engineLabel: String?
+    nonisolated static var economical: Bool {
+        let system = ProcessInfo.processInfo
+        return system.isLowPowerModeEnabled || system.thermalState == .serious ||
+            system.thermalState == .critical || headroom < 768 * 1_048_576
+    }
     static var waitingActivities: [LocalComputeQueue.Ticket] { queue.waiting }
     private(set) static var lastMemoryFailure: (label: String, requiredMiB: UInt64, availableMiB: UInt64)?
     private static let memoryWarningObserver = NotificationCenter.default.addObserver(
@@ -190,7 +196,7 @@ func pcBusyMessage(_ error: Error) -> String? {
             return try await work()
         }
         cancelCurrent = { operation.cancel() }
-        defer { setModelLoading(false); cancelCurrent = nil }
+        defer { engineLabel = nil; setModelLoading(false); cancelCurrent = nil }
         return try await withTaskCancellationHandler {
             let result = try await operation.value
             try Task.checkCancellation()
@@ -551,18 +557,18 @@ struct DiagnosticsShareSheet: UIViewControllerRepresentable {
                         let needed = PhoneModels.minimumMemory(for: selectedModel)
                         Text(PhoneModels.textModelName(selectedModel) + " · kræver anslået \(needed) MiB før indlæsning.").font(.caption)
                         if !LocalComputeQueue.fits(requiredMiB: needed, availableBytes: LocalCompute.headroom) {
-                            FadedDetailText("Modellen er hentet, men har for lidt RAM lige nu. Stop eller vent på andre AI-opgaver, frigiv ledige modeller, eller vælg en mindre model eller PC.")
+                            FadedDetailText("For lidt ledig RAM. Vent, frigør ubrugte modeller, eller vælg en mindre model eller PC.")
                         }
                     }
                     if let last = LocalCompute.lastMemoryFailure {
-                        DisclosureGroup("Seneste RAM-stop") {
+                        MusePanel("Seneste RAM-stop", icon: "cpu") {
                             Text(last.label + " · krævede \(last.requiredMiB) MiB, havde \(last.availableMiB) MiB ved forsøget.").font(.caption)
                             FadedDetailText("Hentede modeller og dit modelvalg blev bevaret.")
                         }
                     }
                     if LocalCompute.isRunning || LocalCompute.queuedCount > 0 {
                         Button("Stop lokale AI-opgaver", systemImage: "stop.circle") { LocalCompute.stopAll() }.frame(minHeight: 44)
-                        FadedDetailText("En igangværende modelberegning kan bruge lidt tid på at stoppe. Vent, til opgaven er væk her.")
+                        FadedDetailText("Vent, til opgaven er væk. Det kan tage lidt tid.")
                     }
                     FadedSecondaryButton(releasing ? "Frigiver ledige modeller…" : "Frigiv ledige AI-modeller", icon: "arrow.down.right.and.arrow.up.left") {
                         releasing = true; message = nil
@@ -573,7 +579,7 @@ struct DiagnosticsShareSheet: UIViewControllerRepresentable {
                         }
                     }.disabled(releasing || LocalCompute.isRunning || LocalCompute.queuedCount > 0)
                     if let message { FadedDetailText(message) }
-                    FadedDetailText("RAM og lagerplads er forskellige. Tallene er øjebliksbilleder, og en hentet model er ikke en garanti for, at den kan køre.")
+                    FadedDetailText("En hentet model skal også have ledig RAM for at køre.")
                 }
             }
         }
@@ -589,7 +595,7 @@ struct ResourceMonitor: View {
     @AppStorage(AppStorageKeys.qolHaptics) private var appHaptics = true
 
     var body: some View {
-        DisclosureGroup("Ressourcer", isExpanded: $expanded) {
+        MusePanel("Ressourcer", icon: "desktopcomputer", isExpanded: $expanded) {
             PhoneResourceStatusView()
             LabeledContent("FadedAIs RAM", value: footprint.map(megabytes) ?? "Ikke målt")
             LabeledContent("Anslået RAM-råderum", value: headroom.map(megabytes) ?? "Ikke målt")
@@ -598,7 +604,7 @@ struct ResourceMonitor: View {
                                value: measuredAt.formatted(date: .omitted, time: .standard))
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
-            Text("Råderummet er den RAM, iOS lader FadedAI bruge lige nu. Mål igen opdaterer tallene; det frigør ikke RAM.")
+            Text("iOS bestemmer ledig RAM. En ny måling frigør ingen RAM.")
                 .font(.caption).foregroundStyle(.secondary)
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 LabeledContent("Lokale AI-opgaver", value: (LocalCompute.isRunning ? "Én aktiv" : "Ingen aktiv") + " · \(LocalCompute.queuedCount) i kø")
@@ -659,7 +665,8 @@ struct ResourceMonitor: View {
             // Slutgennemgang punkt 5 (P5-8): "FadedMusic" (musikbibliotekets
             // egen rodmappe med alle hentede sange) stod ikke på listen og
             // overlevede derfor en fuld nulstilling.
-            (support, ["FadedAI", "FadedMusic", "ImportedPhoneModels", LumiSceneLibrary.directoryName, "PCChatOutbox", "SavedVideos", "StudioImages",
+            (support, ["FadedAI", "FadedMusic", "ImportedPhoneModels", LumiSceneLibrary.directoryName, PrivateStudioArchive.directoryName,
+                       "PCChatOutbox", "SavedVideos", "StudioImages",
                        "StudioLoRAPreviews", "VideoStudio", DolphinPhoneRuntime.storageRoot.lastPathComponent,
                        GGUFPhoneModel.root.lastPathComponent, AgentWhisper.folder.lastPathComponent]),
             (temporary, ["FadedAI-diagnostics", BackupService.exportDirectory])

@@ -46,18 +46,20 @@ import SwiftUI
                     ForEach(ownPages) { page in pageRow(page) }
                     if loaded {
                         Button { adding = true } label: {
-                            HStack {
-                                Label("Hvad vil du følge?", systemImage: "target").font(.headline)
-                                Spacer()
-                                Image(systemName: "plus").foregroundStyle(palette.iris)
-                            }.padding().fadedGlassSurface(radius: FadedRadius.card)
-                        }.buttonStyle(.plain).disabled(creating)
-                        if !ownPages.contains(where: { $0.id == AssistantPage.mineBilfundID }) {
-                            Button("Brug bilskabelon", systemImage: "car") { createMineBilfund(demo: false) }.disabled(creating)
-                        }
-                        if !ownPages.contains(where: \.isDemo) {
-                            Button("Prøv demoen", systemImage: "chart.xyaxis.line") { createMineBilfund(demo: true) }.disabled(creating)
-                        }
+                            MuseChoice(title: "Følg et nyt emne", icon: "pencil", height: 110)
+                        }.buttonStyle(MusePress()).disabled(creating)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), spacing: 12, alignment: .top)]) {
+                            if !ownPages.contains(where: { $0.id == AssistantPage.mineBilfundID }) {
+                                Button { createMineBilfund(demo: false) } label: {
+                                    MuseChoice(title: "Bilskabelon", icon: "tag", height: 74)
+                                }
+                            }
+                            if !ownPages.contains(where: \.isDemo) {
+                                Button { createMineBilfund(demo: true) } label: {
+                                    MuseChoice(title: "Prøv demoen", icon: "chart.xyaxis.line", height: 74)
+                                }
+                            }
+                        }.buttonStyle(MusePress()).disabled(creating)
                     }
                 }
                 .frame(maxWidth: 760)
@@ -73,13 +75,13 @@ import SwiftUI
                         Section("Hvad vil du følge?") {
                             TextField("Sidens navn", text: $topic)
                                 .textFieldStyle(.fadedTask)
-                            TextField("Beskriv, hvad du vil følge og hvilke kilder der skal bruges", text: $instruction, axis: .vertical).lineLimit(3...8)
+                            TextField("Hvad skal jeg følge? Tilføj evt. kilder.", text: $instruction, axis: .vertical).lineLimit(3...8)
                                 .textFieldStyle(.fadedTask)
                             if let problem = newPageProblem {
                                 Label(problem, systemImage: "info.circle").font(.footnote)
                             }
                         }.museRowSurface()
-                        Text("Indsæt gerne et offentligt link, eller skriv et regnestykke. Siden gemmes lokalt. Tryk på »Opdatér nu« på siden for at starte.")
+                        Text("Gemmes lokalt. Indsæt link eller regnestykke og vælg Opdatér nu.")
                         if let notice { Text(notice) }
                     }.musePageSurface().navigationTitle("Ny side")
                         .toolbar {
@@ -484,9 +486,9 @@ import SwiftUI
         FadedCard {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 FadedSectionLabel("Seneste indholdsopdatering · v\(changes.beforeVersion) → v\(changes.afterVersion)")
-                DisclosureGroup("\(changes.metrics.count) nøgletal · \(changes.rows.count) rækker med ændringer") {
+                MusePanel("\(changes.metrics.count) nøgletal · \(changes.rows.count) rækker med ændringer", icon: "chart.xyaxis.line") {
                     VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                        Text("Sammenligner gemte værdier. Kilderne åbnes først, når du trykker på dem.")
+                        Text("Gemte tal. Du åbner selv kilderne.")
                             .font(.footnote).foregroundStyle(palette.secondary)
                         if changes.partial {
                             Label("Udsnit. Kun entydige nøgletal og rækker med ét unikt link kan sammenlignes. Højst 40 rækkeændringer vises.",
@@ -612,8 +614,8 @@ import SwiftUI
         let old = (page.poloOffers ?? []).filter { !currentSources.contains($0.id) }
         if !old.isEmpty {
             FadedCard {
-                DisclosureGroup("Tidligere tilbud på din Polo · \(old.count)") {
-                    Text("Bilerne er ikke i det seneste opslag. Disse tilbud bruges ikke i beregninger.")
+                MusePanel("Tidligere tilbud på din Polo · \(old.count)", icon: "tag") {
+                    Text("Disse biler var ikke med sidst og tæller ikke med.")
                         .font(.subheadline).foregroundStyle(palette.secondary)
                     ForEach(old) { offer in
                         Button {
@@ -716,7 +718,7 @@ import SwiftUI
     @ViewBuilder private func history(_ page: AssistantPage) -> some View {
         if !page.history.isEmpty || !page.runs.isEmpty {
             FadedCard {
-                DisclosureGroup("Historik og kørsler") {
+                MusePanel("Historik og kørsler", icon: "clock") {
                     VStack(alignment: .leading, spacing: FadedSpacing.m) {
                         ForEach(page.history.sorted { $0.version > $1.version }, id: \.version) { snapshot in
                             VStack(alignment: .leading, spacing: FadedSpacing.xs) {
@@ -764,7 +766,7 @@ import SwiftUI
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 if page.canRefresh {
                     if let instruction = page.schedule?.updatePrompt ?? page.refreshPrompt {
-                        DisclosureGroup("Det tjekker FadedAI") {
+                        MusePanel("Det tjekker FadedAI", icon: "slider.horizontal.3") {
                             Text(instruction).font(.subheadline).foregroundStyle(palette.secondary)
                                 .padding(.top, FadedSpacing.s)
                         }
@@ -949,7 +951,7 @@ private struct AssistantPageChartView: View {
                     case .progress:
                         progress
                     }
-                    DisclosureGroup("Vis dataværdier") {
+                    MusePanel("Vis dataværdier", icon: "terminal") {
                         VStack(alignment: .leading, spacing: FadedSpacing.s) {
                             ForEach(points) { point in
                                 LabeledContent(pointLabel(point), value: point.value.formatted(.number.precision(.fractionLength(0...2))))
@@ -1128,7 +1130,7 @@ private struct AssistantPageChartView: View {
                 } header: {
                     Text(page.title)
                 } footer: {
-                    Text("En lokal model på iPhone opdaterer siden. Offentlige opslag bruger din valgte søgetjeneste.")
+                    Text("iPhone opdaterer siden. Netopslag bruger din valgte søgetjeneste.")
                 }
                 Section {
                     Toggle("Opdatér automatisk", isOn: $enabled)
@@ -1312,7 +1314,7 @@ private extension AssistantPage.PoloOffer {
             if let url = AssistantWatchRequest.url(selection.listing.source) {
                 Link(destination: url) { Text(url.absoluteString).font(.footnote) }
             }
-            Text("Gem kun et konkret tilbud på netop din Polo. Forhandlerens generelle vilkår er ikke et tilbud.")
+            Text("Gem kun tilbud på din egen Polo.")
                 .font(.footnote)
         }
     }
@@ -1336,7 +1338,7 @@ private extension AssistantPage.PoloOffer {
             DatePicker("Tilbudsdato", selection: $date, in: ...Date.now, displayedComponents: .date)
             TextField("Pris for din Polo", text: $amount).textFieldStyle(.fadedTask).keyboardType(.decimalPad)
             TextField("Ekstra gebyrer, hvis kendt", text: $fee).textFieldStyle(.fadedTask).keyboardType(.decimalPad)
-            Text("Kun gebyrer ud over kontantprisen. Skriv 0, hvis der ingen er, eller lad feltet stå tomt, hvis du er i tvivl.")
+            Text("Kun ekstra gebyrer. Skriv 0 for ingen, eller lad stå tomt ved tvivl.")
                 .font(.footnote)
         }
     }

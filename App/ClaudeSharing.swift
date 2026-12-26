@@ -92,8 +92,8 @@ struct ClaudeSharingRulesView: View {
     var body: some View {
         List {
             Section("Sådan virker det") {
-                Text("Reglerne gælder, når FadedAI vil dele noget med en person på dine vegne. Uden en regel spørges der altid først. Vigtigt: Reglerne gemmes her, men de er endnu ikke koblet på selve afsendelsen — indtil det sker, stopper en regel her ikke en deling af sig selv.")
-                    .font(.callout).foregroundStyle(.secondary)
+                Label("Reglerne gemmes kun som ønsker. De kan endnu hverken godkende eller blokere en deling.", systemImage: "exclamationmark.triangle")
+                    .font(.callout.weight(.medium))
                 if saveFailed {
                     Text("Den sidste ændring kunne ikke gemmes på enheden. Den gælder kun, til appen lukkes.")
                         .font(.caption).foregroundStyle(.orange)
@@ -106,12 +106,14 @@ struct ClaudeSharingRulesView: View {
                     Text("Spørg mig først").tag(ClaudeSharingRule.Level.askFirst)
                     Text("Del aldrig").tag(ClaudeSharingRule.Level.never)
                 }
-                Button("Gem regel", systemImage: "person.badge.key") { add() }
+                Button { add() } label: {
+                    MuseChoice(title: "Gem regel", icon: "lock.shield", height: 75)
+                }.buttonStyle(MusePress())
                     .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
             }.museRowSurface()
             Section("Dine regler") {
                 if book.rules.isEmpty {
-                    Text("Ingen regler endnu. Alt kræver dit ja, indtil du sætter en regel.")
+                    Text("Ingen gemte regler.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(book.rules.sorted { $0.displayName < $1.displayName }) { rule in
@@ -126,7 +128,7 @@ struct ClaudeSharingRulesView: View {
                             book.remove(contactKey: rule.contactKey)
                             saveFailed = !ClaudeSharingStore.save(book)
                         }
-                        .font(.caption)
+                        .font(.callout).buttonStyle(.borderless).frame(minWidth: 44, minHeight: 44)
                     }
                 }
             }.museRowSurface()
@@ -204,8 +206,10 @@ struct ClaudeRelationsView: View {
     var body: some View {
         List {
             Section("Sådan virker det") {
-                Text("Her bor dine egne noter om personer — hvem de er, jeres relation og det, der er værd at huske. Noterne har kilde og dato, så de kan tjekkes, og de bruges kun med kildehenvisning.")
-                    .font(.callout).foregroundStyle(.secondary)
+                MusePanel("Om dine personnoter", icon: "person.3.fill") {
+                    Text("Gem det, du vil huske om en person. Kilde og dato hjælper dig med at tjekke noten senere.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if saveFailed {
                     Text("Den sidste ændring kunne ikke gemmes på enheden. Den gælder kun, til appen lukkes.")
                         .font(.caption).foregroundStyle(.orange)
@@ -215,7 +219,9 @@ struct ClaudeRelationsView: View {
                 TextField("Personens navn", text: $name).textInputAutocapitalization(.words)
                 TextField("Note (fx ”min bror”, ”kunde siden 2023”)", text: $text)
                 TextField("Kilde (fx ”sagt af dig i dag”)", text: $source)
-                Button("Gem note", systemImage: "person.text.rectangle") { add() }
+                Button { add() } label: {
+                    MuseChoice(title: "Gem note", icon: "pencil", height: 75)
+                }.buttonStyle(MusePress())
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || text.trimmingCharacters(in: .whitespaces).isEmpty)
             }.museRowSurface()
             if book.notes.isEmpty {

@@ -249,13 +249,13 @@ struct ChatView: View {
     @ViewBuilder var chatStatusBubble: some View {
         Group {
             if task != nil {
-                FadedStatusBubble(status: status ?? "Arbejder…", tone: .working, bot: statusBubbleBot)
+                FadedStatusBubble(status: status ?? "Arbejder…", tone: .working, bot: statusBubbleBot, usingHeadsetClip: voiceMode)
             } else if dictation.active {
                 FadedStatusBubble(status: "Dikterer…", tone: .waiting, bot: statusBubbleBot)
             } else if readyPulse != 0, readyPulse == completedReplies {
                 // Kun et bekræftet svar fra samme samtale giver en kort kvittering.
                 FadedStatusBubble(status: "Færdig", tone: .ready, bot: statusBubbleBot)
-            } else if !composerFocused && !showHistory {
+            } else if palette.theme != .faded && !composerFocused && !showHistory {
                 FadedStatusBubble(status: "Klar", tone: .waiting, bot: statusBubbleBot)
             }
         }
@@ -535,8 +535,8 @@ struct ChatView: View {
             .padding(.horizontal, FadedSpacing.edge).padding(.vertical, FadedSpacing.s)
         }
         .scrollDismissesKeyboard(.interactively)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(turns.isEmpty && task == nil ? .center : .bottom, for: .alignment)
+        .defaultScrollAnchor(palette.theme == .faded && turns.isEmpty && task == nil ? .top : .bottom, for: .initialOffset)
+        .defaultScrollAnchor(turns.isEmpty && task == nil ? (palette.theme == .faded ? .top : .center) : .bottom, for: .alignment)
         .modifier(ChatTranscriptFollow(reading: $transcriptReading, proxy: proxy, bottom: "chat-bottom",
                                        session: sessionID, latest: turns.last?.id, reply: turns.last?.reply,
                                        request: scrollRequest, jumping: messageJump != nil,
@@ -547,13 +547,16 @@ struct ChatView: View {
                             proxy: ScrollViewProxy) -> some View {
         let compactEditing = compactHeight && composerFocused
         let column = VStack(spacing: 0) {
-            if !compactEditing {
+            if !compactEditing || (palette.theme == .faded && !demo && !agentMode) {
                 chatHeading(wide: wide) {
                     transcriptReading.browseEarlier()
                     withAnimation(reduceMotion || calmMotion ? nil : .easeOut(duration: 0.2)) {
                         proxy.scrollTo("chat-outbox", anchor: .top)
                     }
                 }
+                .background {
+                    if palette.theme == .faded && !agentMode && !demo { Rectangle().fill(.ultraThinMaterial) }
+                }.zIndex(2)
             } else if chatIsBusy {
                 // Kompakt liggende redigering fjerner hele overskriften
                 // for at give plads; statusboblen vises alligevel alene,
@@ -566,12 +569,19 @@ struct ChatView: View {
                     .padding(.top, FadedSpacing.xs)
             }
             if !demo && !agentMode {
-                sourcePicker.padding(.horizontal, FadedSpacing.edge).padding(.bottom, FadedSpacing.xs)
+                sourcePicker
+                    .frame(maxWidth: palette.theme == .faded ? 342 : .infinity)
+                    .padding(.horizontal, FadedSpacing.edge).padding(.bottom, FadedSpacing.xs)
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        if palette.theme == .faded { Rectangle().fill(.ultraThinMaterial) }
+                    }.zIndex(1)
             }
             if agentMode {
                 chatAgentWorkspace
             } else {
                 transcriptScroll(userBubbleWidth: userBubbleWidth, proxy: proxy)
+                    .clipped()
                 if ownerNeedsSelection { chooseChatOwner }
                 else {
                     if !demo, let id = activePhoneTaskID ?? turns.last?.phoneTaskID,
@@ -679,6 +689,7 @@ struct ChatView: View {
             .onAppear {
                 chatVisible = true
                 ChatScreenWake.hold(wakeID, whileReplying: chatScenePhase == .active && task != nil)
+                ChatIslandStatus.shared.setReply(wakeID, active: !demo && chatScenePhase == .active && task != nil)
                 prepareConversation()
                 activateOutboxOwner()
                 consumeEntryRequests()
@@ -690,6 +701,7 @@ struct ChatView: View {
                 documentImportTask?.cancel()
                 phonePromptCache = PhonePromptCache()
                 ChatScreenWake.hold(wakeID, whileReplying: false)
+                ChatIslandStatus.shared.setReply(wakeID, active: false)
                 onComposerFocusChange?(false)
                 // The main Chat tab remains alive when another tab is selected.
                 // Stop only when a standalone chat is actually being dismissed.
@@ -711,6 +723,7 @@ struct ChatView: View {
             .onChange(of: chatScenePhase) { _, phase in
                 phoneCatalog.invalidate()
                 ChatScreenWake.hold(wakeID, whileReplying: chatVisible && phase == .active && task != nil)
+                ChatIslandStatus.shared.setReply(wakeID, active: !demo && chatVisible && phase == .active && task != nil)
                 if phase == .background, loaded, savedDraft != draft { savedDraft = draft }
                 if phase == .background, loaded, !activeDraftKey.isEmpty { UserDefaults.standard.set(draft, forKey: activeDraftKey) }
                 if phase == .background { phonePromptCache = PhonePromptCache(); dictation.stop(); stopChatSpeech() }
@@ -731,6 +744,7 @@ struct ChatView: View {
             .onChange(of: preferPhone) { consumeEntryRequests() }
             .onChange(of: task != nil) { _, active in
                 ChatScreenWake.hold(wakeID, whileReplying: chatVisible && active && chatScenePhase == .active)
+                ChatIslandStatus.shared.setReply(wakeID, active: !demo && chatVisible && active && chatScenePhase == .active)
                 if !active { reloadOutbox(); consumeEntryRequests() }
             }
             .task(id: (api as? LiveAPI)?.queueTargetID) { await loadModels() }
@@ -820,6 +834,31 @@ struct ChatView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: FadedSpacing.xs))
             : AnyLayout(HStackLayout(spacing: 0))
         return VStack(alignment: .leading, spacing: 4) {
+            if palette.theme == .faded && !agentMode {
+                headingLayout {
+                    conversationAgentTitle
+                    HStack(spacing: 5) {
+                        if !demo && !ownerNeedsSelection && !composerFocused {
+                            PinnedPhoneResult(owner: preferenceOwnerID, compact: true).id(preferenceOwnerID)
+                        }
+                        if !wide {
+                            headerButton("Åbn sidemenu", icon: "line.3.horizontal", action: openChatHistory)
+                                .accessibilityIdentifier("open-chat-history")
+                        }
+                        headerButton("Ny chat", icon: "plus", action: newConversation)
+                            .disabled(task != nil || dictation.active)
+                            .foregroundStyle(palette.cyan)
+                            .background(palette.cyan.opacity(0.13), in: Circle())
+                            .overlay { Circle().strokeBorder(palette.border).allowsHitTesting(false) }
+                        conversationMenu
+                            .background(palette.card, in: Circle())
+                            .overlay { Circle().strokeBorder(palette.border).allowsHitTesting(false) }
+                    }
+                }
+                chatStatusBubble
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilitySortPriority(2)
+            } else {
             chatStatusBubble.frame(maxWidth: .infinity).accessibilitySortPriority(2)
             headingLayout {
                 HStack(spacing: 4) {
@@ -833,9 +872,14 @@ struct ChatView: View {
                     if !demo && !ownerNeedsSelection && !composerFocused {
                         PinnedPhoneResult(owner: preferenceOwnerID, compact: true).id(preferenceOwnerID)
                     }
-                }.frame(width: 92, alignment: .leading)
+                }.frame(width: palette.isDark && !agentMode ? nil : 92, alignment: .leading)
                 conversationAgentTitle
                 HStack(spacing: 0) {
+                    if palette.isDark && !agentMode {
+                        headerButton("Ny chat", icon: "plus", action: newConversation)
+                            .disabled(task != nil || dictation.active)
+                            .foregroundStyle(palette.cyan)
+                    }
                     if !agentMode, openPrivateStudio != nil {
                         headerButton("Privat chat", icon: "lock", action: goToPrivateStudio)
                             .disabled(task != nil)
@@ -847,7 +891,8 @@ struct ChatView: View {
                     }
                 }
                 .fadedGlassSurface(radius: 22, border: palette.border)
-                .frame(width: 92, alignment: .trailing)
+                .frame(width: palette.isDark && !agentMode ? nil : 92, alignment: .trailing)
+            }
             }
             // QoL 02.1: diskret kvittering for, at kladden er gemt under
             // den aktive bot+tråd-nøgle (sættes kun af debounce-
@@ -876,6 +921,10 @@ struct ChatView: View {
             Button("Ny chat", systemImage: "square.and.pencil", action: newConversation)
                 .disabled(task != nil || dictation.active)
             Button("Chatindstillinger", systemImage: "slider.horizontal.3", action: openComposerSettings)
+            if palette.theme == .faded && !agentMode && openPrivateStudio != nil {
+                Button("Privat chat", systemImage: "lock", action: goToPrivateStudio)
+                    .disabled(task != nil)
+            }
             if !demo {
                 Button("Forbindelser", systemImage: "link") {
                     composerFocused = false
@@ -909,7 +958,7 @@ struct ChatView: View {
             }
             .disabled(task != nil || !outboxEntries.isEmpty || (turns.isEmpty && draft.isEmpty))
         } label: {
-            Image(systemName: "square.and.pencil")
+            Image(systemName: palette.isDark ? "gearshape" : "square.and.pencil")
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Chatmenu, forbindelser og indstillinger")

@@ -167,7 +167,7 @@ enum AgentMailReminderIntent {
                 Text(verbatim: entry.element).font(.subheadline).textSelection(.enabled)
             }
             if !mail.text.isEmpty {
-                DisclosureGroup("Læs uddraget fra mailen") {
+                MusePanel("Læs uddraget fra mailen", icon: "envelope") {
                     Text(verbatim: String(mail.text.prefix(4_000))).textSelection(.enabled)
                 }
             }

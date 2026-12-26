@@ -83,18 +83,59 @@ struct SongVocalBalance: Sendable {
         return min(2, Self.ceiling / peak)
     }
 
-    func note(master: Float) -> String {
+    func note(master: Float, newVocal: Bool = false) -> String {
         func change(_ gain: Float) -> String {
             String(format: "%+.1f dB", locale: Locale(identifier: "da_DK"), 20 * log10(Double(gain * master)))
         }
-        return "Justering af originalvokal \(change(vocal)) · musik \(change(backing)) · uden tilføjet rumklang"
+        let label = newVocal ? "Ny vokal" : "Justering af originalvokal"
+        return "\(label) \(change(vocal)) · musik \(change(backing)) · uden tilføjet rumklang"
     }
 }
 
 enum SongLyricsChoice: String, Codable, CaseIterable, Identifiable {
-    case original, new
+    case original, new, backing
     var id: Self { self }
-    var title: String { self == .original ? "Behold teksten" : "Ny sangtekst" }
+    var title: String {
+        switch self {
+        case .original: return "Behold teksten"
+        case .new: return "Ny tekst og musik"
+        case .backing: return "Syng til min musik"
+        }
+    }
+}
+
+/// Unsaved editor state. New songs and inspiration share the free-writing text.
+struct SongLyricDrafts {
+    private var texts: [SongLyricsChoice: String] = [:]
+    private var lastImported: String?
+
+    private func selection(_ draft: SongDraft) -> SongLyricsChoice {
+        draft.mode == .remix ? (draft.lyricsChoice ?? .original) : .new
+    }
+
+    mutating func change(_ draft: inout SongDraft, mode: SongMode, choice: SongLyricsChoice) {
+        let prior = selection(draft)
+        let wasRemix = draft.mode == .remix
+        texts[prior] = draft.lyrics
+        draft.mode = mode
+        if mode == .remix { draft.lyricsChoice = choice }
+        let target = selection(draft)
+        // A first shortcut from a new song may reuse the user's existing text.
+        // Once edited, even deliberately empty alternatives are remembered.
+        let firstBacking = !wasRemix && target == .backing
+        draft.lyrics = texts[target] ?? (firstBacking ? draft.lyrics : "")
+    }
+
+    mutating func receive(_ incoming: String?, in draft: inout SongDraft) {
+        guard let incoming, !incoming.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let active = selection(draft) == .original
+        let existing = active ? draft.lyrics : texts[.original]
+        // Replace a previous automatic fill only when the user has left it intact.
+        guard existing == nil || existing == lastImported || (lastImported == nil && existing == "") else { return }
+        lastImported = incoming
+        texts[.original] = incoming
+        if active { draft.lyrics = incoming }
+    }
 }
 
 /// Song helpers may use a smaller installed model without changing the chat selection.
@@ -161,9 +202,10 @@ struct SongDraft: Codable, Equatable {
     var coverStrength: Double?
     var lyricsChoice: SongLyricsChoice?
     var preserveRecordedVocal: Bool? = true
-    var keepsRecordedVocal: Bool { mode == .remix && !instrumental && lyricsChoice != .new && preserveRecordedVocal == true }
+    var keepsRecordedVocal: Bool { keepsOriginalLyrics && preserveRecordedVocal == true }
+    var keepsBacking: Bool { mode == .remix && !instrumental && lyricsChoice == .backing }
     var effectiveCoverStrength: Double { coverStrength ?? 0.8 }
-    var keepsOriginalLyrics: Bool { mode == .remix && lyricsChoice != .new && !instrumental }
+    var keepsOriginalLyrics: Bool { mode == .remix && (lyricsChoice ?? .original) == .original && !instrumental }
     var shouldWriteLyrics: Bool { !instrumental && !keepsOriginalLyrics && lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     func phoneReferenceProblem(sourceSeconds: Double?) -> String? {
@@ -200,7 +242,7 @@ struct SongDraft: Codable, Equatable {
         if mode == .remix && source == nil { return "Vælg selve lydfilen til remix. Favorittens navn er ikke nok." }
         if !effectiveCoverStrength.isFinite || !(0...1).contains(effectiveCoverStrength) { return "Vælg, hvor tæt remixet skal følge originalen." }
         if keepsRecordedVocal && voice != nil { return "Fjern stemmereferencen for at beholde originalens indspillede vokal." }
-        if keepsOriginalLyrics && !keepsRecordedVocal && lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Tilføj originalens sangtekst, eller vælg Ny sangtekst. Remix skriver ikke automatisk en anden tekst." }
+        if keepsOriginalLyrics && !keepsRecordedVocal && lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Indsæt originalens tekst, eller vælg en ny tekst under Sangtekst." }
         if let styleReference {
             if mode != .remix || styleReference.isEmpty || styleReference.count > 12_000_000 { return "Vælg en kort stilreference til dit remix." }
             if voice != nil { return "Brug enten sang B som stilreference eller din egen stemmereference." }
@@ -327,11 +369,12 @@ struct SongStudioCatalog: Decodable {
     let jobs: [SongJob]
     var remixControls: Bool? = nil
     var recordedVocalRemix: Bool? = nil
+    var backingVocalRemix: Bool? = nil
     var hasActiveJobs: Bool { jobs.contains { !$0.finished } }
 
     func including(_ job: SongJob) -> Self {
         .init(ready: ready, voiceReference: voiceReference, jobs: [job] + jobs.filter { $0.id != job.id },
-              remixControls: remixControls, recordedVocalRemix: recordedVocalRemix)
+              remixControls: remixControls, recordedVocalRemix: recordedVocalRemix, backingVocalRemix: backingVocalRemix)
     }
 }
 

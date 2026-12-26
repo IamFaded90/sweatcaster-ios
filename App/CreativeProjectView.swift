@@ -1,4 +1,29 @@
 import SwiftUI
+
+private struct ProjectKindCards: View {
+    @Binding var selection: CreativeProject.Kind
+    @Environment(\.dynamicTypeSize) private var size
+
+    private func art(_ kind: CreativeProject.Kind) -> MuseTool {
+        switch kind {
+        case .invitation: .feather
+        case .poster: .watercolor
+        case .room: .office
+        case .story: .lofi
+        }
+    }
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: size.isAccessibilitySize ? 1 : 2), spacing: 10) {
+            ForEach(CreativeProject.Kind.allCases) { kind in
+                Button { selection = kind } label: {
+                    LumiStudioTile(title: kind.rawValue, symbol: "pencil", picture: art(kind).artwork,
+                                   height: 110, selected: selection == kind)
+                }.buttonStyle(MusePress()).accessibilityAddTraits(selection == kind ? .isSelected : [])
+            }
+        }
+    }
+}
 import UIKit
 import AVFAudio
 
@@ -78,16 +103,18 @@ import AVFAudio
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Fra idé til noget, du kan bruge").font(.title2.bold())
-                    Text("Dit hold arbejder med tekst, billede og stemme i samme forløb. Alt bliver på telefonen, indtil du selv deler det.").font(.subheadline).foregroundStyle(.secondary)
+                    ProjectKindCards(selection: $project.kind).disabled(busy)
+                    Text("Alt bliver på iPhone, indtil du deler det.").font(.subheadline).foregroundStyle(.secondary)
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
-                            Picker("Det vil jeg lave", selection: $project.kind) { ForEach(CreativeProject.Kind.allCases) { Text($0.rawValue).tag($0) } }.disabled(busy)
                             Text("Din idé").font(.headline)
                             TextField("Hvad skal det handle om, og hvem er det til?", text: $project.brief, axis: .vertical)
                                 .lineLimit(3...8).textFieldStyle(.fadedTask).accessibilityLabel("Din idé").disabled(busy)
                             if let briefHint { FadedDetailText(briefHint) }
-                            Picker("Tekstforfatter", selection: $writerID) { ForEach(crew) { Text($0.name).tag($0.id) } }.disabled(busy)
-                            Picker("Billedskaber", selection: $designerID) { ForEach(crew) { Text($0.name).tag($0.id) } }.disabled(busy)
+                            MusePanel("Vælg dit hold", icon: "person.3.fill") {
+                                Picker("Tekstforfatter", selection: $writerID) { ForEach(crew) { Text($0.name).tag($0.id) } }.disabled(busy)
+                                Picker("Billedskaber", selection: $designerID) { ForEach(crew) { Text($0.name).tag($0.id) } }.disabled(busy)
+                            }
                             FadedPrimaryButton(project.text.isEmpty ? "Lav det første forslag" : "Lav et nyt forslag", icon: "sparkles") { draft() }
                                 .disabled(busy || briefHint != nil || storageHint != nil)
                         }
@@ -110,7 +137,7 @@ import AVFAudio
                                 .lineLimit(2...6).textFieldStyle(.fadedTask).accessibilityLabel("Billedbeskrivelse").disabled(busy)
                             FadedDetailText("\(project.imagePrompt.count) af 1.000 tegn")
                             if let storageHint { FadedDetailText(storageHint) }
-                            Button("Gennemgå tekst og idé", systemImage: "doc.text.magnifyingglass") { reviewText() }.frame(minHeight: 44)
+                            Button { reviewText() } label: { MuseControlLabel(title: "Gennemgå tekst og idé", icon: "pencil") }.buttonStyle(MusePress())
                                 .disabled(busy || storageHint != nil)
                             Button("Tidligere versioner", systemImage: "clock.arrow.circlepath") {
                                 guard save() else { return }

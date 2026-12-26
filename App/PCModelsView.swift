@@ -62,6 +62,8 @@ struct PCModelsView: View {
     @State private var notice: String?
     @State private var loadedTargetID: String?
     @State private var requestID: UUID?
+    @State private var filter = ""
+    @State private var expandedModels = Set<String>()
 
     init(api: LiveAPI?, onChoose: ((V2Models.Entry) -> Void)? = nil) {
         self.api = api
@@ -90,7 +92,10 @@ struct PCModelsView: View {
             Button("Opdatér modeller", systemImage: "arrow.clockwise") { Task { await refresh() } }
                 .disabled(api == nil || requestID != nil)
         }
-        .task(id: api?.queueTargetID) { await refresh() }
+        .task(id: api?.queueTargetID) {
+            filter = ""; expandedModels.removeAll()
+            await refresh()
+        }
         .refreshable { await refresh() }
     }
 
@@ -113,13 +118,28 @@ struct PCModelsView: View {
                             actionTitle: "Opdatér modeller") { Task { await refresh() } }
         } else if let catalog {
             let models = PCModelSelection.advertised(in: catalog)
-            let ready = models.filter(PCModelSelection.usable)
-            let other = models.filter { $0.available && !PCModelSelection.usable($0) }
-            let missing = models.filter { !$0.available }
+            let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+            let shown = models.filter {
+                query.isEmpty || $0.label.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)
+            }
+            let ready = shown.filter(PCModelSelection.usable)
+            let other = shown.filter { $0.available && !PCModelSelection.usable($0) }
+            let missing = shown.filter { !$0.available }
             if onChoose == nil {
-                catalogSummary(total: models.count, installed: models.count - missing.count,
+                catalogSummary(total: models.count, installed: models.filter { $0.available }.count,
                                loaded: models.filter { $0.available && $0.loaded }.count)
             }
+            if models.count > 3 || !filter.isEmpty {
+                HStack {
+                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                    TextField("Find en model", text: $filter).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    if !filter.isEmpty {
+                        Button("Ryd søgning", systemImage: "xmark.circle.fill") { filter = "" }
+                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    }
+                }.padding(.horizontal, 12).frame(minHeight: 48).fadedGlassSurface(radius: 16)
+            }
+            if shown.isEmpty { FadedDetailText("Ingen modeller matcher søgningen.") }
             if !selected.isEmpty && !catalog.models.contains(where: { $0.id == selected && PCModelSelection.usable($0) }) {
                 Text("Den tidligere valgte model er utilgængelig. Vælg en installeret chatmodel, hvis der er en klar.")
                     .font(.footnote).foregroundStyle(palette.secondary)
@@ -129,7 +149,7 @@ struct PCModelsView: View {
                 ForEach(ready) { model in
                     modelCard(model, standard: model.id == catalog.default_model_id)
                 }
-            } else {
+            } else if query.isEmpty {
                 FadedDetailText("Der er endnu ingen installerede tekstmodeller til PC-chat.")
             }
             if !missing.isEmpty {
@@ -205,20 +225,26 @@ struct PCModelsView: View {
                 } else if !model.available, let profile {
                     FadedDetailText("Ca. \(profile.downloadSize) at hente")
                 }
-                FadedDetailText(profile?.detail ?? modelDetail(model))
-                if !model.available, let profile {
-                    FadedDetailText("Hent modellen på PC’en, og opdatér derefter listen.")
-                    Text("ollama pull \(profile.tag)")
-                        .font(.system(.footnote, design: .monospaced))
-                        .textSelection(.enabled)
-                }
-                if let profile, let modelCardURL = URL(string: "https://huggingface.co/" + profile.modelCardPath) {
-                    Link(destination: modelCardURL) {
-                        Label("Læs om modellen", systemImage: "arrow.up.right")
+                Button(expandedModels.contains(model.id) ? "Skjul detaljer" : "Om modellen",
+                       systemImage: expandedModels.contains(model.id) ? "chevron.up" : "chevron.down") {
+                    if !expandedModels.insert(model.id).inserted { expandedModels.remove(model.id) }
+                }.frame(minHeight: 44)
+                if expandedModels.contains(model.id) {
+                    FadedDetailText(profile?.detail ?? modelDetail(model))
+                    if !model.available, let profile {
+                        FadedDetailText("Hent modellen på PC’en, og opdatér derefter listen.")
+                        Text("ollama pull \(profile.tag)")
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
                     }
-                    .font(.subheadline)
-                    .frame(minHeight: 44)
-                    .accessibilityLabel("Læs om \(model.label) på Hugging Face")
+                    if let profile, let modelCardURL = URL(string: "https://huggingface.co/" + profile.modelCardPath) {
+                        Link(destination: modelCardURL) {
+                            Label("Læs om modellen", systemImage: "arrow.up.right")
+                        }
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                        .accessibilityLabel("Læs om \(model.label) på Hugging Face")
+                    }
                 }
                 if standard { Text("Standard på PC’en").font(.caption).foregroundStyle(palette.secondary) }
                 if chosen {
@@ -383,9 +409,12 @@ struct ChatModelSelectionButton: View {
             showing = true
         } label: {
             HStack(spacing: FadedSpacing.xs) {
-                Image(systemName: automatic ? "brain.head.profile" : source.icon)
+                Image(systemName: palette.theme == .faded ? "sparkles" : (automatic ? "brain.head.profile" : source.icon))
+                    .foregroundStyle(palette.theme == .faded ? palette.cyan : palette.text)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(heading).font(.caption2.weight(.medium)).foregroundStyle(palette.secondary)
+                    if palette.theme != .faded || location == .cloud && selectedOption != nil {
+                        Text(heading).font(.caption2.weight(.medium)).foregroundStyle(palette.secondary)
+                    }
                     Text(modelName).truncationMode(.middle)
                 }
                 .lineLimit(1)

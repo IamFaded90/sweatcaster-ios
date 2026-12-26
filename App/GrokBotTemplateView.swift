@@ -36,20 +36,24 @@ struct GrokTemplateReceipt: Decodable, Sendable {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .privacySensitive()
-                    Text("Vælg en offentlig bot hos Grok. Kun navnet og den synlige tekst bliver til en kladde. Gennemgå teksten, før du gemmer.")
+                    Text("Tjek kladden før du gemmer. Kun offentligt navn og tekst hentes.")
                         .font(.footnote).foregroundStyle(.secondary)
                     if loading {
                         ProgressView("Henter skabelon fra Grok…")
                         Button("Stop", role: .cancel, action: reset)
                     } else if let url = Self.officialURL(link) {
-                        Button("Hent på iPhone", systemImage: "iphone") { start(url, via: nil) }
+                        Button { start(url, via: nil) } label: {
+                            MuseControlLabel(title: "Hent på iPhone", icon: "iphone")
+                        }.buttonStyle(MusePress())
                         if let api {
-                            Button("Hent via PC", systemImage: "desktopcomputer") { start(url, via: api) }
+                            Button { start(url, via: api) } label: {
+                                MuseControlLabel(title: "Hent via PC", icon: "desktopcomputer")
+                            }.buttonStyle(MusePress())
                         }
-                        Text("Linket sendes først, når du trykker. Ekstra parametre og fragmenter fjernes.")
+                        Text("Ved tryk sendes linket uden ekstra parametre og fragmenter.")
                             .font(.footnote).foregroundStyle(.secondary)
                     } else if !link.isEmpty {
-                        Text("Åbn en bestemt bot på Groks markedsplads, og kopiér hele linket. Private samtaler og oversigtssider kan ikke importeres.")
+                        Text("Indsæt link til én offentlig bot fra Groks markedsplads.")
                             .foregroundStyle(palette.coralText)
                     }
                     if let notice { Text(notice).foregroundStyle(palette.coralText) }

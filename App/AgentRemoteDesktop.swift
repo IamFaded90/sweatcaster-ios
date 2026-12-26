@@ -328,6 +328,12 @@ import AVFAudio
         case "frame":
             guard connecting || connected else { return }
             hasFrame = true; deadline?.cancel(); lastFrameAt = Date()
+        case "stale":
+            hasFrame = false
+            lastFrameAt = nil
+            stats = ""
+            lastFPS = nil
+            dropProposalOnDisconnect()
         case "state":
             guard connecting || connected else { return }
             let state = value["state"] as? String
@@ -336,10 +342,13 @@ import AVFAudio
                 // WebRTC kan genoprette samme session. Afvent en ny connected-besked.
                 connected = false
                 connecting = true
+                hasFrame = false
+                lastFrameAt = nil
+                stats = ""
                 dropProposalOnDisconnect()
             } else if state == "closed" || state == "failed" { fail("Liveforbindelsen blev afbrudt. Start igen.") }
         case "stats":
-            if let fps = value["fps"] as? Int, let kbps = value["kbps"] as? Int {
+            if hasFrame, let fps = value["fps"] as? Int, let kbps = value["kbps"] as? Int {
                 stats = "\(max(0, fps)) billeder/s · \(max(0, kbps)) kbit/s"
                 // S08: lastFrameAt sættes KUN i "frame"-grenen ovenfor, så
                 // billedets alder måler billeder — ikke statistik. Statistik
@@ -391,6 +400,12 @@ import AVFAudio
                 }
             }
         }
+    }
+
+    func click(at point: CGPoint, right: Bool) {
+        guard connected, hasFrame, proposal == nil, point.x.isFinite, point.y.isFinite else { return }
+        let kind = right ? "rightClick" : "click"
+        evaluate("window.livePC.command({type:'\(kind)',x:\(Double(point.x)),y:\(Double(point.y))});")
     }
 
     func command(_ command: [String: String]) {
@@ -481,37 +496,44 @@ import AVFAudio
     let botName: String
     // Slutgennemgang punkt 4 (PC-2): botten selv, ført igennem fra kalderne
     // via AgentWindowHelp, så statusboblen kan vise bottens egen figur.
-    let bot: VillageBot
+    let bot: VillageBot?
     @StateObject private var session: RemoteDesktopSession
     @State private var text = ""
     @State private var showKeyboard = false
     @State private var controlsVisible = true
+    @State private var trackpadVisible = false
+    @State private var aim = CGPoint(x: 0.5, y: 0.5)
+    @State private var origin: CGPoint?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     /// 12E (Runde B): forstørret målområde på godkendelseskortet.
     @State private var enlargeTarget = false
+    @Environment(\.dynamicTypeSize) private var textSize
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.fadedPalette) private var palette
-    init(api: LiveAPI, botName: String, bot: VillageBot) {
+    init(api: LiveAPI, botName: String, bot: VillageBot?) {
         self.botName = botName
         self.bot = bot
         _session = StateObject(wrappedValue: RemoteDesktopSession(api: api, botName: botName))
     }
     var body: some View {
         NavigationStack {
+            ScrollView {
             VStack(spacing: 12) {
-                if controlsVisible {
-                    ScreenHelpHeader(title: session.capabilities?.displays.first(where: { $0.id == session.display })?.title ?? "Din PC",
-                        picture: session.hasFrame && session.connected ? "Livevideo fra PC’en" : session.connecting ? "Forbinder til livevideo…" : "Ingen aktiv skærmdeling",
-                        control: session.connected ? "Du styrer PC’en fra iPhone" : "Du vælger, hvornår forbindelsen starter",
-                        audio: session.actualAudio && !session.muted, microphone: false,
-                        detail: "Stop eller Luk afslutter forbindelsen. Denne visning bruger ikke din mikrofon.")
-                }
                 if !session.connected && !session.connecting {
                     VStack(alignment: .leading, spacing: 12) {
-                        Label("Din PC, direkte på iPhone", systemImage: "desktopcomputer").font(.title2.bold())
-                        Text("Se hele den valgte skærm med livevideo, betjen dine programmer, og hør PC-lyden. PC’en skal være tændt.")
-                            .font(.subheadline).foregroundStyle(palette.secondary)
+                        MuseIllustratedHeader("Din PC.\nPå iPhone.", pose: .pc)
+                        if session.capabilities?.ready == true {
+                            Label("Du godkender hvert klik ved start.", systemImage: "lock.shield")
+                                .font(.subheadline).foregroundStyle(palette.iris)
+                        } else if session.capabilities == nil && session.message == nil {
+                            ProgressView("Tjekker PC’en…")
+                        } else {
+                            Label("Fjernskærmen er ikke klar", systemImage: "exclamationmark.triangle")
+                                .font(.subheadline.bold()).foregroundStyle(palette.warning)
+                        }
                         if let caps = session.capabilities {
                             if !caps.displays.isEmpty {
                                 Picker("PC-skærm", selection: Binding(get: { session.display }, set: { value in
@@ -524,9 +546,12 @@ import AVFAudio
                                 }
                             }
                             Toggle("Lyd fra PC’en", isOn: $session.audio).disabled(!caps.audio)
-                            Text("Lyden kommer fra PC’ens højttalerudgang. Din mikrofon bruges ikke.").font(.caption).foregroundStyle(palette.secondary)
+                            if caps.audio && session.audio {
+                                Label("Kun PC-lyd. Mikrofonen bruges ikke.", systemImage: "mic.slash")
+                                    .font(.caption).foregroundStyle(palette.secondary)
+                            }
                         }
-                        FadedPrimaryButton("Start Live PC", icon: "play.rectangle.fill") { session.start() }
+                        FadedPrimaryButton("Vis skærmen live", icon: "play.rectangle.fill") { session.start() }
                             .disabled(session.capabilities?.ready != true || !session.pageReady)
                         if session.capabilities?.ready != true {
                             Button("Tjek PC’en igen", systemImage: "arrow.clockwise") { Task { await session.load() } }
@@ -543,16 +568,47 @@ import AVFAudio
                         // en levende PC-forbindelse er .pc (ikke .ready, som er
                         // et bekræftet resultat), og under opkobling vises
                         // portrættet (.waiting) i stedet for arbejder-klippet.
-                        FadedStatusBubble(status: session.connected ? "Forbundet" : "Forbinder…",
+                        FadedStatusBubble(status: session.connected ? (session.proposal == nil ? "Forbundet" : "Godkend eller afvis") : "Forbinder…",
                                           tone: session.connected ? .pc : .waiting, bot: bot)
-                        Text(session.capabilities?.displays.first(where: { $0.id == session.display })?.title ?? "Din PC")
-                            .font(.caption).foregroundStyle(palette.secondary).lineLimit(1)
-                        Spacer()
+                        if !palette.isDark {
+                            Text(session.capabilities?.displays.first(where: { $0.id == session.display })?.title ?? "Din PC")
+                                .font(.caption).foregroundStyle(palette.secondary).lineLimit(1)
+                            Spacer()
+                        }
                     }
+                    .frame(maxWidth: .infinity)
                     .accessibilityElement(children: .combine)
+                    if palette.isDark {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Computerstyring").font(palette.theme == .faded ? FadedTypography.darkPage : .title.bold()).accessibilityAddTraits(.isHeader)
+                                Text(session.guarded ? "Fjernskærm · Med godkendelse" : "Fjernskærm · Direkte styring")
+                                    .font(.subheadline)
+                                    .foregroundStyle(session.guarded ? palette.secondary : palette.warning)
+                            }
+                            Spacer(minLength: 0)
+                            if session.connected {
+                                Button {
+                                    controlsVisible.toggle()
+                                    if !controlsVisible { showKeyboard = false; typing = false; trackpadVisible = false }
+                                } label: {
+                                    Image(systemName: controlsVisible ? "arrow.up.left.and.arrow.down.right" : "keyboard")
+                                        .foregroundStyle(palette.cyan)
+                                        .frame(width: 44, height: 44).fadedGlassSurface(radius: 22)
+                                }.accessibilityLabel(controlsVisible ? "Større video" : "Vis betjening")
+                            }
+                        }
+                    }
                 }
                 ZStack {
                     RemoteDesktopWebView(session: session)
+                    if trackpadVisible && controlsVisible && session.connected && session.hasFrame && session.proposal == nil {
+                        GeometryReader { geometry in
+                            Image(systemName: "scope").font(.title2.bold()).foregroundStyle(palette.cyan)
+                                .shadow(color: .black, radius: 2)
+                                .position(x: aim.x * geometry.size.width, y: aim.y * geometry.size.height)
+                        }.allowsHitTesting(false)
+                    }
                     // F110 (Plan 8): Markøren for det ventende forslags
                     // præcise position, oven på den levende skærm og
                     // regnet i det viste billede med skalering og sorte
@@ -573,9 +629,24 @@ import AVFAudio
                     // sits in the shown video image instead of in black bars.
                     // The page itself already rejects taps outside the video.
                     .aspectRatio(displayAspect, contentMode: .fit)
+                    .frame(height: session.connected || session.connecting ? nil : 1)
+                    .opacity(session.connected || session.connecting ? 1 : 0)
+                    .allowsHitTesting(session.connected && (!trackpadVisible || !session.hasFrame))
                     .clipShape(.rect(cornerRadius: 18))
-                    .overlay(alignment: .topLeading) {
-                        if session.connecting { ProgressView("Forbinder…").padding(12).fadedGlassSurface(radius: FadedRadius.card).padding(8) }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 18)
+                            .strokeBorder(LinearGradient(colors: [palette.cyan, palette.purple],
+                                                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .opacity(palette.isDark && session.connected && session.hasFrame ? 0.65 : 0)
+                            .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.18), value: session.hasFrame)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    .overlay {
+                        if session.connecting || (session.connected && !session.hasFrame) {
+                            ProgressView("Henter skærmbillede…")
+                                .padding(12).fadedGlassSurface(radius: FadedRadius.card)
+                                .allowsHitTesting(false)
+                        }
                     }
                 if session.connected {
                     // 12A + 12F: senest bekræftede handling og billedets
@@ -589,14 +660,29 @@ import AVFAudio
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             if let lastFrameAt = session.lastFrameAt {
                                 let age = max(0, Int(context.date.timeIntervalSince(lastFrameAt)))
+                                if palette.isDark, session.hasFrame,
+                                   let screen = session.capabilities?.displays.first(where: { $0.id == session.display }),
+                                   screen.width > 0, screen.height > 0 {
+                                    let displayLayout = textSize.isAccessibilitySize
+                                        ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
+                                    displayLayout {
+                                        Label(screen.title, systemImage: "display").lineLimit(2)
+                                        Text(String(screen.width) + " × " + String(screen.height))
+                                        if !controlsVisible, age < 3, let statsAt = session.lastStatsAt,
+                                           abs(context.date.timeIntervalSince(statsAt)) < 3, let fps = session.lastFPS {
+                                            Text("\(fps) billeder/s")
+                                        }
+                                    }
+                                    .font(.caption.monospacedDigit()).foregroundStyle(palette.cyan)
+                                    .padding(.horizontal, 9).padding(.vertical, 5)
+                                    .fadedGlassSurface(radius: 16, border: palette.cyan.opacity(0.4))
+                                    .frame(maxWidth: .infinity)
+                                }
                                 if age >= 3 || (session.lastFPS ?? 1) == 0 {
                                     Label("Fjernbilledet er \(age) sek. gammelt — forbindelsen er dårlig. Vent på et nyt billede, før du godkender.",
                                           systemImage: "wifi.exclamationmark")
                                         .font(.caption.bold()).foregroundStyle(palette.warning)
                                 }
-                            } else {
-                                Text("Venter på første billede fra PC’en…")
-                                    .font(.caption).foregroundStyle(palette.secondary)
                             }
                         }
                     }
@@ -605,6 +691,7 @@ import AVFAudio
                 if session.connected, let action = session.proposal {
                     approval(action)
                 } else if session.connected && controlsVisible {
+                    if session.hasFrame && (!palette.isDark || trackpadVisible) { precisionPad }
                     Toggle("Godkend hver handling", isOn: Binding(get: { session.guarded }, set: { session.changeMode($0) }))
                         .font(.subheadline)
                     if session.guarded {
@@ -614,7 +701,6 @@ import AVFAudio
                         Text("Direkte fjernstyring · Tryk og tastetryk sendes straks.").font(.caption)
                     }
                     HStack {
-                        Label("Live", systemImage: "circle.fill").font(.caption.bold()).foregroundStyle(palette.cyan)
                         Text(session.stats).font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
                         Spacer()
                         if session.actualAudio {
@@ -640,16 +726,21 @@ import AVFAudio
                     if !typing { Text("Tryk for klik · hold for højreklik · træk for at flytte · rul med to fingre.").font(.caption).foregroundStyle(palette.secondary) }
                 }
                 if let message = session.message { Text(message).font(.footnote).foregroundStyle(palette.secondary).textSelection(.enabled) }
-            }.padding(12).background { FadedBackground() }
-                .navigationTitle("Live PC").navigationBarTitleDisplayMode(.inline)
+            }.padding(12)
+            }.background { FadedBackground() }
+                .navigationTitle(palette.isDark && (session.connected || session.connecting) ? "" : "Computerstyring")
+                .navigationBarTitleDisplayMode(.inline)
+                .onChange(of: session.connected) { _, active in
+                    if !active { trackpadVisible = false; origin = nil; aim = CGPoint(x: 0.5, y: 0.5) }
+                }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Luk") { session.stop(); dismiss() } }
                     ToolbarItem(placement: .primaryAction) {
                         HStack {
-                            if session.connected {
+                            if session.connected && !palette.isDark {
                                 Button(controlsVisible ? "Større video" : "Vis betjening", systemImage: controlsVisible ? "arrow.up.left.and.arrow.down.right" : "keyboard") {
                                     controlsVisible.toggle()
-                                    if !controlsVisible { showKeyboard = false; typing = false }
+                                    if !controlsVisible { showKeyboard = false; typing = false; trackpadVisible = false }
                                 }
                             }
                             if session.connected || session.connecting { Button("Stop", systemImage: "stop.fill") { session.stop() } }
@@ -662,10 +753,28 @@ import AVFAudio
                 // et ventende forslag, før sessionen stoppes.
                 .safeAreaInset(edge: .bottom) {
                     if session.connected || session.connecting {
-                        Button(role: .destructive) { session.emergencyStop() } label: {
-                            Label("Nødstop — afvis alt og stop", systemImage: "octagon.fill")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity, minHeight: 50)
+                        HStack(spacing: 10) {
+                            if palette.isDark && session.connected && session.hasFrame && controlsVisible && session.proposal == nil {
+                                Toggle(isOn: $trackpadVisible) {
+                                    VStack(spacing: 4) {
+                                        Image(systemName: trackpadVisible ? "scope" : "rectangle").font(.title2)
+                                        Text("Trackpad").font(.subheadline.weight(.semibold))
+                                    }.frame(maxWidth: .infinity, minHeight: 58)
+                                }
+                                .toggleStyle(.button).buttonStyle(.bordered).tint(palette.cyan)
+                            }
+                            Button(role: .destructive) { session.emergencyStop() } label: {
+                                if palette.isDark {
+                                    VStack(spacing: 4) {
+                                        Image(systemName: "power").font(.title2)
+                                        Text("Stop styring").font(.subheadline.weight(.semibold))
+                                    }.frame(maxWidth: .infinity, minHeight: 58)
+                                } else {
+                                    Label("Stop styring", systemImage: "octagon.fill")
+                                        .font(.headline)
+                                        .frame(maxWidth: .infinity, minHeight: 50)
+                                }
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                         // UX S9: destruktiv farve fra paletten i stedet for rå .red.
@@ -682,6 +791,31 @@ import AVFAudio
                 .privacySensitive()
         }
     }
+    private var precisionPad: some View {
+        VStack(spacing: 8) {
+            if !palette.isDark {
+                Toggle("Trackpad", systemImage: "rectangle.and.hand.point.up.left", isOn: $trackpadVisible)
+            }
+            if trackpadVisible {
+                RoundedRectangle(cornerRadius: 16).fill(palette.cyan.opacity(0.10))
+                    .frame(height: 90)
+                    .overlay { Label("Træk for at sigte", systemImage: "scope").font(.callout) }
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(DragGesture(minimumDistance: 1).onChanged { drag in
+                        let start = origin ?? aim
+                        origin = start
+                        aim.x = min(1, max(0, start.x + drag.translation.width / 400))
+                        aim.y = min(1, max(0, start.y + drag.translation.height / 220))
+                    }.onEnded { _ in origin = nil })
+                HStack {
+                    Button("Venstreklik") { session.click(at: aim, right: false) }
+                    Button("Højreklik") { session.click(at: aim, right: true) }
+                }.buttonStyle(.bordered).controlSize(.large)
+            }
+        }.padding(12).fadedGlassSurface(radius: 18)
+            .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.2), value: trackpadVisible)
+    }
+
     private var displayAspect: CGFloat? {
         guard let selected = session.capabilities?.displays.first(where: { $0.id == session.display }),
               selected.width > 0, selected.height > 0 else { return nil }
@@ -716,16 +850,29 @@ import AVFAudio
         // appen bruger til sekundvisninger.
         return TimelineView(.periodic(from: action.receivedAt, by: 1)) { context in
             let remaining = action.remainingSeconds(at: context.date)
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Næste handling").font(.headline)
-                    Spacer()
-                    Text(action.receivedAt, format: .dateTime.hour().minute().second())
+            VStack(alignment: .leading, spacing: palette.isDark ? 7 : 10) {
+                let heading = textSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                    : AnyLayout(HStackLayout(spacing: 10))
+                heading {
+                    if palette.isDark && click && !enlargeTarget,
+                       let data = action.crop, let image = UIImage(data: data), image.size == CGSize(width:192,height:108) {
+                        Button { enlargeTarget = true } label: {
+                            Image(uiImage: image).resizable().scaledToFit().frame(width: 80, height: 45)
+                                .clipShape(.rect(cornerRadius: 9))
+                                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(categoryTint) }
+                        }.buttonStyle(.plain).accessibilityLabel("Forstør målområdet fra forslaget")
+                    } else {
+                        Image(systemName: categoryIcon).font(.title).foregroundStyle(categoryTint)
+                            .frame(width: 40, height: 44).accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(label).font(.headline)
+                        Label {
+                            Text(action.receivedAt, format: .dateTime.hour().minute().second())
+                        } icon: { Image(systemName: "lock.shield") }
                         .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
-                }
-                HStack(spacing: 8) {
-                    Text("Venter på din godkendelse").font(.caption).foregroundStyle(palette.secondary)
-                    Spacer()
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                     Label(remaining > 0 ? "Udløber om \(remaining) sek." : "Udløbet",
                           systemImage: "timer")
                         .font(.caption.bold().monospacedDigit())
@@ -736,8 +883,6 @@ import AVFAudio
                     .tint(remaining <= 5 ? palette.coral : categoryTint)
                     .accessibilityLabel("Tid tilbage før godkendelsen udløber")
                     .accessibilityValue("\(remaining) sekunder")
-                Label(label, systemImage: categoryIcon)
-                    .font(.subheadline.bold()).foregroundStyle(categoryTint)
                 Text(categoryNote).font(.caption).foregroundStyle(palette.secondary)
                 approvalRow("Mål", action.screenTitle.map { "\(action.screen) · \($0)" } ?? action.screen)
                 approvalRow("Position", action.coordinates ?? "Ikke oplyst")
@@ -748,8 +893,8 @@ import AVFAudio
                 // er spærret, og decide() afviser desuden som værn.
                 if action.coordinates != nil {
                     if action.groundingTarget != nil {
-                        Label("Markøren på skærmen viser præcis dette punkt i billedet. Godkendelsen gælder det punkt — ikke et koordinattal.",
-                              systemImage: "scope")
+                        Label(session.marker ? "Godkendelsen gælder det markerede punkt." : "Markøren er skjult. Tjek positionen før godkendelse.",
+                              systemImage: session.marker ? "scope" : "eye.slash")
                             .font(.caption).foregroundStyle(palette.secondary)
                     } else {
                         Label("Positionen kan ikke bindes til skærmbilledet, fordi skærmens størrelse ikke kendes. Handlingen kan ikke godkendes.",
@@ -771,7 +916,7 @@ import AVFAudio
                             .font(.title3.bold())
                         Text(action.coordinates ?? "Position ikke oplyst")
                             .font(.title2.bold().monospacedDigit())
-                        Text("Det farvede mærke på fjernskærmen viser præcis dette punkt. Sammenlign med skærmen, før du godkender.")
+                        Text(action.groundingTarget != nil && session.marker ? "Sammenlign med markøren på fjernskærmen." : "Kontrollér målet på fjernskærmen.")
                             .font(.caption).foregroundStyle(palette.secondary)
                     }
                     .padding(12)
@@ -811,18 +956,22 @@ import AVFAudio
                             .font(.footnote)
                     }
                 }
-                HStack(spacing: 10) {
+                let choiceLayout = textSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                choiceLayout {
+                    FadedSecondaryButton(isText ? "Stop" : sendLike ? "Send ikke" : "Annuller", role: .cancel) {
+                        session.decide(action.id, allow: false)
+                    }
                     FadedPrimaryButton(click ? "Bekræft klik" : isText ? "Indsæt tekst" : isSend ? "Send nu" : isEnterKey ? "Bekræft Enter" : "Fortsæt") {
                         session.decide(action.id, allow: true)
                     }
                     // F110: Uden binding til billedet (position vist, men
                     // ingen markør kan regnes) er der intet at godkende.
                     .disabled(remaining <= 0 || (action.coordinates != nil && action.groundingTarget == nil))
-                    FadedSecondaryButton(isText ? "Stop" : sendLike ? "Send ikke" : "Annuller", role: .cancel) {
-                        session.decide(action.id, allow: false)
-                    }
                 }
-                Label("Kontrollér målet. Godkendelsen udløber efter 20 sekunder.", systemImage: "lock").font(.caption)
+                if !palette.isDark {
+                    Label("Kontrollér målet. Godkendelsen udløber efter 20 sekunder.", systemImage: "lock").font(.caption)
+                }
             }.padding(12).fadedGlassSurface(radius: 20, tint: FadedBoardTheme.glassTint)
                 .onChange(of: remaining) { _, seconds in
                     // Når nedtællingen når 0, fjernes kortet, og sidens

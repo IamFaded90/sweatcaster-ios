@@ -2,6 +2,37 @@ import XCTest
 @testable import SweatCaster
 
 final class ClonedVoiceTests: XCTestCase {
+    func testSuggestionUsesFriendlyNamesAndDoesNotReplaceManualEdits() {
+        var draft = ClonedVoice.Draft()
+        draft.suggest(from: nil, existing: ["Min stemme", "MIN STEMME 2"])
+        XCTAssertEqual(draft.cleanName, "Min stemme 3")
+        draft.suggest(from: URL(fileURLWithPath: "/sample/Tale_på_dansk.wav"), existing: [])
+        XCTAssertEqual(draft.cleanName, "Tale på dansk")
+        draft.edit("  Mit eget navn  ")
+        draft.suggest(from: nil, existing: [])
+        XCTAssertEqual(draft.cleanName, "Mit eget navn")
+    }
+
+    func testTemporaryNamesAndLongFileNamesAreHandled() {
+        var draft = ClonedVoice.Draft()
+        for value in [UUID().uuidString, "FadedAI-reference-123", "FadedAI-voice-222"] {
+            draft.suggest(from: URL(fileURLWithPath: "/sample/\(value).m4a"), existing: [])
+            XCTAssertEqual(draft.cleanName, "Min stemme")
+        }
+        let name = String(repeating: "ø", count: 60)
+        draft.suggest(from: URL(fileURLWithPath: "/sample/\(name).wav"), existing: [name])
+        XCTAssertEqual(draft.cleanName.count, 60)
+        XCTAssertTrue(draft.cleanName.hasSuffix(" 2"))
+    }
+
+    func testRecordingLimitsIncludeBothEnds() throws {
+        try ClonedVoice.recording(seconds: 10, bytes: 1)
+        try ClonedVoice.recording(seconds: 60, bytes: 20_000_000)
+        XCTAssertThrowsError(try ClonedVoice.recording(seconds: 9.99, bytes: 200))
+        XCTAssertThrowsError(try ClonedVoice.recording(seconds: 60.01, bytes: 200))
+        XCTAssertThrowsError(try ClonedVoice.recording(seconds: 30, bytes: 20_000_001))
+    }
+
     func testVoicesKeepIndividualIdentityAcrossRenameAndRemoval() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

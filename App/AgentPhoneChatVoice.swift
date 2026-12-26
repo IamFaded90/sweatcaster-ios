@@ -20,7 +20,18 @@ extension AgentPhoneChat {
         let offlineReady = !AgentWhisper.availableModels(for: dictationLanguage, installed: installedModels.contains).isEmpty
         return HStack {
             Menu("Stemme", systemImage: "mic") {
-                Button("Klar uden PC · opsæt og start") { stopVoice(); showOfflineSetup = true }
+                Button("Lav eller vælg en stemme", systemImage: "person.wave.2") { stopVoice(); showVoice = true }
+                Button("Opsæt samtale uden PC", systemImage: "iphone") { stopVoice(); showOfflineSetup = true }
+                Divider()
+                if offlineReady {
+                    Button(isDanish ? "Diktér dansk offline" : "Diktér engelsk offline", systemImage: "mic") { dictateWithWhisper() }
+                }
+                Button("Diktér med Apple", systemImage: "waveform") { dictateWithApple() }
+                Button("Start håndfri samtale", systemImage: "headphones") { startHandsFree(offline: false) }
+                if offlineReady {
+                    Button("Håndfri med offline diktering", systemImage: "iphone") { startHandsFree(offline: true) }
+                }
+                Divider()
                 Picker("Jeg taler", selection: $dictationLanguage) {
                     Text("Dansk").tag("da-DK")
                     Text("Engelsk (USA)").tag("en-US")
@@ -35,7 +46,7 @@ extension AgentPhoneChat {
                         get: { whisper.headsetEnabled }, set: { whisper.headsetEnabled = $0 }
                     ))
                     if whisper.headsetEnabled {
-                        Text("Ved håndfri offline-samtale med en hentet stemme lytter mikrofonen også under oplæsning i op til 45 sekunder. Brug Min tur ved højttaler.")
+                        Text("Håndfri offline lytter også under oplæsning i op til 45 sek. Brug Min tur på højttaler.")
                     }
                 }
                 if let delay = kokoro.timing.firstMilliseconds {
@@ -44,27 +55,6 @@ extension AgentPhoneChat {
                 if kokoro.timing.interruptions + kokoro.timing.timeouts + kokoro.timing.failures > 0 {
                     Text("Afbrudt \(kokoro.timing.interruptions) · Udløbet \(kokoro.timing.timeouts) · Fejl \(kokoro.timing.failures)")
                 }
-                if offlineReady {
-                    Button(isDanish ? "Diktér dansk offline" : "Diktér engelsk offline") { dictateWithWhisper() }
-                }
-                if isDanish, !installedModels.contains(.danish) {
-                    Button(whisperInstallTitle(.danish, fresh: "Hent dansk offline-model")) { installWhisper(.danish) }
-                        .disabled(whisper.installing)
-                }
-                if !installedModels.contains(.base) {
-                    Button(whisperInstallTitle(.base, fresh: "Hent lille offline-model")) { installWhisper(.base) }
-                        .disabled(whisper.installing)
-                }
-                if isDanish, !installedModels.contains(.small) {
-                    Button(whisperInstallTitle(.small, fresh: "Hent flersproget offline-model")) { installWhisper(.small) }
-                        .disabled(whisper.installing)
-                }
-                Button("Diktér med Apple") { dictateWithApple() }
-                Button("Start håndfri samtale") { startHandsFree(offline: false) }
-                if offlineReady {
-                    Button("Håndfri med offline diktering") { startHandsFree(offline: true) }
-                }
-                Button("Vælg og hør stemme") { stopVoice(); showVoice = true }
                 if !whisper.segments.isEmpty {
                     Button("Se seneste diktering med tider") { showTranscript = true }
                 }
@@ -73,10 +63,24 @@ extension AgentPhoneChat {
                         showRecordingTranscript = true
                     }
                 }
-                ForEach(installedModels, id: \.rawValue) { model in
-                    Button("Slet \(model.title)", systemImage: "trash", role: .destructive) {
-                        whisper.deletionChoice = model
-                    }.disabled(whisper.installing)
+                Menu("Dikteringspakker", systemImage: "arrow.down.circle") {
+                    if isDanish, !installedModels.contains(.danish) {
+                        Button(whisperInstallTitle(.danish, fresh: "Hent dansk offline-model")) { installWhisper(.danish) }
+                            .disabled(whisper.installing)
+                    }
+                    if !installedModels.contains(.base) {
+                        Button(whisperInstallTitle(.base, fresh: "Hent lille offline-model")) { installWhisper(.base) }
+                            .disabled(whisper.installing)
+                    }
+                    if isDanish, !installedModels.contains(.small) {
+                        Button(whisperInstallTitle(.small, fresh: "Hent flersproget offline-model")) { installWhisper(.small) }
+                            .disabled(whisper.installing)
+                    }
+                    ForEach(installedModels, id: \.rawValue) { model in
+                        Button("Slet \(model.title)", systemImage: "trash", role: .destructive) {
+                            whisper.deletionChoice = model
+                        }.disabled(whisper.installing)
+                    }
                 }
             }
             .disabled(whisper.starting || whisper.active || whisper.processing || appleDictation.active || handsFree || running != nil)
@@ -587,9 +591,9 @@ struct AgentRecordingTranscript: View {
             List {
                 Section {
                     Toggle("Én mikrofon på hver lydkanal", isOn: $separate)
-                    Button("Vælg optagelse", systemImage: "waveform") { showPicker = true }
+                    MusicPictureButton(title: "Vælg optagelse", art: .mic, symbol: "waveform", height: 110) { showPicker = true }
                 } footer: {
-                    Text("Vælg en WAV- eller M4A-fil på højst 45 sekunder. Din parrede PC genkender talen på \(language == "en" ? "engelsk" : "dansk"). Slå kanalvalg til, hvis mikrofonerne blev optaget hver for sig.")
+                    Text("WAV eller M4A · maks. 45 sek. Din PC skriver talen på \(language == "en" ? "engelsk" : "dansk").")
                 }
                 .disabled(busy).museRowSurface()
                 if busy { ProgressView("PC’en lytter til optagelsen…").museRowSurface() }

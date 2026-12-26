@@ -38,6 +38,14 @@ import WebKit
         return links
     }
 
+    @ViewBuilder private var signupActions: some View {
+        Button(action: openInbox) {
+            MuseControlLabel(title: "Agentpost", icon: "envelope")
+        }.buttonStyle(MusePress())
+        Button("Tilmeld \(name)") { page.apply(submit: true) }
+            .buttonStyle(.borderedProminent).disabled(!page.canSubmit)
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
@@ -48,11 +56,9 @@ import WebKit
                     Text(notice).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal).accessibilityAddTraits(.updatesFrequently)
                 }
-                HStack {
-                    Button("Agentpost", systemImage: "envelope", action: openInbox)
-                    Spacer()
-                    Button("Tilmeld \(name)") { page.apply(submit: true) }
-                        .buttonStyle(.borderedProminent).disabled(!page.canSubmit)
+                ViewThatFits(in: .horizontal) {
+                    HStack { signupActions }.fixedSize(horizontal: true, vertical: false)
+                    VStack(spacing: 6) { signupActions }
                 }
                 .padding(.horizontal).padding(.bottom, 8)
             }

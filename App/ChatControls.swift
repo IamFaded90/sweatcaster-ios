@@ -49,7 +49,14 @@ extension ChatView {
             }
         }
         .padding(.horizontal, 3)
-        .fadedGlassSurface(radius: 24, border: palette.border)
+        .background {
+            if palette.theme == .faded {
+                Capsule().fill(.ultraThinMaterial)
+                    .overlay { Capsule().strokeBorder(palette.border) }
+            } else {
+                Color.clear.fadedGlassSurface(radius: 24, border: palette.border)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Hvor skal svaret laves?")
         .accessibilityIdentifier("chat-compute-location")
@@ -68,19 +75,29 @@ extension ChatView {
                     EmptyView()
                 } else if location == .phone {
                     Image(systemName: "iphone")
-                } else if location == .pc && pcReadyForText {
+                } else if location == .pc && (palette.theme == .faded || pcReadyForText) {
                     Image(systemName: "desktopcomputer")
                 } else if location == .cloud {
                     Image(systemName: "cloud")
                 }
-                Text(title)
+                Text(palette.theme == .faded ? location.rawValue : title)
+                if palette.theme == .faded && location == .pc && pcReadyForText {
+                    Circle().fill(Color.green).frame(width: 7, height: 7).accessibilityHidden(true)
+                }
             }
             .lineLimit(1).minimumScaleFactor(0.75)
             .font(.subheadline.weight(selected ? .bold : .medium))
             .frame(maxWidth: .infinity, minHeight: 44)
-            .foregroundStyle(selected ? palette.onIris : palette.text)
+            .foregroundStyle(selected ? (palette.theme == .faded ? Color.white : palette.onIris) : palette.text)
             .background {
-                if selected { ChatLocationHighlight() }
+                if selected && palette.theme == .faded {
+                    Capsule().fill(LinearGradient(colors: [Color.blue.opacity(0.75), palette.cyan.opacity(0.46)],
+                                                  startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .overlay { Capsule().strokeBorder(palette.cyan.opacity(0.46)) }
+                        .padding(.vertical, 3)
+                } else if selected {
+                    ChatLocationHighlight()
+                }
             }
             .contentShape(Rectangle())
         }
@@ -548,7 +565,7 @@ extension ChatView {
                         }
                             .buttonStyle(.plain)
                             .disabled(demo)
-                        DisclosureGroup("Flere chatværktøjer") {
+                        MusePanel("Flere chatværktøjer", icon: "dial.medium") {
                             additionalComposerControls
                             promptTemplates
                             Button("Vis nyeste besked", systemImage: "arrow.down") {
@@ -600,7 +617,7 @@ extension ChatView {
                     }.buttonStyle(FadedButtonStyle(kind: .secondary))
                 }
             }
-            DisclosureGroup("Tilføj en lokal note") {
+            MusePanel("Tilføj en lokal note", icon: "pencil.line") {
                 VStack(alignment: .leading, spacing: 8) {
                     TextField("Skriv en kort note…", text: $newNote, axis: .vertical)
                         .lineLimit(2...5).textFieldStyle(.fadedTask)
@@ -681,7 +698,7 @@ extension ChatView {
     }
 
     var aiBoostControls: some View {
-        DisclosureGroup("AI Boost · 30 forbedringer") {
+        MusePanel("AI Boost · 30 forbedringer", icon: "cpu") {
             VStack(alignment: .leading, spacing: 10) {
                 Picker("Tone", selection: $aiTone) {
                     ForEach(["Naturlig", "Varm", "Professionel", "Direkte", "Legende"], id: \.self) { Text($0) }

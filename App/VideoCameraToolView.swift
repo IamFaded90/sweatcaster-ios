@@ -1,3 +1,4 @@
+import AVFoundation
 import AVKit
 import SwiftUI
 
@@ -30,6 +31,10 @@ import SwiftUI
     let aspectRatio: CGFloat
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    @State private var coverFrame: CGImage?
     @State private var move = StudioVideoCamera.Move.dollyIn
     @State private var strength = StudioVideoCamera.Strength.subtle
     @State private var player: AVPlayer?
@@ -51,6 +56,9 @@ import SwiftUI
                             .frame(maxHeight: 420)
                             .clipShape(RoundedRectangle(cornerRadius: FadedRadius.card))
                             .accessibilityLabel(showingVersion ? "Video med kamerabevægelse" : "Original video")
+                        if let file = (player.currentItem?.asset as? AVURLAsset)?.url {
+                            StudioFrameTimeline(file: file, player: player).id(file)
+                        }
                     }
                     if let version {
                         Picker("Forhåndsvisning", selection: Binding(
@@ -77,6 +85,16 @@ import SwiftUI
         }
         .interactiveDismissDisabled(saveTask != nil)
         .onAppear { if player == nil { player = AVPlayer(url: source) } }
+        .task(id: source) {
+            coverFrame = nil
+            guard source.isFileURL else { return }
+            let image = AVAssetImageGenerator(asset: AVURLAsset(url: source))
+            image.appliesPreferredTrackTransform = true
+            image.maximumSize = CGSize(width: 520, height: 360)
+            if let frame = try? await image.image(at: .zero), !Task.isCancelled {
+                coverFrame = frame.image
+            }
+        }
         .onChange(of: phase) { _, value in
             if value != .active { player?.pause() }
             if value == .background { stop() }
@@ -90,13 +108,46 @@ import SwiftUI
         }
     }
 
+    private func movementChoice(_ option: StudioVideoCamera.Move) -> some View {
+        let selected = move == option
+        return Button {
+            move = option
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                Color.clear.frame(height: 98)
+                    .overlay {
+                        if let coverFrame {
+                            Image(decorative: coverFrame, scale: 1)
+                                .resizable().scaledToFill()
+                                .scaleEffect(option == .dollyIn ? CGFloat(strength.maximumZoom) : 1)
+                        } else if let camera = MuseTool.camera.artwork {
+                            camera.resizable().scaledToFill()
+                        }
+                    }
+                    .clipped()
+                    .overlay(alignment: .bottomLeading) {
+                        Image(systemName: option == .dollyIn ? "plus.magnifyingglass" : "minus.magnifyingglass")
+                            .font(.headline).foregroundStyle(.white).padding(7)
+                            .background(.black.opacity(0.7), in: Circle()).padding(6)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 13)).accessibilityHidden(true)
+                HStack {
+                    Text(option.title).multilineTextAlignment(.leading).font(.subheadline.weight(.semibold))
+                    if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                }.foregroundStyle(palette.text).padding(.horizontal, 4)
+            }.padding(6).fadedGlassSurface(radius: 16, border: selected ? palette.iris : palette.border)
+        }
+        .buttonStyle(MusePress()).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var controls: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                FadedDetailText("Læg et roligt digitalt zoom på det færdige klip. Sammenlign med originalen før du gemmer.")
-                Picker("Retning", selection: $move) {
-                    ForEach(StudioVideoCamera.Move.allCases) { Text($0.title).tag($0) }
-                }.frame(minHeight: 44).disabled(renderTask != nil || saveTask != nil)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), spacing: 8)], spacing: 8) {
+                    ForEach(StudioVideoCamera.Move.allCases) { movementChoice($0) }
+                }
+                .disabled(renderTask != nil || saveTask != nil)
+                .animation(reducedMotion || calmMotion ? nil : .easeInOut(duration: 0.22), value: strength)
                 Picker("Styrke", selection: $strength) {
                     ForEach(StudioVideoCamera.Strength.allCases) { Text($0.title).tag($0) }
                 }.frame(minHeight: 44).disabled(renderTask != nil || saveTask != nil)

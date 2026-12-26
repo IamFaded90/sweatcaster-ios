@@ -34,7 +34,29 @@ import SwiftUI
     @Published var phoneMusicName = ""
     @Published var phoneVoiceName = ""
     @Published var phoneMusicSeconds: Double?
-    @Published var originalLyrics: String?
+    // Keep alternative texts local to the current editor. They are never
+    // encoded in SongDraft or uploaded as part of a different remix.
+    private var lyricDrafts = SongLyricDrafts()
+    @Published private(set) var importedLyrics: String?
+
+    func startEditing(_ initial: SongDraft) {
+        lyricDrafts = SongLyricDrafts()
+        importedLyrics = nil
+        draft = initial
+    }
+
+    func chooseLyrics(_ choice: SongLyricsChoice, mode: SongMode = .remix) {
+        var next = draft
+        lyricDrafts.change(&next, mode: mode, choice: choice)
+        draft = next
+    }
+
+    func receiveOriginalLyrics(_ text: String?) {
+        importedLyrics = text
+        var next = draft
+        lyricDrafts.receive(text, in: &next)
+        draft = next
+    }
     @Published var busy = false
     @Published var notice: String?
     @Published var task: Task<Void, Never>?
@@ -55,7 +77,7 @@ import SwiftUI
     func clearPhoneMusic() {
         SongReferenceAudio.discardPhoneCopy(phoneMusicURL)
         phoneMusicURL = nil; phoneMusicName = ""; phoneMusicSeconds = nil
-        originalLyrics = nil
+        importedLyrics = nil
         draft.source = nil; sourceName = ""
     }
     func clearPhoneVoice() {
@@ -175,6 +197,10 @@ import SwiftUI
     /// Retry this exact payload and ID after an uncertain response. The PC stores
     /// a single job per ID and returns its existing receipt on a repeated request.
     func submitPCSong(_ input: SongDraft, to api: LiveAPI) async {
+        if input.keepsBacking && catalog?.backingVocalRemix != true {
+            notice = "PC’en mangler vokaladskillelse til din musik. Opdatér PC-delen, eller vælg iPhone."
+            return
+        }
         guard connectionID == api.queueTargetID else {
             notice = "Vælg din PC igen for at sende sangen. Kladden er bevaret."
             return

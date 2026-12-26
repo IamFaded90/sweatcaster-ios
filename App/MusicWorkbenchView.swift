@@ -9,6 +9,9 @@ import UniformTypeIdentifiers
     @Environment(\.fadedPalette) private var palette
     @FocusState private var linkFocused: Bool
     @State private var importAudio = false
+    @State private var showLink = false
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @State private var previewID: UUID?
     private enum Removal {
         case mix(URL), model(String), workspace
@@ -32,26 +35,31 @@ import UniformTypeIdentifiers
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    Text("Fra YouTube til dit eget mix").font(.title2.bold())
-                    Text("Hent lyden fra YouTube, eller vælg en lydfil fra Filer. Lydmix og Demucs kører på iPhone.")
-                        .font(.subheadline).foregroundStyle(palette.secondary)
-                    FadedCard {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Label("YouTube-link", systemImage: "link").font(.headline)
-                            TextField("https://youtu.be/…", text: $bench.link)
-                                .focused($linkFocused)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                                .textFieldStyle(.plain).padding(14).fadedInputSurface(focused: linkFocused)
-                            Button("Hent lyden", systemImage: "arrow.down.circle") { linkFocused = false; bench.downloadLink() }
-                                .buttonStyle(.borderedProminent).frame(minHeight: 44)
-                                .disabled((try? YouTubeSongLink(bench.link)) == nil)
-                            Text("Én video · højst 15 minutter. Du arbejder med op til tre minutter ad gangen.")
-                                .font(.caption).foregroundStyle(palette.secondary)
-                        }.disabled(bench.busy)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10)], spacing: 10) {
+                        MusicPictureButton(title: "Fra Filer", art: .vinyl, symbol: "folder", height: 138) {
+                            linkFocused = false; importAudio = true
+                        }
+                        MusicPictureButton(title: showLink ? "Luk link" : "YouTube-link", art: .headphones,
+                                           symbol: "link", height: 138) {
+                            showLink.toggle()
+                            if !showLink { linkFocused = false }
+                        }
+                    }.disabled(bench.busy)
+                    if showLink {
+                        FadedCard {
+                            VStack(alignment: .leading, spacing: 12) {
+                                TextField("https://youtu.be/…", text: $bench.link)
+                                    .focused($linkFocused)
+                                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                                    .textFieldStyle(.plain).padding(14).fadedInputSurface(focused: linkFocused)
+                                Button("Hent lyden", systemImage: "arrow.down.circle") { linkFocused = false; bench.downloadLink() }
+                                    .buttonStyle(MuseStudioButtonStyle())
+                                    .disabled((try? YouTubeSongLink(bench.link)) == nil)
+                                Text("Egen video · højst 15 min. Mix op til tre minutter ad gangen.")
+                                    .font(.caption).foregroundStyle(palette.secondary)
+                            }.disabled(bench.busy)
+                        }
                     }
-                    Button("Vælg lydfil fra Filer", systemImage: "folder") {
-                        linkFocused = false; importAudio = true
-                    }.frame(minHeight: 44).disabled(bench.busy)
                     if bench.busy {
                         FadedCard {
                             VStack(alignment: .leading, spacing: 12) {
@@ -71,34 +79,45 @@ import UniformTypeIdentifiers
                     if let notice = bench.notice { Text(notice).font(.subheadline).accessibilityIdentifier("musicWorkbenchNotice") }
                     if let source = bench.source, let file = bench.sourceURL {
                         sourceCard(source, file: file).disabled(bench.busy)
-                        separationCard.disabled(bench.busy)
+                        DisclosureGroup(bench.stemsMatch ? "Vokal og instrumenter · 4 spor" : "Del i lydspor") {
+                            separationCard.disabled(bench.busy)
+                        }
                         effectsCard.disabled(bench.busy)
                     }
                     if let result = bench.result {
                         FadedCard {
                             VStack(alignment: .leading, spacing: 14) {
                                 Label("Dit nye mix", systemImage: "waveform").font(.headline)
+                                MuseStudioWave(url: result).id(result)
                                 if let original = bench.sourceURL {
-                                    HStack {
-                                        Button(bench.playing == original ? "Stop A" : "A · Original") {
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 124), spacing: 10)], spacing: 10) {
+                                        MusicPictureButton(title: bench.playing == original ? "Stop A" : "A · Original",
+                                                           art: .vinyl, symbol: "play.fill", height: 96) {
                                             compare(original: original, mix: result, playOriginal: true)
                                         }
-                                        Button(bench.playing == result ? "Stop B" : "B · Mit mix") {
+                                        MusicPictureButton(title: bench.playing == result ? "Stop B" : "B · Mit mix",
+                                                           art: .turntable, symbol: "play.fill", height: 96) {
                                             compare(original: original, mix: result, playOriginal: false)
                                         }
-                                    }.buttonStyle(.bordered).controlSize(.large)
-                                    Text("Skift mellem A og B samme sted i uddraget. Positionen tilpasses mixets tempo.")
+                                    }
+                                    Text("Skift mellem A og B samme sted i musikken.")
                                         .font(.caption).foregroundStyle(palette.secondary)
                                 } else {
                                     Button(bench.playing == result ? "Stop mix" : "Hør mix", systemImage: bench.playing == result ? "stop.fill" : "play.fill") { preview(result) }
                                 }
                                 Button("Gem i Mit bibliotek", systemImage: "music.note.list") { bench.saveMix() }
-                                Button("Brug mixet som inspiration", systemImage: "lightbulb") {
-                                    bench.reference(.inspiration, onPhone: onPhone, useMix: true) { dismiss() }
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 124), spacing: 10)], spacing: 10) {
+                                    MusicPictureButton(title: "Inspiration", art: .feather, symbol: "lightbulb", height: 96) {
+                                        bench.reference(.inspiration, onPhone: onPhone, useMix: true) { dismiss() }
+                                    }
+                                    MusicPictureButton(title: "Remix", art: .headphones, symbol: "waveform", height: 96) {
+                                        bench.reference(.remix, onPhone: onPhone, useMix: true) { dismiss() }
+                                    }
                                 }.disabled(bench.clipSeconds < 10)
-                                Button("Brug mixet til remix", systemImage: "waveform") {
-                                    bench.reference(.remix, onPhone: onPhone, useMix: true) { dismiss() }
-                                }.disabled(bench.clipSeconds < 10)
+                                if bench.clipSeconds < 10 {
+                                    Text("Vælg mindst 10 sekunders lyd til inspiration eller remix.")
+                                        .font(.caption).foregroundStyle(palette.secondary)
+                                }
                                 ShareLink(item: result) { Label("Del lydfil", systemImage: "square.and.arrow.up") }
                                 Button("Slet dette mix", systemImage: "trash", role: .destructive) { deletion = .mix(result) }
                             }.buttonStyle(.bordered).disabled(bench.busy)
@@ -114,6 +133,7 @@ import UniformTypeIdentifiers
                     Text("Rydder også ældre arbejdsfiler. Modeller og kopier gemt i Mit bibliotek bevares.")
                         .font(.caption).foregroundStyle(palette.secondary)
                 }.padding()
+                .animation(reducedMotion || calmMotion ? nil : .easeInOut(duration: 0.18), value: showLink)
             }.foregroundStyle(palette.text).tint(MusicEdition.accent(palette))
                 .background { MusicBackdrop() }.navigationTitle("Lydværksted").navigationBarTitleDisplayMode(.inline)
                 .scrollDismissesKeyboard(.interactively)
@@ -193,10 +213,14 @@ import UniformTypeIdentifiers
                 }
                 Button(bench.playing == file ? "Stop original" : "Hør valgt uddrag", systemImage: bench.playing == file ? "stop.fill" : "play.fill") { preview(file, excerpt: true) }
                     .frame(minHeight: 44)
-                HStack {
-                    Button("Brug som inspiration") { bench.reference(.inspiration, onPhone: onPhone) { dismiss() } }
-                    Button("Brug til remix") { bench.reference(.remix, onPhone: onPhone) { dismiss() } }
-                }.buttonStyle(.bordered).disabled(bench.clipSeconds < 10)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), spacing: 8)], spacing: 8) {
+                    MusicPictureButton(title: "Inspiration", art: .feather, symbol: "lightbulb", height: 90) {
+                        bench.reference(.inspiration, onPhone: onPhone) { dismiss() }
+                    }
+                    MusicPictureButton(title: "Remix", art: .turntable, symbol: "waveform", height: 90) {
+                        bench.reference(.remix, onPhone: onPhone) { dismiss() }
+                    }
+                }.disabled(bench.clipSeconds < 10)
             }
         }
     }
@@ -217,22 +241,27 @@ import UniformTypeIdentifiers
                     Button("Hent \(bench.quality.title.lowercased()) · ca. \(bench.quality.downloadMB) MB", systemImage: "arrow.down.circle") { bench.downloadModel() }
                         .frame(minHeight: 44)
                 } else if !bench.stemsMatch {
-                    Button("Del uddraget i fire spor", systemImage: "waveform.path") { bench.separate() }
-                        .frame(minHeight: 44)
+                    MusicPictureButton(title: "Del i fire spor", art: .turntable, symbol: "waveform.path", height: 104) {
+                        bench.separate()
+                    }
                     Text("Vokal, trommer, bas og øvrige instrumenter. Start gerne med 30 sekunder.").font(.caption).foregroundStyle(palette.secondary)
                 } else {
                     stem("Vokal", key: "vocals", value: $bench.mix.vocals)
                     stem("Trommer", key: "drums", value: $bench.mix.drums)
                     stem("Bas", key: "bass", value: $bench.mix.bass)
                     stem("Øvrige instrumenter", key: "other", value: $bench.mix.other)
-                    Menu {
-                        Button("Kun vokal", systemImage: "mic") { selectTracks(vocals: 1, instruments: 0) }
-                        Button("Karaoke uden vokal", systemImage: "mic.slash") { selectTracks(vocals: 0, instruments: 1) }
-                        Button("Alle spor på 100 %", systemImage: "slider.horizontal.3") { selectTracks(vocals: 1, instruments: 1) }
-                    } label: {
-                        Label("Vælg spor til mixet", systemImage: "music.note.list").frame(minHeight: 44)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 8)], spacing: 8) {
+                        MusicPictureButton(title: "Kun vokal", art: .mic, symbol: "mic", height: 92) {
+                            selectTracks(vocals: 1, instruments: 0)
+                        }
+                        MusicPictureButton(title: "Uden vokal", art: .headphones, symbol: "mic.slash", height: 92) {
+                            selectTracks(vocals: 0, instruments: 1)
+                        }
+                        MusicPictureButton(title: "Alle 100 %", art: .rock, symbol: "slider.horizontal.3", height: 92) {
+                            selectTracks(vocals: 1, instruments: 1)
+                        }
                     }
-                    Text("Afspil ét spor ad gangen med ▶. Lydstyrken og valget af spor bruges, når du laver mixet.")
+                    Text("Lyt til ét spor ad gangen. Mixet bruger de valgte lydstyrker.")
                         .font(.caption).foregroundStyle(palette.secondary)
                 }
             }
@@ -269,11 +298,9 @@ import UniformTypeIdentifiers
         FadedCard {
             VStack(alignment: .leading, spacing: 14) {
                 Label("Finpuds lyden", systemImage: "waveform").font(.headline)
-                Text("Bevar stemmens naturlige klang. Der tilføjes ingen rumklang.").font(.subheadline).foregroundStyle(palette.secondary)
-                ViewThatFits(in: .horizontal) {
-                    HStack { toneButtons }
-                    VStack(alignment: .leading) { toneButtons }
-                }.buttonStyle(.bordered)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 8)], spacing: 8) {
+                    toneButtons
+                }
                 DisclosureGroup("Justér selv") {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("Bas · \(Int(bench.mix.bassDB)) dB").font(.subheadline)
@@ -297,11 +324,23 @@ import UniformTypeIdentifiers
         }
     }
     @ViewBuilder private var toneButtons: some View {
-        Button("Naturlig") { bench.mix.bassDB = 0; bench.mix.warmthDB = 0; bench.mix.compression = false; bench.mix.reverb = 0 }
-            .frame(minHeight: 44)
-        Button("Klarere") { bench.mix.bassDB = 0; bench.mix.warmthDB = -2; bench.mix.compression = false; bench.mix.reverb = 0 }
-            .frame(minHeight: 44)
-        Button("Fyldigere") { bench.mix.bassDB = 2; bench.mix.warmthDB = 1; bench.mix.compression = false; bench.mix.reverb = 0 }
-            .frame(minHeight: 44)
+        tone("Naturlig", .garden, 0, 0)
+        tone("Klarere", .dawn, 0, -2)
+        tone("Fyldigere", .rock, 2, 1)
+    }
+
+    private func tone(_ title: String, _ art: MuseTool, _ bass: Double, _ warmth: Double) -> some View {
+        let active = bench.mix.bassDB == bass && bench.mix.warmthDB == warmth && !bench.mix.compression && bench.mix.reverb == 0
+        return MusicPictureButton(title: title, art: art, symbol: "waveform", height: 102) {
+            bench.mix.bassDB = bass; bench.mix.warmthDB = warmth
+            bench.mix.compression = false; bench.mix.reverb = 0
+        }
+        .overlay(alignment: .topTrailing) {
+            if active {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.white, .black)
+                    .padding(8).accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

@@ -317,17 +317,64 @@ extension ContractTests {
         let lumiScenes = support.appendingPathComponent(LumiSceneLibrary.directoryName, isDirectory: true)
         let keep = support.appendingPathComponent("OtherTool", isDirectory: true)
         let scratch = temporary.appendingPathComponent(StudioScratch.prefix + UUID().uuidString, isDirectory: true)
-        for folder in [model, privateModels, saved, lumiScenes, keep, scratch] {
+        let continuation = support.appendingPathComponent(PrivateStudioArchive.directoryName, isDirectory: true)
+        for folder in [model, privateModels, saved, lumiScenes, continuation, keep, scratch] {
             try files.createDirectory(at: folder, withIntermediateDirectories: true)
         }
         let personal = documents.appendingPathComponent("Personlig.txt")
         let unrelatedPreview = temporary.appendingPathComponent("Sweat-min-fil.mp4")
         for file in [personal, unrelatedPreview] { try Data("behold".utf8).write(to: file) }
         try AppLocalReset.deleteOwnedData(documents: documents, support: support, temporary: temporary)
-        for removed in [model, privateModels, saved, lumiScenes, scratch] {
+        for removed in [model, privateModels, saved, lumiScenes, continuation, scratch] {
             XCTAssertFalse(files.fileExists(atPath: removed.path))
         }
         for retained in [personal, unrelatedPreview, keep] { XCTAssertTrue(files.fileExists(atPath: retained.path)) }
+    }
+
+    @MainActor func testPrivateStudioResumeAndScopedDeletion() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? files.removeItem(at: root) }
+        let session = root.appendingPathComponent(PrivateStudioArchive.directoryName, isDirectory: true)
+        let model = root.appendingPathComponent("Models", isDirectory: true)
+        try files.createDirectory(at: model, withIntermediateDirectories: true)
+        let archive = PrivateStudioArchive(root: session)
+        XCTAssertNil(try archive.load())
+        let turn = PrivateChatTurn(prompt: "Min besked", reply: "Svar")
+        let card = LumiSceneCard(title: "En aftentur", setting: "Havnen")
+        let photo = UUID(), generated = UUID()
+        var state = PrivateStudioArchive.Snapshot(turns: [turn], issues: [turn.id: "Afbrudt"],
+            draft: "Kladde", note: "Note", scene: card, imageDraft: "Havn", negative: "",
+            model: "test", imageModel: "photo", idleMinutes: 5, images: ["billede.png": generated],
+            details: ["billede.png": StudioImageDetails(favorite: true)], photos: [turn.id: photo])
+        let bytes = [photo: Data([1]), generated: Data([2])]
+        try archive.save(state, bytes: bytes)
+        let (loaded, assets) = try XCTUnwrap(PrivateStudioArchive(root: session).load())
+        XCTAssertEqual(loaded.turns.first?.id, turn.id)
+        XCTAssertEqual(loaded.issues[turn.id], "Afbrudt")
+        XCTAssertEqual(loaded.draft, "Kladde")
+        XCTAssertEqual(loaded.scene, card)
+        XCTAssertEqual(loaded.note, "Note")
+        XCTAssertTrue(loaded.details["billede.png"]?.favorite == true)
+        XCTAssertEqual(assets, bytes)
+        XCTAssertEqual(try session.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        var invalid = state
+        invalid.images = ["../image.png": generated]
+        XCTAssertThrowsError(try archive.save(invalid, bytes: bytes))
+        XCTAssertThrowsError(try archive.save(state, bytes: [:]))
+        XCTAssertEqual(try archive.load()?.1, bytes)
+        state.images = [:]
+        state.details = [:]
+        try archive.save(state, bytes: [photo: Data([1])])
+        XCTAssertFalse(files.fileExists(atPath: session.appendingPathComponent(generated.uuidString).path))
+        try files.removeItem(at: session.appendingPathComponent(photo.uuidString))
+        XCTAssertThrowsError(try archive.load())
+        try archive.clear()
+        try archive.clear()
+        XCTAssertNil(try archive.load())
+        XCTAssertTrue(files.fileExists(atPath: model.path))
+        try archive.save(state, bytes: [photo: Data([3])])
+        XCTAssertEqual(try archive.load()?.1[photo], Data([3]))
     }
 
     func testLumiSceneRestoresCardInitiativeAndRecentDialogue() throws {

@@ -54,8 +54,9 @@ struct ServiceBadge: View {
     }
 
     var body: some View {
-        if UIImage(named: "Composio-" + entry.id) != nil {
-            ComposioLogo(slug: entry.id, size: 42, fallback: entry.category.symbol)
+        let slug = UIImage(named: "Composio-" + entry.id) != nil ? entry.id : (entry.toolkit ?? entry.id)
+        if UIImage(named: "Composio-" + slug) != nil {
+            ComposioLogo(slug: slug, size: 42, fallback: entry.category.symbol)
         } else {
             Image(systemName: entry.category.symbol)
                 .font(.title3.weight(.medium)).foregroundStyle(color)
@@ -220,13 +221,13 @@ struct FadedServiceCatalogView<Destination: View>: View {
         FadedCard(accent: palette.iris) {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 NavigationLink { PhoneDirectConnectionsView() } label: {
-                    Label("Google, Microsoft og egen server", systemImage: "plus.circle.fill")
-                        .font(.headline).frame(minHeight: 44)
+                    MuseChoice(title: "Google, Microsoft og egen server", icon: "network", height: 75)
                 }
+                .buttonStyle(MusePress())
                 Divider()
                 NavigationLink { AgentConnectionPermissionsView() } label: {
-                    Label("Vælg konto og AI-adgang", systemImage: "person.badge.key").frame(minHeight: 44)
-                }
+                    MuseControlLabel(title: "Vælg konto og AI-adgang", icon: "lock.shield")
+                }.buttonStyle(MusePress())
             }
         }
         .tint(palette.iris)
@@ -237,8 +238,9 @@ struct FadedServiceCatalogView<Destination: View>: View {
             if searchID != nil {
                 Button("Stop søgning hos Composio") { clearSearch() }.frame(minHeight: 44)
             } else {
-                Button("Send søgeord til Composio", systemImage: "magnifyingglass") { searchID = UUID() }
-                    .frame(minHeight: 44)
+                Button { searchID = UUID() } label: {
+                    MuseControlLabel(title: "Send søgeord til Composio", icon: "globe")
+                }.buttonStyle(MusePress())
             }
             if let searchNotice { FadedDetailText(searchNotice) }
         }

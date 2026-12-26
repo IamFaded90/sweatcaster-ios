@@ -152,16 +152,14 @@ struct ClaudeImprovementInboxView: View {
 
     var body: some View {
         List {
-            Section("Sådan virker det") {
-                Text("Systemet foreslår forbedringer ud fra virkelige hændelser — fx job, der fejler gentagne gange. Intet ændres, før du accepterer et forslag. Afviste forslag forsvinder og kommer ikke igen med samme grundlag.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Text("Forslag og udførte ændringer holdes adskilt: Når du accepterer et forslag, er ændringen IKKE udført endnu. Den tæller først som en udført ændring, når den udførende side har registreret udførelsen med en kvittering — de to lister står hver for sig herunder.")
-                    .font(.callout).foregroundStyle(.secondary)
+            Section("Gennemgå fejl") {
+                Label("Et ja godkender kun forslaget. Ændringen kræver stadig en kvittering.", systemImage: "info.circle")
+                    .font(.callout)
                 if let decisionNote {
                     Text(decisionNote)
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Button("Led efter forslag i registrerede hændelser", systemImage: "magnifyingglass") {
+                Button {
                     // Begge deterministiske analyser kører på virkelige,
                     // registrerede data: joblaget (AssistantJobs.shared —
                     // samme liste, som jobvisningen viser) og kontrollaget.
@@ -177,13 +175,19 @@ struct ClaudeImprovementInboxView: View {
                     book = updated
                     saveFailed = !ClaudeProposalStore.save(book)
                     ranAnalysis = true
+                } label: {
+                    MuseChoice(title: "Find forbedringer", icon: "cpu.fill", height: 75)
+                }.buttonStyle(MusePress())
+                MusePanel("Hvad bliver undersøgt?", icon: "list.bullet.clipboard") {
+                    Text("FadedAI leder efter mønstre i opgaver og kontroller, fx gentagne fejl. Et afvist forslag kommer kun igen på nyt grundlag.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 if saveFailed {
                     Text("Forslagene kunne ikke gemmes på enheden. De gælder kun, til appen lukkes.")
                         .font(.caption).foregroundStyle(.orange)
                 }
                 if ranAnalysis {
-                    Text("Gennemgangen er kørt. Nye forslag står herunder; var der ingen nye mønstre, er listen uændret.")
+                    Text("Gennemgangen er færdig. Eventuelle nye forslag står herunder.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }.museRowSurface()
@@ -217,7 +221,7 @@ struct ClaudeImprovementInboxView: View {
                     Text("Ingen accepterede forslag venter på udførelse.")
                         .foregroundStyle(.secondary)
                 }
-                Text("Et accepteret forslag er ikke en udført ændring. Udførelsen sker på den udførende side (motoren) og registreres her med kvittering, når den faktisk er sket — den registrering er Codex' del og er ikke aktiv i denne visning endnu. Derfor kan et forslag blive stående her, selv om du har accepteret det.")
+                Text("Denne side kan endnu ikke udføre ændringer eller hente nye kvitteringer. Derfor kan godkendte forslag blive stående her.")
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(book.acceptedPendingExecution) { proposal in
                     VStack(alignment: .leading, spacing: 4) {
@@ -351,9 +355,9 @@ struct ClaudeMaintenanceLogView: View {
     var body: some View {
         List {
             Section("Sådan virker det") {
-                Text("Vedligeholdelsen holder øje med viste indlæg, kontroller, opgaver og forslag. Alt, den gør, skrives her — intet sker tavst. Den planlagte natlige kørsel kræver opsætning fra Codex; indtil da kan du køre den manuelt her.")
+                Text("Gennemgå indlæg, kontroller, opgaver og forslag manuelt. Automatisk natlig gennemgang er ikke sat op.")
                     .font(.callout).foregroundStyle(.secondary)
-                Button("Kør gennemgang nu", systemImage: "play.circle") {
+                Button {
                     // Dobbelttryk-vagt: En gennemgang, der lige er kørt,
                     // startes ikke igen med det samme — den ville kun
                     // skrive en dubletpost i loggen.
@@ -364,7 +368,9 @@ struct ClaudeMaintenanceLogView: View {
                     let jobProposals = ClaudeImprovementAnalyzer.proposals(fromJobs: jobCenter.records)
                     lastRun = ClaudeMaintenanceRunner.runNow(jobProposals: jobProposals)
                     book = ClaudeMaintenanceStore.load()
-                }
+                } label: {
+                    MuseChoice(title: "Kør gennemgang nu", icon: "hammer", height: 75)
+                }.buttonStyle(MusePress())
                 if let lastRun {
                     Text("Kørt \(lastRun.ranAt.formatted(date: .abbreviated, time: .shortened)): \(lastRun.changes.joined(separator: " "))")
                         .font(.caption).foregroundStyle(.secondary)

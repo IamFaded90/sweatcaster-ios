@@ -25,19 +25,21 @@ import SwiftUI
     var body: some View {
         NavigationStack {
             List {
-                Section("Fang én gang · gennemgå bagefter") {
-                    Text("Skriv, dikter eller læs teksten i et foto. Forslagene knyttes til dine egne ord. Der gemmes eller oprettes først noget, når du vælger det.").foregroundStyle(.secondary)
+                Section("Ny note") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10, alignment: .top)], spacing: 10) {
+                        PhotosPicker(selection: $photo, matching: .images) {
+                            MuseChoice(title: "Læs foto", icon: "photo.fill")
+                        }.buttonStyle(MusePress()).disabled(busy || capture.active || !proposals.isEmpty)
+                        Button { record() } label: {
+                            MuseChoice(title: capture.active ? "Stop og skriv" : "Diktér", icon: "mic")
+                        }.buttonStyle(MusePress())
+                            .disabled(busy || capture.processing || !proposals.isEmpty || AgentWhisper.availableModels(for: "da-DK").isEmpty)
+                    }
+                    Text("Eller skriv her. Du vælger, hvad der gemmes.").font(.footnote).foregroundStyle(.secondary)
                     TextEditor(text: $text).scrollContentBackground(.hidden).padding(10)
                         .frame(minHeight: 130).fadedGlassSurface(radius: 16).accessibilityLabel("Kildetekst")
                         .disabled(busy || capture.active || !proposals.isEmpty)
-                    HStack {
-                        PhotosPicker(selection: $photo, matching: .images) { Label("Læs foto", systemImage: "photo") }
-                            .disabled(busy || capture.active || !proposals.isEmpty)
-                        Spacer()
-                        Button(capture.active ? "Stop og skriv tekst" : "Diktér dansk", systemImage: capture.active ? "stop.fill" : "mic") { record() }
-                            .disabled(busy || capture.processing || !proposals.isEmpty || AgentWhisper.availableModels(for: "da-DK").isEmpty)
-                    }.frame(minHeight: 44)
-                    if AgentWhisper.availableModels(for: "da-DK").isEmpty { Text("Hent den danske dikteringsmodel i Offline-indstillinger for at diktere her.").font(.caption) }
+                    if AgentWhisper.availableModels(for: "da-DK").isEmpty { Text("Hent dansk diktering i Offline-indstillinger.").font(.caption) }
                     if proposals.isEmpty {
                         Button("Find konkrete forslag", systemImage: "sparkles") { suggest() }
                             .frame(minHeight: 44).disabled(busy || capture.active || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !PhoneModels.isReady(model))
@@ -57,7 +59,7 @@ import SwiftUI
                                 if let receipt = receipts[proposal.id] ?? pending.first(where: { $0.id == proposal.id })?.receipt {
                                     Label(receipt, systemImage: "checkmark.circle")
                                 } else if pending.contains(where: { $0.id == proposal.id }) {
-                                    Text("Resultatet er ikke bekræftet. Kontrollér, om handlingen allerede er udført.").font(.caption)
+                                    Text("Tjek først, om handlingen lykkedes.").font(.caption)
                                 }
                                 else {
                                     Picker("Type", selection: $proposal.kind) { ForEach(CapturedInsight.Kind.allCases) { Text($0.title).tag($0) } }
@@ -188,9 +190,9 @@ import SwiftUI
     @ViewBuilder private func pendingControls(_ item: CapturedInsight.Pending) -> some View {
         if let receipt = receipts[item.id] ?? item.receipt {
             Button("Gem kilde og kvittering igen", systemImage: "arrow.clockwise") { archive(item.id, receipt: receipt) }.frame(minHeight: 44)
-            Text("Prøver kun at gemme kilden igen. Påmindelsen, aftalen eller noten oprettes ikke igen.").font(.caption).foregroundStyle(.secondary)
+            Text("Kun kilden gemmes igen. Handlingen gentages ikke.").font(.caption).foregroundStyle(.secondary)
         } else {
-            Text("Kontrollér først i Påmindelser, Kalender eller agentens hukommelse, om handlingen allerede blev udført. Ingen handling gentages automatisk.").font(.caption).foregroundStyle(.secondary)
+            Text("Tjek Påmindelser, Kalender eller bottens noter først. Intet gentages automatisk.").font(.caption).foregroundStyle(.secondary)
             Button("Gem kilden som ubekræftet", systemImage: "tray.and.arrow.down") {
                 archive(item.id, receipt: "Ubekræftet – kontrollér selv, om handlingen blev udført.")
             }.frame(minHeight: 44)

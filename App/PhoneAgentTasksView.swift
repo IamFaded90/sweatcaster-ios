@@ -81,6 +81,20 @@ import UIKit
     @State private var tab = 0
     @State private var journalQuery = ""
     @State private var focus = 0
+    @Environment(\.dynamicTypeSize) private var journalTypeSize
+    private var taskPages: some View {
+        let layout = journalTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+        return layout {
+            Button { tab = 0 } label: {
+                LumiStudioTile(title: "Opgaver", symbol: "checklist", picture: MuseTool.office.artwork,
+                               subtitle: "\(agent.records.filter { $0.owner == owner }.count) i alt", selected: tab == 0)
+            }.buttonStyle(MusePress())
+            Button { tab = 1 } label: {
+                LumiStudioTile(title: "Hukommelse", symbol: "brain", picture: MuseTool.feather.artwork,
+                               subtitle: "\(agent.memories(owner: owner).count) gemt", selected: tab == 1)
+            }.buttonStyle(MusePress())
+        }
+    }
     private var visibleRecords: [AgentRecord] {
         agent.records.filter { task in
             guard task.matchesJournal(journalQuery, owner: owner) else { return false }
@@ -94,7 +108,7 @@ import UIKit
     var body: some View {
         List {
             Section {
-                Picker("Vis", selection: $tab) { Text("Opgaver").tag(0); Text("Hukommelse").tag(1) }.pickerStyle(.segmented)
+                taskPages.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 if let notice = agent.notice { Text(notice).foregroundStyle(.secondary) }
             }
             if tab == 0 {
@@ -126,7 +140,9 @@ import UIKit
                         Task { do { _ = try await agent.respond(owner: owner, goal: text, prompt: text,
                             model: PhoneModels.readyTextModel(for: owner), history: []) } catch { agent.notice = error.localizedDescription } }
                     }.disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Text("Arbejder videre, mens du skifter side. Når iOS lukker eller suspenderer appen, gemmes arbejdet til genoptagelse.").font(.caption).foregroundStyle(.secondary)
+                    DisclosureGroup("Hvis du lukker appen") {
+                        Text("Skift frit side. Hvis iOS stopper appen, kan du fortsætte senere.").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Section("Opgaver hos denne AI") {
                     TextField("Søg i opgaver, svar og kilder", text: $journalQuery)
@@ -166,7 +182,9 @@ import UIKit
                     }
                 }
                 Section("Dine eksisterende opgaver") {
-                    NavigationLink("Alle opgaver, arbejdsrum og medier") { UnifiedTasksView(api: api, owner: owner) }
+                    NavigationLink { UnifiedTasksView(api: api, owner: owner) } label: {
+                        LumiStudioTile(title: "Alle opgaver, arbejdsrum og medier", symbol: "tray.full", picture: MusePlace.models.darkArtwork)
+                    }
                     NavigationLink { PhoneToolPermissionsView(owner: owner) } label: {
                         Label("Værktøjer og adgang", systemImage: "slider.horizontal.3")
                     }
@@ -174,7 +192,7 @@ import UIKit
                 }
             } else {
                 Section("Det FadedAI husker på telefonen") {
-                    Text("Valget styrer nye opslag i denne AIs opgavehukommelse. Tidligere beskeder, resultater og allerede sendte forespørgsler bevares.").font(.caption).foregroundStyle(.secondary)
+                    Text("Gælder nye opslag hos denne bot. Beskeder, resultater og afsendte spørgsmål bevares.").font(.caption).foregroundStyle(.secondary)
                     if agent.memories(owner: owner).isEmpty { Text("Ingen gemte oplysninger endnu. Sig fx: Husk at jeg foretrækker korte svar.") }
                     ForEach(agent.memories(owner: owner)) { item in
                         VStack(alignment: .leading, spacing: 8) {
@@ -203,7 +221,9 @@ import UIKit
                         }
                     }
                     let bot = VillageBot.list(from: MigratedAppData.shared.villageBots).first { $0.id == owner } ?? VillageBot(id: owner, name: "FadedAI")
-                    NavigationLink("Gemte chatønsker og tidligere oplysninger") { AgentMemoryView(bot: bot, highlighted: []) }
+                    NavigationLink { AgentMemoryView(bot: bot, highlighted: []) } label: {
+                        MuseControlLabel(title: "Chatønsker og tidligere oplysninger", icon: "books.vertical")
+                    }.buttonStyle(MusePress())
                 }
             }
         }.scrollContentBackground(.hidden).background { FadedBackground() }.navigationTitle("FadedAI på iPhone")
@@ -222,6 +242,39 @@ import UIKit
 }
 
 @MainActor struct PhoneAgentTaskDetail: View {
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var decisionSize
+
+    @ViewBuilder private func decisionButtons(accept: @escaping () -> Void, decline: @escaping () -> Void) -> some View {
+        if palette.isDark {
+            let layout = decisionSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Button(role: .destructive, action: decline) {
+                    Text("Afvis").foregroundStyle(palette.text)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(palette.raised, in: RoundedRectangle(cornerRadius: 13))
+                        .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(palette.border) }
+                }
+                .accessibilityLabel("Afvis handling")
+                Button(action: accept) {
+                    Label("Godkend", systemImage: "checkmark")
+                        .foregroundStyle(palette.onIris)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(LinearGradient(colors: [palette.cyan, Color(red: 0.37, green: 0.71, blue: 1)],
+                                                   startPoint: .leading, endPoint: .trailing),
+                                    in: RoundedRectangle(cornerRadius: 13))
+                }
+                .accessibilityLabel("Godkend og fortsæt")
+            }
+            .font(.subheadline.bold()).buttonStyle(.plain)
+        } else {
+            Button("Godkend og fortsæt", systemImage: "checkmark", action: accept)
+            Button("Afvis handling", role: .destructive, action: decline)
+        }
+    }
+
     private struct WorkflowSource: Identifiable {
         let id: UUID
         let revision: Int?
@@ -310,7 +363,7 @@ import UIKit
                             if task.chatResult != task.message {
                                 Text(task.chatResult).textSelection(.enabled)
                             }
-                            Text("Næste handling · Prøv kun det fejlede trin igen, eller fortsæt opgaven nedenfor. Delresultatet ovenfor bevares.")
+                            Text("Prøv trinnet igen, eller fortsæt. Dit delresultat bevares.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -325,8 +378,8 @@ import UIKit
                            let proposal = try? AssistantPageTools.decode(AssistantPageTools.Update.self, call.input) {
                             PhonePageApproval(proposal: proposal, raw: call.input)
                         } else { approvalDetails(call.input) }
-                        Button("Godkend og fortsæt", systemImage: "checkmark") { agent.approve(id, call: call.id) }
-                        Button("Afvis handling", role: .destructive) { agent.reject(id, owner: owner) }
+                        decisionButtons(accept: { agent.approve(id, call: call.id) },
+                                        decline: { agent.reject(id, owner: owner) })
                         Text("Godkendelsen gælder kun de viste oplysninger.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -412,7 +465,9 @@ import UIKit
                         PhoneCanvasButton(task: task)
                         NavigationLink {
                             PhoneReviewPanel(source: task)
-                        } label: { Label("Prøv et alternativ eller få en ekstra vurdering", systemImage: "person.2") }
+                        } label: {
+                            MuseControlLabel(title: "Alternativ eller ekstra vurdering", icon: "person.2")
+                        }.buttonStyle(MusePress())
                     }
                 }
                 if owner != VillageBot.lumiID, AgentMemoryReview.canReview(task), PhoneAgentToolAccess.allowed("memory_search", owner: owner) {
@@ -425,7 +480,9 @@ import UIKit
                         }
                         NavigationLink {
                             PhoneMemoryReviewPanel(taskID: id, owner: owner)
-                        } label: { Label("Foreslå hvad jeg skal huske", systemImage: "brain") }
+                        } label: {
+                            MuseControlLabel(title: "Forslag til hukommelsen", icon: "books.vertical")
+                        }.buttonStyle(MusePress())
                     }
                 }
                 PhoneTaskPageResult(task: task, owner: owner)
@@ -437,10 +494,12 @@ import UIKit
                             Text("Bygger på \(source.suggestion.occurrences) kontrollerede opgaver hos denne AI. Du vælger, hvad der gemmes.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
-                        Button("Gennemgå og gem arbejdsmetode", systemImage: "list.bullet.rectangle.portrait") {
+                        Button {
                             workflowSaved = false
                             workflowSource = source
-                        }
+                        } label: {
+                            MuseControlLabel(title: "Gennemgå og gem metoden", icon: "pencil.line")
+                        }.buttonStyle(MusePress())
                         if workflowSaved { Label("Gemt i Færdigheder til denne AI", systemImage: "checkmark.circle") }
                     }
                 }
@@ -486,9 +545,13 @@ import UIKit
                     let knownBot = profiles.first { $0.id == task.owner }
                     let bot = knownBot ?? VillageBot(id: task.owner, name: task.owner == ChatView.mainPreferenceOwnerID ? "FadedAI" : "Arkiveret AI")
                     if knownBot != nil || task.owner == ChatView.mainPreferenceOwnerID {
-                        NavigationLink("Åbn denne AIs iPhone-computer") { BotComputerView(bot: bot, roster: profiles, api: nil) }
+                        NavigationLink { BotComputerView(bot: bot, roster: profiles, api: nil) } label: {
+                            MuseControlLabel(title: "Arbejdsrum på iPhone", icon: "iphone")
+                        }.buttonStyle(MusePress())
                     } else { Text("AI-profilen findes ikke længere. Filerne tilhører fortsat det oprindelige bot-ID.").font(.caption) }
-                    NavigationLink("Filer og sletning") { AgentWorkspaceView(bot: bot, api: nil, model: task.model, startsWithFiles: true) }
+                    NavigationLink { AgentWorkspaceView(bot: bot, api: nil, model: task.model, startsWithFiles: true) } label: {
+                        MuseControlLabel(title: "Filer og sletning", icon: "archivebox")
+                    }.buttonStyle(MusePress())
                     ShareLink("Eksportér opgavelog", item: agent.eventLog(id))
                     DisclosureGroup("Opgaveoplysninger") {
                         LabeledContent("Opgave-ID", value: task.id.uuidString).textSelection(.enabled)
@@ -652,7 +715,7 @@ import UIKit
     var body: some View {
         List {
             Section {
-                Text("Den lokale model gennemgår kun dine beskeder i denne opgave og relevante minder hos denne AI. Du godkender hvert forslag, før det gemmes.")
+                Text("iPhone bruger denne opgave og relevante minder hos botten. Du godkender hvert forslag.")
                     .foregroundStyle(.secondary)
                 Button("Find forslag på iPhone", systemImage: "sparkles") {
                     context = nil
@@ -933,23 +996,22 @@ import UIKit
         let active = Set(catalog.map(\.name))
         List {
             Section {
-                Label("\(active.count) af \(PhoneAgentTools.specs.count) i værktøjslisten", systemImage: "iphone")
-                    .font(.headline)
-                Text("Server · denne iPhone (lokale værktøjer). Listen viser de værktøjer, der faktisk er fundet til denne AI, grupperet efter område.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                MuseControlLabel(title: "\(active.count) af \(PhoneAgentTools.specs.count) værktøjer på iPhone", icon: "iphone")
                 // 02D: genforbindelse samme sted som listen — politik og
                 // tilgængelighed læses igen med det samme, uden at udførte
                 // trin eller fravalg ændres.
-                Button("Genforbind og tjek værktøjerne igen", systemImage: "arrow.clockwise") {
+                Button {
                     reload()
                     lastChecked = .now
-                }.frame(minHeight: 44)
+                } label: {
+                    MuseControlLabel(title: "Tjek adgang igen", icon: "lock.shield")
+                }.buttonStyle(MusePress())
                 if let lastChecked {
                     Text("Sidst tjekket " + lastChecked.formatted(date: .omitted, time: .standard))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Valgene gælder straks for denne AIs opgaver på iPhone. Når du slår et værktøj fra, stopper vi dens igangværende opgaver. Allerede udførte trin og tidligere svar bevares.")
-                Text("iOS kan bede om adgang. Internet kræver netværk, og Gmail kræver en tilsluttet konto. En handling mærket »Kræver dit ja« venter på din godkendelse.")
+                Text("Slår du et værktøj fra, stopper bottens aktive iPhone-opgaver straks. Tidligere svar og trin bevares.")
+                Text("iOS kan bede om adgang. Gmail kræver en konto. “Kræver dit ja” venter på dig.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(PhoneAgentToolAccess.groups, id: \.self) { group in
@@ -1130,15 +1192,21 @@ import UIKit
                 if let problem { FadedDetailText(problem) }
                 PhoneAgentTaskButton(owner: bot.id, api: api)
                 if bot.id != VillageBot.lumiID && PhoneAgentToolAccess.enabled("Pages", owner: bot.id) {
-                    Button("Pages for " + bot.name, systemImage: "rectangle.3.group") { showPages = true }
+                    Button { showPages = true } label: {
+                        MuseControlLabel(title: "Pages for " + bot.name, icon: "doc.richtext")
+                    }.buttonStyle(MusePress())
                 }
-                NavigationLink("Samtale med " + bot.name) { AgentPhoneChat(bot: bot, api: api, startsOnPhone: true) }
-                NavigationLink("Mine filer på iPhone") { AgentWorkspaceView(bot: bot, api: nil, model: PhoneModels.readyTextModel(for: bot.id), startsWithFiles: true) }
+                NavigationLink { AgentPhoneChat(bot: bot, api: api, startsOnPhone: true) } label: {
+                    MuseControlLabel(title: "Samtale med " + bot.name, icon: "pencil.line")
+                }.buttonStyle(MusePress())
+                NavigationLink { AgentWorkspaceView(bot: bot, api: nil, model: PhoneModels.readyTextModel(for: bot.id), startsWithFiles: true) } label: {
+                    MuseControlLabel(title: "Mine filer på iPhone", icon: "archivebox")
+                }.buttonStyle(MusePress())
                 NavigationLink {
                     PhoneToolPermissionsView(owner: bot.id)
                 } label: {
-                    Label("Værktøjer og adgang for " + bot.name, systemImage: "slider.horizontal.3")
-                }
+                    MuseControlLabel(title: "Værktøjer og adgang", icon: "slider.horizontal.3")
+                }.buttonStyle(MusePress())
                 FadedDetailText("Den lokale model arbejder uden PC. Opslag på nettet og i din mail kræver internet og adgang.")
             }
         }
@@ -1258,6 +1326,44 @@ import UIKit
 }
 
 @MainActor struct PhoneAgentLiveControls: View {
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var size
+
+    private func reviewCard(_ task: AgentRecord) -> some View {
+        Button {
+            selected = Selected(id: task.id, owner: task.owner)
+        } label: {
+            HStack(spacing: 12) {
+                if !size.isAccessibilitySize {
+                    Image(systemName: "checkmark.shield")
+                        .font(.title).foregroundStyle(palette.cyan)
+                        .shadow(color: palette.cyan.opacity(0.45), radius: 6)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Se handling").font(.headline).foregroundStyle(palette.text)
+                    Text(task.message).font(.caption).foregroundStyle(palette.secondary)
+                        .lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").foregroundStyle(palette.cyan)
+                    .accessibilityHidden(true)
+            }
+            .padding(12)
+            .background { ChatGlassSurface(radius: 16, colors: [palette.cyan, palette.purple]) }
+            .overlay {
+                RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(LinearGradient(colors: [palette.cyan, palette.purple],
+                                                 startPoint: .leading, endPoint: .trailing), lineWidth: 1.3)
+                    .shadow(color: palette.cyan.opacity(0.36), radius: 6)
+                    .allowsHitTesting(false)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Gennemgå oplysningerne, før du godkender eller afviser.")
+        .padding(.horizontal, FadedSpacing.edge).padding(.top, FadedSpacing.xs)
+    }
+
     private struct Selected: Identifiable {
         let id: UUID
         let owner: UUID
@@ -1280,6 +1386,9 @@ import UIKit
                [.queued, .running, .awaitingApproval].contains(task.state)
                 || ((task.state == .paused || task.state == .needsHelp)
                     && task.retryableRead(using: PhoneAgentToolAccess.catalog(owner: owner)) != nil) {
+                if palette.isDark && task.state == .awaitingApproval {
+                    reviewCard(task)
+                } else {
                 HStack(spacing: FadedSpacing.s) {
                     Image(systemName: task.state == .awaitingApproval ? "hand.raised" : "list.bullet.rectangle")
                         .accessibilityHidden(true)
@@ -1314,6 +1423,7 @@ import UIKit
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                 .padding(.horizontal, FadedSpacing.edge)
                 .padding(.top, FadedSpacing.xs)
+                }
                 if let retryProblem {
                     Text(retryProblem).font(.caption).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1334,8 +1444,9 @@ import UIKit
     let task: AgentRecord
     @State private var opened: AgentRecord?
     var body: some View {
-        Button("Åbn i Canvas", systemImage: "doc.richtext") { opened = task }
-            .frame(minHeight: 44)
+        Button { opened = task } label: {
+            MuseControlLabel(title: "Åbn i Canvas", icon: "pencil.line")
+        }.buttonStyle(MusePress())
             .fullScreenCover(item: $opened) { snapshot in
                 NavigationStack { PhoneAnswerCanvas(source: snapshot) }
             }
@@ -1535,7 +1646,7 @@ import UIKit
                 }
             }
         } else {
-            Button("Ret markeret tekst eller celle", systemImage: "text.cursor") {
+            Button {
                 guard let marked, case .selection(let range) = marked.indices,
                       let excerpt = WorkspaceExcerpt(draft, range: range) else {
                     message = "Markér en sætning eller en celle i kladden, højst 2.200 tegn."
@@ -1544,7 +1655,9 @@ import UIKit
                 focus = excerpt
                 replacement = excerpt.text
                 message = nil
-            }.disabled(!current || !permitted)
+            } label: {
+                MuseControlLabel(title: "Ret markeret tekst eller celle", icon: "pencil.line")
+            }.buttonStyle(MusePress()).disabled(!current || !permitted)
         }
     }
 
@@ -1556,14 +1669,20 @@ import UIKit
     // Kilde/01 SelectionActions. Presets fill the editable request only.
     // No model, write or transfer starts merely by choosing an action.
     private var selectionActions: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Button("Forkort") { request = "Forkort teksten uden at ændre betydningen." }
-                Button("Gør tydeligere") { request = "Skriv det mere klart og konkret." }
-                Button("Ret sprog") { request = "Ret kun stavefejl, tegnsætning og grammatik." }
-                Button("Venligere") { request = "Brug en venligere tone uden nye løfter." }
-            }.buttonStyle(.bordered).buttonBorderShape(.capsule).font(.subheadline)
-        }
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], spacing: 8) {
+            Button { request = "Forkort teksten uden at ændre betydningen." } label: {
+                MuseChoice(title: "Forkort", icon: "textformat", height: 58)
+            }
+            Button { request = "Skriv det mere klart og konkret." } label: {
+                MuseChoice(title: "Gør tydeligere", icon: "sun.max", height: 58)
+            }
+            Button { request = "Ret kun stavefejl, tegnsætning og grammatik." } label: {
+                MuseChoice(title: "Ret sprog", icon: "books.vertical", height: 58)
+            }
+            Button { request = "Brug en venligere tone uden nye løfter." } label: {
+                MuseChoice(title: "Venligere", icon: "heart", height: 58)
+            }
+        }.buttonStyle(MusePress())
         .disabled(working || !current || !permitted)
     }
 
@@ -1838,7 +1957,7 @@ import UIKit
                         Button("Brug hele svaret") { excerpt = source.answer }
                     }
                     if mode == .team {
-                        Text("Alle får dette uddrag, medmindre du vælger et andet til dem. Lad feltet stå tomt, hvis alle får et eget uddrag.").font(.footnote)
+                        Text("Alle får samme uddrag, medmindre du vælger et til hver.").font(.footnote)
                     }
                     TextField("Markér, kopiér og indsæt et uddrag", text: $excerpt, axis: .vertical)
                         .lineLimit(3...10).textFieldStyle(FadedTaskFieldStyle())
@@ -1849,15 +1968,17 @@ import UIKit
                 }
                 Section(mode == .team ? "Deltagere og roller" : "Uafhængig vurdering") {
                     if !proposed.isEmpty {
-                        Button("Foreslå hold", systemImage: "person.2.badge.gearshape") {
+                        Button {
                             mode = .team
                             selected = Set(proposed.keys)
                             assignments = proposed
                             individual = individual.filter { selected.contains($0.key) }
                             finder = ""
-                        }
+                        } label: {
+                            MuseControlLabel(title: "Foreslå hold", icon: "person.3.fill")
+                        }.buttonStyle(MusePress())
                         if mode == .team && assignments == proposed {
-                            Text("Roller ud fra opgavens trin og tilgængelige specialer. Du kan skifte AI og rolle. Du ser hver AI’s uddrag, før du deler.")
+                            Text("Skift bot eller rolle. Tjek hvert uddrag inden deling.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -1887,11 +2008,13 @@ import UIKit
                         Text("\(total) af 3.200 tegn · ens uddrag tæller én gang").font(.footnote)
                         if total > 3200 { Text("Forkort et eller flere uddrag for at fortsætte.").font(.caption) }
                     }
-                    Button("Gennemgå før deling", systemImage: "eye", action: prepareApproval)
+                    Button(action: prepareApproval) {
+                        MuseControlLabel(title: "Gennemgå før deling", icon: "lock.shield")
+                    }.buttonStyle(MusePress())
                         .disabled(selected.isEmpty || total > 3200 || !selected.allSatisfy { valid(passage(for: $0)) }
                             || (mode == .team && (selected.count < 2 || options[source.owner] == nil)))
                     if mode == .team {
-                        Text("Vælg to eller tre AI’er. Vælger du en optaget rolle, bytter de to AI’er roller. Din oprindelige AI samler vurderingerne.")
+                        Text("Vælg 2–3 bots. En optaget rolle byttes. Din første bot samler svarene.")
                             .font(.footnote)
                     }
                 }
@@ -1995,6 +2118,47 @@ import UIKit
 }
 
 @MainActor private struct PhoneRouteProgress: View {
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+
+    private func pulses(_ phase: AgentRecord.Stage.Phase) -> Bool {
+        phase == .running && task.state == .running && scenePhase == .active && !reduced && !calm
+    }
+
+    private func stepColor(_ phase: AgentRecord.Stage.Phase) -> Color {
+        switch phase {
+        case .running, .verified: return palette.cyan
+        case .unconfirmed, .paused: return palette.warning
+        case .suggested, .waiting: return palette.secondary
+        }
+    }
+
+    @ViewBuilder private func stepDetails(_ stage: AgentRecord.WorkItem, delivered: Set<String>) -> some View {
+        if let ms = task.currentReceipts.last(where: { $0.id.uuidString == stage.id })?.receivedAtMilliseconds {
+            let date = Date(timeIntervalSince1970: Double(ms) / 1_000)
+            Text("Registreret " + date.formatted(date: .abbreviated, time: .standard))
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
+        // 02B: kilde, tilladelse og konsekvens ved hvert
+        // trin — fra værktøjets egen specifikation og den
+        // faktiske tilladelse for denne bot, ikke gæt.
+        if let spec = PhoneAgentTools.specs.first(where: { $0.name == stage.name }) {
+            Text("Kilde · " + spec.summary)
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Tilladelse · " + (PhoneAgentToolAccess.allowed(stage.name, owner: task.owner) ? "Tilladt for denne AI" : "Ikke tilladt for denne AI")
+                 + (spec.approval ? " · kræver dit ja før kørsel" : ""))
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Konsekvens · " + (spec.changesData ? "Kan ændre data" : "Kun læsning · ændrer ikke data"))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if delivered.contains(stage.id) {
+            Label("Brugt i resultatet", systemImage: "link")
+                .font(.caption.weight(.medium))
+        }
+    }
+
     let task: AgentRecord
     // Plan 4 runde A (02A): trinene er motorens faktiske trin
     // (task.workTimeline fra rigtige kvitteringer — intet opdigtet og
@@ -2032,34 +2196,43 @@ import UIKit
             ForEach(timeline) { stage in
                 let status = describe(stage.phase)
                 let title = PhoneAgentTools.specs.first(where: { $0.name == stage.name })?.title ?? stage.name
-                Label {
-                    VStack(alignment: .leading) {
-                        Text(title)
-                        Text(stage.role + " · " + status.0).font(.caption).foregroundStyle(.secondary)
-                        if let ms = task.currentReceipts.last(where: { $0.id.uuidString == stage.id })?.receivedAtMilliseconds {
-                            let date = Date(timeIntervalSince1970: Double(ms) / 1_000)
-                            Text("Registreret " + date.formatted(date: .abbreviated, time: .standard))
-                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                if palette.isDark {
+                    DisclosureGroup {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(stage.role).font(.caption.bold())
+                            stepDetails(stage, delivered: delivered)
+                        }.padding(.vertical, 6)
+                    } label: {
+                        HStack(spacing: 8) {
+                            if let index = timeline.firstIndex(where: { $0.id == stage.id }) {
+                                Text("\(index + 1)").font(.caption.bold().monospacedDigit())
+                                    .foregroundStyle(palette.cyan)
+                                    .frame(minWidth: 22, minHeight: 22)
+                                    .background(palette.cyan.opacity(0.13), in: Circle())
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(title).font(.subheadline).foregroundStyle(palette.text)
+                                Text(status.0).font(.caption).foregroundStyle(palette.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: status.1).accessibilityHidden(true)
+                                .foregroundStyle(stepColor(stage.phase))
+                                .symbolEffect(.pulse, options: .repeating.speed(0.7), isActive: pulses(stage.phase))
                         }
-                        // 02B: kilde, tilladelse og konsekvens ved hvert
-                        // trin — fra værktøjets egen specifikation og den
-                        // faktiske tilladelse for denne bot, ikke gæt.
-                        if let spec = PhoneAgentTools.specs.first(where: { $0.name == stage.name }) {
-                            Text("Kilde · " + spec.summary)
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text("Tilladelse · " + (PhoneAgentToolAccess.allowed(stage.name, owner: task.owner) ? "Tilladt for denne AI" : "Ikke tilladt for denne AI")
-                                 + (spec.approval ? " · kræver dit ja før kørsel" : ""))
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text("Konsekvens · " + (spec.changesData ? "Kan ændre data" : "Kun læsning · ændrer ikke data"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        if delivered.contains(stage.id) {
-                            Label("Brugt i resultatet", systemImage: "link")
-                                .font(.caption.weight(.medium))
-                        }
+                        .frame(minHeight: 44)
                     }
-                } icon: { Image(systemName: status.1) }
-                .accessibilityElement(children: .combine)
+                    .padding(.horizontal, 8)
+                    .background(palette.raised.opacity(0.56), in: RoundedRectangle(cornerRadius: 10))
+                } else {
+                    Label {
+                        VStack(alignment: .leading) {
+                            Text(title)
+                            Text(stage.role + " · " + status.0).font(.caption).foregroundStyle(.secondary)
+                            stepDetails(stage, delivered: delivered)
+                        }
+                    } icon: { Image(systemName: status.1) }
+                    .accessibilityElement(children: .combine)
+                }
             }
             if task.hasUncertainChange {
                 Label("Udfaldet er ukendt. Kontrollér handlingen, før den gentages.", systemImage: "exclamationmark.triangle")
@@ -2203,12 +2376,14 @@ import UIKit
             if item.count < 8 && !task.hasUncertainChange {
                 TextField("Hvad skal ske med sidste svar?", text: $next, axis: .vertical)
                     .textFieldStyle(.fadedTask).lineLimit(1...4)
-                Button("Tilføj trin \(item.count + 1)", systemImage: "plus.circle") {
+                Button {
                     do { try agent.appendStep(item, text: next); next = ""; errorText = nil }
                     catch { errorText = error.localizedDescription }
-                }.disabled(next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } label: {
+                    MuseControlLabel(title: "Tilføj trin \(item.count + 1)", icon: "list.bullet.clipboard")
+                }.buttonStyle(MusePress()).disabled(next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            Text("Hvert trin bruger kun det foregående svar som arbejdsgrundlag. Samme AI og model. Nye handlinger kræver deres egne godkendelser.").font(.caption)
+            Text("Samme bot og model bruger kun det seneste svar. Nye handlinger kræver eget ja.").font(.caption)
             if let provider = task.cloudProvider { Label("Cloud · " + provider, systemImage: "cloud") }
             if task.hasUncertainChange {
                 Label("Afventer kontrol af den igangværende ændring.", systemImage: "hand.raised")
@@ -2863,7 +3038,7 @@ import UIKit
         if !receipts.isEmpty || !hits.isEmpty || !memories.isEmpty {
             Section {
                 DisclosureGroup("Det brugte jeg") {
-                    Text("Her kan du se, hvad værktøjerne fandt i denne revision, og hvilken gemt hukommelse der indgik i forespørgslen.")
+                    Text("Her ser du de brugte minder og værktøjernes fund i denne version.")
                         .font(.caption).foregroundStyle(.secondary)
                     ForEach(hits) { hit in
                         DisclosureGroup(hit.title) {

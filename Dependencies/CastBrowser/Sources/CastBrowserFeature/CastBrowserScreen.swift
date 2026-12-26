@@ -24,6 +24,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
     private let filmAdvisor: CastFilmAdvisor?
     private let filmLibrary: (@MainActor () -> AnyView)?
     private let filmShelf: (@MainActor () -> AnyView)?
+    private let filmLibraryDismissed: (@MainActor () -> Void)?
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     public init() {
@@ -32,18 +33,21 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         filmAdvisor = nil
         filmLibrary = nil
         filmShelf = nil
+        filmLibraryDismissed = nil
         _ = Self.castContext
         _model = StateObject(wrappedValue: CastAppModel())
     }
 
     init(model: CastAppModel, onBack: (() -> Void)? = nil, isVisible: Bool = true,
          filmAdvisor: CastFilmAdvisor? = nil, filmLibrary: (@MainActor () -> AnyView)? = nil,
-         filmShelf: (@MainActor () -> AnyView)? = nil) {
+         filmShelf: (@MainActor () -> AnyView)? = nil,
+         filmLibraryDismissed: (@MainActor () -> Void)? = nil) {
         self.onBack = onBack
         self.isVisible = isVisible
         self.filmAdvisor = filmAdvisor
         self.filmLibrary = filmLibrary
         self.filmShelf = filmShelf
+        self.filmLibraryDismissed = filmLibraryDismissed
         _ = Self.castContext
         _model = StateObject(wrappedValue: model)
     }
@@ -98,7 +102,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsSheet(model: model).filmPresentation() }
-            .sheet(isPresented: $showLibrary) {
+            .sheet(isPresented: $showLibrary, onDismiss: { filmLibraryDismissed?() }) {
                 if let filmLibrary { filmLibrary().filmPresentation() }
             }
             .sheet(isPresented: $showAdvisor, onDismiss: takeAdvisedPlayback) {
@@ -199,6 +203,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
     private let filmAdvisor: CastFilmAdvisor?
     private let filmLibrary: (@MainActor () -> AnyView)?
     private let filmShelf: (@MainActor () -> AnyView)?
+    private let filmLibraryDismissed: (@MainActor () -> Void)?
     private let content: () -> Content
     @Environment(\.scenePhase) private var phase
     @State private var model: CastAppModel?
@@ -215,6 +220,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                 filmAdvisor: CastFilmAdvisor? = nil,
                 filmLibrary: (@MainActor () -> AnyView)? = nil,
                 filmShelf: (@MainActor () -> AnyView)? = nil,
+                filmLibraryDismissed: (@MainActor () -> Void)? = nil,
                 @ViewBuilder content: @escaping () -> Content) {
         self.isSelected = isSelected
         self.background = background
@@ -232,6 +238,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         self.filmAdvisor = filmAdvisor
         self.filmLibrary = filmLibrary
         self.filmShelf = filmShelf
+        self.filmLibraryDismissed = filmLibraryDismissed
         self.content = content
     }
 
@@ -239,7 +246,8 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         ZStack {
             if let model {
                 CastBrowserScreen(model: model, onBack: onBack, isVisible: isSelected,
-                                  filmAdvisor: filmAdvisor, filmLibrary: filmLibrary, filmShelf: filmShelf)
+                                  filmAdvisor: filmAdvisor, filmLibrary: filmLibrary, filmShelf: filmShelf,
+                                  filmLibraryDismissed: filmLibraryDismissed)
                     .opacity(isSelected ? 1 : 0)
                     .animation(nil, value: isSelected)
                     .allowsHitTesting(isSelected)
@@ -274,21 +282,26 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                 model = controller
                 if let page = CastLibraryBridge.takePending() { controller.open(.init(title: page.host ?? "Film", url: page.absoluteString)) }
                 if CastLibraryBridge.takeControls() { controller.selectedTab = .remote }
-                if let request = CastLibraryBridge.takePlay() { controller.filmLaunch.begin(request) }
+                if let intent = CastLibraryBridge.takePlay() {
+                    controller.filmLaunch.begin(intent.request, onSavePage: intent.onSavePage)
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.openRequested)) { _ in
             if let model, let page = CastLibraryBridge.takePending() {
+                model.filmLaunch.cancel()
                 model.open(.init(title: page.host ?? "Film", url: page.absoluteString))
-                onOpen()
             }
+            if !isSelected { onOpen() }
         }
         .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.controlsRequested)) { _ in
             if let model, CastLibraryBridge.takeControls() { model.selectedTab = .remote; onOpen() }
         }
         .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playRequested)) { _ in
-            if let model, let request = CastLibraryBridge.takePlay() { model.filmLaunch.begin(request) }
-            onOpen()
+            if let model, let intent = CastLibraryBridge.takePlay() {
+                model.filmLaunch.begin(intent.request, onSavePage: intent.onSavePage)
+            }
+            if !isSelected { onOpen() }
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("FadedAIMusicPlaying"))) { _ in
             if playingOnPhone { model?.browser.webView.pauseAllMediaPlayback(completionHandler: nil); playingOnPhone = false }

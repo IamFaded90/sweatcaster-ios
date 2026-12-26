@@ -129,29 +129,35 @@ struct AgentInstagramJobList: Decodable { let items: [AgentInstagramJob] }
 
 struct InstagramTimingFields: View {
     @Binding var timing: AgentInstagramTiming?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle("Udgiv senere", isOn: Binding(get: { timing != nil }, set: { enabled in
+            Toggle(isOn: Binding(get: { timing != nil }, set: { enabled in
                 timing = enabled ? .init(publish: AgentInstagramTiming.defaultPublish()) : nil
-            }))
+            })) { MuseControlLabel(title: "Udgiv senere", icon: "clock") }
             if let current = timing {
                 DatePicker("Udgivelse", selection: Binding(get: { timing?.publish ?? current.publish },
                     set: { timing?.publish = $0 }))
-                Toggle("Følg op på opslaget", isOn: Binding(get: { timing?.followUp != nil }, set: { enabled in
+                Toggle(isOn: Binding(get: { timing?.followUp != nil }, set: { enabled in
                     timing?.followUp = enabled ? AgentInstagramTiming.defaultFollowUp(after: current.publish) : nil
                     if !enabled { timing?.notifyEmail = false }
-                }))
+                })) { MuseControlLabel(title: "Følg op på opslaget", icon: "photo.stack") }
                 if let date = current.followUp {
                     DatePicker("Hent tal fra Instagram", selection: Binding(get: { timing?.followUp ?? date },
                         set: { timing?.followUp = $0 }))
-                    Toggle("Send også rapporten til min mail", isOn: Binding(get: { timing?.notifyEmail == true },
-                        set: { timing?.notifyEmail = $0 }))
+                    Toggle(isOn: Binding(get: { timing?.notifyEmail == true },
+                        set: { timing?.notifyEmail = $0 })) {
+                        MuseControlLabel(title: "Send også rapporten til min mail", icon: "envelope.fill")
+                    }
                 }
                 if !current.isValid { FadedDetailText("Vælg en fremtidig udgivelse og en opfølgning efter opslaget.") }
-                FadedDetailText("PC’en udfører planen. Hvis den er slukket, fortsætter opgaven, når FadedAI kører igen.")
+                FadedDetailText("Planen fortsætter, når FadedAI kører på PC’en igen.")
             }
         }
+        .animation(reduced || calm ? nil : .easeInOut(duration: 0.18), value: timing != nil)
+        .animation(reduced || calm ? nil : .easeInOut(duration: 0.18), value: timing?.followUp != nil)
     }
 }
 
@@ -184,7 +190,11 @@ struct AgentInstagramPlanner: View {
             }
             if busy { ProgressView() }
             if let notice { FadedDetailText(notice) }
-            if api != nil { Button("Opdatér opslag og tal") { refresh += 1 }.disabled(busy) }
+            if api != nil {
+                Button { refresh += 1 } label: {
+                    MuseControlLabel(title: "Opdatér opslag og tal", icon: "photo.fill")
+                }.buttonStyle(MusePress()).disabled(busy)
+            }
         }
         .privacySensitive()
         .task(id: "\(api?.queueTargetID ?? "")/\(phase == .active)/\(refresh)") {

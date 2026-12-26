@@ -34,6 +34,7 @@ struct VillageMapExport: Codable, Transferable {
     let openCemetery: () -> Void
     @Environment(\.fadedPalette) private var palette
     @State private var selected: Zone = .research
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private enum Zone: String, CaseIterable, Identifiable {
         case research, video, cafe, sleep, cemetery
@@ -72,7 +73,23 @@ struct VillageMapExport: Codable, Transferable {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                map.aspectRatio(16 / 9, contentMode: .fit)
+                if typeSize >= .xLarge {
+                    VStack(spacing: 8) {
+                        ForEach(Zone.allCases) { zone in
+                            Button { selected = zone } label: {
+                                HStack {
+                                    MuseControlLabel(title: zone.title, icon: zoneIcon(zone))
+                                    if selected == zone {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.cyan)
+                                            .accessibilityHidden(true)
+                                    }
+                                }.padding(8).background(palette.card, in: RoundedRectangle(cornerRadius: 12))
+                            }.buttonStyle(MusePress()).accessibilityAddTraits(selected == zone ? .isSelected : [])
+                        }
+                    }
+                } else {
+                    map.aspectRatio(16 / 9, contentMode: .fit)
+                }
                 FadedCard {
                     VStack(alignment: .leading, spacing: FadedSpacing.s) {
                         FadedSectionLabel(selected.title)
@@ -106,6 +123,16 @@ struct VillageMapExport: Codable, Transferable {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    private func zoneIcon(_ zone: Zone) -> String {
+        switch zone {
+        case .research: "hammer"
+        case .video: "video"
+        case .cafe: "person.3.fill"
+        case .sleep: "moon.stars"
+        case .cemetery: "leaf"
+        }
+    }
+
     private var map: some View {
         GeometryReader { proxy in
             let size = proxy.size
@@ -131,7 +158,7 @@ struct VillageMapExport: Codable, Transferable {
                     Button { selected = zone } label: {
                         VStack {
                             Text(zone.title)
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .font(.system(.caption, design: .rounded, weight: .semibold))
                                 .lineLimit(1)
                             dots(for: zone)
                         }

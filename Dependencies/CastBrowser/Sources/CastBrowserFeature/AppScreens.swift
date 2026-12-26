@@ -286,7 +286,7 @@ private extension CastAppModel {
     }
 }
 
-private extension VideoCandidate {
+extension VideoCandidate {
     var verifiedPosterURL: URL? {
         guard let raw = poster, let url = URL(string: raw),
               url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,

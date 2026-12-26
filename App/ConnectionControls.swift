@@ -1,4 +1,5 @@
 import Contacts
+import PhoneAgentCore
 import EventKit
 import SwiftUI
 import UIKit
@@ -16,16 +17,74 @@ import UIKit
     @State private var showStorage = false
     @State private var showModels = false
     @Environment(\.scenePhase) private var phase
+    @State private var showAllServices = false
+    @Environment(\.fadedPalette) private var diagnosticPalette
+    @Environment(\.dynamicTypeSize) private var diagnosticType
+    private let featured = ["gmail","googledrive","github","notion","googlecalendar","googlesheets",
+        "dropbox","one_drive","googlephotos","google_maps","youtube","twitch","instagram","facebook",
+        "discord","deepseek","grok","veo","openai","claude","nvidia","openrouter","huggingface"]
+
+    private var serviceRows: some View {
+        Section {
+            ForEach(Array(featured.prefix(showAllServices ? featured.count : 6)), id: \.self) { slug in
+                DiagnosticServiceRow(slug: slug, api: api)
+                    .disabled(ticket != nil)
+            }
+            Button(showAllServices ? "Vis færre" : "Vis flere tjenester") {
+                showAllServices.toggle()
+            }.buttonStyle(.borderless)
+            NavigationLink {
+                FadedServiceCatalogView(pcAPI: api) { route in
+                    ConnectionsView.serviceDestination(route, pcAPI: api)
+                }
+            } label: { Label("Find en forbindelse", systemImage: "magnifyingglass") }
+        } header: { Text("Forbindelser") } footer: {
+            Text("Kontakten styrer AI’ens læseadgang. Tryk på navnet for at åbne tjenesten.")
+        }.museRowSurface()
+    }
 
     var body: some View {
         List {
+            if diagnosticPalette.theme == .faded, let image = MuseBoardPhoto.connections ?? MusePlace.network.darkArtwork {
+                MuseThumbnail(image: image, height: 208, radius: 22)
+                    .accessibilityHidden(true)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            if report.isEmpty && diagnosticPalette.theme == .faded { serviceRows }
             Section {
-                Button("Kør selvdiagnose", systemImage: "iphone") { start(network: false) }
-                    .disabled(ticket != nil)
-                FadedDetailText("Tjek lokal model, RAM, ledig plads, stemmer, tilladelser og gemte forbindelser uden netværk.")
-                Button("Tjek alle forbindelser", systemImage: "network") { start(network: true) }
-                    .disabled(ticket != nil)
-                FadedDetailText("Kører også selvdiagnosen. Tjekker PC-status og henter nøglestatus eller lister fra cloudtjenester med en gemt nøgle. Ingen chat, søgning eller læsning af private filer og beskeder.")
+                if diagnosticPalette.theme == .faded {
+                    let layout = diagnosticType.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+                    layout {
+                        Button { start(network: false) } label: {
+                            Label("iPhone", systemImage: "iphone")
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(diagnosticPalette.cyan, in: Capsule())
+                                .foregroundStyle(.black)
+                        }.accessibilityLabel("Tjek kun iPhone")
+                        Button { start(network: true) } label: {
+                            Label("PC og Cloud", systemImage: "network")
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(.thinMaterial, in: Capsule())
+                        }.accessibilityLabel("Tjek også PC og Cloud")
+                    }.buttonStyle(.plain).disabled(ticket != nil).font(.subheadline.weight(.semibold))
+                    Text("PC og Cloud kontakter dine tjenester for at tjekke forbindelsen. Ingen beskeder læses.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                VStack(alignment: .leading, spacing: 7) {
+                    Button { start(network: false) } label: {
+                        MuseChoice(title: "Tjek kun iPhone", icon: "iphone", height: 75)
+                    }.buttonStyle(MusePress()).disabled(ticket != nil)
+                    FadedDetailText("Uden net. Tjekker model, RAM, plads, stemmer, tilladelser og gemte forbindelser.")
+                }
+                VStack(alignment: .leading, spacing: 7) {
+                    Button { start(network: true) } label: {
+                        MuseChoice(title: "Tjek også PC og Cloud", icon: "network", height: 75)
+                    }.buttonStyle(MusePress()).disabled(ticket != nil)
+                    FadedDetailText("Tjekker også PC-status og henter nøglestatus eller lister fra tjenester med gemt nøgle. Ingen chat, søgning eller læsning af private filer og beskeder.")
+                }
+                }
                 if ticket != nil {
                     ProgressView(progress)
                     Button("Stop tjek", role: .cancel) { stop("Tjekket er afbrudt. Listen er ufuldstændig.") }
@@ -35,16 +94,18 @@ import UIKit
                         .font(.headline)
                     FadedDetailText("Seneste tjek her · \(finished.formatted(date: .abbreviated, time: .shortened)). Kør igen efter ændringer.")
                 } else if !progress.isEmpty { FadedDetailText(progress) }
-            } header: { Text("Selvdiagnose og forbindelser") }.museRowSurface()
+            } header: { Text("Tjek forbindelser") }.museRowSurface()
+            if report.isEmpty && diagnosticPalette.theme != .faded { serviceRows }
             if !report.isEmpty {
                 group(.attention, "Kræver opmærksomhed")
                 group(.verified, "Kontrolleret")
                 group(.localOnly, "Kun lokal status")
                 group(.optional, "Valgfrit eller ikke sat op")
+                serviceRows
             }
         }
-        .navigationTitle("Forbindelsestjek")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(diagnosticPalette.theme == .faded ? "Forbindelser" : "Forbindelsestjek")
+        .navigationBarTitleDisplayMode(diagnosticPalette.theme == .faded ? .large : .inline)
         .musePageSurface()
         .sheet(isPresented: $showModels) { PhoneModelsView(pcAPI: api) }
         .sheet(isPresented: $showStorage) { PhoneStorageView() }
@@ -86,9 +147,18 @@ import UIKit
             Section(title) {
                 ForEach(rows) { item in
                     VStack(alignment: .leading, spacing: 6) {
-                        Label(item.title, systemImage: state == .attention ? "exclamationmark.triangle" :
-                              state == .verified ? "checkmark.circle" : "info.circle").font(.headline)
-                        FadedDetailText(item.message)
+                        HStack(spacing: 12) {
+                            diagnosticBadge(item)
+                            Text(item.title).font(.headline)
+                            Spacer()
+                            if state == .verified {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Kontrolleret")
+                            } else if state == .attention {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel("Kræver hjælp")
+                            }
+                        }
+                        if state == .attention { FadedDetailText(item.message) }
+                        else { DisclosureGroup("Detaljer") { FadedDetailText(item.message) }.font(.subheadline) }
                         repair(item.route)
                             .font(.subheadline).disabled(ticket != nil)
                     }.padding(.vertical, 4)
@@ -97,25 +167,42 @@ import UIKit
         }
     }
 
+    private func diagnosticBadge(_ item: PhoneDiagnostic) -> some View {
+        let icon: String
+        let slug: String
+        switch item.route {
+        case .provider(let service): slug = service.rawValue.lowercased(); icon = "cloud"
+        case .direct(let id): slug = id; icon = "link"
+        case .apple: slug = ""; icon = item.title == "Kontakter" ? "person.crop.circle" : item.title == "Kalender" ? "calendar" : "checklist"
+        case .pc: slug = ""; icon = "desktopcomputer"
+        case .web: slug = ""; icon = "globe"
+        case .models: slug = ""; icon = "cpu"
+        case .storage: slug = ""; icon = "internaldrive"
+        case .voices: slug = ""; icon = "waveform"
+        case .settings: slug = ""; icon = "gearshape"
+        }
+        return ComposioLogo(slug: slug, fallback: icon)
+    }
+
     @ViewBuilder private func repair(_ route: PhoneDiagnostic.Route) -> some View {
         switch route {
-        case .models: Button("Vælg eller hent model") { showModels = true }
-        case .storage: Button("Gennemgå lagerplads") { showStorage = true }
-        case .voices: NavigationLink("Vælg eller hent stemme") { SettingsDownloadedVoices() }
-        case .apple: NavigationLink("Åbn Apple og iPhone") { AppleConnectionsView(onChooseNote: nil, api: api) }
+        case .models: Button { showModels = true } label: { MuseControlLabel(title: "Vælg eller hent model", icon: "cpu") }
+        case .storage: Button { showStorage = true } label: { MuseControlLabel(title: "Gennemgå lagerplads", icon: "internaldrive") }
+        case .voices: MuseRoute("Vælg eller hent stemme", icon: "mic") { SettingsDownloadedVoices() }
+        case .apple: MuseRoute("Åbn Apple og iPhone", icon: "iphone") { AppleConnectionsView(onChooseNote: nil, api: api) }
         case .settings:
             if let url = URL(string: UIApplication.openSettingsURLString) { Link("Åbn iPhone-indstillinger", destination: url) }
         case .web:
-            NavigationLink("Vælg websøgning") {
+            MuseRoute("Vælg websøgning", icon: "globe") {
                 ScrollView { PhoneWebSearchSettings().padding(FadedSpacing.edge) }.navigationTitle("Websøgning")
             }
         case .provider(let service):
-            NavigationLink("Administrer \(service.rawValue)") { PhoneServiceSetup(service: service, api: api) }
+            MuseRoute("Administrer \(service.rawValue)", icon: "network") { PhoneServiceSetup(service: service, api: api) }
         case .direct(let id):
-            NavigationLink("Tjek konto eller forbind igen") { PhoneDirectConnectionsView(serviceID: id) }
+            MuseRoute("Tjek konto eller forbind igen", icon: "person") { PhoneDirectConnectionsView(serviceID: id) }
         case .pc:
-            if let openPairing { Button("Åbn PC-login", action: openPairing) }
-            else if let api { NavigationLink("Åbn PC-tjenester") { PCServicesView(api: api) } }
+            if let openPairing { Button(action: openPairing) { MuseControlLabel(title: "Åbn PC-login", icon: "desktopcomputer") } }
+            else if let api { MuseRoute("Åbn PC-tjenester", icon: "desktopcomputer") { PCServicesView(api: api) } }
             else { FadedDetailText("Vælg PC-login i appen, og scan QR-koden på computeren.") }
         }
     }
@@ -222,6 +309,105 @@ import UIKit
 
 // Adapted from Kilde/SwiftUI/ServiceConnection.swift. Use the existing palette,
 // provider-specific management screens and real evidence instead of a key flag.
+@MainActor private struct DiagnosticServiceRow: View {
+    let slug: String
+    let api: LiveAPI?
+    @Environment(\.connectionOwner) private var preferredOwner
+    @Environment(\.fadedPalette) private var palette
+    @ObservedObject private var access = AgentConnectionAccess.shared
+    @ObservedObject private var cloud = ComposioCloudAccount.shared
+    @ObservedObject private var direct = PhoneDirectStore.shared
+    @State private var choosing = false
+    @State private var setup = false
+    @State private var revokeMail = false
+    @State private var mailRevision = 0
+    private var owner: UUID { preferredOwner ?? ChatView.mainPreferenceOwnerID }
+    private var service: String { AgentConnectionAccess.normalize(slug) }
+    private var provider: PhoneConnection? { PhoneConnection.allCases.first { $0.rawValue.lowercased() == slug } }
+    private var entry: FadedServiceCatalog? { FadedServiceCatalog.resolve(slug) }
+    private var name: String { provider?.rawValue ?? entry?.name ?? ComposioDirectory.name(for: slug) }
+    private var profileName: String? {
+        if owner == ChatView.mainPreferenceOwnerID { return "FadedAI" }
+        guard owner != VillageBot.lumiID else { return nil }
+        return VillageBot.list(from: MigratedAppData.shared.villageBots).first { $0.id == owner }?.name
+    }
+
+    private var hasMailGrant: Bool {
+        guard slug == "gmail", profileName != nil, PhoneAgentToolAccess.allowed("mail_find", owner: owner),
+              let id = PhoneServiceAccess.saved(owner, .gmail)?.account else { return false }
+        return id.hasPrefix("google-") ? direct.gmailAccounts.contains { $0.id == id } :
+            cloud.enabled && cloud.accounts["gmail"]?.contains { $0.id == id && $0.active } == true
+    }
+
+    var body: some View {
+        let grant = access.grant(owner: owner, service: service)
+        let choices = AgentConnectionAccess.options(service)
+        let allowed = profileName != nil && AgentConnectionAccess.names[service] != nil &&
+            AgentConnectionAccess.canOffer(service, owner: owner)
+        let active = allowed && grant.map { choices.contains($0.choice) } == true
+        HStack(spacing: 12) {
+            Button { setup = true } label: {
+                HStack(spacing: 12) {
+                    ComposioLogo(slug: slug, size: 35)
+                    Text(name).font(.body.weight(.medium)).multilineTextAlignment(.leading)
+                }.frame(maxWidth: .infinity, minHeight: 46, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if hasMailGrant {
+                Toggle("Gmail-adgang", isOn: Binding(get: { hasMailGrant }, set: { value in
+                    if !value { revokeMail = true }
+                })).labelsHidden().toggleStyle(.switch).tint(palette.cyan)
+                    .id(mailRevision)
+                    .confirmationDialog("Fjern Gmail-adgang for \(profileName ?? "AI")?", isPresented: $revokeMail, titleVisibility: .visible) {
+                        Button("Fjern adgang", role: .destructive) {
+                            PhoneServiceAccess.revoke(owner, .gmail)
+                            mailRevision += 1
+                        }
+                        Button("Annuller", role: .cancel) {}
+                    } message: { Text("Du kan give adgang igen ved næste opslag i chatten.") }
+            } else if allowed && !choices.isEmpty {
+                Toggle(isOn: Binding(get: { active }, set: { enabled in
+                    if enabled { choosing = true }
+                    else if let grant { access.remove(grant) }
+                })) {
+                    Text("Læseadgang til \(name) for \(profileName ?? "AI")")
+                }.labelsHidden().toggleStyle(.switch).tint(palette.cyan)
+            } else if let grant {
+                Button("Fjern adgang") { access.remove(grant) }.buttonStyle(.borderless)
+            } else {
+                Button { setup = true } label: {
+                    Text(provider == nil && AgentConnectionAccess.names[service] != nil && choices.isEmpty ? "Forbind" : "Åbn")
+                        .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                }.buttonStyle(.borderless).accessibilityLabel("Åbn \(name)")
+            }
+        }
+        .confirmationDialog("Giv \(profileName ?? "AI") læseadgang til \(name)?", isPresented: $choosing, titleVisibility: .visible) {
+            ForEach(choices) { choice in
+                Button("\(choice.label) · \(choice.direct ? "Direkte" : "Composio") · \(choice.account.suffix(6))") {
+                    guard profileName != nil else { return }
+                    access.select(choice, owner: owner)
+                }
+            }
+            Button("Annuller", role: .cancel) {}
+        } message: { Text("Gælder fremtidige opslag på denne konto, indtil du slår kontakten fra. Intet sendes.") }
+        .onChange(of: owner) { _, _ in choosing = false; revokeMail = false }
+        .sheet(isPresented: $setup, onDismiss: { mailRevision += 1 }) {
+            NavigationStack {
+                Group {
+                    if let provider {
+                        PhoneServiceSetup(service: provider, api: api)
+                    } else if let route = entry?.route {
+                        ConnectionsView.serviceDestination(route, pcAPI: api)
+                    } else {
+                        ComposioLibraryView(api: api, onUse: nil, focus: slug)
+                    }
+                }.toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Luk") { setup = false } }
+                }
+            }.environment(\.connectionOwner, owner)
+        }
+    }
+}
+
 struct ServiceConnection: View {
     let service: PhoneConnection
     let evidence: PhoneConnection.Evidence
@@ -246,11 +432,10 @@ struct ServiceConnection: View {
     var body: some View {
         let state = status
         HStack(spacing: 12) {
-            Image(systemName: service == .composio ? "link" : "cloud")
-                .font(.headline).foregroundStyle(palette.iris)
-                .frame(width: 40, height: 40)
-                .background(palette.iris.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityHidden(true)
+            if let picture = MusePlace.buttonImage(service == .composio ? "link" : "icloud", palette: palette) {
+                MuseThumbnail(image: picture, height: 58, radius: 12)
+                    .frame(width: 62).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(service.rawValue).font(.headline)
                 if let account, !account.isEmpty {

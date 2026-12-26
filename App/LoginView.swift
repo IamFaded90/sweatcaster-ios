@@ -180,7 +180,9 @@ struct LoginView: View {
                     }
                     FadedSecondaryButton("Scan en anden QR-kode", icon: "qrcode.viewfinder") { scanQR() }
                 } else {
-                    FadedPrimaryButton("Scan QR fra PC’en", icon: "qrcode.viewfinder") { scanQR() }
+                    Button { scanQR() } label: {
+                        MuseChoice(title: "Scan QR-koden på PC’en", icon: "desktopcomputer", height: 105)
+                    }.buttonStyle(MusePress())
                 }
                 if let qrError {
                     pairingError(qrError)
@@ -301,7 +303,9 @@ struct LoginView: View {
         FadedCard {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 FadedSectionLabel("På telefonen")
-                FadedSecondaryButton("Brug telefonen", icon: "iphone", action: openLocalChat)
+                Button(action: openLocalChat) {
+                    MuseControlLabel(title: "Åbn chat på iPhone", icon: "iphone")
+                }.buttonStyle(MusePress())
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: FadedSpacing.s) { phoneShortcuts }
                     VStack(alignment: .leading, spacing: FadedSpacing.s) { phoneShortcuts }
@@ -321,7 +325,7 @@ struct LoginView: View {
         FadedCard {
             DisclosureGroup(isExpanded: $diagnosticsExpanded) {
                 VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                    FadedSecondaryButton(pinging ? "Tester PC…" : "Ping PC", icon: "network") {
+                    FadedSecondaryButton(pinging ? "Tester PC…" : "Tjek forbindelsen til PC", icon: "network") {
                         Task { await ping() }
                     }.disabled(connectionBusy || !pingHasAddress)
                     if let pingNotice { FadedDetailText(pingNotice) }
@@ -334,8 +338,7 @@ struct LoginView: View {
                     }
                 }.padding(.top, FadedSpacing.s)
             } label: {
-                Label("Flere muligheder", systemImage: "wrench.and.screwdriver")
-                    .frame(minHeight: 44, alignment: .leading)
+                MuseControlLabel(title: "Fejlfinding", icon: "stethoscope")
             }
         }
     }

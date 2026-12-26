@@ -12,10 +12,36 @@ struct ChatComposer<Content: View>: View {
 
     init(@ViewBuilder content: () -> Content) { self.content = content() }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: FadedSpacing.xs) { content }
-            .padding(4)
-            .fadedGlassSurface(radius: 20, tint: palette.card, border: palette.border)
+    @ViewBuilder var body: some View {
+        if palette.theme == .faded {
+            VStack(alignment: .leading, spacing: 6) { content }
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .fadedGlassSurface(radius: 26, tint: palette.card, border: palette.cyan.opacity(0.26))
+                .shadow(color: palette.cyan.opacity(0.12), radius: 9)
+        } else {
+            VStack(alignment: .leading, spacing: FadedSpacing.xs) { content }
+                .padding(4)
+                .fadedGlassSurface(radius: 20, tint: palette.card, border: palette.border)
+        }
+    }
+}
+
+private struct MessageInputShape: ViewModifier {
+    let focused: Bool
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.colorSchemeContrast) private var contrast
+    func body(content: Content) -> some View {
+        if palette.theme == .faded {
+            let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+            content.overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(palette.controlBorder(focused: focused, increasedContrast: true), lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }.tint(palette.inputFocus)
+        } else {
+            content.fadedInputSurface(focused: focused)
+        }
     }
 }
 
@@ -36,13 +62,16 @@ struct ChatModelPill: ViewModifier {
     @Environment(\.fadedPalette) private var palette
     func body(content: Content) -> some View {
         content
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 9)
             .foregroundStyle(palette.text)
             .background {
-                RoundedRectangle(cornerRadius: 13, style: .continuous).fill(palette.cyan.opacity(0.09))
-                    .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(palette.cyan.opacity(0.33)) }
-                    .padding(.vertical, 2)
+                if palette.theme == .faded {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.cyan.opacity(0.08))
+                        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.border) }
+                        .padding(.vertical, 5)
+                }
             }
+            .contentShape(Rectangle())
     }
 }
 
@@ -77,11 +106,20 @@ extension ChatView {
             ChatComposer {
                 // The same chooser presents from Settings or here. It must have
                 // a single presentation anchor, including the first Cloud tap.
-                if !demo && !showChatSettings && (!composerFocused || choosingChatModel) {
-                    HStack(spacing: 6) {
+                if !demo && !showChatSettings {
+                    HStack(spacing: 4) {
                         chatModelSelectionButton.modifier(ChatModelPill())
-                        Spacer(minLength: 0)
-                        ChatResponseDepthButton(effort: $chatEffort).disabled(task != nil).layoutPriority(1)
+                        if palette.theme != .faded { Spacer(minLength: 0) }
+                        ChatResponseDepthButton(effort: $chatEffort, compactChoice: palette.theme == .faded).disabled(task != nil).layoutPriority(1)
+                        if palette.theme == .faded {
+                            Spacer(minLength: 0)
+                            if effectiveReplySource == .phone,
+                               let sample = GGUFPhoneRuntime.lastProfile(for: resolvedRoute.modelID ?? phoneModel),
+                               (sample.tokensPerSecond.isFinite && sample.tokensPerSecond > 0) ||
+                                (sample.usedTokens != nil && sample.contextTokens > 0) {
+                                ChatSampleMeter(sample: sample)
+                            }
+                        }
                     }
                 }
                 if let imageRevision {
@@ -110,10 +148,10 @@ extension ChatView {
                 HStack(spacing: FadedSpacing.xs) {
                     composerIconButton("Tilføj billeder og værktøjer", icon: "plus", action: openAttachmentTools)
                         .disabled(task != nil || dictation.active || photoImportBusy || documentImportTask != nil)
-                    TextField("Skriv til FadedAI…", text: $draft, axis: .vertical)
+                    TextField("Skriv en besked…", text: $draft, axis: .vertical)
                         .textFieldStyle(.plain).foregroundStyle(palette.text)
-                        .lineLimit(1...(compact ? 1 : (composerFocused ? 3 : 4))).frame(minHeight: 44).focused($composerFocused)
-                        .padding(.horizontal, FadedSpacing.xs)
+                        .lineLimit(1...(compact ? 1 : 6)).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).focused($composerFocused)
+                        .padding(.horizontal, FadedSpacing.s)
                         .dropDestination(for: StudioPhotoInput.self) { items, _ in acceptDroppedPhotos(items) }
                         .accessibilityHint("Træk et billede hertil for at analysere det")
                     if compact {
@@ -122,13 +160,20 @@ extension ChatView {
                                 .accessibilityIdentifier("open-chat-history-compact")
                         }
                     }
-                    if task != nil || (!dictation.active && (hasText || stagedPhoto != nil || imageRevision != nil)) {
+                    if palette.theme == .faded && !compact && task == nil {
+                        dictationAction
+                            .disabled(photoImportBusy || documentImportTask != nil)
+                        if !dictation.active {
+                            sendControl(instagram: instagram, hasText: hasText, length: length)
+                                .disabled(!hasText && stagedPhoto == nil && imageRevision == nil)
+                        }
+                    } else if task != nil || (!dictation.active && (hasText || stagedPhoto != nil || imageRevision != nil)) {
                         sendControl(instagram: instagram, hasText: hasText, length: length)
                     } else {
                         dictationAction
                     }
                 }
-                .fadedInputSurface(focused: composerFocused)
+                .modifier(MessageInputShape(focused: composerFocused))
                 if let status = dictation.offlineStatus {
                     Text(status).font(.caption).foregroundStyle(palette.secondary).accessibilityAddTraits(.updatesFrequently)
                 } else if !compact, let problem = dictation.problem {
@@ -368,7 +413,16 @@ extension ChatView {
                 send()
             }
         } label: {
-            ChatActionGlyph(icon: sending ? "stop.fill" : icon, enabled: allowed)
+            if palette.theme == .faded && !sending && icon == "paperplane.fill" {
+                Image(systemName: "location.fill").font(.body.weight(.bold)).rotationEffect(.degrees(45))
+                    .foregroundStyle(allowed ? Color.black : palette.secondary)
+                    .frame(width: 37, height: 37)
+                    .background(allowed ? palette.cyan : palette.raised, in: Circle())
+                    .shadow(color: palette.cyan.opacity(allowed ? 0.53 : 0), radius: 7)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            } else {
+                ChatActionGlyph(icon: sending ? "stop.fill" : icon, enabled: allowed)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(sending ? "Stop modtagelse" : (demo ? "Send testbesked" : label))
@@ -378,7 +432,7 @@ extension ChatView {
     private var dictationAction: some View {
         Button(action: toggleChatDictation) {
             if dictation.active { ChatActionGlyph(icon: "stop.fill") }
-            else { Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(palette.cyan).frame(width: 44, height: 44).contentShape(Rectangle()) }
+            else { Image(systemName: palette.theme == .faded ? "mic" : "waveform").font(.title2).foregroundStyle(palette.cyan).frame(width: 44, height: 44).contentShape(Rectangle()) }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(dictation.microphoneLabel)
@@ -576,40 +630,82 @@ extension ChatView {
     }
 }
 
+private struct ChatSampleMeter: View {
+    let sample: GGUFPhoneRuntime.Profile
+    @State private var details = false
+    @Environment(\.dynamicTypeSize) private var size
+    var body: some View {
+        Button { details = true } label: {
+            HStack(spacing: 5) {
+                if !size.isAccessibilitySize && sample.tokensPerSecond.isFinite && sample.tokensPerSecond > 0 {
+                    HStack(spacing: 2) {
+                        Image(systemName: "bolt.fill")
+                        Text("\(sample.tokensPerSecond, format: .number.precision(.fractionLength(0...1))) tok/s")
+                    }.font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                }
+                if let count = sample.usedTokens, sample.contextTokens > 0 {
+                    let fraction = min(1, max(0, Double(count) / Double(sample.contextTokens)))
+                    ZStack {
+                        Circle().stroke(Color.cyan.opacity(0.18), lineWidth: 3)
+                        Circle().trim(from: 0, to: CGFloat(fraction))
+                            .stroke(Color.cyan, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Text(fraction, format: .percent.precision(.fractionLength(0)))
+                            .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                    }.frame(width: 31, height: 31)
+                } else if size.isAccessibilitySize { Image(systemName: "bolt.fill") }
+            }.foregroundStyle(.cyan).frame(minWidth: 44, minHeight: 44)
+        }.buttonStyle(.plain).accessibilityLabel("Vis seneste måling for modellen")
+        .alert("Seneste måling på iPhone", isPresented: $details) {
+            Button("Luk", role: .cancel) {}
+        } message: {
+            let usage = sample.usedTokens.map { "\nTekstplads brugt af input og svar: \($0) af \(sample.contextTokens) tokens." } ?? ""
+            let speed = sample.tokensPerSecond.isFinite && sample.tokensPerSecond > 0
+                ? "\n\(sample.tokensPerSecond.formatted(.number.precision(.fractionLength(1)))) tokens i sekundet." : ""
+            Text("\(sample.measuredAt.formatted())\(speed)\(usage)")
+        }
+    }
+}
+
 struct ChatResponseDepthButton: View {
     @Binding var effort: ChatEffort
+    var compactChoice = false
+    private var levels: [ChatEffort] { compactChoice ? [.quick, .automatic, .deep] : ChatEffort.allCases }
+    private func label(_ mode: ChatEffort) -> String {
+        compactChoice && mode == .quick ? "Øko" : mode.title
+    }
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         Menu {
-            Section("Svarniveau") {
-                ForEach(ChatEffort.allCases, id: \.self) { mode in
+            Section("Effektivitet · svarniveau") {
+                ForEach(levels, id: \.self) { mode in
                     Button { effort = mode } label: {
-                        Label(mode.title, systemImage: mode == effort ? "checkmark" : mode.symbol)
+                        Label(label(mode), systemImage: mode == effort ? "checkmark" : mode.symbol)
                         Text(mode.hint)
                     }
                 }
             }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: effort.symbol)
+                Image(systemName: palette.theme == .faded ? "slider.horizontal.3" : effort.symbol)
+                    .foregroundStyle(palette.theme == .faded ? palette.cyan : palette.text)
                 if !size.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Svarniveau").font(.caption2.weight(.medium)).foregroundStyle(palette.secondary)
-                        Text(effort.title).font(.caption.weight(.semibold))
+                        if palette.theme != .faded { Text("Effektivitet").font(.caption2.weight(.medium)).foregroundStyle(palette.secondary) }
+                        Text(label(effort)).font(.caption.weight(.semibold))
                     }
                     .lineLimit(1)
                 }
-                Image(systemName: "chevron.down").font(.caption2)
+                Image(systemName: compactChoice ? "chevron.up.chevron.down" : "chevron.down").font(.caption2)
             }
             .foregroundStyle(palette.text).padding(.horizontal, 10)
             .frame(minWidth: 44, minHeight: 40)
-            .background((effort == .automatic ? palette.cyan : palette.iris).opacity(effort == .automatic ? 0.09 : 0.21), in: RoundedRectangle(cornerRadius: 13))
-            .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder((effort == .automatic ? palette.cyan : palette.iris).opacity(0.33)).allowsHitTesting(false) }
+            .background(palette.theme == .faded ? palette.cyan.opacity(0.09) : palette.iris.opacity(0.15), in: RoundedRectangle(cornerRadius: 13))
             .frame(minHeight: 44).contentShape(Rectangle())
         }
-        .accessibilityLabel("Svarniveau").accessibilityValue(effort.title)
+        .accessibilityLabel("Effektivitet og svarniveau").accessibilityValue(label(effort))
         .accessibilityHint(effort.hint)
     }
 }

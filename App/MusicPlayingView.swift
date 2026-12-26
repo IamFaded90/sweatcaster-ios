@@ -108,7 +108,11 @@ enum LocalAudioPeaks {
                         artwork(track)
                         waveform(track)
                         seekControls(track)
-                        playbackControls
+                        if palette.theme == .faded {
+                            MusicDarkTransport(track: track)
+                        } else {
+                            playbackControls(track)
+                        }
                         queueOptions
                         sleepControls
                         songWords(track)
@@ -153,12 +157,14 @@ enum LocalAudioPeaks {
                 .padding(6)
                 .background(MusicEdition.surface(palette), in: .rect(cornerRadius: 24))
                 .shadow(color: MusicEdition.coverShadow(palette), radius: 12, y: 6)
+                .scaleEffect(palette.theme == .faded && !reduceMotion && !calmMotion && !player.playing ? 0.94 : 1)
+                .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.28), value: player.playing)
                 .id("artwork-" + String(describing: track.id))
                 .transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion))
         }
         .animation(FadedMotion.navigationAnimation(reduceMotion: reduceMotion || calmMotion), value: player.current?.id)
         VStack(spacing: 4) {
-            Text(track.title).font(.system(.title, design: .serif, weight: .bold))
+            Text(track.title).font(.system(.title, design: palette.theme == .faded ? .default : .serif, weight: .bold))
                 .multilineTextAlignment(.center)
             Text(track.artist).foregroundStyle(palette.secondary)
         }
@@ -214,8 +220,8 @@ enum LocalAudioPeaks {
         }.font(.caption.monospacedDigit())
     }
 
-    @ViewBuilder private var playbackControls: some View {
-        HStack(spacing: 28) {
+    private func playbackControls(_ track: MusicTrack) -> some View {
+        HStack(spacing: 14) {
             Button { player.previous() } label: {
                 Label("Forrige", systemImage: "backward.end.fill").frame(minWidth: 44, minHeight: 44)
             }
@@ -224,14 +230,18 @@ enum LocalAudioPeaks {
             }.font(.system(size: 52)).foregroundStyle(MusicEdition.accent(palette))
             Button { player.next() } label: {
                 Label("Næste", systemImage: "forward.end.fill").frame(minWidth: 44, minHeight: 44)
-            }
+            }.disabled(player.index + 1 >= player.queue.count && !player.repeatAll)
+            MusicFavoriteButton(track: track).font(.title2)
         }.labelStyle(.iconOnly).buttonStyle(.plain).font(.title).frame(minHeight: 60)
     }
 
     @ViewBuilder private var queueOptions: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 14))
         layout {
-            Button("Bland", systemImage: "shuffle") { player.shuffle() }.frame(minHeight: 44)
+            if palette.theme != .faded {
+                Button("Bland", systemImage: "shuffle") { player.shuffle() }.frame(minHeight: 44)
+                    .disabled(player.queue.count < 3)
+            }
             Toggle("Gentag kø", isOn: Binding(get: { player.repeatAll }, set: { player.setRepeatAll($0) }))
             MusicAirPlayPicker().frame(width: 44, height: 44).accessibilityLabel("Vælg lydudgang")
         }.padding(.horizontal, 12).padding(.vertical, 4)
@@ -278,10 +288,10 @@ enum LocalAudioPeaks {
             Text("Automatisk genkendt sangtekst").font(.caption)
             FollowLyrics(lines: lines, seconds: scrubbing ? position : player.position).id(track.id)
             if let original = SongLibrary().storedJob(track.id)?.lyrics, !original.isEmpty {
-                DisclosureGroup("Vis den originale tekst") { Text(original).textSelection(.enabled) }
+                MusePanel("Vis den originale tekst", icon: "pencil") { Text(original).textSelection(.enabled) }
             }
         } else if let job = SongLibrary().storedJob(track.id), !job.lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            DisclosureGroup("Sangtekst · uden tidskoder") {
+            MusePanel("Sangtekst · uden tidskoder", icon: "music.note") {
                 Text(job.lyrics).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
                 Text("Teksten har ingen tidskoder, så den ruller ikke med sangen.")

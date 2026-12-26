@@ -1,10 +1,16 @@
 import SwiftUI
 
+extension VillageZoneID {
+    // The garden is the sleeping corner's existing community project, not a fifth room.
+    var placeTitle: String { self == .sleep ? "Haven · \(title)" : title }
+}
+
 @MainActor struct VillageBuildingRoomView: View {
     @Binding var zone: VillageZoneID
     @ObservedObject var life: VillageLifeSimulator
     let onOpenProfile: (VillageLifeBot) -> Void
-    var onOpenComputer: (VillageLifeBot) -> Void = { _ in }
+    let onOpenComputer: (VillageLifeBot) -> Void
+    let visitingProject: Bool
     @Environment(\.fadedPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -13,6 +19,7 @@ import SwiftUI
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @ObservedObject private var ambience = VillageAmbienceHub.shared
     @State private var detailsVisible = false
+    @State private var entered = false
     @State private var adjustingAmbience = false
     @State private var movingForward = true
 
@@ -83,6 +90,11 @@ import SwiftUI
         .background { FadedBackground(variant: .village) }
         .foregroundStyle(palette.text)
         .toolbarVisibility(.hidden, for: .navigationBar)
+        .onAppear {
+            guard !entered else { return }
+            entered = true
+            detailsVisible = zone == .sleep || visitingProject
+        }
         .accessibilityAction(.escape) {
             if detailsVisible { detailsVisible = false } else { dismiss() }
         }
@@ -94,29 +106,29 @@ import SwiftUI
     private var roomHeader: some View {
         HStack(spacing: 8) {
             Button { dismiss() } label: {
-                Label("Kort", systemImage: "map.fill")
+                Label("Tilbage", systemImage: "chevron.left")
                     .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)
                     .fadedGlassSurface(tint: palette.card)
             }
-            .accessibilityLabel("Tilbage til landsbykortet")
+            .accessibilityLabel("Tilbage")
             Spacer(minLength: 0)
             Menu {
                 ForEach(roomOrder, id: \.self) { place in
                     Button { select(place, forward: true) } label: {
-                        if place == zone { Label(place.title, systemImage: "checkmark") }
-                        else { Text(place.title) }
+                        if place == zone { Label(place.placeTitle, systemImage: "checkmark") }
+                        else { Text(place.placeTitle) }
                     }
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(zone.title).font(.headline).lineLimit(2).minimumScaleFactor(0.8)
+                    Text(zone.placeTitle).font(.headline).lineLimit(2).minimumScaleFactor(0.8)
                     Image(systemName: "chevron.down").font(.caption.bold())
                 }
                 .frame(minHeight: 44)
             }
             .accessibilityLabel("Vælg rum")
-            .accessibilityValue(zone.title)
+            .accessibilityValue(zone.placeTitle)
             Spacer(minLength: 0)
             if life.isDemoClock {
                 Text("Demo").font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
@@ -154,7 +166,10 @@ import SwiftUI
     private func select(_ place: VillageZoneID, forward: Bool) {
         guard place != zone else { return }
         movingForward = forward
-        withAnimation(animated ? .easeInOut(duration: 0.23) : nil) { zone = place }
+        withAnimation(animated ? .easeInOut(duration: 0.23) : nil) {
+            zone = place
+            if place == .sleep { detailsVisible = true }
+        }
     }
 
     private func neighbour(_ offset: Int) -> VillageZoneID {
@@ -168,7 +183,7 @@ import SwiftUI
             HStack(spacing: 5) {
                 if !forward { Image(systemName: "chevron.left") }
                 ViewThatFits(in: .horizontal) {
-                    Text(place.title).font(.caption.bold()).fixedSize()
+                    Text(place == .sleep ? "Haven" : place.title).font(.caption.bold()).fixedSize()
                     Color.clear.frame(width: 0, height: 0)
                 }
                 if forward { Image(systemName: "chevron.right") }
@@ -177,7 +192,7 @@ import SwiftUI
             .contentShape(Rectangle())
             .fadedGlassSurface(tint: palette.card)
         }
-        .accessibilityLabel((forward ? "Næste rum, " : "Forrige rum, ") + place.title)
+        .accessibilityLabel((forward ? "Næste rum, " : "Forrige rum, ") + place.placeTitle)
     }
 
     private var roomControls: some View {
@@ -207,8 +222,8 @@ import SwiftUI
     private var roomDetails: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(description).font(.subheadline).foregroundStyle(palette.secondary)
                 localStory
+                if zone != .sleep { Text(description).font(.subheadline).foregroundStyle(palette.secondary) }
                 Text("Her lige nu").font(.headline)
                 if residents.isEmpty {
                     FadedCard {
@@ -248,16 +263,22 @@ import SwiftUI
             VStack(alignment: .leading, spacing: 8) {
                 Text(life.isDemoClock ? "Demo · simuleret liv" : "Landsbyliv · simuleret")
                     .font(.caption.bold()).foregroundStyle(palette.secondary)
+                let steps = book.steps(zone)
+                let total = VillageChronicle.projectSteps
+                Label(VillageChronicle.project(zone), systemImage: zone == .sleep ? "leaf.fill" : "hammer.fill").font(.headline)
+                ProgressView(value: Double(steps), total: Double(total))
+                    .tint(palette.cyan).accessibilityLabel("Projektets udvikling")
+                Text("\(steps) af \(total) trin").font(.caption.monospacedDigit())
+                if zone == .sleep {
+                    Text(book.complete(.sleep) ? "Et hvil giver nu ekstra energi." :
+                         "Når beboerne hviler i sovekrogen, vokser haven.").font(.subheadline)
+                }
                 if let custom = book.tradition(at: zone) {
                     VillageTraditionStatus(custom: custom, elapsed: book.elapsed, paused: life.paused)
                 } else if let ballot = book.ballot(zone) {
                     Label("Afstemning om " + VillageChronicle.project(zone), systemImage: "person.3")
                         .font(.subheadline.bold())
                     Text("Udstilling · \(ballot.community)   Undervisning · \(ballot.classroom)").font(.caption)
-                } else {
-                    Text(VillageChronicle.project(zone)).font(.headline)
-                    ProgressView(value: Double(book.steps(zone)), total: Double(VillageChronicle.projectSteps))
-                        .accessibilityLabel("Fælles projekt")
                 }
                 if book.gatheringActive(zone) {
                     Label(VillageChronicle.Gathering.title(zone), systemImage: "gift.fill").font(.subheadline)

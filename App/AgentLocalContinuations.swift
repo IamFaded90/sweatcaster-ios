@@ -27,14 +27,31 @@ enum AgentLocalDestination: String { case audio, scan, dayPlan, capture, memory 
                 NavigationLink { CaptureReviewView(bot: bot, model: model) } label: { card("Noter og opfølgning · " + bot.name, detail: "\(captures) gennemgåede kildeuddrag", icon: "square.and.pencil") }
             }
             if let notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-        }.onAppear { load() }
+        }.buttonStyle(MusePress()).onAppear { load() }
     }
+    @Environment(\.dynamicTypeSize) private var type
     private func card(_ title: String, detail: String, icon: String) -> some View {
-        FadedCard { HStack(spacing: 14) {
-            Image(systemName: icon).font(.title2).foregroundStyle(.tint).frame(width: 38)
-            VStack(alignment: .leading, spacing: 5) { Text(title).font(.headline).foregroundStyle(.primary); Text(detail).font(.caption).foregroundStyle(.secondary) }
-            Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary)
-        }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading) }
+        let art: MuseTool = switch icon {
+        case "waveform": .mic
+        case "calendar.badge.clock": .dawn
+        case "doc.viewfinder": .camera
+        default: .feather
+        }
+        return FadedCard {
+            HStack(spacing: 10) {
+                if !type.isAccessibilitySize, let image = art.artwork {
+                    MuseThumbnail(image: image, height: 66).frame(width: 76)
+                } else {
+                    Image(systemName: icon).foregroundStyle(.tint).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(title).font(.headline).foregroundStyle(.primary)
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+            }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        }
     }
     private func load() {
         notice = nil

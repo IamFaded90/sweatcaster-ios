@@ -44,10 +44,14 @@ extension AgentPhoneChat {
     @State private var receipt: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Button("Kalender", systemImage: "calendar.badge.plus") { action = .calendar }
-                Button("Påmindelse", systemImage: "bell.badge") { action = .reminder }
-            }.buttonStyle(.bordered).frame(minHeight: 44)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 10)], spacing: 10) {
+                Button { action = .calendar } label: {
+                    MuseChoice(title: "Kalender", icon: "calendar", height: 62)
+                }
+                Button { action = .reminder } label: {
+                    MuseChoice(title: "Påmindelse", icon: "bell", height: 62)
+                }
+            }.buttonStyle(MusePress())
             if let receipt { Text(receipt).font(.caption).foregroundStyle(.secondary) }
         }
         .sheet(isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } })) {

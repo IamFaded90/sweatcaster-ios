@@ -3,6 +3,64 @@ import Foundation
 import OfflineSongRuntime
 import FadedAIWhisperRuntime
 
+/// Only explicit, direct files from personal storage. Never follow redirects to a
+/// sign-in, a streaming service or a different host. Signed links stay in memory.
+enum SongOwnedAudio {
+    static let supportedStores = ["storage.googleapis.com", "s3.amazonaws.com", "blob.core.windows.net", "dropboxusercontent.com"]
+    static func linkHelp(_ raw: String) -> String? {
+        guard !raw.isEmpty else { return nil }
+        guard let host = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased()
+            else { return "Indsæt et direkte HTTPS-link, eller vælg filen på telefonen." }
+        if host == "dropbox.com" || host.hasSuffix(".dropbox.com") {
+            return "Det er et Dropbox-delingslink. Gem lydfilen i Filer, og vælg den ovenfor."
+        }
+        if host.hasSuffix(".amazonaws.com") && host != "s3.amazonaws.com" && !host.hasSuffix(".s3.amazonaws.com") {
+            return "Kun S3-links på s3.amazonaws.com og dets underdomæner virker. Gem i stedet filen på telefonen."
+        }
+        guard supportedStores.contains(where: { host == $0 || host.hasSuffix("." + $0) }) else {
+            return "Denne tjeneste understøttes ikke. Vælg en lydfil på telefonen."
+        }
+        return directFile(raw) == nil ? "Brug et direkte HTTPS-link uden login til en MP3-, WAV-, FLAC-, AAC- eller M4A-fil." : nil
+    }
+
+    static func directFile(_ raw: String) -> URL? {
+        guard raw.count <= 8192, let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme?.lowercased() == "https", url.user == nil, url.password == nil, url.fragment == nil,
+              url.port == nil || url.port == 443, let host = url.host?.lowercased(),
+              ["mp3", "wav", "m4a", "flac", "aac"].contains(url.pathExtension.lowercased()) else { return nil }
+        return supportedStores.contains(where: { host == $0 || host.hasSuffix("." + $0) }) ? url : nil
+    }
+
+    static func download(_ url: URL) async throws -> URL {
+        guard directFile(url.absoluteString) != nil else { throw URLError(.badURL) }
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForResource = 120
+        let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(from: url)
+        let limit = 36_000_000
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              response.expectedContentLength <= Int64(limit),
+              response.mimeType?.hasPrefix("audio/") == true || response.mimeType == "application/octet-stream"
+        else { throw URLError(.badServerResponse) }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+            if data.count.isMultiple(of: 65_536) { try Task.checkCancellation() }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
+        guard !data.isEmpty else { throw URLError(.zeroByteResource) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension(url.pathExtension.lowercased())
+        try data.write(to: file, options: .atomic)
+        return file
+    }
+}
+
 enum SongReferenceAudio {
     /// Read the selected, owned reference in small chunks before loading ACE.
     /// Whisper supplies an editable draft, never a guaranteed lyric transcript.

@@ -47,6 +47,9 @@ import SwiftUI
     @State private var preferences: [AgentChatPreferences.Entry] = []
     @State private var note = ""
     @State private var query = ""
+    @Environment(\.dynamicTypeSize) private var memoryTypeSize
+    @State private var addingNote = false
+    @FocusState private var memoryInputFocused: Bool
     @State private var matches: [UUID]?
     @State private var busy = false
     @State private var notice: String?
@@ -147,14 +150,60 @@ import SwiftUI
     private var isFiltering: Bool {
         sourceFilter != .all || matches != nil || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+    private var memoryEditor: some View {
+        let layout = memoryTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+        return VStack(alignment: .leading, spacing: 10) {
+            layout {
+                Button {
+                    addingNote = false
+                    memoryInputFocused = true
+                } label: {
+                    LumiStudioTile(title: "Find i hukommelsen", symbol: "magnifyingglass", picture: MuseTool.lofi.artwork,
+                                   selected: !addingNote)
+                }.buttonStyle(MusePress())
+                Button {
+                    addingNote = true
+                    memoryInputFocused = true
+                } label: {
+                    LumiStudioTile(title: "Gem en note", symbol: "note.text", picture: MuseTool.feather.artwork,
+                                   selected: addingNote)
+                }.buttonStyle(MusePress())
+            }
+            if addingNote {
+                TextField("Det vil jeg have, at du husker…", text: $note, axis: .vertical)
+                    .lineLimit(2...5).textFieldStyle(.fadedTask).focused($memoryInputFocused)
+                Button("Gem min note", systemImage: "brain") {
+                    do {
+                        try store.remember(note.trimmingCharacters(in: .whitespacesAndNewlines), sourceTurnID: nil, origin: .note)
+                        note = ""
+                        memoryInputFocused = false
+                        load()
+                    } catch { notice = error.localizedDescription }
+                }.buttonStyle(.borderless).frame(minHeight: 44)
+                .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || note.count > 1_200)
+                if !query.isEmpty {
+                    Button("Ryd søgefilter", systemImage: "xmark.circle") { query = ""; matches = nil }
+                        .buttonStyle(.borderless).frame(minHeight: 44)
+                }
+            } else {
+                TextField("Find et gemt udsagn", text: $query).textFieldStyle(.fadedTask)
+                    .focused($memoryInputFocused).onChange(of: query) { _, _ in matches = nil }
+                    .submitLabel(.search).onSubmit { if !query.isEmpty && !busy { search() } }
+                Button("Søg i hukommelsen", systemImage: "magnifyingglass") { search() }
+                    .buttonStyle(.borderless).frame(minHeight: 44).disabled(query.isEmpty || busy)
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
                     Toggle("Brug mine gemte kilder i chatten", isOn: Binding(get: { snapshot.enabled }, set: { var next = snapshot; next.enabled = $0; save(next) }))
-                    Text("Gem noget, du vil slippe for at gentage. Du kan se og slette hvert punkt, og de følger agenten, når du skifter model. Faste ønsker, fx sprog, bevares i agentens profil.").font(.footnote).foregroundStyle(.secondary)
-                    TextField("Find et gemt udsagn", text: $query).onChange(of: query) { _, _ in matches = nil }
-                    Button("Søg i hukommelsen", systemImage: "magnifyingglass") { search() }.disabled(query.isEmpty || busy)
+                    memoryEditor
+                    DisclosureGroup("Hvad husker \(bot.name)?") {
+                        Text("Gem noget, du vil slippe for at gentage. Du kan se og slette hvert punkt, og de følger agenten, når du skifter model. Faste ønsker, fx sprog, bevares i agentens profil.").font(.footnote).foregroundStyle(.secondary)
+                    }
                     if busy { ProgressView("Søger lokalt…") }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                     // Plan 9 (F024/F083): fortryd en rettelse, mens
@@ -167,7 +216,7 @@ import SwiftUI
                         }.frame(minHeight: 44)
                     }
                     Button("Ryd kun søgehjælpen", systemImage: "arrow.clockwise") { Task { do { try await OrdinaryAgentMemory.index.clear(botID: bot.id); notice = "Søgehjælpen er ryddet. Dine gemte punkter er bevaret." } catch { notice = error.localizedDescription } } }.frame(minHeight: 44)
-                }
+                }.museRowSurface()
                 // Plan 9 (F023): trådlaget gjort synligt samme sted som
                 // bottens punkter og profilens ønsker. Vises kun, når
                 // visningen er åbnet fra chatten (sessionID sat) — og
@@ -184,7 +233,7 @@ import SwiftUI
                             ? "Hukommelsen er på pause i denne samtale. Dine gemte punkter slettes ikke — de bruges bare ikke her, før du slår det til igen."
                             : "Punkter fra denne samtale er dem, der står som “Fra en tråd” i listen nedenfor. Sæt på pause, hvis \(bot.name) ikke må bruge hukommelsen netop her.")
                             .font(.footnote).foregroundStyle(.secondary)
-                    }
+                    }.museRowSurface()
                 }
                 // Plan 9 (F026/F031): ældre oplysninger til gennemgang.
                 // Ingen automatisk sletning og ingen gættet
@@ -201,11 +250,7 @@ import SwiftUI
                                 Button("Glem dette", systemImage: "trash", role: .destructive) { pendingForgetItem = item }.frame(minHeight: 44)
                             }
                         }
-                    }
-                }
-                Section("Gem en note") {
-                    TextField("Det vil jeg have, at du husker…", text: $note, axis: .vertical).lineLimit(2...5)
-                    Button("Gem min note", systemImage: "brain") { do { try store.remember(note.trimmingCharacters(in: .whitespacesAndNewlines), sourceTurnID: nil, origin: .note); note = ""; load() } catch { notice = error.localizedDescription } }.disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || note.count > 1_200)
+                    }.museRowSurface()
                 }
                 Section("Gemte kilder · \(snapshot.items.count)") {
                     Picker("Kilde", selection: $sourceFilter) {
@@ -278,11 +323,11 @@ import SwiftUI
                             }
                         }
                     }
-                }
+                }.museRowSurface()
                 if !preferences.isEmpty {
                     Section("Faste ønsker fra profilen") {
                         ForEach(preferences, id: \.self) { entry in VStack(alignment: .leading, spacing: 4) { Text(entry.value); Text(entry.bot == nil ? "Fælles ønske" : "Ønske til \(bot.name)").font(.caption).foregroundStyle(.secondary) } }
-                    }
+                    }.museRowSurface()
                 }
                 if !snapshot.items.isEmpty {
                     Section {
@@ -293,9 +338,9 @@ import SwiftUI
                         // overblik over præcis hvilke punkter der rammes,
                         // med fravalg og annullering før bekræftelse.
                         Button("Glem valgte punkter …", systemImage: "trash", role: .destructive) { showForgetSelection = true }.frame(minHeight: 44)
-                    }
+                    }.museRowSurface()
                 }
-            }.scrollContentBackground(.hidden).background { FadedBackground() }.navigationTitle("\(bot.name)s hukommelse").navigationBarTitleDisplayMode(.inline)
+            }.musePageSurface().navigationTitle("\(bot.name)s hukommelse").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Luk") { operation?.cancel(); dismiss() } }.onAppear(perform: load).onDisappear { operation?.cancel() }
                 .onChange(of: sourceFilter) { _, newValue in UserDefaults.standard.set(newValue.title, forKey: sourceFilterKey) }
                 .onChange(of: query) { _, newValue in UserDefaults.standard.set(newValue, forKey: queryKey) }
@@ -489,17 +534,17 @@ import SwiftUI
                         Text("\(forgottenCount) \(forgottenCount == 1 ? "punkt" : "punkter") er glemt for \(botName).")
                         Text("Tilbageværende kopier: Dine oprindelige beskeder i samtalerne er ikke slettet — kun de gemte punkter her er væk. Søgehjælpen for \(botName) er ryddet. Der er ikke gemt nogen kopi af de slettede tekster i denne visning, i en historik eller i en fortrydelsesliste.")
                             .font(.footnote).foregroundStyle(.secondary)
-                    }
+                    }.museRowSurface()
                 } else {
                     Section {
-                        Text("Vælg de punkter, \(botName) skal glemme. Kun disse punkter hos \(botName) rammes — ikke en anden bot, ikke fælles filer og ikke dine oprindelige samtaler.")
+                        Text("Kun \(botName) glemmer de valgte punkter. Andre bots, fælles filer og samtaler bevares.")
                             .font(.footnote).foregroundStyle(.secondary)
                         HStack {
                             Button("Vælg alle") { selected = Set(items.map(\.id)) }.frame(minHeight: 44)
                             Spacer()
                             Button("Fravælg alle") { selected = [] }.frame(minHeight: 44)
-                        }
-                    }
+                        }.buttonStyle(.borderless)
+                    }.museRowSurface()
                     Section("Punkter hos \(botName) · \(selected.count) valgt") {
                         ForEach(items) { item in
                             Toggle(isOn: Binding(
@@ -514,12 +559,12 @@ import SwiftUI
                             }
                             .accessibilityLabel("Glem punkt: \(item.quote)")
                         }
-                    }
+                    }.museRowSurface()
                     Section {
                         Button("Glem \(selected.count) valgte punkter", role: .destructive) { confirmFinal = true }
                             .frame(minHeight: 44)
                             .disabled(selected.isEmpty)
-                    }
+                    }.museRowSurface()
                 }
             }.musePageSurface()
             .navigationTitle("Glem punkter")
@@ -566,13 +611,13 @@ import SwiftUI
         NavigationStack {
             List {
                 Section {
-                    Text("Vælg de punkter, der skal med i eksporten. Kun valgte punkter fra \(botName) kommer med — fravalgte punkter er ikke i filen.")
+                    Text("Filen indeholder kun de punkter, du vælger fra \(botName).")
                         .font(.footnote).foregroundStyle(.secondary)
                     HStack {
                         Button("Vælg alle") { selected = Set(items.map(\.id)); exportURL = nil }.frame(minHeight: 44)
                         Spacer()
                         Button("Fravælg alle") { selected = []; exportURL = nil }.frame(minHeight: 44)
-                    }
+                    }.buttonStyle(.borderless)
                 }.museRowSurface()
                 Section("Punkter hos \(botName) · \(selected.count) valgt") {
                     ForEach(items) { item in
@@ -595,13 +640,14 @@ import SwiftUI
                 Section {
                     if let exportURL {
                         ShareLink(item: exportURL) {
-                            Label("Del eksportfilen", systemImage: "square.and.arrow.up")
-                        }.frame(minHeight: 44)
+                            MuseControlLabel(title: "Del eksportfilen", icon: "doc.on.doc")
+                        }.buttonStyle(MusePress())
                         Text("Filen er midlertidig og slettes, når du lukker her. Del den nu, hvis du vil gemme den.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Button("Lav eksportfil af \(selected.count) punkter", systemImage: "doc.badge.plus") { makeExport() }
-                            .frame(minHeight: 44)
+                        Button { makeExport() } label: {
+                            MuseChoice(title: "Lav fil med \(selected.count) punkter", icon: "archivebox", height: 75)
+                        }.buttonStyle(MusePress())
                             .disabled(selected.isEmpty)
                     }
                     if let failure { Text(failure).font(.caption).foregroundStyle(.orange) }
@@ -686,14 +732,14 @@ import SwiftUI
                             .textSelection(.enabled)
                         Text("Det er den besked i samtalen, svaret svarer på.")
                             .font(.caption).foregroundStyle(.secondary)
-                    }
+                    }.museRowSurface()
                     if !hasAnyBasis {
                         Section("Grundlag") {
                             Text("Grundlaget er ikke registreret")
                                 .font(.headline)
                             Text("Der er ikke registreret brugt hukommelse eller kilder til dette svar. Derfor kan der ikke vises et grundlag — der gættes ikke på et.")
                                 .font(.footnote).foregroundStyle(.secondary)
-                        }
+                        }.museRowSurface()
                     }
                     if turn.memorySources != nil {
                         Section("Dine gemte oplysninger") {
@@ -722,9 +768,11 @@ import SwiftUI
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             if let onOpenMemory, let ids = turn.memorySources, !ids.isEmpty {
-                                Button("Åbn hukommelsen", systemImage: "brain") { onOpenMemory(ids) }.frame(minHeight: 44)
+                                Button { onOpenMemory(ids) } label: {
+                                    MuseControlLabel(title: "Åbn hukommelsen", icon: "books.vertical")
+                                }.buttonStyle(MusePress())
                             }
-                        }
+                        }.museRowSurface()
                     }
                     if !webSources.isEmpty {
                         Section("Kilder fra nettet") {
@@ -737,7 +785,7 @@ import SwiftUI
                                     }
                                 }.frame(minHeight: 44)
                             }
-                        }
+                        }.museRowSurface()
                     }
                     if let documents = turn.documentSources, !documents.isEmpty {
                         Section("Dokumentkilder") {
@@ -749,19 +797,19 @@ import SwiftUI
                                     }
                                 }
                             }
-                        }
+                        }.museRowSurface()
                     }
                     Section("Antagelser") {
                         Text("Antagelser registreres ikke endnu. Hvis svaret byggede på en vurdering, kan den ikke vises her — kun det registrerede grundlag ovenfor kan efterprøves.")
                             .font(.footnote).foregroundStyle(.secondary)
-                    }
+                    }.museRowSurface()
                 } else {
                     Section("Grundlag") {
                         Text("Grundlaget er ikke registreret")
                             .font(.headline)
                         Text("Svaret kunne ikke findes i samtalen længere, så der kan ikke vises et grundlag for det.")
                             .font(.footnote).foregroundStyle(.secondary)
-                    }
+                    }.museRowSurface()
                 }
             }.musePageSurface()
             .navigationTitle("Hvad bygger svaret på?")

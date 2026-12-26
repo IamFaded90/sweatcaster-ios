@@ -515,6 +515,7 @@ extension OfflineStudio {
                 imageComparisonSource?.results.insert(destination)
             }
             batchImageURLs = created
+            currentImageResults = Set(created)
             if imageURL == nil, let first = created.first { selectBatchImage(first) }
             savePrivateConversation()
             if request.autoSave && !request.isPrivate && autoSaveStudioPhotos && !privateSession {

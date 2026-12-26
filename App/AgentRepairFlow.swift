@@ -160,7 +160,7 @@ import UniformTypeIdentifiers
     }
 
     private func sourceOptions(_ current: AgentRepairData.Project) -> some View {
-        DisclosureGroup("Kildefiler og tests · \(selected.count) valgt") {
+        MusePanel("Kildefiler og tests · \(selected.count) valgt", icon: "doc") {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 TextField("Find en fil", text: $sourceSearch)
                     .textInputAutocapitalization(.never)
@@ -182,7 +182,7 @@ import UniformTypeIdentifiers
     }
 
     private func checkOptions(_ catalog: AgentRepairData.Catalog) -> some View {
-        DisclosureGroup("Kontrol og testmiljø") {
+        MusePanel("Kontrol og testmiljø", icon: "terminal") {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 Picker("Kontrol", selection: $profile) {
                     Text("Automatisk").tag("auto")
@@ -234,7 +234,7 @@ import UniformTypeIdentifiers
     }
 
     private func evidence(_ job: AgentRepairData.Job) -> some View {
-        DisclosureGroup("Beviser og arbejdstrin") {
+        MusePanel("Beviser og arbejdstrin", icon: "archivebox") {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 FadedSectionLabel(job.evidence.title)
                 if let build = job.evidence.build {
@@ -252,7 +252,7 @@ import UniformTypeIdentifiers
     }
 
     private func diffDetails(_ diff: String) -> some View {
-        DisclosureGroup("Se ændringer i koden") {
+        MusePanel("Se ændringer i koden", icon: "chevron.left.forwardslash.chevron.right") {
             FadedNumberedDiff(diff: diff)
                 .padding(.top, FadedSpacing.s)
         }.frame(minHeight: 44)

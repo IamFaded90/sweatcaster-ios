@@ -31,7 +31,7 @@ import CoreMLLLM
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                    DisclosureGroup("Original") { Text(verbatim: original).textSelection(.enabled).padding(.vertical, 8) }
+                    MusePanel("Original", icon: "textformat") { Text(verbatim: original).textSelection(.enabled).padding(.vertical, 8) }
                     if models.isEmpty && !canUseRiva { FadedDetailText("Hent en telefonmodel for at oversætte offline.") }
                     Picker("Oversættelsesmodel", selection: $model) {
                         if model.isEmpty { Text("Vælg model").tag("") }

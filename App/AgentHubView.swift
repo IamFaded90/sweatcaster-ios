@@ -24,6 +24,7 @@ import PhoneAgentCore
     @State private var showVillagePanel = false
     @State private var showEverydayTools = false
     @State private var showBuilding = false
+    @State private var visitingProject = false
     @State private var selectedBuilding: VillageZoneID = .research
     @AppStorage(AppStorageKeys.villageLightMode) private var villageLightMode = "auto"
     @AppStorage(AppStorageKeys.villageMapNames) private var villageShowNames = false
@@ -46,7 +47,7 @@ import PhoneAgentCore
     @State private var requestedVillageRoom: VillageZoneID?
     // Startside foran landsbyen (Muse, 22. december 2026): ved indgangen
     // via Landsbyen (villageOnly) vises VillageStartView først; sat til
-    // true af startsidens knapper, nulstillet ved faneskift nedenfor.
+    // true kun ved indgang på kortet. Direkte besøg bevarer startsiden.
     @State private var villageEntered = false
     @State private var villageRosterReady = false
     /// 10E (Runde B): filtrér beboerlisten til agenter, der venter på
@@ -144,8 +145,8 @@ import PhoneAgentCore
             }
             .background { FadedBackground(variant: .village) }
             .foregroundStyle(palette.text)
-            .navigationTitle(villageOnly ? "Landsbyen" : "Agenter")
-            .toolbarVisibility(villageOnly ? .hidden : .visible, for: .navigationBar)
+            .navigationTitle(villageOnly ? (palette.theme == .faded && !demoVillage && !simulation.unreadableSnapshot && !villageEntered ? "" : "Landsbyen") : "Agenter")
+            .toolbarVisibility(villageOnly && (demoVillage || (villageEntered && !simulation.unreadableSnapshot)) ? .hidden : .visible, for: .navigationBar)
             .navigationBarBackButtonHidden(true)
             .onAppear { visibleVillageSurfaces.insert("map") }
             .onDisappear { visibleVillageSurfaces.remove("map") }
@@ -175,7 +176,7 @@ import PhoneAgentCore
             }
             .navigationDestination(isPresented: $showBuilding) {
                 VillageBuildingRoomView(zone: $selectedBuilding, life: life, onOpenProfile: openLifeProfile,
-                                        onOpenComputer: openLifeComputer)
+                                        onOpenComputer: openLifeComputer, visitingProject: visitingProject)
                     .onAppear { visibleVillageSurfaces.insert("room") }
                     .onDisappear { visibleVillageSurfaces.remove("room") }
             }
@@ -314,7 +315,21 @@ import PhoneAgentCore
             ?? (basicRemoteAgentID == nil && basicBotID == nil && bots.isEmpty ? remoteAgents.first : nil)
         return ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.edge) {
-                MuseIllustratedHeader("Agenter og hold", pose: .network)
+                if palette.isDark {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Agenter og hold").font(palette.theme == .faded ? FadedTypography.darkPage : .title.bold()).accessibilityAddTraits(.isHeader)
+                            Text("Hukommelse og samarbejde").font(.subheadline).foregroundStyle(palette.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Button { showBuilder = true } label: {
+                            Image(systemName: "plus").font(.title3).foregroundStyle(palette.cyan)
+                                .frame(width: 44, height: 44).fadedGlassSurface(radius: 22)
+                        }.accessibilityLabel("Tilføj eller administrér agenter")
+                    }
+                } else {
+                    MuseIllustratedHeader("Agenter og hold", pose: .network)
+                }
                 if !bots.isEmpty || !remoteAgents.isEmpty {
                     HStack {
                         Image(systemName: "magnifyingglass")
@@ -359,7 +374,7 @@ import PhoneAgentCore
     private func localAgentActions(_ bot: VillageBot) -> some View {
         VStack(alignment: .leading, spacing: FadedSpacing.edge) {
             HStack(alignment: .center, spacing: FadedSpacing.edge) {
-                Image(systemName: "person.crop.circle").font(.title).foregroundStyle(palette.iris).accessibilityHidden(true)
+                VillageBotAvatar(bot: bot, size: 60, radius: 30).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(VillageDeskIdentity.title(for: bot, in: renderedBots)).font(.title.bold()).accessibilityAddTraits(.isHeader)
                     if !demoVillage, let job = AgentWorkProjection.ordered(phoneAgent.records.filter { $0.owner == bot.id }).first {
@@ -393,8 +408,9 @@ import PhoneAgentCore
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 FadedSectionLabel("Mine agenter")
                 ForEach(bots) { bot in
-                    agentSelectionRow(VillageDeskIdentity.title(for: bot, in: bots), selected: selectedBot == bot.id) {
-                        VillageBotAvatar(bot: bot, size: 46, radius: 13)
+                    agentSelectionRow(VillageDeskIdentity.title(for: bot, in: bots), selected: selectedBot == bot.id,
+                                      specialty: bot.specialty) {
+                        VillageBotAvatar(bot: bot, size: palette.isDark ? 56 : 46, radius: palette.isDark ? 28 : 13)
                     } action: {
                         basicRemoteAgentID = nil
                         basicBotID = bot.id
@@ -420,17 +436,29 @@ import PhoneAgentCore
         }
     }
 
-    private func agentSelectionRow<Avatar: View>(_ title: String, selected: Bool, @ViewBuilder avatar: () -> Avatar,
+    private func agentSelectionRow<Avatar: View>(_ title: String, selected: Bool, specialty: String? = nil, @ViewBuilder avatar: () -> Avatar,
                                                  action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: FadedSpacing.m) {
                 avatar().accessibilityHidden(true)
-                Text(title).font(.subheadline.weight(.semibold))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(palette.isDark ? .headline : .subheadline.weight(.semibold))
+                    if palette.isDark, let specialty, !specialty.isEmpty {
+                        Text(specialty).font(.subheadline).foregroundStyle(palette.secondary).lineLimit(2)
+                    }
+                }
                 Spacer(minLength: 0)
                 if selected { Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).accessibilityHidden(true) }
             }
-            .padding(.horizontal, FadedSpacing.s).frame(minHeight: 48)
-            .background(selected ? palette.raised : Color.clear, in: RoundedRectangle(cornerRadius: FadedRadius.medium))
+            .padding(.horizontal, FadedSpacing.s).frame(minHeight: palette.isDark ? 68 : 48)
+            .background(selected && !palette.isDark ? palette.raised : Color.clear, in: RoundedRectangle(cornerRadius: FadedRadius.medium))
+            .overlay(alignment: .leading) {
+                if palette.isDark {
+                    Capsule().fill(palette.cyan).frame(width: 3, height: 36)
+                        .opacity(selected ? 1 : 0).allowsHitTesting(false)
+                        .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.18), value: selected)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -450,24 +478,20 @@ import PhoneAgentCore
     private var villageStartPage: some View {
         VillageStartView(
             onEnterVillage: { villageEntered = true },
-            onOpenZone: { zone in
-                villageEntered = true
-                selectedBuilding = zone
-                showBuilding = true
-            },
+            onOpenZone: openVillageRoom,
             onOpenOffice: {
-                villageEntered = true
                 showOffice = true
             },
             // 10C (Runde B): beboerrækken åbner præcis denne bot i
             // landsbyen via hubbens eksisterende localBot-ark — samme vej
             // som landsbyens egne profilåbninger. Rumvalget bevares,
             // fordi hverken selectedBuilding eller showOffice røres.
-            onOpenBot: { bot in
-                villageEntered = true
-                localBot = bot
-            }
+            onOpenBot: { bot in localBot = bot },
+            onManageResidents: { showBuilder = true },
+            deskCount: villageRosterReady ? officeWorkers.count : nil,
+            chronicle: villageRosterReady ? life.chronicle : nil
         )
+        .accessibilityAction(.escape) { onBack() }
     }
 
     private var villageScene: some View {
@@ -485,6 +509,7 @@ import PhoneAgentCore
                     .padding(.bottom, 62)
                 }
             }
+            .accessibilityAction(.escape) { leaveMap() }
             .accessibilityHidden(showVillagePanel)
             .overlay {
                 if showVillagePanel {
@@ -508,9 +533,16 @@ import PhoneAgentCore
             }
     }
 
+    private func leaveMap() {
+        if showVillagePanel { showVillagePanel = false }
+        else if demoVillage { demoVillage = false }
+        else if villageEntered { villageEntered = false }
+        else { onBack() }
+    }
+
     private var villageControls: some View {
         HStack(spacing: 8) {
-            mapControl("Tilbage", icon: "chevron.left", action: onBack)
+            mapControl("Tilbage", icon: "chevron.left", action: leaveMap)
             if demoVillage {
                 Text("Demo")
                     .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.75)
@@ -559,7 +591,8 @@ import PhoneAgentCore
                 .accessibilityHint("Ændrer kun landsbylivet. Rigtige opgaver kører videre.")
             Button("Overblik og zoom", systemImage: "list.bullet") { showVillagePanel = true }
             if !demoVillage {
-                Button("Kontor", systemImage: "desktopcomputer") { showOffice = true }
+                Button("Kontoret", systemImage: "desktopcomputer") { showOffice = true }
+                Button("Haven", systemImage: "leaf.fill") { openVillageRoom(.sleep) }
                 Button("Kirkegård", systemImage: "leaf") { showCemetery = true }
                 Button("Opgaver", systemImage: "tray.full") { showTasks = true }
                 Button("Hverdagsværktøjer", systemImage: "wrench.and.screwdriver") { showEverydayTools = true }
@@ -677,8 +710,17 @@ import PhoneAgentCore
     private func openRequestedVillageRoom() {
         defer { requestedVillageRoom = nil }
         guard let requestedVillageRoom, demoVillage == life.isDemoClock else { return }
+        openVillageRoom(requestedVillageRoom)
+    }
+
+    private func openVillageRoom(_ zone: VillageZoneID) {
+        openVillageRoom(zone, project: false)
+    }
+
+    private func openVillageRoom(_ zone: VillageZoneID, project: Bool) {
         showVillagePanel = false
-        selectedBuilding = requestedVillageRoom
+        visitingProject = project
+        selectedBuilding = zone
         showBuilding = true
     }
 
@@ -697,10 +739,8 @@ import PhoneAgentCore
                               cinematic: cinematic, reduceMotion: reduceMotion || calmMotion,
                               offline: !demoVillage && (api == nil || offline), banner: life.banner, paused: life.paused,
                               onSelect: openLifeProfile,
-                              onSelectBuilding: { zone in
-                                  selectedBuilding = zone
-                                  showBuilding = true
-                              },
+                              onSelectBuilding: openVillageRoom,
+                              onSelectProject: { openVillageRoom($0, project: true) },
                               onSelectCemetery: { if !demoVillage { showCemetery = true } },
                               onSelectCreator: {
                                   if demoVillage { creatorVisit = VillageCreatorVisit(residentID: nil) }
@@ -729,11 +769,14 @@ import PhoneAgentCore
         .accessibilityLabel(title)
     }
 
-    private var office: some View {
+    private var officeWorkers: [VillageLifeBot] {
         // Households include simulated people without private computers. Only
         // saved profiles count towards the office limit and can open a desk.
-        let workers = VillageDeskIdentity.workers(life.bots, in: renderedBots)
-        return VillageOfficeView(bots: workers, onOpenProfile: openLifeProfile,
+        VillageDeskIdentity.workers(life.bots, in: renderedBots)
+    }
+
+    private var office: some View {
+        VillageOfficeView(bots: officeWorkers, onOpenProfile: openLifeProfile,
                           onOpenComputer: openLifeComputer,
                           onCreateBot: { showBuilder = true },
                           onOpenCemetery: { showCemetery = true },
@@ -1056,7 +1099,7 @@ import PhoneAgentCore
             ForEach(agents) { agent in
                 agentCard(agent)
             }
-            FadedSecondaryButton("Achievements", icon: "trophy") { achievements = true }
+            FadedSecondaryButton("Bedrifter", icon: "trophy") { achievements = true }
         } else {
             LoadingSkeleton(label: "Henter agenter…")
         }
@@ -1146,8 +1189,18 @@ import PhoneAgentCore
                         Text(quest.title + " · " + questStatus(quest.state)).font(.subheadline)
                     }
                 }
-                FadedSecondaryButton("Historik og hukommelse", icon: "clock.arrow.circlepath") { details = agent }
-                    .accessibilityLabel("Historik og hukommelse for \(agent.name)")
+                if palette.isDark {
+                    Divider()
+                    Button { details = agent } label: {
+                        HStack {
+                            MuseControlLabel(title: "Historik og hukommelse", icon: "brain")
+                            Image(systemName: "chevron.right").foregroundStyle(palette.cyan)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(MusePress()).accessibilityLabel("Historik og hukommelse for \(agent.name)")
+                } else {
+                    FadedSecondaryButton("Historik og hukommelse", icon: "clock.arrow.circlepath") { details = agent }
+                        .accessibilityLabel("Historik og hukommelse for \(agent.name)")
+                }
             }
         }
     }
@@ -1167,17 +1220,26 @@ import PhoneAgentCore
         let loading = detailAgentID != agent.id || detailsLoading
         return NavigationStack {
             List {
-                if loading { LoadingSkeleton(label: "Henter agentdetaljer…") }
+                if loading { LoadingSkeleton(label: "Henter agentdetaljer…").museRowSurface() }
                 if detailAgentID == agent.id, let detailError {
-                    RetryNotice(message: detailError) { Task { await loadDetails(agent.id) } }
+                    RetryNotice(message: detailError) { Task { await loadDetails(agent.id) } }.museRowSurface()
                 }
-                Section("Status") { Text("\(status(agent.status)) · \(agent.xp) XP") }.museRowSurface()
+                Section("Status") {
+                    let current = offline ? V2Hub.Agent.Status.offline : agent.status
+                    HStack {
+                        Circle().fill(agentAccent(current)).frame(width: 10, height: 10).accessibilityHidden(true)
+                        Text(status(current)).font(.headline)
+                        Spacer()
+                        Text("\(agent.xp) XP").font(.subheadline.monospacedDigit())
+                    }.accessibilityElement(children: .combine)
+                }.museRowSurface()
                 Section("Historik") {
                     if history.isEmpty && !loading { Text("Ingen historik at vise.") }
                     ForEach(history) { item in
                         VStack(alignment: .leading) {
-                            Text(item.title)
-                            Text(item.at.formatted(date: .abbreviated, time: .shortened)).font(.caption)
+                            Text(item.title).font(.headline)
+                            Label(item.at.formatted(date: .abbreviated, time: .shortened), systemImage: "clock")
+                                .font(.caption).foregroundStyle(palette.secondary)
                             if let summary = item.summary { Text(summary) }
                         }
                     }
@@ -1205,9 +1267,9 @@ import PhoneAgentCore
     private var achievementPage: some View {
         NavigationStack {
             List {
-                if badgesLoading { LoadingSkeleton(label: "Henter achievements…") }
-                if let badgeError { RetryNotice(message: badgeError) { Task { await loadBadges() } } }
-                if badges.isEmpty && !badgesLoading && badgeError == nil { Text("Ingen achievements endnu.") }
+                if badgesLoading { LoadingSkeleton(label: "Henter bedrifter…").museRowSurface() }
+                if let badgeError { RetryNotice(message: badgeError) { Task { await loadBadges() } }.museRowSurface() }
+                if badges.isEmpty && !badgesLoading && badgeError == nil { Text("Ingen bedrifter endnu.").museRowSurface() }
                 ForEach(badges) { item in
                     Label {
                         VStack(alignment: .leading, spacing: 4) {
@@ -1219,9 +1281,9 @@ import PhoneAgentCore
                     } icon: {
                         Image(systemName: icon(item.icon))
                             .foregroundStyle(item.earned_at == nil ? Color.secondary : Color.orange)
-                    }.frame(minHeight: 56)
+                    }.frame(minHeight: 56).museRowSurface()
                 }
-            }.musePageSurface().navigationTitle("Achievements")
+            }.musePageSurface().navigationTitle("Bedrifter")
                 .toolbar { Button("Luk") { achievements = false } }
                 .task { await loadBadges() }
         }
@@ -1339,7 +1401,7 @@ import PhoneAgentCore
         } catch {
             AppDiagnostics.record(error)
             if !Task.isCancelled, remoteTarget == target, badgeRequest == request, achievements {
-                badgeError = "Kunne ikke hente achievements."
+                badgeError = "Kunne ikke hente bedrifter."
             }
         }
     }

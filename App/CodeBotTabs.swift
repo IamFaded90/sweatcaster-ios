@@ -578,8 +578,10 @@ struct CodeBotTabDraftRequest: Encodable, Sendable {
                         work.brief = ""
                     }.disabled(work.working)
                 } else {
-                    FadedSectionHeader("Hvad skal fanen kunne?",
-                                       detail: "Byg ud fra din beskrivelse, og prøv fanen på iPhone, før du gemmer den.")
+                    if !editing && work.brief.isEmpty, let art = MuseTool.sketch.artwork {
+                        MuseThumbnail(image: art, height: 116, radius: 16).accessibilityHidden(true)
+                    }
+                    FadedSectionHeader("Hvad skal fanen kunne?", detail: "Beskriv → prøv → gem på iPhone")
                 }
                 TextField(work.revisionBase == nil ? "Fx sammenlign to lydfiler" : "Fx tilføj en knap til at skifte spor",
                           text: $form.brief, axis: .vertical)
@@ -601,14 +603,8 @@ struct CodeBotTabDraftRequest: Encodable, Sendable {
                     }
                 } else {
                     if api != nil {
-                        Menu {
-                            Button("PC", systemImage: "desktopcomputer") { preferPhone = false }
-                            Button("iPhone", systemImage: "iphone") { preferPhone = true }
-                        } label: {
-                            Label(buildsOnPhone ? "Byg på iPhone" : "Byg på PC",
-                                  systemImage: buildsOnPhone ? "iphone" : "desktopcomputer")
-                        }
-                        .accessibilityHint("Vælg hvor udkastet skal bygges.")
+                        MuseStudioDevice(onPC: Binding(get: { !preferPhone }, set: { preferPhone = !$0 }))
+                            .accessibilityHint("Vælg hvor udkastet skal bygges.")
                     }
                     if buildsOnPhone {
                         if let localModel {
@@ -835,7 +831,7 @@ private struct CodeBotTabPresentation: Identifiable {
                         code("Nuværende", text: comparison.before)
                         code(target, text: comparison.after)
                     }
-                    DisclosureGroup("Hele koden") {
+                    MusePanel("Hele koden", icon: "chevron.left.forwardslash.chevron.right") {
                         code("Nuværende", text: comparison.original.html)
                         code(target, text: comparison.proposal.html)
                     }

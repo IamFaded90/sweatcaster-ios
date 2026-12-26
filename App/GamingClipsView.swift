@@ -148,54 +148,45 @@ struct GamingClipsView: View {
         .sheet(item: $chatClip) { selection in
             GamingClipChat(clip: selection.clip, initialHighlights: selection.highlights)
         }
-        .sheet(item: $previewClip) { clip in
-            let latest = GamingClipStorage.shared.playback(clip)
-            let available = FileManager.default.fileExists(atPath: latest.path)
-            Preview(media: Media(url: available ? latest : GamingClipStorage.shared.original(clip), demo: false),
-                    inspectionTitle: clip.title,
-                    inspectionOriginal: clip.edited == nil || !available ? nil : GamingClipStorage.shared.original(clip))
-        }
+        .sheet(item: $previewClip) { clip in GamingClipPlayback(clip: clip) }
         .sheet(isPresented: $showCredits) { ArcadeCredits() }
     }
 
     private var clipsHero: some View {
-        FadedCard(size: .hero) {
-            VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .center, spacing: 16) {
-                        heroTitle
-                        Spacer(minLength: 0)
-                        Image(systemName: "timeline.selection").font(.system(size: 34, weight: .medium))
-                            .foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text)
-                            .frame(width: 76, height: 76)
-                            .background { ChatGlassSurface(radius: 23, colors: [FadedBrand.blue, FadedBrand.sky]) }
-                            .accessibilityHidden(true)
-                    }
-                    heroTitle
+        VStack(alignment: .leading, spacing: 12) {
+            if library.clips.isEmpty {
+                if palette.theme == .faded, let art = MuseBoardPhoto.racing {
+                    MuseThumbnail(image: art, height: 120)
+                        .overlay(alignment: .bottomLeading) {
+                            Text("Gamingklip").font(.title2.bold()).foregroundStyle(.white)
+                                .padding(10).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10)).padding(8)
+                        }
+                } else {
+                    MuseIllustratedHeader("Gamingklip", pose: .arcade)
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { importActions }
-                    VStack(alignment: .leading, spacing: 8) { importActions }
-                }
-                .disabled(busy)
             }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 210 : 132), spacing: 10)], spacing: 10) {
+                PhotosPicker(selection: $photo, matching: .videos) {
+                    Text("Fra Fotos").font(.headline).foregroundStyle(.white)
+                        .padding(12).frame(maxWidth: .infinity, minHeight: 116, alignment: .bottomLeading)
+                        .background {
+                            palette.card.overlay {
+                                if let image = MuseTool.photo.artwork {
+                                    image.resizable().scaledToFill()
+                                } else { Image(systemName: "photo.on.rectangle").font(.title2) }
+                            }.overlay {
+                                LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .center, endPoint: .bottom)
+                            }.accessibilityHidden(true)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.border) }
+                        .contentShape(Rectangle())
+                }.buttonStyle(MusePress()).accessibilityHint("Vælg en video fra Fotos")
+                MusicPictureButton(title: "Fra Filer", art: .camera, symbol: "folder", height: 116) {
+                    showFiles = true
+                }
+            }.disabled(busy)
         }
-    }
-
-    private var heroTitle: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Gamingklip").font(FadedTypography.title).accessibilityAddTraits(.isHeader)
-            Text("Klip til, brug slowmotion eller læg speak på. Alt redigeres på iPhone.")
-                .font(.subheadline).foregroundStyle(palette.secondary)
-        }
-    }
-
-    @ViewBuilder private var importActions: some View {
-        PhotosPicker(selection: $photo, matching: .videos) {
-            Label("Vælg fra Fotos", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity)
-        }
-        .buttonStyle(FadedButtonStyle(kind: .primary))
-        FadedSecondaryButton("Fra Filer", icon: "folder") { showFiles = true }
     }
 
     @ViewBuilder private var libraryStatus: some View {
@@ -226,8 +217,14 @@ struct GamingClipsView: View {
                     VStack(alignment: .leading, spacing: 6) { FadedSectionLabel("Dine klip"); montageAction }
                 }
                 if library.clips.isEmpty {
-                    FadedEmptyState(icon: "film.stack", title: "Tilføj dit første klip",
-                                    detail: "Vælg en video ovenfor. Når du gemmer en redigering, bliver originalen bevaret.")
+                    Text("Originalen bevares, når du redigerer.").font(.footnote).foregroundStyle(palette.secondary)
+                    DisclosureGroup("Det kan du gøre med dit klip") {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 210 : 98), spacing: 10)], spacing: 10) {
+                            editExample(.video, "Klip", "scissors")
+                            editExample(.cinema, "Slowmotion", "slowmo")
+                            editExample(.music, "Speak", "mic.fill")
+                        }
+                    }
                 } else {
                     LazyVStack(spacing: 12) {
                         ForEach(library.clips) { clip in clipCard(clip) }
@@ -235,6 +232,16 @@ struct GamingClipsView: View {
                 }
             }
         }
+    }
+
+    private func editExample(_ scene: MusePlace, _ title: String, _ symbol: String) -> some View {
+        VStack(spacing: 7) {
+            if let picture = palette.theme == .faded ? scene.darkArtwork : scene.artwork {
+                MuseThumbnail(image: picture, height: 94)
+            }
+            Label(title, systemImage: symbol).font(.caption.weight(.medium))
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: .infinity)
     }
 
     @ViewBuilder private var montageAction: some View {
@@ -245,42 +252,47 @@ struct GamingClipsView: View {
     }
 
     private func clipCard(_ clip: GamingClip) -> some View {
-        let duration = Int(clip.duration)
-        let length = "\(duration / 60):\(String(format: "%02d", duration % 60))"
+        let length = clip.museDurationLabel
         return VStack(alignment: .leading, spacing: 0) {
             Button { editing = clip } label: {
-                HStack(spacing: 12) {
-                    if !typeSize.isAccessibilitySize {
-                        ClipThumbnail(clip: clip).frame(width: 98, height: 70).clipped()
-                            .clipShape(.rect(cornerRadius: 12)).accessibilityHidden(true)
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(clip.title).font(.headline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                        Text("\(length) · \(clip.edited == nil ? "Original" : "Redigeret")")
-                            .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
-                        if let revisions = clip.revisions, !revisions.isEmpty {
-                            Text("\(revisions.count + 1) versioner gemt · originalen bevaret")
-                                .font(.caption).foregroundStyle(palette.secondary)
-                            // Runde D (07F): fortryd virker også efter genåbning,
-                            // fordi versionerne ligger i klippets gemte revisioner.
-                            Button("Fortryd sidste klipning", systemImage: "arrow.uturn.backward") {
-                                Task { await library.restorePrevious(clip) }
-                            }.font(.caption.weight(.semibold)).frame(minHeight: 44)
-                        } else if clip.parentID != nil {
-                            Button("Gå tilbage til originalklippet", systemImage: "arrow.uturn.backward") {
-                                Task { await library.restorePrevious(clip) }
-                            }.font(.caption.weight(.semibold)).frame(minHeight: 44)
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: 164)
+                        .overlay { ClipThumbnail(clip: clip) }
+                        .clipped()
+                        .overlay(alignment: .bottomLeading) {
+                            Label("Redigér", systemImage: "scissors").font(.subheadline.bold()).foregroundStyle(.white)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(.black.opacity(0.72), in: Capsule()).padding(10)
                         }
+                        .clipShape(RoundedRectangle(cornerRadius: 16)).accessibilityHidden(true)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(clip.title).font(.headline).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                            Text("\(length) · \(clip.edited == nil ? "Original" : "Redigeret")")
+                                .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                            if let revisions = clip.revisions, !revisions.isEmpty {
+                                Text("\(revisions.count + 1) versioner gemt · originalen bevaret")
+                                    .font(.caption).foregroundStyle(palette.secondary)
+                                // Runde D (07F): fortryd virker også efter genåbning,
+                                // fordi versionerne ligger i klippets gemte revisioner.
+                            }
+                        }
+                        .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                            .foregroundStyle(palette.secondary).accessibilityHidden(true)
                     }
-                    .multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
-                        .foregroundStyle(palette.secondary).accessibilityHidden(true)
+                    .padding(12).frame(minHeight: 44).contentShape(Rectangle())
                 }
-                .padding(12).frame(minHeight: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MusePress())
             .accessibilityHint("Åbn videoredigeringen")
+            if clip.revisions?.isEmpty == false || clip.parentID != nil {
+                Button(clip.revisions?.isEmpty == false ? "Fortryd sidste klipning" : "Gå tilbage til originalklippet",
+                       systemImage: "arrow.uturn.backward") {
+                    Task { await library.restorePrevious(clip) }
+                }.font(.caption.weight(.semibold)).frame(minHeight: 44).padding(.horizontal, 12)
+            }
             Divider().padding(.horizontal, 12)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) { clipActions(clip) }
@@ -365,13 +377,45 @@ private struct ClipChatSelection: Identifiable {
 
 /// One source for the continuation strip in Skab and Video. No preview assets
 /// or duplicate imports. The editor keeps ownership in GamingClipLibrary.
+private extension GamingClip {
+    var museDurationLabel: String {
+        guard duration.isFinite, duration >= 0, let seconds = Int(exactly: duration.rounded(.down)) else {
+            return "Ukendt længde"
+        }
+        return "\(seconds / 60):\(String(format: "%02d", seconds % 60))"
+    }
+}
+
 @MainActor struct StudioRecentClips: View {
+    var compact = false
     @ObservedObject private var library = GamingClipLibrary.shared
     @State private var selected: GamingClip?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.fadedPalette) private var palette
     var body: some View {
         let recent = library.clips.sorted { $0.updated > $1.updated }
         VStack(alignment: .leading, spacing: 12) {
-            if let clip = recent.first {
+            if compact, !recent.isEmpty {
+                FadedSectionLabel("Dine klip")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 10) {
+                        ForEach(Array(recent.prefix(8))) { clip in
+                            Button { selected = clip } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
+                                        .overlay { ClipThumbnail(clip: clip) }
+                                        .overlay(alignment: .bottomTrailing) {
+                                            Label(clip.museDurationLabel, systemImage: "pencil")
+                                                .font(.caption).padding(7).foregroundStyle(.white)
+                                                .background(.black.opacity(0.75), in: Capsule()).padding(6)
+                                        }.clipShape(.rect(cornerRadius: 16))
+                                    Text(clip.title).font(.subheadline.bold()).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                                }.frame(width: typeSize.isAccessibilitySize ? 226 : 168)
+                            }.buttonStyle(MusePress()).accessibilityLabel("Rediger " + clip.title)
+                        }
+                    }
+                }
+            } else if let clip = recent.first {
                 Text("Fortsæt").font(.title2.bold())
                 Button { selected = clip } label: {
                     Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
@@ -381,14 +425,15 @@ private struct ClipChatSelection: Identifiable {
                             HStack {
                                 VStack(alignment: .leading) {
                                     Text(clip.title).font(.headline).lineLimit(2)
-                                    Text("\(Int(min(clip.duration, 99999999))) sek. · \(clip.edited == nil ? "Original" : "Redigeret")").font(.caption)
+                                    Text("\(clip.museDurationLabel) · \(clip.edited == nil ? "Original" : "Redigeret")").font(.caption)
                                 }
                                 Spacer()
                                 Label("Åbn i Klip", systemImage: "pencil").font(.subheadline.bold()).padding(10)
-                                    .foregroundStyle(Color.black).background(Color(red: 0.83, green: 0.75, blue: 1), in: Capsule())
+                                    .foregroundStyle(palette.isDark ? Color.black : Color.white)
+                                    .background(palette.isDark ? palette.cyan : palette.text, in: Capsule())
                             }.foregroundStyle(.white).padding(14)
                         }.clipShape(.rect(cornerRadius: 22))
-                }.buttonStyle(.plain)
+                }.buttonStyle(MusePress())
                 if recent.count > 1 {
                     Text("Seneste klip").font(.headline)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 8)], spacing: 8) {
@@ -397,10 +442,10 @@ private struct ClipChatSelection: Identifiable {
                                 Color.clear.aspectRatio(1, contentMode: .fit)
                                     .overlay { ClipThumbnail(clip: item) }
                                     .overlay(alignment: .bottomTrailing) {
-                                        Text("\(Int(min(item.duration, 99999999))) s").font(.caption.monospacedDigit())
+                                        Text(item.museDurationLabel).font(.caption.monospacedDigit())
                                             .foregroundStyle(.white).padding(5).background(.black.opacity(0.72), in: Capsule()).padding(5)
                                     }.clipShape(.rect(cornerRadius: 14))
-                            }.buttonStyle(.plain).accessibilityLabel("Rediger " + item.title)
+                            }.buttonStyle(MusePress()).accessibilityLabel("Rediger " + item.title)
                         }
                     }
                 }
@@ -408,6 +453,62 @@ private struct ClipChatSelection: Identifiable {
         }
         .task { if !library.working { await library.refresh() } }
         .fullScreenCover(item: $selected) { clip in GamingClipEditor(clip: clip) }
+    }
+}
+
+private struct GamingClipPlayback: View {
+    let clip: GamingClip
+    var body: some View {
+        let storage = GamingClipStorage.shared
+        let latest = storage.playback(clip)
+        let original = storage.original(clip)
+        let hasLatest = FileManager.default.fileExists(atPath: latest.path)
+        let hasOriginal = FileManager.default.fileExists(atPath: original.path)
+        if hasLatest || hasOriginal {
+            Preview(media: Media(url: hasLatest ? latest : original, demo: false),
+                    inspectionTitle: hasLatest ? clip.title : clip.title + " · Original",
+                    inspectionOriginal: clip.edited != nil && hasLatest && hasOriginal ? original : nil)
+        } else {
+            ContentUnavailableView("Klippet findes ikke længere", systemImage: "film")
+        }
+    }
+}
+
+@MainActor struct FilmGamingClipRow: View {
+    @ObservedObject private var library = GamingClipLibrary.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.fadedPalette) private var palette
+    @State private var selected: GamingClip?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let clip = library.clips.max(by: { $0.updated < $1.updated }) {
+                let stacked = typeSize > .xLarge
+                let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 12))
+                Button { selected = clip } label: {
+                    layout {
+                        Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
+                            .overlay { ClipThumbnail(clip: clip) }
+                            .clipShape(.rect(cornerRadius: 10))
+                            .frame(width: stacked ? nil : 114)
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(clip.title).font(.headline).lineLimit(stacked ? nil : 2)
+                                Text(clip.museDurationLabel).font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                            }.multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                            Image(systemName: "play.fill").font(.body.bold()).foregroundStyle(Color.black)
+                                .frame(width: 40, height: 40).background(palette.cyan, in: Circle())
+                        }
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(MusePress()).disabled(library.working)
+                .accessibilityLabel("Vis seneste gamingklip, " + clip.title)
+                .accessibilityValue(clip.museDurationLabel)
+            }
+        }
+        .task { if !library.working { await library.refresh() } }
+        .sheet(item: $selected) { clip in GamingClipPlayback(clip: clip) }
     }
 }
 
@@ -420,19 +521,34 @@ private struct ClipThumbnail: View {
             LinearGradient(colors: [FadedBrand.blue.opacity(0.25), palette.raised], startPoint: .topLeading, endPoint: .bottomTrailing)
             if let image { Image(uiImage: image).resizable().scaledToFill() }
             else { Image(systemName: "play.rectangle.fill").font(.title2).foregroundStyle(palette.isDark ? FadedBrand.sky : palette.text) }
-        }.clipped().task(id: "\(clip.id)-\(clip.thumbnail ?? "")") {
+        }.clipped().task(id: "\(clip.id)-\(clip.updated)-\(clip.thumbnail ?? "")") {
             image = nil
-            guard let name = clip.thumbnail else { image = nil; return }
-            let path = GamingClipStorage.shared.folder(clip).appendingPathComponent(name).path
-            let data = await Task.detached(priority: .utility) { try? Data(contentsOf: URL(fileURLWithPath: path)) }.value
-            guard !Task.isCancelled, let data else { return }
-            image = UIImage(data: data)
+            let storage = GamingClipStorage.shared
+            if let name = clip.thumbnail, ArcadeFilePolicy.isLeaf(name) {
+                let file = storage.folder(clip).appendingPathComponent(name)
+                let data = await Task.detached(priority: .utility) {
+                    guard (try? LocalFileStore.checkedFileSize(file, maximumBytes: 4_000_000)) != nil else { return Data() }
+                    return (try? Data(contentsOf: file)) ?? Data()
+                }.value
+                guard !Task.isCancelled else { return }
+                if let saved = UIImage(data: data) { image = saved; return }
+            }
+            let video = storage.playback(clip)
+            guard !Task.isCancelled, video.isFileURL,
+                  (try? LocalFileStore.checkedFileSize(video, maximumBytes: Int.max)) != nil else { return }
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: video))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 480, height: 360)
+            if let frame = try? await generator.image(at: .zero), !Task.isCancelled {
+                image = UIImage(cgImage: frame.image)
+            }
         }
     }
 }
 
 struct GamingClipEditor: View {
     let clip: GamingClip
+    @Environment(\.fadedPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var library = GamingClipLibrary.shared
     @State private var share: ClipShareFile?
@@ -445,7 +561,7 @@ struct GamingClipEditor: View {
                 if library.notice?.hasPrefix("Redigeringen kunne ikke") == true { saveFailure = library.notice }
             }
         }, onDismissed: { dismiss() }, onExportedVideoURL: { url in share = ClipShareFile(url: url) })
-            .tint(Color(red: 0.81, green: 0.73, blue: 1))
+            .tint(palette.cyan)
             .overlay { if library.working { ProgressView("Gemmer projekt …").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)) } }
             .disabled(library.working).interactiveDismissDisabled(library.working)
             .sheet(item: $share) { file in ClipShareSheet(url: file.url) }
@@ -462,10 +578,7 @@ private struct ClipShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-/// Plan 5 (07D): henter ét rigtigt frame fra klippets afspilningsfil med
-/// AVAssetImageGenerator (samme teknik som billedstrimlen i GamingClipChat)
-/// og viser det med fill, klippet af montageformatets ramme. Falder tilbage
-/// til miniaturen, hvis et frame ikke kan hentes.
+/// Vis den samme centrering med kanter som GamingMontage bruger ved eksport.
 private struct MontageFramePreview: View {
     let clip: GamingClip
     let format: GamingMontageFormat
@@ -475,15 +588,20 @@ private struct MontageFramePreview: View {
         Color.clear
             .aspectRatio(ratio, contentMode: .fit)
             .overlay {
+                Color.black
                 if let frame {
-                    Image(uiImage: frame).resizable().scaledToFill()
+                    Image(uiImage: frame).resizable().scaledToFit()
                 } else {
                     ClipThumbnail(clip: clip)
+                        .overlay(alignment: .bottomLeading) {
+                            Text("Miniature").font(.caption).foregroundStyle(.white)
+                                .padding(5).background(.black.opacity(0.75))
+                        }
                 }
             }
             .clipped()
             .clipShape(.rect(cornerRadius: 10))
-            .task(id: clip.id.uuidString + format.rawValue) {
+            .task(id: "\(clip.id)-\(clip.updated)") {
                 frame = nil
                 let url = GamingClipStorage.shared.playback(clip)
                 let asset = AVURLAsset(url: url)
@@ -513,28 +631,42 @@ private struct GamingMontageView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("1. Vælg klip i den rækkefølge, de skal vises") {
-                    ForEach(library.clips) { clip in
-                        Button {
-                            if let index = selected.firstIndex(of: clip.id) { selected.remove(at: index) }
-                            else if selected.count < 12 { selected.append(clip.id) }
-                        } label: {
-                            HStack {
-                                Text(clip.title)
-                                Spacer()
-                                if let index = selected.firstIndex(of: clip.id) { Text("\(index + 1)").bold() }
-                                else { Image(systemName: "circle") }
-                            }
-                        }.disabled(montage.working)
+                Section("1. Tryk i afspilningsrækkefølge · \(selected.count)/12") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 124), spacing: 10)], spacing: 14) {
+                        ForEach(library.clips) { clip in
+                            let number = selected.firstIndex(of: clip.id).map { $0 + 1 }
+                            Button {
+                                if let index = selected.firstIndex(of: clip.id) { selected.remove(at: index) }
+                                else if selected.count < 12 { selected.append(clip.id) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Color.clear.frame(height: 92)
+                                        .overlay { ClipThumbnail(clip: clip) }
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                        .overlay(alignment: .topLeading) {
+                                            if let number {
+                                                Text("\(number)").font(.headline.monospacedDigit())
+                                                    .foregroundStyle(.white).padding(7)
+                                                    .background(.black.opacity(0.8), in: Circle()).padding(5)
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
+                                    Text(clip.title).font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
+                                }
+                            }.buttonStyle(MusePress())
+                                .accessibilityValue(number.map { "Nummer \($0)" } ?? "Ikke valgt")
+                                .accessibilityAddTraits(number == nil ? [] : .isSelected)
+                                .disabled(montage.working || (number == nil && selected.count >= 12))
+                        }
                     }
                 }.museRowSurface()
                 Section("Brug i agentchatten") {
-                    Button("Giv agenten de valgte klip", systemImage: "bubble.left.and.bubble.right") {
+                    MusicPictureButton(title: "Giv agenten de valgte klip", art: .office, symbol: "bubble.left.and.bubble.right", height: 94) {
                         guard ordered.map(\.id) == selected, publishAgentClipSelection(selected) else { return }
                         library.notice = "Klip klar til agentchatten i 15 minutter. Skriv, hvad agenten skal lave."
                         dismiss()
                     }.disabled(!(1...3).contains(selected.count) || montage.working || ordered.count != selected.count)
-                    Text("Skriv fx: Lav et kort klip med danske undertekster fra mine valgte klip. Din markering er tilgængelig i 15 minutter.").font(.footnote)
+                    Text("Vælg 1–3 klip. Agenten har adgang i 15 minutter.").font(.footnote)
                 }.museRowSurface()
                 Section("2. Vælg format") {
                     Picker("Format", selection: $format) { ForEach(GamingMontageFormat.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
@@ -544,17 +676,13 @@ private struct GamingMontageView: View {
                     if let first = ordered.first {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Forhåndsvisning · " + format.rawValue).font(.caption.weight(.semibold))
-                            // Plan 5 (07D): et rigtigt frame fra første
-                            // valgte klip, beskåret af formatrammen med
-                            // fill — ikke klippets miniature — så man ser,
-                            // hvad der falder uden for rammen.
                             MontageFramePreview(clip: first, format: format)
                                 .frame(maxHeight: 220)
-                            Text("Forhåndsvisningen viser et rigtigt billede fra klippet, beskåret til formatets ramme.")
+                            Text("Hele billedet bevares med kanter.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    Text("Klippene samles med deres lyd. Hele billedet bevares, også når klippene har forskellige formater. Montagen gemmes i 1080p ved 30 billeder i sekundet.").font(.footnote)
+                    Text("Med lyd · 1080p · 30 billeder i sekundet").font(.footnote)
                 }.museRowSurface()
                 Section("3. Musik og speak") {
                     GamingSoundtrackView(audio: soundtrack).disabled(montage.working)
@@ -574,7 +702,7 @@ private struct GamingMontageView: View {
                         }
                         Button("Stop", role: .destructive) { montage.cancel() }
                     } else {
-                        Button("Saml \(selected.count) klip", systemImage: "film.stack") {
+                        MusicPictureButton(title: "Saml \(selected.count) klip", art: .camera, symbol: "film.stack", height: 104) {
                             soundtrack.stopPreview()
                             montage.start(clips: ordered, format: format, mix: soundtrack.mix,
                                           matchMusic: matchMusic && soundtrack.mix.music != nil && soundtrack.mix.voice == nil)

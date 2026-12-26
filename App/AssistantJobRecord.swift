@@ -5,17 +5,42 @@ import Foundation
 struct UnifiedTaskItem: Identifiable, Equatable, Sendable {
     enum Source: String, Sendable { case workspace, browser, song, audio, video }
     enum State: String, Sendable {
-        case working, waiting, completed, failed, stopped
+        case working, queued, waiting, completed, failed, stopped
         var title: String {
             switch self {
             case .working: "I gang"
-            case .waiting: "Venter på dig eller forbindelse"
+            case .queued: "I kø"
+            case .waiting: "Venter"
             case .completed: "Færdig"
-            case .failed: "Kræver et nyt forsøg"
+            case .failed: "Mislykkedes"
             case .stopped: "Stoppet"
             }
         }
-        var priority: Int { switch self { case .working: 0; case .waiting: 1; case .failed: 2; case .completed, .stopped: 3 } }
+        var priority: Int { switch self { case .working: 0; case .queued, .waiting: 1; case .failed: 2; case .completed, .stopped: 3 } }
+        static func song(_ value: String, hasStatus: Bool) -> Self {
+            switch value {
+            case "completed": return .completed
+            case "failed": return .failed
+            case "cancelled", "canceled", "stopped": return .stopped
+            case "queued": return hasStatus ? .queued : .waiting
+            case "preparing", "submitting", "separating", "rendering", "saving", "mixing", "running":
+                return hasStatus ? .working : .waiting
+            default: return .waiting
+            }
+        }
+    }
+
+    enum Scope: String, CaseIterable {
+        case all = "Alle", active = "Aktive", completed = "Færdige", failed = "Fejl", stopped = "Stoppet"
+        func includes(_ item: UnifiedTaskItem) -> Bool {
+            switch self {
+            case .all: true
+            case .active: item.state == .working || item.state == .queued || item.state == .waiting
+            case .completed: item.state == .completed
+            case .failed: item.state == .failed
+            case .stopped: item.state == .stopped
+            }
+        }
     }
     let id: String
     let source: Source

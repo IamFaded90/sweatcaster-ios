@@ -34,11 +34,11 @@ import SwiftUI
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: FadedSpacing.section) {
-                    Text("\(bot.name) — også uden PC").font(.title2.bold())
-                    FadedDetailText("Hent det, du vil bruge, én gang. Derefter bliver samtale, billedanalyse og tale på din iPhone.")
+                    Text("\(bot.name) på iPhone").font(.title2.bold())
+                    FadedDetailText("Hent pakkerne én gang. Chat, billedanalyse og tale kan derefter køre på din iPhone.")
+                    voiceCard
                     chatCard
                     visionCard
-                    voiceCard
                     ComposioCloudSetup(api: api)
                     if let notice { FadedDetailText(notice) }
                 }.padding(FadedSpacing.edge)
@@ -69,7 +69,7 @@ import SwiftUI
     private var chatCard: some View {
         FadedCard(accent: palette.lime) {
             VStack(alignment: .leading, spacing: 10) {
-                Label("En større chathjerne", systemImage: "bubble.left.and.bubble.right").font(.headline)
+                MuseControlLabel(title: "Chat på telefonen", icon: "bubble.left.and.bubble.right")
                 Text("Qwen3 4B · samtale").font(.title3.bold())
                 FadedDetailText("Et ekstra valg til dansk chat. Ca. 2,5 GB at hente. Vi beholder dine nuværende modeller.")
                 if let installedChat {
@@ -93,13 +93,13 @@ import SwiftUI
     private var visionCard: some View {
         FadedCard(accent: palette.cyan) {
             VStack(alignment: .leading, spacing: 10) {
-                Label("Vis mig billedet", systemImage: "photo").font(.headline)
+                MuseControlLabel(title: "Forstå et billede", icon: "photo")
                 if let id = PhoneModels.preferredVisionModel(preferred: model) {
                     FadedDetailText("Klar: " + PhoneModels.textModelName(id))
                 } else {
                     FadedDetailText("Hent en billedforståelsesmodel under Lokale modeller. Billedtekst kan allerede læses uden en ekstra model.")
                 }
-                Text("Vedhæft et foto eller screenshot i chatten, og spørg fx: Hvad betyder fejlen?")
+                FadedDetailText("Vedhæft et foto eller et skærmbillede i chatten, og spørg om det.")
                 FadedSecondaryButton("Se billedforståelsesmodeller", icon: "arrow.down.circle") { showModels = true }
             }
         }
@@ -108,7 +108,14 @@ import SwiftUI
     private var voiceCard: some View {
         FadedCard(accent: palette.lime) {
             VStack(alignment: .leading, spacing: 10) {
-                Label("Tal sammen offline", systemImage: "mic").font(.headline)
+                MusicPictureButton(title: "Lav eller vælg en stemme", art: .mic, symbol: "mic", height: 106) {
+                    voiceLanguage = language; showVoices = true
+                }
+                if let local = DownloadedAgentVoice.selected(identifier) { Text("Valgt · " + local.name) }
+                else if AgentPCVoice(rawValue: identifier) != nil { FadedDetailText("Din valgte stemme kræver PC’en. Vælg en anden her for at tale offline.") }
+                FadedDetailText(pack.installedVoiceCount > 0 ? "Hentede stemmevalg på iPhone · \(pack.installedVoiceCount)" : "Hent og sammenlign stemmer på iPhone.")
+                Divider()
+                Text("Diktér uden net").font(.headline)
                 Picker("Jeg taler", selection: $language) {
                     Text("Dansk").tag("da-DK")
                     Text("Engelsk").tag("en-US")
@@ -126,10 +133,6 @@ import SwiftUI
                         }
                     }
                 }
-                if let local = DownloadedAgentVoice.selected(identifier) { Text("Valgt: " + local.name) }
-                else if AgentPCVoice(rawValue: identifier) != nil { FadedDetailText("Din valgte stemme kræver PC’en. Vælg en anden her for at tale offline.") }
-                FadedDetailText(pack.installedVoiceCount > 0 ? "Hentede stemmevalg på iPhone · \(pack.installedVoiceCount). Vælg en stemme til denne agent." : "Hent og sammenlign danske og engelske stemmer uden PC.")
-                FadedSecondaryButton("Vælg og hør offline-stemmer", icon: "speaker.wave.2") { voiceLanguage = language; showVoices = true }
             }
         }
     }

@@ -9,6 +9,7 @@ import SwiftUI
 struct ClaudeFunctionsHubView: View {
     var api: LiveAPI? = nil
     @State private var unavailable: [String] = []
+    @Environment(\.dynamicTypeSize) private var typeSize
     private func checkStorage() {
         var files: [String] = []
         if ClaudeFileStore<ClaudeReactionBook>(fileName: "reactions.json").unreadable { files.append("reactions.json") }
@@ -35,35 +36,28 @@ struct ClaudeFunctionsHubView: View {
                 if !unavailable.isEmpty {
                     Section("Nogle oplysninger kunne ikke læses") {
                         Text("En tom liste kan skyldes en læsefejl. De berørte filer er beskyttet mod overskrivning.")
-                        DisclosureGroup("Berørte filer") {
+                        MusePanel("Berørte filer", icon: "folder") {
                             ForEach(unavailable, id: \.self) { Text($0) }
                         }
                         Button("Prøv igen") { checkStorage() }
                     }
                 }
                 Section("Din hverdag") {
-                    link("Din briefing", icon: "newspaper", detail: "Nyt fra dine egne data, vist én gang") { ClaudeBriefingView() }
-                    link("Forberedt til dig", icon: "tray.full", detail: "Færdige resultater, der venter på dit ja") { ClaudePreparedResultsView() }
-                    link("Mål og forpligtelser", icon: "target", detail: "Mål med fremdrift og bevis") { ClaudeGoalListView() }
-                    link("Fortsæt hvor du slap", icon: "arrow.counterclockwise.circle", detail: "Afbrudte opgaver med delresultater") { ClaudeCheckpointListView(api: api) }
-                }.museRowSurface()
+                    everydayGrid.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                }
                 Section("Tillid og kontrol") {
-                    link("Kontrol af færdigt arbejde", icon: "checkmark.seal", detail: "Intet er færdigt, før det er kontrolleret") { ClaudeVerificationView() }
-                    link("Evne-register", icon: "list.bullet.clipboard", detail: "Hvornår evner sidst lykkedes i virkeligheden") { ClaudeCapabilityRegistryView() }
-                    link("Samtaleresumeer", icon: "doc.text.magnifyingglass", detail: "Hvad der er bevaret fra lange samtaler") { ClaudeCompactionListView() }
-                    link("Delingsregler", icon: "person.badge.key", detail: "Hvad der må deles med hvem — og hvad der aldrig må") { ClaudeSharingRulesView() }
-                    link("Personer og relationer", icon: "person.2", detail: "Dine egne noter om personer, med kilde") { ClaudeRelationsView() }
+                    link("Kontrol af færdigt arbejde", icon: "list.bullet.clipboard", detail: "Gennemgå resultater og beviser") { ClaudeVerificationView() }
+                    link("Evner og seneste kontrol", icon: "cpu.fill", detail: "Se hvornår en funktion sidst virkede") { ClaudeCapabilityRegistryView() }
+                    link("Samtaleresuméer", icon: "bubble.left.and.bubble.right", detail: "Åbn gemte resuméer") { ClaudeCompactionListView() }
+                    link("Delingsregler · kun noter", icon: "lock.shield", detail: "Reglerne styrer endnu ikke afsendelse") { ClaudeSharingRulesView() }
+                    link("Personer og relationer", icon: "person.3.fill", detail: "Dine egne noter om personer, med kilde") { ClaudeRelationsView() }
                 }.museRowSurface()
                 Section("Systemet selv") {
-                    link("Proaktivitet", icon: "bell.badge", detail: "Hvad der må meldes uopfordret — og hvornår") { ClaudeProactivitySettingsView() }
-                    link("Forbedringsforslag", icon: "lightbulb", detail: "Forslag fra virkelige hændelser, klar til dit ja/nej") { ClaudeImprovementInboxView() }
-                    link("Vedligeholdelse", icon: "wrench.and.screwdriver", detail: "Log over systemets egne gennemgange") { ClaudeMaintenanceLogView() }
-                    link("Overdragelser", icon: "arrow.left.arrow.right", detail: "Resultater mellem bots, med beviser") { ClaudeHandoffInboxView() }
-                    link("Peg på målet", icon: "scope", detail: "Markører på skærmbilleder til fjernstyring") { ClaudeGroundingDemoView() }
-                }.museRowSurface()
-                Section("Om lagene") {
-                    Text("Disse funktioner er bygget som nye lag oven på det, appen allerede kan. De ændrer ikke eksisterende data. Hvor en del kræver arbejde på PC’en eller i baggrunden, står det ærligt i funktionsbeskrivelsen — det, du ser her, er delen på telefonen.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    link("Beskeder fra din AI", icon: "bell", detail: "Hvad der må meldes uopfordret og hvornår") { ClaudeProactivitySettingsView() }
+                    link("Forbedringsforslag", icon: "pencil", detail: "Gennemgå forslag fra registrerede hændelser") { ClaudeImprovementInboxView() }
+                    link("Vedligeholdelse", icon: "hammer", detail: "Start en gennemgang eller læs loggen") { ClaudeMaintenanceLogView() }
+                    link("Overdragelser", icon: "person.2", detail: "Resultater mellem bots, med beviser") { ClaudeHandoffInboxView() }
+                    link("Peg på målet · demo", icon: "desktopcomputer", detail: "Prøv markører på et skærmbillede") { ClaudeGroundingDemoView() }
                 }.museRowSurface()
             }.musePageSurface()
             .navigationTitle("Muse-funktioner")
@@ -72,17 +66,29 @@ struct ClaudeFunctionsHubView: View {
         }
     }
 
+    private var everydayGrid: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 1 : 2)
+        return LazyVGrid(columns: columns, spacing: 10) {
+            NavigationLink { ClaudeBriefingView() } label: {
+                MuseChoice(title: "Din briefing", icon: "sun.max", height: 75)
+            }
+            NavigationLink { ClaudePreparedResultsView() } label: {
+                MuseChoice(title: "Forberedt til dig", icon: "tray.full", height: 75)
+            }
+            NavigationLink { ClaudeGoalListView() } label: {
+                MuseChoice(title: "Mine mål", icon: "pencil.line", height: 75)
+            }
+            NavigationLink { ClaudeCheckpointListView(api: api) } label: {
+                MuseChoice(title: "Afbrudte opgaver", icon: "iphone", height: 75)
+            }
+        }.buttonStyle(MusePress())
+    }
+
     private func link<Destination: View>(_ title: String, icon: String, detail: String, @ViewBuilder destination: @escaping () -> Destination) -> some View {
         NavigationLink {
             destination()
         } label: {
-            HStack(spacing: 12) {
-                Image(systemName: icon).frame(width: 26).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }
+            MuseControlLabel(title: title, icon: icon)
+        }.accessibilityHint(detail)
     }
 }

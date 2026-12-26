@@ -187,7 +187,7 @@ enum FadedBrand {
     static let raised = Color(red: 29 / 255, green: 47 / 255, blue: 83 / 255)
     static let border = Color(red: 206 / 255, green: 217 / 255, blue: 237 / 255, opacity: 0.15)
     static let text = Color(red: 245 / 255, green: 247 / 255, blue: 247 / 255)
-    static let secondary = Color(red: 192 / 255, green: 203 / 255, blue: 219 / 255)
+    static let secondary = Color(red: 211 / 255, green: 224 / 255, blue: 246 / 255)
     static let actionText = Color(red: 6 / 255, green: 28 / 255, blue: 36 / 255)
     static let sky = Color(red: 157 / 255, green: 205 / 255, blue: 255 / 255)
     // Kept as a source-compatible token for existing controls; the brand is now blue.
@@ -252,6 +252,9 @@ enum FadedRadius {
 }
 
 enum FadedTypography {
+    static let darkPage = Font.system(.title, design: .default, weight: .bold)
+    static let darkSection = Font.system(.headline, design: .default, weight: .semibold)
+    static let darkStatus = Font.system(.subheadline, design: .default, weight: .medium)
     static let title = Font.system(.title2).bold()
     static let section = Font.system(.title3).weight(.semibold)
     static let action = Font.system(.subheadline).weight(.semibold)
@@ -308,7 +311,7 @@ struct FadedBackground: View {
     }
 
     @ViewBuilder private var baseLayer: some View {
-        if opaque {
+        if opaque || (palette.theme == .faded && surfaceContrast == .increased) {
             // Plan 4 runde E (20A/20D): ved reduceret gennemsigtighed
             // erstattes det lagdelte blå→lilla forløb af variantens
             // faste, ugennemsigtige flade — samme farveidentitet, men
@@ -320,23 +323,11 @@ struct FadedBackground: View {
                 .init(color: palette.background, location: 0.36),
                 .init(color: palette.card, location: 1)
             ], startPoint: .top, endPoint: .bottom)
-        } else if palette.theme == .faded && variant == .standard {
-            // Visuel runde (22.12.2026): boardsenes samlede blå-til-lilla
-            // skærmforløb som fælles baggrund for .faded-temaet. Dag, OLED
-            // og områdevarianterne beholder deres hidtidige flader uændret.
-            FadedBoardTheme.screenGradient
         } else if palette.theme == .faded {
-            // Færdiggørelsesrunde (22.12.2026): board-forløbet nu også under
-            // områdevarianterne (landsby, terminal, arkade, klip, studie,
-            // samtale, agenter, sider, privat chat) i .faded-temaet.
-            // Variantens egen overfladefarve lægges tonet ovenpå, så hver
-            // variant beholder sin identitet, mens det samlede blå-til-lilla
-            // forløb går igennem. Dag og OLED er bevidst urørte, og
-            // tekstur-, preset- og kontrast-overlagene ovenfor gælder
-            // fortsat uændret.
             ZStack {
                 FadedBoardTheme.screenGradient
-                surface.opacity(variant == .terminal ? 0.56 : 0.26)
+                if variant == .terminal { surface.opacity(0.24) }
+                if variant == .privateChat { surface.opacity(0.10) }
             }
         } else {
             surface
@@ -356,7 +347,7 @@ struct FadedBackground: View {
                     (variant == .village || variant == .terminal || variant == .arcade) { texture }
             }
             .overlay {
-                if let lookPreset, palette.theme == .faded && variant == .standard {
+                if let lookPreset, palette.theme == .faded && variant == .standard && !opaque && surfaceContrast != .increased {
                     lookPreset.background(in: palette)
                 }
             }
@@ -365,7 +356,7 @@ struct FadedBackground: View {
                 // Runde E (20D): systemets reducerede bevægelse gælder også
                 // her — røgen er bevægelse og vises ikke, når den er slået til.
                 if palette.theme == .faded && !opaque && !reduceMotion && !calmMotion && surfaceContrast != .increased {
-                    FadedBlueWallpaper().opacity(0.21)
+                    FadedBlueWallpaper().opacity(0.13)
                     if variant != .standard {
                         RadialGradient(colors: [variant.accent.opacity(palette.isDark ? 0.085 : 0.095), .clear],
                                        center: .topLeading, startRadius: 8, endRadius: 410)
@@ -386,6 +377,11 @@ struct FadedBackground: View {
             // 20E: nuanceforskydningen lægges på hele baggrundsforløbet
             // (0 grader = det godkendte blå→lilla-udgangspunkt).
             .hueRotation(.degrees(hueShift))
+            .overlay {
+                if calmMotion && palette.theme == .faded && surfaceContrast != .increased {
+                    Color.black.opacity(0.20)
+                }
+            }
             .ignoresSafeArea()
             .allowsHitTesting(false)
             .accessibilityHidden(true)

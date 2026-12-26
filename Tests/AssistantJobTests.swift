@@ -2,6 +2,33 @@ import XCTest
 @testable import SweatCaster
 
 final class AssistantJobTests: XCTestCase {
+    func testStatusScopeCountsOnlyVisibleTasks() {
+        let owner = UUID(), outsider = UUID()
+        func row(_ state: UnifiedTaskItem.State, _ bot: UUID) -> UnifiedTaskItem {
+            UnifiedTaskItem(id: UUID().uuidString, source: .workspace, key: UUID(), owner: bot,
+                            title: "Test", detail: "", phone: true, state: state, created: .now)
+        }
+        let sample = [row(.queued, owner), row(.working, owner), row(.waiting, owner),
+                      row(.failed, owner), row(.completed, owner), row(.stopped, owner),
+                      row(.working, outsider)]
+        let visible = UnifiedTaskItem.merged(sample, owner: owner)
+        XCTAssertEqual(UnifiedTaskItem.Scope.allCases.map { visible.filter($0.includes).count }, [6, 3, 1, 1, 1])
+        XCTAssertEqual(visible.first?.state, .working)
+        XCTAssertEqual(Set(visible.map(\.state.title)).count, 6)
+    }
+
+    func testSongStatusDoesNotInventWorkWhileDisconnected() {
+        typealias Status = UnifiedTaskItem.State
+        XCTAssertEqual(Status.song("rendering", hasStatus: true), .working)
+        XCTAssertEqual(Status.song("queued", hasStatus: true), .queued)
+        XCTAssertEqual(Status.song("queued", hasStatus: false), .waiting)
+        XCTAssertEqual(Status.song("rendering", hasStatus: false), .waiting)
+        XCTAssertEqual(Status.song("unrecognized", hasStatus: true), .waiting)
+        XCTAssertEqual(Status.song("failed", hasStatus: false), .failed)
+        XCTAssertEqual(Status.song("completed", hasStatus: false), .completed)
+        XCTAssertEqual(Status.song("cancelled", hasStatus: true), .stopped)
+    }
+
     func testDanishSongRequestsAndDiscussion() {
         for request in ["Lav en sjov sang om en kat", "Kan du lige lave en kort julesang?",
                         "Lav en glad dansk børnesang", "Lav en fødselsdagssang",

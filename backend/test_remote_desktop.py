@@ -94,6 +94,35 @@ def test_input_queue_stops_and_releases_buttons_before_closing():
     asyncio.run(run())
 
 
+def test_review_id_validation_deduplication_and_failure_receipt():
+    async def run():
+        service = RemoteDesktop(FakeDesktop)
+        replies = []
+        channel = SimpleNamespace(readyState='open', send=lambda raw: replies.append(json.loads(raw)))
+        row = dict(pc=SimpleNamespace(connectionState='connected'), input=FakeInput({}),
+                   events=__import__('collections').deque(), closing=False, pending=set(), input_task=None)
+        click = dict(type='click', x=.1, y=.7)
+        def send(i, action=click):
+            service._receive(row, channel, json.dumps(dict(requestID=i, input=action)))
+        for i in [True, -3, 0, '5', 1.1, 2**53]:
+            send(i)
+        send(100, dict(type='click', x=2, y=0))
+        assert not row['pending'] and len(replies) == 7
+        send(5); send(5); send(4)
+        assert len(row['pending']) == 1 and all('error' in reply for reply in replies)
+        await row['input_task']
+        assert replies[-1] == dict(requestID=5, inputAccepted=True)
+        assert row['input'].actions == [click]
+        def denied(action):
+            raise OSError('refused')
+        row['input'].perform = denied
+        send(6)
+        await row['input_task']
+        assert replies[-1]['requestID'] == 6 and replies[-1]['inputAccepted'] is False
+        assert row['input'].released == 1
+    asyncio.run(run())
+
+
 def test_idle_session_expires_and_releases_input_without_an_http_stop():
     async def run():
         service = RemoteDesktop(FakeDesktop, clock=lambda: 100)
@@ -174,6 +203,8 @@ def test_real_webrtc_receives_changing_video_audio_and_authenticated_channel_inp
         service = RemoteDesktop(FakeDesktop, media=media)
         client = aiortc.RTCPeerConnection(aiortc.RTCConfiguration(iceServers=[]))
         channel = client.createDataChannel('faded-input')
+        replies = asyncio.Queue()
+        channel.on('message', lambda raw: replies.put_nowait(json.loads(raw)))
         opened = asyncio.Event()
         channel.on('open', lambda: opened.set())
         video_pts, audio_pts, luminance = [], [], []
@@ -196,11 +227,14 @@ def test_real_webrtc_receives_changing_video_audio_and_authenticated_channel_inp
             await client.setRemoteDescription(aiortc.RTCSessionDescription(sdp=answer['sdp'], type='answer'))
             await asyncio.wait_for(opened.wait(), 12)
             channel.send(json.dumps(dict(type='click', x=.25, y=.6)))
+            reviewed = dict(type='rightClick', x=.3, y=.2)
+            channel.send(json.dumps(dict(requestID=8, input=reviewed)))
+            assert await asyncio.wait_for(replies.get(), 5) == dict(requestID=8, inputAccepted=True)
             await asyncio.wait_for(asyncio.gather(*readers), 12)
             row = service.sessions[answer['id']]
             assert len(video_pts) == len(audio_pts) == 10
             assert len(set(video_pts)) == len(set(audio_pts)) == 10 and len(set(luminance)) > 2
-            assert row['input'].actions == [dict(type='click', x=.25, y=.6)]
+            assert row['input'].actions == [dict(type='click', x=.25, y=.6), reviewed]
             assert service.heartbeat(answer['id'])['state'] == 'connected'
             await service.stop(answer['id'])
             assert not service.sessions and row['input'].released == 1

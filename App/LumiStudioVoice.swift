@@ -68,11 +68,13 @@ extension LumiStudio {
                         .frame(minWidth: 44, minHeight: 44)
                 }
             }
-            Button("Vælg og hør Lumis stemme", systemImage: "person.wave.2") {
+            Button {
                 stopAudio()
                 showVoicePicker = true
-            }
-            .frame(minHeight: 44)
+            } label: {
+                LumiStudioTile(title: "Vælg og hør Lumis stemme", symbol: "person.wave.2",
+                               picture: MuseTool.headphones.artwork, height: 108)
+            }.buttonStyle(MusePress())
             if christel.loading {
                 ProgressView("Gør oplæsningen klar…").font(.caption)
             }

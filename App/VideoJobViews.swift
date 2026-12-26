@@ -47,6 +47,30 @@ private struct VideoStartBlock {
 }
 
 extension Home {
+    @ViewBuilder var videoQueueSpotlight: some View {
+        if model.connected || model.isDemo,
+           let job = model.jobs.first(where: { $0.status.active && !hiddenJobs.contains($0.id) && !archivedVideoJobIDs.contains($0.id) }) {
+            FadedCard(accent: palette.cyan) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(model.clips.first { $0.id == job.clip_id }?.name ?? job.mood.title,
+                          systemImage: "movieclapper.fill")
+                        .font(FadedTypography.section).lineLimit(2)
+                    VideoJobStatusLine(status: job.status, progress: job.progress, isCurrent: true,
+                                       accent: palette.cyan, updatedAt: job.updated_at)
+                    let layout = videoTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        FadedSecondaryButton("Se kø", icon: "list.bullet") {
+                            searchVideoJobID = job.id
+                            showJobs += 1
+                        }
+                        videoJobPrimaryAction(job, outputAvailable: false, recoveryPage: nil)
+                    }
+                }
+            }
+        }
+    }
+
     var videoBottomBar: some View {
         videoStartControls
             .padding(FadedSpacing.m)
@@ -116,7 +140,6 @@ extension Home {
                 guard let mood = availableVideoMood else { return }
                 if isOffline {
                     if model.queueVideoOffline(mood) {
-                        selectedGameFolder = nil
                         videoStartNotice = "Videojob gemt på telefonen."
                         jobFilter = 0
                         showJobs += 1
@@ -155,10 +178,16 @@ extension Home {
 
     func startVideo(_ mood: Mood) {
         videoStartNotice = nil
+        let origin = videoPage
+        let folder = selectedGameFolder
+        let target = (model.api as? LiveAPI)?.queueTargetID
         Task {
             let accepted = await model.submit(mood)
+            // A late PC response must not pull the user back from another page.
+            guard space == .gallery, selectedModuleTab == nil, !privateStudioPresented,
+                  videoPage == origin, selectedGameFolder == folder,
+                  (model.api as? LiveAPI)?.queueTargetID == target else { return }
             if accepted || model.requiresVideoReview {
-                selectedGameFolder = nil
                 jobFilter = 0
                 showJobs += 1
             } else if model.error == nil {
@@ -568,9 +597,8 @@ extension Home {
             List {
                 if savedVideos.isEmpty {
                     FadedEmptyState(icon: "film.stack", title: "Ingen gemte videoer",
-                                    detail: "Åbn et færdigt job, og vælg Gem på telefonen.", actionTitle: "Åbn Video Studio") {
+                                    detail: "Åbn et færdigt job, og vælg Gem på telefonen.", actionTitle: "Åbn videokø") {
                         showSavedVideos = false
-                        selectSpace(.gallery)
                         showJobs += 1
                     }.listRowBackground(Color.clear)
                 }
@@ -578,8 +606,9 @@ extension Home {
                     let title = SavedVideoLabel.title(file)
                     HStack(spacing: 8) {
                         NavigationLink(value: file) {
-                            Label(title, systemImage: "film")
-                                .frame(minHeight: 44)
+                            DashboardVideoCard(file: file)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         Button(role: .destructive) {
                             pendingLocalDeletion = file
@@ -590,6 +619,7 @@ extension Home {
                         .buttonStyle(.borderless)
                         .accessibilityLabel("Slet \(title) fra telefonen")
                     }
+                    .museRowSurface()
                     .swipeActions(allowsFullSwipe: false) {
                         Button("Slet fra telefonen", role: .destructive) { pendingLocalDeletion = file }
                     }

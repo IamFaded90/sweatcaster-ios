@@ -127,7 +127,7 @@ struct VideoClipList: View {
                     clipDateRange = 0
                 }
             } else {
-                Text("PC’en sender klipnavne og varighed.").font(.caption).foregroundStyle(palette.secondary)
+                Text("PC-klip vises med navn og format uden miniature.").font(.caption).foregroundStyle(palette.secondary)
                 LazyVGrid(columns: videoClipColumns, spacing: 12) {
                     ForEach(filtered) { clip in videoClipCard(clip) }
                 }
@@ -149,34 +149,41 @@ struct VideoClipList: View {
         let selected = model.selected.contains(clip.id)
         let shape = RoundedRectangle(cornerRadius: 14)
         return Button { model.toggle(clip) } label: {
-            ZStack(alignment: .bottomLeading) {
-                LinearGradient(colors: [clipColor(clip).opacity(0.58), Color.black.opacity(0.88)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                Image(systemName: "film").font(.title2.weight(.light)).foregroundStyle(.white.opacity(0.72))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityHidden(true)
-                LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .center, endPoint: .bottom)
-                Text(clip.name).font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.96))
-                    .lineLimit(2).padding(10)
-            }
-            .frame(minHeight: compactClipCards ? 86 : 116)
-            .overlay(alignment: .topLeading) {
-                if selected {
-                    Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(palette.lime)
-                        .padding(6).background(.black.opacity(0.9), in: Circle()).padding(8)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected ? palette.cyan : .white)
+                    Spacer(minLength: 4)
+                    if showClipDurations {
+                        Text(durationLabel(clip.duration_seconds)).font(.caption.monospacedDigit())
+                            .padding(5).background(.black.opacity(0.65), in: Capsule())
+                    }
                 }
-            }
-            .overlay(alignment: .topTrailing) {
-                if showClipDurations {
-                    Text(durationLabel(clip.duration_seconds)).font(.caption.monospacedDigit())
-                        .foregroundStyle(.white).padding(5).background(.black.opacity(0.9), in: Capsule()).padding(8)
+                if clip.width > 0, clip.height > 0 {
+                    HStack(spacing: 6) {
+                        RoundedRectangle(cornerRadius: 3)
+                            .strokeBorder(.white.opacity(0.82), lineWidth: 1.5)
+                            .aspectRatio(CGFloat(clip.width) / CGFloat(clip.height), contentMode: .fit)
+                            .frame(width: 26, height: 22)
+                        Text("\(clip.width) × \(clip.height)").font(.caption2.monospacedDigit())
+                    }
                 }
+                Text(clip.name).font(.subheadline.weight(.semibold))
+                    .lineLimit(videoTypeSize.isAccessibilitySize ? nil : 2)
             }
+            .padding(10)
+            .frame(maxWidth: .infinity, minHeight: compactClipCards ? 86 : 116, alignment: .leading)
+            .foregroundStyle(.white)
+            .background(LinearGradient(colors: [clipColor(clip).opacity(0.46), Color.black.opacity(0.94)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing).background(Color.black))
             .clipShape(shape)
-            .overlay { shape.strokeBorder(selected ? palette.lime : palette.border, lineWidth: selected ? 2 : 1) }
+            .overlay { shape.strokeBorder(selected ? palette.cyan : palette.border, lineWidth: selected ? 2 : 1) }
+            .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.16), value: selected)
             .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(clip.name), \(durationLabel(clip.duration_seconds))")
+        .accessibilityLabel("\(clip.name), \(durationLabel(clip.duration_seconds))" +
+                            (clip.width > 0 && clip.height > 0 ? ", \(clip.width) gange \(clip.height) pixels" : ""))
         .accessibilityValue(selected ? "Valgt" : "Ikke valgt")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .disabled(model.busy || (!selected && model.selected.count >= (model.capabilities?.limit ?? 0)))
@@ -206,6 +213,7 @@ struct VideoClipList: View {
 }
 
 func durationLabel(_ seconds: Double) -> String {
+    guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return "–:––" }
     let value = max(0, Int(seconds.rounded()))
     return String(format: "%d:%02d", value / 60, value % 60)
 }

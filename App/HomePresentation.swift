@@ -74,7 +74,7 @@ extension Home {
             refreshQueueBadge()
             openShortcut()
         }
-        .modifier(WorkLinks(open: openWorkLink))
+        .modifier(WorkLinks(open: openWorkLink, api: studioAPI))
         .onChange(of: shortcut) { openShortcut() }
         .onReceive(NotificationCenter.default.publisher(for: PCChatOutbox.didChange)) { _ in refreshQueueBadge() }
         .onChange(of: phase, initial: true) { _, value in
@@ -95,7 +95,13 @@ extension Home {
         }
         // Navigation only. A URL can never approve a request or control a receiver.
         guard !privateStudioPresented, url.user == nil, url.password == nil, url.port == nil,
-              let host = url.host, url.path.isEmpty, url.query == nil, url.fragment == nil else { return nil }
+              let host = url.host, url.query == nil, url.fragment == nil else { return nil }
+        if host == "song", !url.path.isEmpty {
+            guard !model.isDemo, let id = UUID(uuidString: String(url.path.dropFirst())),
+                  url.absoluteString.lowercased() == "fadedai://song/" + id.uuidString.lowercased() else { return nil }
+            return songDestination(id)
+        }
+        guard url.path.isEmpty else { return nil }
         switch host {
         case "video": openVideoJobs()
         case "code": selectSpace(.library)
@@ -105,7 +111,7 @@ extension Home {
             switch host {
             case "cast": CastLibraryBridge.showControls(); selectSpace(.entertainment)
             case "assistant-work": return .tasks
-            case "song": selectSpace(.music)
+            case "song": return .studio
             case "image": if !showOfflineStudio { openStudio(.images) }
             case "local-video": return .video
             default: showPhoneModels = true
@@ -113,6 +119,24 @@ extension Home {
         default: break
         }
         return nil
+    }
+
+    private func songDestination(_ id: UUID) -> WorkLinks.Sheet {
+        let phone = PhoneSongStudio.shared
+        let local = phone.songs.first { $0.id == id } ?? SongLibrary().storedJob(SongLibrary.trackID(id))
+        if local != nil || phone.generatingSongID == id {
+            return .song(.init(id: id, title: local?.title ?? "Din sang", pcTarget: nil, snapshot: local))
+        }
+        // Keep the intended target while reconnecting. The sheet only receives
+        // studioAPI once connected, and SongResultView checks its queue ID.
+        guard renderActivityPairing != nil, let api = model.api as? LiveAPI else { return .missingSong }
+        let session = SongStudioSession.shared
+        let target = api.queueTargetID
+        let known = session.connectionID == target ? session.catalog?.jobs.first(where: { $0.id == id }) : nil
+        let pending = session.pendingPCSubmission
+        guard known != nil || (pending?.targetID == target && pending?.receipt.id == id) ||
+                RenderLiveActivity.shared.hasPCSong(id, pairing: renderActivityPairing) else { return .missingSong }
+        return .song(.init(id: id, title: known?.title ?? "Din sang", pcTarget: target, snapshot: known))
     }
 
     private func teamRoster(close: (() -> Void)?) -> some View {
@@ -451,7 +475,7 @@ extension Home {
     }
 
     func showPrivateSessionNotice() {
-        studioToast = StudioToast(text: "Privat session afsluttet og slettet.")
+        studioToast = StudioToast(text: "Privat studie er lukket.")
     }
 
     private var renderActivityKey: String {

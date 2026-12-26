@@ -55,12 +55,20 @@ struct ClaudeProactivitySettingsView: View {
     var body: some View {
         List {
             Section("Uopfordrede meldinger") {
-                Toggle("Tillad uopfordrede meldinger", isOn: $settings.unsolicitedEnabled)
-                Toggle("Fund fra vagter (fx pris- eller sideændringer)", isOn: $settings.watchFindings)
+                Toggle(isOn: $settings.unsolicitedEnabled) {
+                    MuseControlLabel(title: "Tillad beskeder fra din AI", icon: "bell")
+                }
+                Toggle(isOn: $settings.watchFindings) {
+                    MuseControlLabel(title: "Pris- og sideændringer", icon: "cart")
+                }
                     .disabled(!settings.unsolicitedEnabled)
-                Toggle("Forberedte udkast, der venter på dit ja", isOn: $settings.preparedDrafts)
+                Toggle(isOn: $settings.preparedDrafts) {
+                    MuseControlLabel(title: "Udkast til godkendelse", icon: "tray.full")
+                }
                     .disabled(!settings.unsolicitedEnabled)
-                Toggle("Påmindelser om dine mål", isOn: $settings.goalReminders)
+                Toggle(isOn: $settings.goalReminders) {
+                    MuseControlLabel(title: "Påmindelser om mål", icon: "pencil.line")
+                }
                     .disabled(!settings.unsolicitedEnabled)
                 Text("Ting, der ikke findes noget nyt om, meldes aldrig. Tavshed er standard.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -467,8 +475,12 @@ struct ClaudePreparedResultsView: View {
     var body: some View {
         List {
             Section("Sådan virker det") {
-                Text("Når en vagt finder noget, eller baggrundsarbejde forbereder noget, lander det færdige resultat her — ikke bare en melding. Ved hvert resultat står præcis, hvad et ja gælder: hvilken bot, hvilken handling, hvilket indhold, hvilken modtager og hvor længe forslaget gælder. Et ja afleverer forslaget til appens godkendelsesvej — herfra sendes, slettes eller bestilles der aldrig direkte.")
-                    .font(.callout).foregroundStyle(.secondary)
+                Label("Et ja sender forslaget til godkendelse. Intet sendes, slettes eller bestilles direkte her.", systemImage: "lock.shield")
+                    .font(.callout)
+                MusePanel("Hvad skal jeg tjekke?", icon: "list.bullet.clipboard") {
+                    Text("Tjek bot, handling, indhold, modtager og udløbstid, før du svarer.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if !settings.unsolicitedEnabled {
                     Label("Uopfordrede meldinger er slået fra under Proaktivitet.", systemImage: "bell.slash")
                         .font(.caption).foregroundStyle(.orange)

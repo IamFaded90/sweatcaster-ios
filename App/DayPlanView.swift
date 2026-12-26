@@ -52,7 +52,7 @@ import SwiftUI
                 weekHeader.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 if let request, calendar.isDate(request.day, inSameDayAs: draft.day) {
                     Section {
-                        DisclosureGroup("Din besked") {
+                        MusePanel("Din besked", icon: "pencil") {
                             Text(request.text).textSelection(.enabled)
                         }
                         Text(request.tasks.isEmpty ? "Tilføj opgaverne med varighed nedenfor." : "Tjek navn og varighed. Opgaver med samme navn beholder tiden fra kladden.")
@@ -117,7 +117,7 @@ import SwiftUI
     }
     private var timeControls: some View {
         Section {
-            DisclosureGroup("Tidsrum og pauser", isExpanded: $editingWindow) {
+            MusePanel("Tidsrum og pauser", icon: "clock", isExpanded: $editingWindow) {
                 DatePicker("Dag", selection: Binding(get: { draft.day }, set: changeDay), displayedComponents: .date).disabled(loading)
                 DatePicker("Fra", selection: $draft.start, displayedComponents: .hourAndMinute).disabled(loading)
                 DatePicker("Til", selection: $draft.end, displayedComponents: .hourAndMinute).disabled(loading)

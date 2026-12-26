@@ -16,7 +16,11 @@ enum ExperimentalVillageGate {
         let defaults = UserDefaults.standard
         guard available, defaults.bool(forKey: AppStorageKeys.villageExperimentalEnabled) else { return }
         let existing = completed(from: defaults.string(forKey: AppStorageKeys.villageExperimentalJobs) ?? "")
-        let observed = Set(existing.union(ids).sorted().prefix(201))
+        var observed = existing
+        for id in ids where observed.count < 201 {
+            guard !id.isEmpty, !id.contains(",") else { continue }
+            observed.insert(id)
+        }
         if observed != existing {
             defaults.set(observed.sorted().joined(separator: ","), forKey: AppStorageKeys.villageExperimentalJobs)
         }
@@ -195,7 +199,7 @@ struct ExperimentalVillageView: View {
             FadedDetailText("\(schedule.activity) · \(schedule.mood) · Energi \(level)/100")
             if let partner = partner(for: bot) { FadedDetailText("Makker i simulationen: \(partner.name)") }
             if let latest = events[bot.id], !latest.isEmpty, eventDay == Calendar.current.startOfDay(for: date) {
-                DisclosureGroup("Dagens simulerede minder") {
+                MusePanel("Dagens simulerede minder", icon: "house.lodge") {
                     ForEach(Array(latest.enumerated()), id: \.offset) { event in FadedDetailText(event.element) }
                 }
             }

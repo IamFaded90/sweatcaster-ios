@@ -83,7 +83,19 @@ class RemoteDesktop:
         if row["closing"] or row["pc"].connectionState != "connected": return
         try:
             if not isinstance(raw, str) or len(raw) > 8000: raise ValueError("Handlingen er for stor.")
-            action = self.desktop.validate_input(json.loads(raw))
+            payload = json.loads(raw)
+            request_id = None
+            if isinstance(payload, dict) and "requestID" in payload:
+                request_id = payload["requestID"]
+                if (set(payload) != {"requestID", "input"} or type(request_id) is not int
+                        or not row.get("last_review_id", 0) < request_id <= 9007199254740991):
+                    raise ValueError("Ugyldig eller gentaget godkendelse.")
+                payload = payload["input"]
+            action = self.desktop.validate_input(payload)
+            if request_id is not None:
+                # The ordered WebRTC stream uses increasing review IDs. Reserve
+                # before queueing so duplicates cannot enter during execution.
+                row["last_review_id"] = request_id
             release = action["type"] in {"release", "up"}
             if release:
                 action = {"type": "release"}
@@ -94,7 +106,7 @@ class RemoteDesktop:
             if len(row["events"]) >= 90 and not release: raise ValueError("For mange handlinger. Slip skærmen og prøv igen.")
             row["events"].append(now)
             if len(row["pending"]) >= 4 and not release: raise ValueError("PC’en er ved at udføre en handling.")
-            task = asyncio.create_task(self._input(row, channel, action, row["input_task"]))
+            task = asyncio.create_task(self._input(row, channel, action, row["input_task"], request_id))
             row["input_task"] = task
             if release: row["release_task"] = task
             row["pending"].add(task)
@@ -102,14 +114,27 @@ class RemoteDesktop:
         except (ValueError, TypeError):
             if channel.readyState == "open": channel.send(json.dumps({"error": "Handlingen kunne ikke udføres. Prøv igen."}))
 
-    async def _input(self, row, channel, action, previous):
+    async def _input(self, row, channel, action, previous, request_id=None):
         try:
             if previous: await asyncio.shield(previous)
             if row["closing"]: return
+            if row["pc"].connectionState != "connected" and action["type"] != "release": return
             await asyncio.to_thread(row["input"].perform, action)
         except Exception:
             await asyncio.to_thread(row["input"].release)
-            if channel.readyState == "open": channel.send(json.dumps({"error": "Windows afviste handlingen. PC’en kan være låst."}))
+            reply = {"error": "Windows afviste handlingen. PC’en kan være låst."}
+            if request_id is not None:
+                reply.update(requestID=request_id, inputAccepted=False)
+        else:
+            if request_id is None: return
+            # Input delivery only. The remote application may still reject a click.
+            reply = {"requestID": request_id, "inputAccepted": True}
+        if not row["closing"] and channel.readyState == "open":
+            try:
+                channel.send(json.dumps(reply))
+            except Exception:
+                # A lost acknowledgement must never replay the input.
+                return
 
     async def _watch(self, sid):
         try:

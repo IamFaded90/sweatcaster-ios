@@ -50,7 +50,7 @@ import UIKit
                             TextField("Hvad leder du efter? Fx grøn lænestol i velour", text: $hunt.query, axis: .vertical)
                                 .lineLimit(2...4).textFieldStyle(.fadedTask)
                             if !hunt.observations.isEmpty {
-                                DisclosureGroup("Forslaget fra billedet") { Text(hunt.observations).font(.caption).textSelection(.enabled) }
+                                MusePanel("Forslaget fra billedet", icon: "camera") { Text(hunt.observations).font(.caption).textSelection(.enabled) }
                             }
                             FadedPrimaryButton(photo == nil ? "Find produkter" : "Find det markerede", icon: "sparkle.magnifyingglass") { search() }
                                 .disabled(!loaded || busy || picking || (photo == nil && hunt.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
@@ -114,7 +114,7 @@ import UIKit
                     Text(price.formatted).font(.title3.bold())
                     Text("Varepris læst \(price.checked.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
                 } else { Text("Prisen kunne ikke kontrolleres for én bestemt variant.").font(.caption).foregroundStyle(.secondary) }
-                if !match.evidence.isEmpty { DisclosureGroup("Kilde til prisen") { Text(match.evidence).font(.caption).textSelection(.enabled) } }
+                if !match.evidence.isEmpty { MusePanel("Kilde til prisen", icon: "cart") { Text(match.evidence).font(.caption).textSelection(.enabled) } }
                 Link("Åbn \(match.url.host ?? "forhandleren")", destination: match.url).frame(minHeight: 44)
                 Button("Kontrollér prisen igen", systemImage: "arrow.clockwise") { refreshPrice(match) }.frame(minHeight: 44).disabled(busy)
                 HStack {

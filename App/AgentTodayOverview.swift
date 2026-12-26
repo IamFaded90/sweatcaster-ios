@@ -154,8 +154,9 @@ import UIKit
             // samme reelle handling som hidtil lå nede i plansektionen
             // (åbn den gemte dagsplan for dagen), løftet op, ikke kopieret.
             if planLoaded, planDraftID != nil, planTasks.contains(where: { $0.receipt == nil }) {
-                Button("Fortsæt seneste opgave i dagsplanen", systemImage: "play.circle") { showPlanner = true }
-                    .frame(minHeight: 44)
+                Button { showPlanner = true } label: {
+                    MuseChoice(title: "Fortsæt din dagsplan", icon: "sun.max", height: 75)
+                }.buttonStyle(MusePress())
             }
             if let nextAction { nextActionCard(nextAction) }
             DayPlanEntry(owner: ownerID)
@@ -176,9 +177,11 @@ import UIKit
                 }
                 .frame(minHeight: 44)
             }
-            Button("Opdatér dagsoversigten", systemImage: "arrow.clockwise") {
+            Button {
                 refreshID = UUID()
-            }
+            } label: {
+                MuseControlLabel(title: "Opdatér dagsoversigten", icon: "calendar")
+            }.buttonStyle(MusePress())
             .disabled(requestingAccess != nil)
             .frame(minHeight: 44)
         }

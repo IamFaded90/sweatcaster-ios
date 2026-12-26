@@ -47,7 +47,7 @@ import VisionKit
                             }
                         }
                         if let first = result.pages.first, let image = UIImage(data: first.photo) { Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Første scannede side") }
-                        DisclosureGroup("Genkendt tekst · \(result.pages.count) sider") { Text(result.text).textSelection(.enabled) }
+                        MusePanel("Genkendt tekst · \(result.pages.count) sider", icon: "photo") { Text(result.text).textSelection(.enabled) }
                         ForEach(Array(ScanDocument.amounts(in: result.text).enumerated()), id: \.offset) { _, amount in
                             VStack(alignment: .leading, spacing: 4) { Text("Muligt totalbeløb: \(amount.value)").font(.headline); Text("“\(amount.quote)”").font(.caption) }
                         }

@@ -42,7 +42,7 @@ import SwiftUI
                                 if !AgentInternetTools.phoneAvailable { ComposioCloudSetup(api: api) }
                             } else {
                                 Text(journey.subject).font(.headline)
-                                DisclosureGroup("Ordren, jeg bruger") { Text(journey.orderText).font(.caption).textSelection(.enabled) }
+                                MusePanel("Ordren, jeg bruger", icon: "pencil") { Text(journey.orderText).font(.caption).textSelection(.enabled) }
                             }
                         }
                     }

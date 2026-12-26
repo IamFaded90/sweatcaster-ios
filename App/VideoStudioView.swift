@@ -30,7 +30,9 @@ extension Home {
                 .toolbarBackground(.hidden, for: .navigationBar)
                 .background { FadedBackground(variant: .standard) }
                 .safeAreaInset(edge: .top, spacing: 0) { videoPageBar }
-                .safeAreaInset(edge: .bottom, spacing: 0) { videoBottomBar }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if videoPage == .recipe || !model.selected.isEmpty { videoBottomBar }
+                }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         if openVideoFolder != nil {
@@ -63,14 +65,23 @@ extension Home {
                     clipSelectionSummary
                     videoFolderScreen(folder)
                 } else {
-                    if !model.isDemo { StudioRecentClips() }
+                    if !model.isDemo, !savedVideos.isEmpty {
+                        SavedVideoStage(files: savedVideos, active: space == .gallery && !showSavedVideos && media == nil,
+                                        openLibrary: { reloadSavedVideos(); showSavedVideos = true }) {
+                            videoQueueSpotlight
+                        }
+                    } else { videoQueueSpotlight }
                     videoStudioHeader
+                    if !model.isDemo { StudioRecentClips(compact: true) }
                     clipSection
                 }
             }
+            .onAppear { if !model.isDemo { reloadSavedVideos() } }
+            .onChange(of: showSavedVideos) { if !showSavedVideos && !model.isDemo { reloadSavedVideos() } }
             .refreshable { await refreshVideoStudio() }
         case .recipe:
             videoSection {
+                videoStudioHeader
                 moodSection
             }
             .refreshable { await model.refresh() }
@@ -153,7 +164,8 @@ extension Home {
     }
 
     private func openVideoRecipe() {
-        selectedGameFolder = nil
+        // The folder belongs to Projects. Keep it for Back from Create and Queue.
+        // openVideoFolder revalidates it against the current PC when we return.
         videoPage = .recipe
     }
 
@@ -202,9 +214,13 @@ extension Home {
             NavigationLink {
                 PCVideoGenerationView(api: model.api as? LiveAPI, initialPrompt: "", showsVeoLink: false)
             } label: {
-                Label("Skab med AI", systemImage: "video.badge.plus").frame(maxWidth: .infinity)
+                MuseIllustratedHeader("Skab med AI", pose: .video)
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "video.badge.plus").font(.title2).foregroundStyle(.white)
+                            .padding(12).background(.black.opacity(0.65), in: Circle()).padding(10)
+                    }
             }
-            .buttonStyle(FadedButtonStyle(kind: .primary))
+            .buttonStyle(MusePress())
         }
         .foregroundStyle(palette.text)
         .padding(FadedSpacing.l)
@@ -289,12 +305,41 @@ extension Home {
             [GridItem(.adaptive(minimum: 118), alignment: .leading)]
         return LazyVGrid(columns: columns, alignment: .leading, spacing: FadedSpacing.s) {
             ForEach(Mood.allCases.filter(videoMoods.contains)) { mood in
-                FadedChip(mood.title, accent: palette.lime, selected: availableVideoMood == mood) {
-                    if model.isDemo { selectedVideoMood = mood }
-                    else { model.rememberVideoMood(mood) }
-                }.disabled(model.busy)
+                moodChoice(mood)
             }
         }
+    }
+
+    private func moodChoice(_ mood: Mood) -> some View {
+        let art: MuseTool = switch mood {
+        case .roast: .mic
+        case .hype: .rock
+        case .sweaty: .headphones
+        case .funnyNPC: .pop
+        }
+        let title: String = switch mood {
+        case .roast: "Drilsk"
+        case .hype: "Fuld energi"
+        case .sweaty: "Intens"
+        case .funnyNPC: "Fjollet"
+        }
+        let chosen = availableVideoMood == mood
+        return MusicPictureButton(title: title, art: art, symbol: "video", height: 96) {
+            if model.isDemo { selectedVideoMood = mood }
+            else { model.rememberVideoMood(mood) }
+        }
+        .overlay {
+            if chosen { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.iris, lineWidth: 3).allowsHitTesting(false) }
+        }
+        .overlay(alignment: .topTrailing) {
+            if chosen {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.white, .black)
+                    .padding(8).accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityValue(mood.title)
+        .disabled(model.busy)
     }
 
     private var commentaryOptions: some View {
@@ -333,23 +378,43 @@ extension Home {
             Label("Billedformat · 9:16", systemImage: "aspectratio")
                 .font(FadedTypography.section)
                 .accessibilityAddTraits(.isHeader)
-            if videoTypeSize.isAccessibilitySize {
-                framingPicker(crop).pickerStyle(.menu).frame(minHeight: 44)
-            } else {
-                framingPicker(crop).pickerStyle(.segmented).frame(minHeight: 44)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: videoTypeSize.isAccessibilitySize ? 210 : 120), spacing: 12)]) {
+                framingChoice(.auto, "Hele klippet", crop)
+                framingChoice(.center, "Fyld skærmen", crop)
             }
-            FadedDetailText(model.options.crop_mode == .auto
-                            ? "Hele klippet vises i midten. Sløret baggrund fylder pladsen omkring det."
-                            : "Midten af klippet zoomes ind og fylder hele skærmen. Siderne beskæres.")
         }
         .disabled(model.busy)
     }
 
-    private func framingPicker(_ crop: Binding<Crop>) -> some View {
-        Picker("Billedformat", selection: crop) {
-            Text("Hele klippet").tag(Crop.auto)
-            Text("Fyld skærmen").tag(Crop.center)
+    private func framingChoice(_ value: Crop, _ title: String, _ selection: Binding<Crop>) -> some View {
+        let active = selection.wrappedValue == value
+        let image = palette.isDark ? MusePlace.video.darkArtwork : MusePlace.video.artwork
+        return Button {
+            selection.wrappedValue = value
+        } label: {
+            VStack(spacing: 8) {
+                Color.clear.frame(width: 81, height: 144)
+                    .overlay {
+                        if let image {
+                            image.resizable().scaledToFill().blur(radius: value == .auto ? 8 : 0)
+                        } else { Image(systemName: "film").font(.title2) }
+                    }
+                    .overlay {
+                        if value == .auto, let image {
+                            image.resizable().scaledToFill().frame(width: 81, height: 46).clipped()
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(alignment: .topTrailing) {
+                        if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(.white, .black).padding(5) }
+                    }
+                Text(title).font(.subheadline.weight(.semibold))
+            }
+            .padding(10).frame(maxWidth: .infinity)
+            .fadedGlassSurface(radius: 16, border: active ? palette.iris : palette.border)
         }
+        .buttonStyle(MusePress()).accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityHint(value == .auto ? "Hele billedet med sløret baggrund." : "Beskær siderne og fyld skærmen.")
     }
 
     private func advanced(_ options: Binding<Options>) -> some View {
@@ -449,7 +514,9 @@ extension Home {
                 onScreenAppeared?(.videoFolders)
                 guard onVideoFoldersAppeared?(id) == true else { return }
                 Task { @MainActor in
-                    guard openVideoFolder == nil, availableVideoFolders.contains(where: { $0.id == id }) else { return }
+                    guard videoPage == .clips, space == .gallery, selectedModuleTab == nil,
+                          !privateStudioPresented, openVideoFolder == nil,
+                          availableVideoFolders.contains(where: { $0.id == id }) else { return }
                     showVideoFolder(id)
                 }
             }
@@ -489,6 +556,7 @@ extension Home {
     }
 
     func refreshVideoStudio() async {
+        if !model.isDemo { reloadSavedVideos() }
         guard catalogLoading == nil, pageLoading == nil else { return }
         videoStartNotice = nil
         await model.refresh()

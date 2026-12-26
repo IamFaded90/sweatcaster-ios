@@ -4,6 +4,192 @@ import Combine
 import SwiftUI
 import UIKit
 
+struct SavedVideoStage<Queue: View>: View {
+    let files: [URL]
+    let active: Bool
+    let openLibrary: () -> Void
+    @ViewBuilder let queue: () -> Queue
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var selected: URL?
+    @State private var player: AVPlayer?
+    private var file: URL? { selected.flatMap { files.contains($0) ? $0 : nil } ?? files.first }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let file, let player, (player.currentItem?.asset as? AVURLAsset)?.url == file {
+                VStack(alignment: .leading, spacing: 6) {
+                    VideoPlayer(player: player)
+                        .aspectRatio(1.37, contentMode: .fit)
+                        .focusVideoPlayback(player)
+                        .clipShape(RoundedRectangle(cornerRadius: FadedRadius.media))
+                        .overlay { RoundedRectangle(cornerRadius: FadedRadius.media).strokeBorder(palette.border).allowsHitTesting(false) }
+                        .accessibilityLabel(SavedVideoLabel.title(file))
+                    StudioFrameTimeline(file: file, player: player)
+                }.id(file)
+            }
+            queue()
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+            layout {
+                Text("Projekter").font(FadedTypography.section).frame(maxWidth: .infinity, alignment: .leading)
+                Button("Vis og slet", systemImage: "folder", action: openLibrary)
+                    .frame(minHeight: 44)
+                    .accessibilityHint("Åbn biblioteket for at se eller slette videoer")
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(files, id: \.self) { url in
+                        Button { selected = url } label: {
+                            DashboardVideoCard(file: url)
+                                .frame(width: typeSize.isAccessibilitySize ? 248 : 164)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: FadedRadius.card)
+                                        .strokeBorder(file == url ? palette.cyan : Color.clear, lineWidth: 2)
+                                }
+                        }
+                        .buttonStyle(MusePress())
+                        .accessibilityAddTraits(file == url ? .isSelected : [])
+                        .accessibilityHint("Vis videoen i afspilleren")
+                    }
+                }.padding(.vertical, 3)
+            }
+            if let file, let player, (player.currentItem?.asset as? AVURLAsset)?.url == file {
+                StudioClipTransferButton(url: file, title: SavedVideoLabel.title(file), onPause: { player.pause() })
+                    .id(file)
+            }
+        }
+        .onChange(of: file, initial: true) { preparePlayer() }
+        .onChange(of: active) { preparePlayer() }
+        .onAppear { if player == nil { preparePlayer() } }
+        .onChange(of: phase) { if phase != .active { player?.pause() } }
+        .onDisappear { player?.pause(); player = nil }
+    }
+    private func preparePlayer() {
+        player?.pause()
+        guard active, let file, (try? LocalFileStore.checkedFileSize(file, maximumBytes: Int.max)) != nil else {
+            player = nil
+            return
+        }
+        if (player?.currentItem?.asset as? AVURLAsset)?.url != file { player = AVPlayer(url: file) }
+    }
+}
+
+/// Read only the active, local movie. No thumbnails or temporary files persist.
+struct StudioFrameTimeline: View {
+    let file: URL
+    let player: AVPlayer
+    private struct Shot: Identifiable {
+        let id: Int
+        let time: Double
+        let image: UIImage
+    }
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    @State private var frames: [Shot] = []
+    @State private var duration = 0.0
+    @State private var position = 0.0
+    @State private var dragging = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if duration > 0 {
+                ViewThatFits(in: .horizontal) {
+                    HStack { stamp(position); scrubber.frame(minWidth: 96); stamp(duration) }
+                    VStack { HStack { stamp(position); Spacer(); stamp(duration) }; scrubber }
+                }
+                if !frames.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) { step(false); strip; step(true) }
+                        ScrollView(.horizontal, showsIndicators: false) { strip }
+                    }
+                }
+            }
+        }
+        .task(id: file) { await loadFrames() }
+        .onReceive(Timer.publish(every: 0.3, on: .main, in: .common).autoconnect()) { _ in
+            guard !dragging, duration > 0, phase == .active else { return }
+            let time = player.currentTime().seconds
+            if time.isFinite { position = min(duration, max(0, time)) }
+        }
+    }
+
+    private func stamp(_ value: Double) -> some View {
+        Text(label(value)).font(.caption.monospacedDigit()).fixedSize()
+    }
+    private func label(_ value: Double) -> String {
+        String(format: "%02d:%02d", Int(value) / 60, Int(value) % 60)
+    }
+    private var scrubber: some View {
+        Slider(value: $position, in: 0...max(duration, 0.001), onEditingChanged: { editing in
+            dragging = editing
+            if editing { player.pause() } else { seek(position) }
+        })
+        .tint(palette.cyan)
+        .accessibilityLabel("Tid i videoen")
+        .accessibilityValue("\(label(position)) af \(label(duration))")
+        .accessibilityAdjustableAction { direction in
+            seek(position + (direction == .increment ? 1 : -1))
+        }
+    }
+
+    private var current: Int? {
+        frames.min { abs($0.time - position) < abs($1.time - position) }?.id
+    }
+    private var strip: some View {
+        HStack(spacing: 4) {
+            ForEach(frames) { frame in
+                let selected = current == frame.id
+                Button { seek(frame.time) } label: {
+                    Color.clear.frame(minWidth: 44, maxWidth: .infinity, minHeight: 56, maxHeight: 56)
+                        .overlay { Image(uiImage: frame.image).resizable().scaledToFill() }
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .overlay { RoundedRectangle(cornerRadius: 9)
+                            .strokeBorder(selected ? palette.cyan : palette.border, lineWidth: selected ? 3 : 1) }
+                        .animation(calm || reduceMotion ? nil : .easeInOut(duration: 0.15), value: selected)
+                }
+                .buttonStyle(MusePress())
+                .accessibilityLabel("Gå til \(label(frame.time))")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+    private func step(_ forward: Bool) -> some View {
+        let target = forward ? frames.first { $0.time > position + 0.02 } : frames.last { $0.time < position - 0.02 }
+        return Button { if let target { seek(target.time) } } label: {
+            Image(systemName: forward ? "chevron.right" : "chevron.left").frame(width: 44, height: 46)
+        }.disabled(target == nil).accessibilityLabel(forward ? "Næste udsnit" : "Forrige udsnit")
+    }
+    private func seek(_ seconds: Double) {
+        player.pause()
+        position = min(duration, max(0, seconds))
+        player.seek(to: CMTime(seconds: position, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+    private func loadFrames() async {
+        guard file.isFileURL, let asset = player.currentItem?.asset as? AVURLAsset, asset.url.standardizedFileURL == file.standardizedFileURL,
+              let length = try? await asset.load(.duration), length.seconds.isFinite,
+              length.seconds > 0, length.seconds < Double(Int.max), !Task.isCancelled else { return }
+        duration = length.seconds
+        frames = []
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 200, height: 156)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.1, preferredTimescale: 600)
+        for index in 0..<5 {
+            guard !Task.isCancelled else { return }
+            let time = CMTime(seconds: duration * Double(index) / 5, preferredTimescale: 600)
+            if let shot = try? await generator.image(at: time), !Task.isCancelled,
+               shot.actualTime.seconds.isFinite {
+                frames.append(Shot(id: index, time: shot.actualTime.seconds, image: UIImage(cgImage: shot.image)))
+            }
+        }
+    }
+}
+
 struct PCVideoReview: Decodable {
     struct Line: Decodable {
         let start: Double
@@ -109,7 +295,16 @@ struct PCVideoReview: Decodable {
                 FadedDetailText("Ret replikkerne. Ryd tekstfeltet for at fjerne en replik.")
                 ForEach(lines.indices, id: \.self) { index in
                     VStack(alignment: .leading, spacing: 8) {
-                        FadedFieldLabel("Replik \(index + 1) · \(review.lines[index].start.formatted(.number.precision(.fractionLength(1)))) sek.")
+                        if review.lines.indices.contains(index) {
+                            let start = review.lines[index].start
+                            let title = "Replik \(index + 1) · \(start.formatted(.number.precision(.fractionLength(1)))) sek."
+                            if let player, previewedLines == transcript, start.isFinite, start >= 0 {
+                                Button(title, systemImage: "play.circle") {
+                                    player.pause()
+                                    player.seek(to: CMTime(seconds: Double(start), preferredTimescale: 600))
+                                }.frame(minHeight: 44).accessibilityHint("Gå til replikken i videoprøven")
+                            } else { FadedFieldLabel(title) }
+                        }
                         TextField("Replik \(index + 1)", text: $lines[index], axis: .vertical)
                             .lineLimit(2...4)
                             .textFieldStyle(.fadedTask)
@@ -123,6 +318,7 @@ struct PCVideoReview: Decodable {
                 VideoPlayer(player: player).frame(height: 360)
                     .focusVideoPlayback(player)
                     .clipShape(.rect(cornerRadius: FadedRadius.card))
+                if let file { StudioFrameTimeline(file: file, player: player).id(file) }
             } else if review.previewReady, review.previewLines == transcript {
                 FadedSecondaryButton("Åbn videoprøven", icon: "play.rectangle") {
                     let draft = lines
@@ -494,6 +690,7 @@ struct Preview: View {
                         .focusVideoPlayback(player)
                     if inspectionTitle == nil { managedPlaybackControls(player) }
                     if inspectionTitle == nil, !media.demo {
+                        StudioFrameTimeline(file: media.url, player: player).id(media.url)
                         VideoVisualQualityReview(url: media.url, prompt: nil, onSeek: { seconds in
                             player.pause()
                             player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),

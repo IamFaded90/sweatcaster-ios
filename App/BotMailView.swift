@@ -125,7 +125,7 @@ private struct AgentEmailContent: View {
                 }.disabled(loading)
                 messagesView
                 if request != .signup {
-                    DisclosureGroup("Tilmeld med denne adresse") { siteControls }
+                    MusePanel("Tilmeld med denne adresse", icon: "envelope") { siteControls }
                 }
             }
             if loading { ProgressView("Henter fra PC’en…") }
@@ -557,7 +557,7 @@ struct MailAppointmentState: Decodable, Sendable {
                         Label("Søg, læs og skriv mail", systemImage: "envelope")
                     }
                 } else {
-                    NavigationLink("Gmail på iPhone") { GmailReadView(api: nil, onUse: nil) }
+                    MuseRoute("Gmail på iPhone", icon: "envelope") { GmailReadView(api: nil, onUse: nil) }
                 }
             }.musePageSurface()
             .navigationTitle("Gmail · \(bot.name)")

@@ -43,21 +43,33 @@ extension Home {
         }
         .frame(maxWidth: 570)
         .padding(.horizontal, FadedSpacing.m).padding(.bottom, FadedSpacing.xs)
-        .sheet(isPresented: $showMoreDestinations, onDismiss: openMoreDestination) {
-            FadedMoreScreen(modules: visibleModuleTarget == nil ? [] : moduleTabs,
-                            api: studioAPI, lookPreset: lookPresetBinding,
-                            startInStudio: showCreativeStudioShortcut, demo: model.isDemo) { destination in
-                pendingMoreDestination = destination
-                showMoreDestinations = false
-            }
+    }
+
+    // Keep the current menu underneath modal destinations. A tab change instead
+    // retains its exact route in Home's own back stack.
+    var moreLayer: some View {
+        FadedMoreScreen(modules: visibleModuleTarget == nil ? [] : moduleTabs,
+                        api: studioAPI, lookPreset: lookPresetBinding,
+                        startInStudio: $showCreativeStudioShortcut, demo: model.isDemo,
+                        snapshot: moreSnapshot, close: closeMoreLayer) { destination, snapshot in
+            moreSnapshot = snapshot
+            openMoreDestination(destination)
         }
+        .background { FadedBackground() }
+        .accessibilityAddTraits(.isModal)
+    }
+
+    func closeMoreLayer() {
+        showMoreDestinations = false
+        showCreativeStudioShortcut = false
+        moreSnapshot = nil
     }
 
     private var dockSpaces: [Space] {
         [.notes, .privateChat, .gallery, .brain, .resume, .tasks, .village, .entertainment, .music, .arcade, .clips, .library]
     }
 
-    private var tabButtons: some View {
+    var settingsWheelItems: [FadedWheelItem] {
         let fixed = dockSpaces.map {
             FadedWheelItem(id: $0.rawValue, title: spaceTitle($0), icon: spaceIcon($0), canPin: $0 != .brain)
         }
@@ -68,25 +80,35 @@ extension Home {
             FadedWheelItem(id: $0.wheelID, title: $0.page.title, icon: "square.stack")
         }
         let shortcuts = [
+            FadedWheelItem(id: "create", title: "Skab", icon: "sparkles", canPin: false),
+            FadedWheelItem(id: "song-studio", title: "Sangstudie", icon: "music.mic"),
             FadedWheelItem(id: "images", title: "Billeder", icon: "photo.stack"),
             FadedWheelItem(id: "phone-ai", title: "iPhone AI", icon: "iphone"),
             FadedWheelItem(id: "attention", title: "Afventer dig", icon: "tray.full"),
             FadedWheelItem(id: "pages", title: "Pages", icon: "rectangle.3.group")
         ]
-        return FadedNavigationWheel(items: fixed + shortcuts + personalTabs + modules + [.init(id: "more", title: "Mere", icon: "ellipsis", canPin: false)],
+        return fixed + shortcuts + personalTabs + modules + [.init(id: "more", title: "Mere", icon: "ellipsis", canPin: false)]
+    }
+
+    private var tabButtons: some View {
+        let routes = settingsWheelItems
+        return SongDockPresenter(api: studioAPI) { openSong in
+            FadedNavigationWheel(items: routes,
                                     selectedID: dockSelection,
                                     homeID: Space.brain.rawValue,
                                     reduceMotion: reduceMotion || calmMotion,
                                     surfaceTint: palette.theme == .faded ? v0LookPreset?.cardColor(in: palette) : nil,
                                     showsTabs: $chooseDockTabs) { id in
-            if id == "more" { showMoreDestinations = true }
-            else if id == "create" { showCreativeStudioShortcut = true; showMoreDestinations = true }
-            else if id == "images" { openStudio(.images) }
-            else if id == "phone-ai" { showPhoneModels = true }
-            else if id == "attention" { showAttentionQueue = true }
-            else if id == "pages" { showPages = true }
-            else if let destination = Space(rawValue: id) { selectTab(destination) }
-            else { selectDynamicTab(id) }
+                if id == "more" { showMoreDestinations = true }
+                else if id == "song-studio" { openSong() }
+                else if id == "create" { showCreativeStudioShortcut = true; showMoreDestinations = true }
+                else if id == "images" { openStudio(.images) }
+                else if id == "phone-ai" { showPhoneModels = true }
+                else if id == "attention" { showAttentionQueue = true }
+                else if id == "pages" { showPages = true }
+                else if let destination = Space(rawValue: id) { selectTab(destination) }
+                else { selectDynamicTab(id) }
+            }
         }
     }
 
@@ -99,10 +121,7 @@ extension Home {
         return selectedCodeBotWheelID ?? selectedModuleTab ?? space.rawValue
     }
 
-    private func openMoreDestination() {
-        showCreativeStudioShortcut = false
-        guard let destination = pendingMoreDestination else { return }
-        pendingMoreDestination = nil
+    private func openMoreDestination(_ destination: FadedMoreDestination) {
         switch destination {
         case .chat: selectSpace(.notes)
         case .code: selectSpace(.library)
@@ -175,13 +194,33 @@ extension Home {
     }
 }
 
+private struct SongDockPresenter<Content: View>: View {
+    let api: LiveAPI?
+    let content: (@escaping () -> Void) -> Content
+    @State private var showingSong = false
+
+    var body: some View {
+        content { showingSong = true }
+            .sheet(isPresented: $showingSong) { SongStudioView(api: api) }
+    }
+}
+
 @MainActor struct WorkLinks: ViewModifier {
-    enum Sheet: String, Identifiable {
-        case tasks, video
-        var id: String { rawValue }
+    enum Sheet: Identifiable {
+        case tasks, video, studio, song(SongResultSelection), missingSong
+        var id: String {
+            switch self {
+            case .tasks: "tasks"
+            case .video: "video"
+            case .studio: "studio"
+            case .missingSong: "missing-song"
+            case .song(let selection): "song-" + selection.id.uuidString
+            }
+        }
     }
 
     let open: (URL) -> Sheet?
+    let api: LiveAPI?
     @State private var destination: Sheet?
     @State private var videoPrompt = ""
 
@@ -193,6 +232,22 @@ extension Home {
             .sheet(item: $destination, onDismiss: { videoPrompt = "" }) { sheet in
                 switch sheet {
                 case .tasks: FadedWorkDockSheet()
+                case .studio: SongStudioView(api: api)
+                case .song(let selection):
+                    NavigationStack {
+                        SongResultView(selection: selection, api: api)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("Tilbage", systemImage: "chevron.left") { destination = nil }
+                                }
+                            }
+                    }
+                case .missingSong:
+                    NavigationStack {
+                        ContentUnavailableView("Sangen er ikke tilgængelig", systemImage: "music.note",
+                            description: Text("Tjek forbindelsen til den PC, der lavede sangen. Sangen kan også være slettet."))
+                            .toolbar { Button("Tilbage") { destination = nil } }
+                    }
                 case .video:
                     NavigationStack {
                         ScrollView { PhoneVideoPanel(prompt: $videoPrompt).padding() }
@@ -432,6 +487,12 @@ enum FadedMoreDestination {
     }
 }
 
+struct MoreSnapshot {
+    let path: NavigationPath
+    let finder: String
+    let studio: Bool
+}
+
 private struct FadedMoreScreen: View {
     private enum Page: Hashable { case lookbook, powerHub, atlas, help, creativeStudio, memory, safety, vault, gmail }
 
@@ -439,7 +500,15 @@ private struct FadedMoreScreen: View {
     let demo: Bool
     let api: LiveAPI?
     @Binding var lookPreset: V0LookPreset?
-    let open: (FadedMoreDestination) -> Void
+    private let close: () -> Void
+    @Binding private var studioShortcut: Bool
+    @State private var startInStudio: Bool
+    private let route: (FadedMoreDestination, MoreSnapshot) -> Void
+    private var open: (FadedMoreDestination) -> Void {
+        { destination in
+            route(destination, MoreSnapshot(path: path, finder: finder, studio: startInStudio))
+        }
+    }
     @State private var path = NavigationPath()
     @State private var projectExport: FadedProjectExport?
     @State private var exportingProjects = false
@@ -448,17 +517,23 @@ private struct FadedMoreScreen: View {
     @AppStorage("fadedai.more.compactRows") private var compactRows = false
     @State private var finder = ""
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.fadedPalette) private var palette
 
-    init(modules: [ModuleTab], api: LiveAPI?, lookPreset: Binding<V0LookPreset?>, startInStudio: Bool, demo: Bool,
-         open: @escaping (FadedMoreDestination) -> Void) {
+    init(modules: [ModuleTab], api: LiveAPI?, lookPreset: Binding<V0LookPreset?>, startInStudio: Binding<Bool>, demo: Bool,
+         snapshot: MoreSnapshot?, close: @escaping () -> Void,
+         open: @escaping (FadedMoreDestination, MoreSnapshot) -> Void) {
         self.demo = demo
         self.modules = modules
         self.api = api
         _lookPreset = lookPreset
-        if startInStudio { _path = State(initialValue: NavigationPath([Page.creativeStudio])) }
-        self.open = open
+        self.close = close
+        _studioShortcut = startInStudio
+        _startInStudio = State(initialValue: snapshot?.studio ?? startInStudio.wrappedValue)
+        if let snapshot {
+            _path = State(initialValue: snapshot.path)
+            _finder = State(initialValue: snapshot.finder)
+        } else if startInStudio.wrappedValue { _path = State(initialValue: NavigationPath([Page.creativeStudio])) }
+        self.route = open
     }
 
     var body: some View {
@@ -475,7 +550,7 @@ private struct FadedMoreScreen: View {
                 }.listRowBackground(rowFill)
                 if finder.isEmpty {
                     Section("Genveje") {
-                        HStack(alignment: .top, spacing: 6) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), spacing: 10)], spacing: 10) {
                             tile("Gmail", "envelope", .red) { path.append(Page.gmail) }
                             tile("Film", "film", .indigo) { open(.entertainment) }
                             tile("Musik", "music.note", .pink) { open(.music) }
@@ -594,6 +669,14 @@ private struct FadedMoreScreen: View {
                 case .help: V0HelpView()
                 case .creativeStudio:
                     V0CreativeStudioView(openVideo: { open(.video) }, openImages: { open(.imageBrief($0)) }, api: api, showRecentClips: !demo)
+                        .navigationBarBackButtonHidden(startInStudio)
+                        .toolbar {
+                            if startInStudio {
+                                ToolbarItem(placement: .topBarLeading) {
+                                    Button("Tilbage", systemImage: "chevron.left", action: close)
+                                }
+                            }
+                        }
                 case .memory: FadedMemoryOverview(bots: FadedMoreScreenData.bots)
                 case .vault: PersonalVaultView()
                 case .safety:
@@ -605,8 +688,14 @@ private struct FadedMoreScreen: View {
                     Button(compactRows ? "Vis detaljer" : "Kort liste") { compactRows.toggle() }
                         .accessibilityValue(compactRows ? "Kort liste" : "Viser beskrivelser")
                 }
-                ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Tilbage", action: close) }
             }
+        }
+        // Opening Skab from Mere → Alle faner should pop back to Mere, preserving its search.
+        .onChange(of: studioShortcut) { _, requested in
+            guard requested, !startInStudio else { return }
+            path.append(Page.creativeStudio)
+            studioShortcut = false
         }
         .fileExporter(isPresented: $exportingProjects, document: projectExport,
                       contentType: FadedProjectExport.format, defaultFilename: "FadedAI-projekter") { result in
@@ -688,16 +777,25 @@ private struct FadedMoreScreen: View {
 
     private func tile(_ title: String, _ symbol: String, _ color: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 if title == "Gmail" {
-                    ComposioLogo(slug: "gmail", size: 54)
+                    ZStack {
+                        if let picture = MusePlace.buttonImage("envelope", palette: palette) {
+                            MuseThumbnail(image: picture, height: 96)
+                        }
+                        ComposioLogo(slug: "gmail", size: 38).padding(6).background(.white, in: RoundedRectangle(cornerRadius: 12))
+                    }.frame(height: 96)
+                } else if let picture = MusePlace.buttonImage(symbol, palette: palette) {
+                    MuseThumbnail(image: picture, height: 96)
                 } else {
                     Image(systemName: symbol).font(.title.bold()).foregroundStyle(.white)
                         .frame(width: 54, height: 54).background(color.gradient, in: RoundedRectangle(cornerRadius: 15))
                 }
-                Text(title).font(.footnote.weight(.medium))
-            }.frame(maxWidth: .infinity)
-        }.buttonStyle(.plain)
+                Text(title).font(.subheadline.weight(.semibold))
+            }.frame(maxWidth: .infinity).padding(6)
+                .background(rowFill, in: RoundedRectangle(cornerRadius: 18))
+                .contentShape(Rectangle())
+        }.buttonStyle(MusePress())
     }
 
     private func matches(_ title: String, _ detail: String) -> Bool {

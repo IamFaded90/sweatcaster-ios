@@ -33,11 +33,11 @@ import SwiftUI
                     if let source = job.inputSnapshot, !source.isEmpty { Text(source).textSelection(.enabled) }
                     else if job.inputFileID != nil { Text("Denne ældre opgave har ingen gemt kopi af den anvendte filversion. Den aktuelle fil er ikke bevis for det oprindelige input.").foregroundStyle(.secondary) }
                     else { Text("Opgavens tekst er inputkilden.").foregroundStyle(.secondary) }
-                    if let input = job.localInput { DisclosureGroup("Kodeværktøjets faktiske input") { Text(input).font(.system(.footnote, design: .monospaced)).textSelection(.enabled) } }
+                    if let input = job.localInput { MusePanel("Kodeværktøjets faktiske input", icon: "terminal") { Text(input).font(.system(.footnote, design: .monospaced)).textSelection(.enabled) } }
                     ForEach(job.localFiles ?? []) { file in
                         DisclosureGroup(file.name) { Text(file.text).textSelection(.enabled) }
                     }
-                    if let code = job.localCode { DisclosureGroup("Koden der blev kørt") { Text(code).font(.system(.footnote, design: .monospaced)).textSelection(.enabled) } }
+                    if let code = job.localCode { MusePanel("Koden der blev kørt", icon: "terminal") { Text(code).font(.system(.footnote, design: .monospaced)).textSelection(.enabled) } }
                     if let id = job.inputFileID, let current = snapshot.files.first(where: { $0.id == id }) { Text("Valgt fil-ID: \(id.uuidString) · aktuelt navn: \(current.name)").font(.caption) }
                 }.museRowSurface()
                 Section("Hvad er dokumenteret?") {
@@ -54,7 +54,7 @@ import SwiftUI
                     Section("Resultatet") {
                         Text(artifact.text).textSelection(.enabled)
                         ShareLink(item: artifact.text) { Label("Del resultatets tekst", systemImage: "square.and.arrow.up") }.frame(minHeight: 44)
-                        NavigationLink("Åbn og ret resultatfilen") { AgentWorkspaceFileView(file: artifact, storage: storage) }
+                        MuseRoute("Åbn og ret resultatfilen", icon: "pencil") { AgentWorkspaceFileView(file: artifact, storage: storage) }
                         if assessment.canReview {
                             Button("Lad \(bot.name) kontrollere indholdet", systemImage: "checkmark.bubble") { check() }.frame(minHeight: 44).disabled(working || !PhoneModels.isReady(model))
                             Text("En særskilt lokal modelvurdering sammenholder opgaven og de viste input-/resultatuddrag. Den er ikke en garanti for faktuel korrekthed.").font(.caption).foregroundStyle(.secondary)
@@ -93,7 +93,7 @@ import SwiftUI
                 }
                 if job.kind == .browser, job.state != .completed, job.state != .cancelled {
                     Section {
-                        NavigationLink("Åbn browseropgaven") { AgentBrowserView(bot: bot, model: model, initialJobID: job.id) }
+                        MuseRoute("Åbn browseropgaven", icon: "safari") { AgentBrowserView(bot: bot, model: model, initialJobID: job.id) }
                     }.museRowSurface()
                 } else if job.state == .running {
                     Section {
@@ -106,7 +106,7 @@ import SwiftUI
                 } else if job.state != .completed && job.state != .cancelled {
                     Section("Fortsæt arbejdet") {
                         if job.kind == .localCode, let code = job.localCode {
-                            NavigationLink("Åbn script og input igen") { AgentLocalCodeView(bot: bot, model: model, initial: job.prompt, initialRecipe: .init(name: String(job.prompt.dropFirst("Lokal kode: ".count)), code: code), initialInput: job.localInput, initialJob: job.id, linux: job.runsLinux == true, initialFiles: job.localFiles ?? [], embeddedInNavigation: true, onResult: useFile) }
+                            MuseRoute("Åbn script og input igen", icon: "terminal") { AgentLocalCodeView(bot: bot, model: model, initial: job.prompt, initialRecipe: .init(name: String(job.prompt.dropFirst("Lokal kode: ".count)), code: code), initialInput: job.localInput, initialJob: job.id, linux: job.runsLinux == true, initialFiles: job.localFiles ?? [], embeddedInNavigation: true, onResult: useFile) }
                         } else if job.kind != .shortcut, let resume {
                             Button(job.submitted ? "Kontrollér den eksisterende PC-opgave" : job.kind == .computer ? "Send til tilsluttet PC" : "Fortsæt den gemte opgave", systemImage: "arrow.clockwise") { resume(job.id); dismiss() }.frame(minHeight: 44).disabled(working)
                         } else { Text("Genveje genstartes fra arbejdsrummet efter gennemgang af deres kvittering.").font(.caption) }

@@ -55,7 +55,12 @@ import UIKit
                         }
                     }
                     if model == .fluxKlein, result != nil {
-                        FadedDetailText("Prøven leder efter en rød cirkel fra det første foto til venstre og en blå firkant fra det andet til højre.")
+                        HStack(spacing: 12) {
+                            Circle().fill(.red).frame(width: 26, height: 26)
+                            Text("Forventet motiv")
+                            Rectangle().fill(.blue).frame(width: 26, height: 26)
+                        }.accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Målet er en rød cirkel til venstre og en blå firkant til højre.")
                         if attempt == nil && !pairVerified {
                             FadedSecondaryButton(showingPair ? "Prøv med to fotos igen" : "Prøv med to fotos på iPhone", icon: "photo.on.rectangle") {
                                 if showingPair { pairSeed = UInt32.random(in: 43 ... .max) }
@@ -184,13 +189,16 @@ private struct StudioImageMemoryDetails: View {
                 if let footprint = reading.footprint {
                     LabeledContent("FadedAI bruger", value: reading.label(footprint))
                 }
-                FadedDetailText("RAM er arbejdshukommelse. iOS bestemmer, hvor meget én app må bruge, også selv om telefonen har mere RAM i alt.")
-                if reading.available >= reading.required {
-                    FadedDetailText("Der er nu nok ledig RAM til at starte prøven. Tryk Prøv igen for at teste modellen.")
-                } else {
-                    FadedDetailText("Prøv testen direkte efter en genstart af iPhone. Hvis den stadig stopper, skal appens RAM-grænse undersøges.")
+                if reading.required > 0 {
+                    ProgressView(value: min(1.0, Double(reading.available) / Double(reading.required)))
+                        .accessibilityLabel("Ledig hukommelse i forhold til prøvens minimum")
                 }
-                FadedSecondaryButton("Opdatér RAM-tal", icon: "memorychip", action: refresh)
+                if reading.available >= reading.required {
+                    FadedDetailText("Nok ledig hukommelse. Tryk Prøv igen.")
+                } else {
+                    FadedDetailText("For lidt ledig hukommelse. Prøv efter en genstart.")
+                }
+                Button(action: refresh) { MuseControlLabel(title: "Mål igen", icon: "memorychip") }.buttonStyle(MusePress())
             }
         }
     }

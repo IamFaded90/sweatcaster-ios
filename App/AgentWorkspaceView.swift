@@ -77,8 +77,7 @@ import UniformTypeIdentifiers
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 introduction
-                if typeSize.isAccessibilitySize { pagePicker.pickerStyle(.menu) }
-                else { pagePicker.pickerStyle(.segmented) }
+                pagePicker
                 if let notice = runner.notice {
                     FadedCard(size: .compact) {
                         Label(notice, systemImage: "info.circle").font(.subheadline)
@@ -217,9 +216,31 @@ import UniformTypeIdentifiers
     }
 
     private var pagePicker: some View {
-        Picker("Arbejdsrummets sektion", selection: $page) {
-            ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            ForEach(Page.allCases, id: \.self) { item in
+                Button { page = item } label: {
+                    LumiStudioTile(title: item.rawValue, symbol: item == .work ? "checklist" : item == .files ? "folder" : "hammer",
+                                   picture: pageArt(item), height: 98, selected: page == item)
+                }.buttonStyle(MusePress())
+            }
         }
+    }
+
+    private func pageArt(_ item: Page) -> Image? {
+        switch item {
+        case .work: MuseTool.office.artwork
+        case .files: MuseTool.feather.artwork
+        case .tools: palette.isDark ? MusePlace.code.darkArtwork : MusePlace.code.artwork
+        }
+    }
+
+    private func workArt(_ icon: String) -> Image? {
+        if icon == "lightbulb" { return MuseTool.dawn.artwork }
+        if icon == "doc.text.magnifyingglass" { return MuseTool.sketch.artwork }
+        if icon == "terminal" { return palette.isDark ? MusePlace.pc.darkArtwork : MusePlace.pc.artwork }
+        let place = MusePlace.illustration(for: icon) ?? .models
+        return palette.isDark ? place.darkArtwork : place.artwork
     }
 
     private var introduction: some View {
@@ -227,7 +248,6 @@ import UniformTypeIdentifiers
             VillageBotAvatar(bot: bot, size: 64, radius: 20).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 Text("\(bot.name)s arbejdsrum").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text("Fra en idé til noget, du kan bruge.").font(.subheadline).foregroundStyle(palette.secondary)
                 Label("Egne filer på din iPhone", systemImage: "iphone").font(.caption.weight(.medium))
                     .foregroundStyle(palette.isDark ? palette.lime : palette.text)
             }
@@ -256,13 +276,8 @@ import UniformTypeIdentifiers
             self.kind = kind; self.prompt = prompt
             if importFile { importing = true }
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                Image(systemName: icon).font(.title3).foregroundStyle(palette.isDark ? palette.lime : palette.text).accessibilityHidden(true)
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(palette.text)
-                Text(detail).font(.caption).foregroundStyle(palette.secondary)
-            }.frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading).padding(14)
-                .fadedGlassSurface(radius: 20)
-        }.buttonStyle(.plain).accessibilityHint("Indsætter et forslag. Du kan rette det, før opgaven starter.")
+            LumiStudioTile(title: title, symbol: icon, picture: workArt(icon), subtitle: detail, height: 136)
+        }.buttonStyle(MusePress()).accessibilityHint("Indsætter et forslag. Du kan rette det, før opgaven starter.")
     }
 
     private var composer: some View {
@@ -333,8 +348,9 @@ import UniformTypeIdentifiers
                     }.pickerStyle(.menu).frame(minHeight: 44)
                 }
             }
-            Button("Tilføj et dokument", systemImage: "paperclip") { importing = true }.disabled(documentImport != nil)
-                .frame(minHeight: 44)
+            Button { importing = true } label: {
+                MuseControlLabel(title: "Tilføj et dokument", icon: "doc.on.doc")
+            }.buttonStyle(MusePress()).disabled(documentImport != nil)
             if kind == .computer && inputFileID != nil {
                 FadedDetailText("Den valgte fils tekst sendes til din parrede PC sammen med opgaven.")
             }
@@ -357,18 +373,26 @@ import UniformTypeIdentifiers
                 Label("For lidt ledig RAM lige nu. Prøv en mindre model, når du starter.", systemImage: "memorychip")
                     .font(.caption).foregroundStyle(palette.coralText)
             }
-            Button("Vælg eller hent modeller", systemImage: "cpu") { showingModels = true }
-                .font(.subheadline).frame(minHeight: 44).disabled(runner.active != nil)
+            Button { showingModels = true } label: {
+                MuseControlLabel(title: "Vælg eller hent modeller", icon: "cpu.fill")
+            }.buttonStyle(MusePress()).disabled(runner.active != nil)
         }
     }
 
     private var files: some View {
         VStack(alignment: .leading, spacing: 16) {
             FadedSectionHeader("Mine filer · \(runner.snapshot.files.count)", detail: "Dokumenter og resultater, som \(bot.name) kan arbejde videre med.")
-            FadedPrimaryButton("Importér dokument", icon: "square.and.arrow.down") { importing = true }.disabled(documentImport != nil)
-            FadedSecondaryButton("Skriv en note", icon: "square.and.pencil") {
-                runner.change { _ = try runner.storage.addFile(name: "Ny note", text: "") }
-            }
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                Button { importing = true } label: {
+                    LumiStudioTile(title: "Importér dokument", symbol: "square.and.arrow.down", picture: MuseTool.sketch.artwork)
+                }.disabled(documentImport != nil)
+                Button {
+                    runner.change { _ = try runner.storage.addFile(name: "Ny note", text: "") }
+                } label: {
+                    LumiStudioTile(title: "Skriv en note", symbol: "square.and.pencil", picture: MuseTool.lofi.artwork)
+                }
+            }.buttonStyle(MusePress())
             if runner.snapshot.files.isEmpty {
                 FadedCard { FadedDetailText("Giv \(bot.name) en fil, eller start en opgave. Resultatet gemmes her, så du kan åbne, rette og dele det.") }
             }
@@ -404,8 +428,8 @@ import UniformTypeIdentifiers
             NavigationLink {
                 UnifiedTasksView(api: api, owner: bot.id)
             } label: {
-                Label("Alle opgaver og resultater", systemImage: "checklist")
-            }
+                LumiStudioTile(title: "Alle opgaver og resultater", symbol: "checklist", picture: MuseTool.office.artwork)
+            }.buttonStyle(MusePress())
             NavigationLink { AgentBrowserView(bot: bot, model: selectedModel) } label: {
                 toolLabel("Agentens browser", detail: "Se siden live, tag over, og vend tilbage til samme opgave. Resultatet gemmes i arbejdsrummet.", icon: "globe")
             }.buttonStyle(.plain)
@@ -420,13 +444,7 @@ import UniformTypeIdentifiers
     }
 
     private func toolLabel(_ title: String, detail: String, icon: String) -> some View {
-        FadedCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Label(title, systemImage: icon).font(.headline).foregroundStyle(palette.text)
-                FadedDetailText(detail)
-                Label("Åbn", systemImage: "arrow.right").font(.subheadline.weight(.semibold)).foregroundStyle(palette.isDark ? palette.lime : palette.text)
-            }
-        }
+        LumiStudioTile(title: title, symbol: icon, picture: workArt(icon), subtitle: detail, height: 132)
     }
 
     private func refreshModels() {
@@ -492,7 +510,9 @@ import UniformTypeIdentifiers
                 FadedCard(size: .compact) {
                     VStack(alignment: .leading, spacing: 12) {
                         if runner.screenJobID == job.id && job.kind != .computer {
-                            FadedSecondaryButton("Se \(bot.name)s computer", icon: "desktopcomputer") { showingComputer = true }
+                            Button { showingComputer = true } label: {
+                                MuseChoice(title: "Se \(bot.name)s computer", icon: "desktopcomputer", height: 75)
+                            }.buttonStyle(MusePress())
                         }
                         DisclosureGroup {
                             NavigationLink("Gennemgå kilder, status og resultat") {
@@ -666,11 +686,15 @@ import UniformTypeIdentifiers
             VStack(alignment: .leading, spacing: 16) {
                 TextField("Indhold", text: $text, axis: .vertical).lineLimit(10...35).textFieldStyle(.fadedTask)
                 if let notice { Text(notice).foregroundStyle(.secondary) }
-                HStack {
-                    Button("Gem", systemImage: "checkmark") { save() }
-                    ShareLink(item: text) { Label("Del", systemImage: "square.and.arrow.up") }
-                    if let use { Button("Brug i chat", systemImage: "bubble.left") { if let saved = save() { use(saved) } } }
-                }.buttonStyle(.bordered).frame(minHeight: 44)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 10) {
+                    Button { save() } label: { MuseChoice(title: "Gem", icon: "archivebox", height: 70) }
+                    ShareLink(item: text) { MuseChoice(title: "Del", icon: "person.3.fill", height: 70) }
+                    if let use {
+                        Button { if let saved = save() { use(saved) } } label: {
+                            MuseChoice(title: "Brug i chat", icon: "pencil.line", height: 70)
+                        }
+                    }
+                }.buttonStyle(MusePress())
                 if let previous {
                     Button("Hent forrige version", systemImage: "arrow.uturn.backward") { text = previous; notice = "Forrige version er indsat. Tryk Gem for at beholde den." }
                 }

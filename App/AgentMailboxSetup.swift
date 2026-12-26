@@ -14,10 +14,25 @@ import SwiftUI
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                if let image = MusePlace.mail.artwork {
+                    image.resizable().scaledToFill().frame(width: 72, height: 68)
+                        .clipShape(RoundedRectangle(cornerRadius: 14)).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Postkasse til " + bot.name).font(.headline)
+                    if state.verificationRequired == true || state.verificationElsewhere == true {
+                        Text("2 · Bekræft e-mail").font(.subheadline)
+                    } else {
+                        Text(state.configured ? "3 · Opret postkasse" : "1 · Angiv din e-mail").font(.subheadline)
+                    }
+                }
+            }
             if state.verificationRequired == true {
-                Text("Indtast de seks cifre, som AgentMail har sendt til din e-mail.")
+                Text("Indtast de seks cifre fra AgentMail.").font(.subheadline)
                 TextField("Engangskode", text: $code)
-                    .keyboardType(.numberPad).textContentType(.oneTimeCode)
+                    .keyboardType(.numberPad).textContentType(.oneTimeCode).privacySensitive()
+                    .padding(12).fadedGlassSurface(radius: 12)
                 Button("Bekræft koden") { operation = .verify }
                     .disabled(code.utf8.count != 6 || !code.utf8.allSatisfy { (48...57).contains($0) })
                 Button("Send en ny kode") { operation = .resend }
@@ -28,10 +43,11 @@ import SwiftUI
                     operation = .create
                 }
             } else {
-                FadedDetailText("AgentMail giver \(bot.name) en selvstændig adresse og indbakke. Indtast din e-mail for at modtage en engangskode til opsætningen.")
+                FadedDetailText("AgentMail giver \(bot.name) sin egen adresse og indbakke. Du modtager en engangskode på din e-mail.")
                 TextField("Din e-mail til bekræftelse", text: $email)
                     .keyboardType(.emailAddress).textContentType(.emailAddress)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
+                    .padding(12).fadedGlassSurface(radius: 12)
                 Button("Send bekræftelseskode til mig") { operation = .enroll }
                     .disabled(!email.contains("@"))
             }

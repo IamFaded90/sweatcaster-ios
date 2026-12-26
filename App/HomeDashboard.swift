@@ -4,7 +4,359 @@ import SwiftUI
 import UIKit
 import AVFoundation
 import EventKit
+import CoreLocation
 import PhoneAgentCore
+
+@MainActor final class FadedSkyLocation: NSObject, ObservableObject, CLLocationManagerDelegate {
+    enum Status { case waiting, denied, unavailable, ready }
+    @Published private(set) var status: Status = .waiting
+    @Published private(set) var point: CLLocationCoordinate2D?
+    private let manager = CLLocationManager()
+    private var active = false
+
+    override init() {
+        super.init()
+        manager.desiredAccuracy = kCLLocationAccuracyThreeKilometers
+        manager.delegate = self
+    }
+
+    func setActive(_ enabled: Bool) {
+        active = enabled
+        guard enabled else { manager.stopUpdatingLocation(); point = nil; status = .waiting; return }
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            point = nil
+            status = .waiting
+            manager.requestWhenInUseAuthorization()
+        case .authorizedAlways, .authorizedWhenInUse:
+            if point == nil { status = .waiting }
+            manager.requestLocation()
+        default:
+            point = nil
+            status = .denied
+        }
+    }
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        Task { @MainActor in if active { setActive(true) } }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        let coordinate = locations.last.flatMap { $0.horizontalAccuracy >= 0 && abs($0.timestamp.timeIntervalSinceNow) < 900 ? $0.coordinate : nil }
+        Task { @MainActor in
+            guard active, self.manager.authorizationStatus == .authorizedAlways ||
+                self.manager.authorizationStatus == .authorizedWhenInUse else { return }
+            point = coordinate
+            status = coordinate == nil ? .unavailable : .ready
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        Task { @MainActor in
+            guard active else { return }
+            point = nil
+            let access = self.manager.authorizationStatus
+            status = access == .denied || access == .restricted ? .denied : .unavailable
+        }
+    }
+}
+
+
+enum FadedRain: Equatable, Sendable {
+    case dry, rain, snow
+
+    init(code: Int) {
+        switch code {
+        case 71...77, 85, 86: self = .snow
+        case 51...67, 80...82, 95...99: self = .rain
+        default: self = .dry
+        }
+    }
+
+    struct Report: Decodable, Sendable {
+        struct Current: Decodable, Sendable {
+            let weather_code: Int
+            let temperature_2m: Double
+            let time: Double
+            let is_day: Int
+            let wind_speed_10m: Double?
+            let relative_humidity_2m: Double?
+            let apparent_temperature: Double?
+        }
+        struct Hourly: Decodable, Sendable {
+            let time: [Double]
+            let temperature_2m: [Double?]
+            let weather_code: [Int?]
+            let is_day: [Int?]
+        }
+        struct Daily: Decodable, Sendable {
+            let sunset: [Double?]
+            let time: [Double]?
+            let temperature_2m_max: [Double?]?
+            let weather_code: [Int?]?
+        }
+        var days: [Hour] {
+            guard let dates = daily?.time, let highs = daily?.temperature_2m_max,
+                  let codes = daily?.weather_code else { return [] }
+            return dates.indices.prefix(5).compactMap { i in
+                guard highs.indices.contains(i), codes.indices.contains(i),
+                      let high = highs[i], let code = codes[i] else { return nil }
+                return Hour(id: Date(timeIntervalSince1970: dates[i]), temperature: high, code: code, daylight: true)
+            }
+        }
+        struct Hour: Identifiable, Sendable {
+            let id: Date
+            let temperature: Double
+            let code: Int
+            let daylight: Bool
+        }
+        let current: Current
+        let daily: Daily?
+        let hourly: Hourly?
+        var upcoming: [Hour] {
+            guard let hourly else { return [] }
+            let now = max(Date.now.timeIntervalSince1970, current.time)
+            var result: [Hour] = []
+            for i in hourly.time.indices where hourly.time[i] > now {
+                guard hourly.temperature_2m.indices.contains(i), let degrees = hourly.temperature_2m[i],
+                      hourly.weather_code.indices.contains(i), let code = hourly.weather_code[i],
+                      hourly.is_day.indices.contains(i), let daylight = hourly.is_day[i] else { continue }
+                result.append(Hour(id: Date(timeIntervalSince1970: hourly.time[i]),
+                                   temperature: degrees, code: code, daylight: daylight == 1))
+                if result.count == 5 { break }
+            }
+            return result
+        }
+    }
+
+    static func fetch(grid: String, detailed: Bool, session: URLSession = .shared) async throws -> Report {
+        let parts = grid.split(separator: ",")
+        let extra = detailed
+            ? ",wind_speed_10m,relative_humidity_2m,apparent_temperature&wind_speed_unit=ms&hourly=weather_code,temperature_2m,is_day&forecast_hours=7&daily=sunset,temperature_2m_max,weather_code&forecast_days=5&timezone=auto"
+            : ""
+        guard parts.count == 2,
+              let url = URL(string: "https://api.open-meteo.com/v1/forecast?latitude=\(parts[0])&longitude=\(parts[1])&current=weather_code,temperature_2m,is_day\(extra)&timeformat=unixtime")
+        else { throw URLError(.badURL) }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        let value = try JSONDecoder().decode(Report.self, from: data)
+        guard abs(Date(timeIntervalSince1970: value.current.time).timeIntervalSinceNow) < 1800 else { throw URLError(.badServerResponse) }
+        return value
+    }
+}
+
+#if canImport(SwiftUI)
+struct FadedWeatherVeil: View {
+    let condition: FadedRain
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.scenePhase) private var phase
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    var body: some View {
+        let paused = reduced || calm || phase != .active
+        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: paused)) { frame in
+            Canvas { canvas, size in
+                let snow = condition == .snow
+                let time = paused ? 0 : frame.date.timeIntervalSinceReferenceDate
+                let ink = palette.isDark ? Color.white : palette.cyan
+                for index in 0..<32 {
+                    let layer = 0.65 + Double(index % 4) * 0.15
+                    let speed = layer * (snow ? 12.0 : 55.0)
+                    let y = (Double(index * 19) + time * speed).truncatingRemainder(dividingBy: max(1, Double(size.height)))
+                    let drift = snow ? sin(time * 0.65 + Double(index)) * 7 : -y * 0.065
+                    let x = Double(index * 47 % 101) / 101 * Double(size.width) + drift
+                    let opacity = (palette.isDark ? 0.48 : 0.29) * layer
+                    if snow {
+                        let rect = CGRect(x: x, y: y, width: 3.2 * layer, height: 3.2 * layer)
+                        canvas.fill(Path(ellipseIn: rect), with: .color(ink.opacity(opacity)))
+                    } else {
+                        var line = Path()
+                        line.move(to: CGPoint(x: x, y: y))
+                        line.addLine(to: CGPoint(x: x - 0.6, y: y + 8 * layer))
+                        canvas.stroke(line, with: .color(ink.opacity(opacity)), lineWidth: 1)
+                    }
+                }
+            }
+        }
+        .mask(LinearGradient(colors: [.clear, .white, .white, .clear], startPoint: .top, endPoint: .bottom))
+        .accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+#endif
+
+
+private struct HomeWeatherReading: View {
+    @State private var showDetails = false
+    @StateObject private var location = FadedSkyLocation()
+    @State private var report: FadedRain.Report?
+    @State private var failed = false
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var detailed: Bool { palette.theme == .faded }
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    private var grid: String? {
+        guard let p = location.point else { return nil }
+        return "\((p.latitude * 10).rounded() / 10),\((p.longitude * 10).rounded() / 10)"
+    }
+    private func sky(_ code: Int, daylight: Bool) -> (symbol: String, title: String) {
+        switch FadedRain(code: code) {
+        case .snow: return ("cloud.snow.fill", "Sne")
+        case .rain: return code >= 95 ? ("cloud.bolt.rain.fill", "Torden") : ("cloud.rain.fill", "Regn")
+        case .dry:
+            if code >= 45 { return ("cloud.fog.fill", "Tåge") }
+            if code == 3 { return ("cloud.fill", "Overskyet") }
+            if code > 0 { return (daylight ? "cloud.sun.fill" : "cloud.moon.fill", "Let skyet") }
+            return daylight ? ("sun.max.fill", "Solskin") : ("moon.stars.fill", "Klart")
+        }
+    }
+
+    private func metric(_ title: String, _ reading: Text) -> some View {
+        VStack(spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(palette.secondary)
+            reading.font(.subheadline.weight(.semibold).monospacedDigit())
+        }.frame(maxWidth: .infinity).accessibilityElement(children: .combine)
+    }
+
+    private func columns(_ count: Int) -> [GridItem] {
+        let visible = typeSize.isAccessibilitySize ? (typeSize >= .accessibility3 ? 1 : 2) : count
+        return Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: max(1, visible))
+    }
+
+    private func forecast(_ report: FadedRain.Report) -> some View {
+        let current = report.current
+        let condition = sky(current.weather_code, daylight: current.is_day == 1)
+        let hours = report.upcoming
+        let days = report.days
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        return VStack(spacing: 10) {
+            layout {
+                HStack(spacing: 12) {
+                    Image(systemName: condition.symbol).symbolRenderingMode(.multicolor)
+                        .font(.largeTitle).shadow(color: palette.cyan.opacity(0.35), radius: 8)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(current.temperature_2m, specifier: "%.0f")°")
+                            .font(.largeTitle.weight(.medium)).monospacedDigit()
+                            Text(condition.title).font(.subheadline)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
+                Link(destination: URL(string: "https://open-meteo.com/")!) {
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text("Open-Meteo").foregroundStyle(palette.cyan)
+                        Text(Date(timeIntervalSince1970: current.time), style: .time).foregroundStyle(palette.secondary)
+                    }.font(.caption).frame(minHeight: 44)
+                }
+            }
+            Divider().overlay(palette.border)
+            if !days.isEmpty {
+                Button { showDetails.toggle() } label: {
+                    LazyVGrid(columns: columns(days.count), spacing: 8) {
+                        ForEach(days) { day in
+                            let outlook = sky(day.code, daylight: true)
+                            VStack(spacing: 4) {
+                                Text(Calendar.current.isDateInToday(day.id) ? "I dag" :
+                                    day.id.formatted(.dateTime.weekday(.abbreviated).locale(Locale(identifier: "da_DK"))))
+                                    .font(.caption)
+                                Image(systemName: outlook.symbol).symbolRenderingMode(.multicolor)
+                                    .font(.title3).accessibilityLabel(outlook.title)
+                                Text("\(day.temperature, specifier: "%.0f")°").font(.subheadline.bold())
+                            }.frame(maxWidth: .infinity).accessibilityElement(children: .combine)
+                        }
+                    }.contentShape(Rectangle())
+                }.buttonStyle(MusePress())
+                    .accessibilityHint(showDetails ? "Skjul timeudsigten" : "Vis timeudsigt, vind og luftfugtighed")
+            }
+            if showDetails && (current.temperature_2m <= 0 || current.temperature_2m >= 25) {
+                NavigationLink {
+                    YNExpressionGallery(initial: current.temperature_2m <= 0 ? "kold" : "varm")
+                } label: {
+                    Label(current.temperature_2m <= 0 ? "Se YN i kulden" : "Se YN i varmen", systemImage: "play.circle")
+                        .frame(minHeight: 44)
+                }
+            }
+            if showDetails || days.isEmpty {
+            LazyVGrid(columns: columns(typeSize >= .xxLarge ? 2 : 4), spacing: 9) {
+                if let wind = current.wind_speed_10m { metric("Vind", Text("\(wind, specifier: "%.0f") m/s")) }
+                if let humidity = current.relative_humidity_2m { metric("Fugtighed", Text("\(humidity, specifier: "%.0f") %")) }
+                if let apparent = current.apparent_temperature { metric("Føles som", Text("\(apparent, specifier: "%.0f")°")) }
+                if let sunset = report.daily?.sunset.first ?? nil, sunset > 0 {
+                    metric("Solnedgang", Text(Date(timeIntervalSince1970: sunset), style: .time))
+                }
+            }
+            if !hours.isEmpty {
+                LazyVGrid(columns: columns(hours.count), spacing: 9) {
+                    ForEach(hours) { hour in
+                        let skyNow = sky(hour.code, daylight: hour.daylight)
+                        VStack(spacing: 4) {
+                            Image(systemName: skyNow.symbol).symbolRenderingMode(.multicolor)
+                                .font(.title3).accessibilityLabel(skyNow.title)
+                            Text(hour.id, style: .time).font(.caption).foregroundStyle(palette.secondary)
+                            Text("\(hour.temperature, specifier: "%.0f")°").font(.subheadline.bold())
+                        }.monospacedDigit().frame(maxWidth: .infinity).accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            }
+        }.foregroundStyle(palette.text).privacySensitive()
+            .animation(reduced || calm ? nil : .easeInOut(duration: 0.18), value: showDetails)
+    }
+
+    var body: some View {
+        HStack {
+            if let report, grid != nil, detailed {
+                forecast(report)
+            } else if let value = report?.current, grid != nil {
+                Image(systemName: sky(value.weather_code, daylight: value.is_day == 1).symbol).symbolRenderingMode(.multicolor).font(.title)
+                Text("\(value.temperature_2m, specifier: "%.0f")°C")
+                Spacer()
+                Link("Open-Meteo", destination: URL(string: "https://open-meteo.com/")!).font(.caption)
+                Text(Date(timeIntervalSince1970: value.time), style: .time).font(.caption)
+            } else {
+                switch location.status {
+                case .waiting: ProgressView("Finder din placering …")
+                case .denied: Text("Lokalt vejr kræver adgang til placering.").font(.subheadline)
+                case .unavailable:
+                    Button("Placering ikke fundet. Prøv igen") { location.setActive(true) }
+                        .frame(minHeight: 44)
+                case .ready:
+                    Text(failed ? "Vejret kan ikke hentes lige nu." : "Henter vejret …").font(.subheadline)
+                }
+            }
+        }
+        .padding(12).fadedGlassSurface(radius: 16)
+        .overlay {
+            if let value = report?.current, grid != nil, !reduced, !calm {
+                let condition = FadedRain(code: value.weather_code)
+                if condition != .dry {
+                    FadedWeatherVeil(condition: condition)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                location.setActive(true)
+                do { try await Task.sleep(for: .seconds(900)) } catch { return }
+            }
+        }
+        .task(id: "\(grid ?? "")-\(detailed)") {
+            report = nil
+            failed = false
+            guard let area = grid else { return }
+            while !Task.isCancelled && grid == area {
+                let current = try? await FadedRain.fetch(grid: area, detailed: detailed)
+                guard !Task.isCancelled, grid == area else { return }
+                withAnimation(reduced || calm || !detailed ? nil : .easeOut(duration: 0.22)) { report = current }
+                failed = current == nil
+                do { try await Task.sleep(for: .seconds(failed ? 120 : 900)) } catch { return }
+            }
+        }
+        .onDisappear { location.setActive(false); report = nil }
+    }
+}
 
 struct DashboardVideoCard: View {
     let file: URL
@@ -95,8 +447,10 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
 }
 
 @MainActor private struct FadedTodayPanel: View {
+    @AppStorage("faded.home.weather.v1") private var weather = false
     let entry: HomeChatEntry
     let openGuide: () -> Void
+    let openAttention: () -> Void
     let unreadGuide: Bool
     let demo: Bool
     let activeTab: Bool
@@ -104,6 +458,7 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
     let openWork: () -> Void
     let openChat: () -> Void
     let openVillage: () -> Void
+    let openMusic: () -> Void
     let openPlan: () -> Void
     let openCamera: () -> Void
     @ObservedObject private var journal = PhoneAgentCoordinator.shared
@@ -129,7 +484,8 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
         }?.filter { !$0.skip && $0.receipt == nil } ?? []
         FadedDashboardHero(entry: entry, demo: demo, openChat: openChat, openCamera: openCamera,
                            openPlan: { if demo { openPlan() } else { showPlan = true } },
-                           openVillage: openVillage, openGuide: openGuide, unread: unreadGuide,
+                           openVillage: openVillage, openGuide: openGuide, openAttention: openAttention,
+                           awaitingApproval: spotlight?.state == .awaitingApproval ? spotlight?.id : nil, unread: unreadGuide,
                            planSummary: summary(tasks), pcOnline: pcOnline, now: clock)
             .task(id: today) {
                 guard let today else { plan = nil; return }
@@ -148,8 +504,21 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
                     do { try await Task.sleep(for: .seconds(60)) } catch { return }
                 }
             }
-        if activeTab && !demo && phase == .active && (!tasks.isEmpty || includeCalendar || includeReminders) {
-            agenda(tasks)
+        if weather && activeTab && !demo && phase == .active && !showPlan {
+            HomeWeatherReading()
+                .padding(.top, palette.theme == .faded ? -FadedSpacing.section - 24 : 0)
+        }
+        if activeTab && !demo && phase == .active && (palette.theme == .faded || !tasks.isEmpty || includeCalendar || includeReminders) {
+            if palette.theme == .faded { darkAgenda(tasks) }
+            else { agenda(tasks) }
+        }
+        if palette.theme == .faded {
+            let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                darkShortcut("Musik", icon: "headphones", picture: MuseHomeScenes.record, open: openMusic)
+                darkShortcut("Landsbyen", icon: "house", picture: MuseHomeScenes.balcony, open: openVillage)
+            }
+            HomeComposer(entry: entry, demo: demo, openChat: openChat, openCamera: openCamera)
         }
         if let item = spotlight {
             VStack(alignment: .leading, spacing: 5) {
@@ -180,11 +549,101 @@ private enum HeadquartersCard: String, CaseIterable, Identifiable {
         if !demo { PinnedPhoneResult(owner: ChatView.mainPreferenceOwnerID) }
     }
 
+    private func darkShortcut(_ title: String, icon: String, picture: Image?, open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            HStack(spacing: 6) {
+                Image(systemName: icon).accessibilityHidden(true)
+                Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 11).foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: typeSize >= .xxLarge ? 148 : 170, alignment: .bottom)
+            .background {
+                if let picture { picture.resizable().scaledToFill().accessibilityHidden(true) }
+                else { palette.card }
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black.opacity(0.08), location: 0.38),
+                    .init(color: .black.opacity(0.68), location: 0.77),
+                    .init(color: .black.opacity(0.85), location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+            }
+            .clipShape(.rect(cornerRadius: 18))
+            .contentShape(Rectangle())
+        }.buttonStyle(MusePress())
+    }
+
     private func summary(_ tasks: [DayPlan.Task]) -> String? {
         guard !tasks.isEmpty else { return nil }
         let minutes = tasks.reduce(0) { $0 + min(240, max(0, $1.minutes)) }
         let count = tasks.count == 1 ? "1 opgave" : "\(tasks.count) opgaver"
         return "\(count) · \(minutes) min."
+    }
+
+    private func darkAgenda(_ tasks: [DayPlan.Task]) -> some View {
+        let visible = Array(tasks.prefix(3))
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("I dag").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                if !visible.isEmpty { Text("Kladde").font(.caption).foregroundStyle(palette.secondary) }
+                Spacer()
+                Button(tasks.count > visible.count ? "Se alle" : "Se planen") { showPlan = true }
+                    .font(.subheadline.bold()).foregroundStyle(palette.cyan)
+                    .frame(minHeight: 44)
+            }
+            if visible.isEmpty && !includeCalendar && !includeReminders {
+                Button { showPlan = true } label: {
+                    Label("Planlæg din dag", systemImage: "calendar.badge.plus")
+                        .foregroundStyle(palette.cyan).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }.buttonStyle(MusePress())
+            }
+            ForEach(visible) { task in
+                Button { showPlan = true } label: {
+                    darkAgendaRow(task, first: task.id == visible.first?.id, last: task.id == visible.last?.id)
+                }.buttonStyle(FadedPressStyle())
+            }
+            scheduleLinks
+        }
+        .multilineTextAlignment(.leading).foregroundStyle(palette.text).privacySensitive()
+        .padding(.horizontal, 6)
+    }
+
+    private func darkAgendaRow(_ task: DayPlan.Task, first: Bool, last: Bool) -> some View {
+        let accent = first ? palette.cyan : palette.purple
+        let layout = typeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return HStack(spacing: 11) {
+            VStack(spacing: 0) {
+                Rectangle().fill(first ? Color.clear : palette.purple.opacity(0.65)).frame(width: 1.5)
+                Circle().fill(accent).frame(width: 11, height: 11)
+                    .overlay { Circle().stroke(accent.opacity(0.34), lineWidth: 2).padding(-3) }
+                    .shadow(color: accent.opacity(0.5), radius: 5)
+                Rectangle().fill(last ? Color.clear : palette.purple.opacity(0.65)).frame(width: 1.5)
+            }.frame(width: 18).accessibilityHidden(true)
+            layout {
+                if let time = task.notBefore {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Tidligst").font(.caption2).foregroundStyle(palette.secondary)
+                        Text(time, style: .time).font(.subheadline.monospacedDigit())
+                        if !Calendar.current.isDate(time, inSameDayAs: clock) {
+                            Text(time, style: .date).font(.caption2)
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(task.title).font(.subheadline.weight(.semibold))
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Text("\(task.minutes) min.").font(.subheadline.monospacedDigit())
+                    .foregroundStyle(first ? palette.cyan : palette.secondary)
+            }.padding(.vertical, 6)
+        }.frame(minHeight: 44).contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Åbner dagens plan")
     }
 
     private func agenda(_ tasks: [DayPlan.Task]) -> some View {
@@ -434,6 +893,22 @@ private struct HeadquartersCounts {
         }
     }
 
+    private func picture(_ card: HeadquartersCard) -> Image? {
+        let subject: MusePlace
+        switch card {
+        case .camera: return MuseTool.camera.artwork
+        case .overview: return MuseTool.dawn.artwork
+        case .pages: return MuseTool.feather.artwork
+        case .journal: return MuseTool.office.artwork
+        case .projects: subject = .studio
+        case .code: subject = .code
+        case .clips: subject = .video
+        case .models: subject = .models
+        case .activity, .search: return nil
+        }
+        return palette.isDark ? subject.darkArtwork : subject.artwork
+    }
+
     private func shortcut(_ card: HeadquartersCard) -> some View {
         Button {
             if card == .journal { panel = .journal }
@@ -441,17 +916,15 @@ private struct HeadquartersCounts {
         } label: {
             FadedCard(size: .compact) {
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Image(systemName: card.icon).font(.body.weight(.medium))
-                            .foregroundStyle(palette.iris)
-                            .frame(width: 31, height: 31)
-                            .background(palette.isNormal ? palette.actionFill.opacity(0.40) : palette.iris.opacity(0.10),
-                                        in: .rect(cornerRadius: 9))
-                            .rotationEffect(.degrees(palette.isNormal ? -5 : 0))
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(palette.secondary)
-                    }.accessibilityHidden(true)
-                    Text(card.title).font(FadedTypography.action).fixedSize(horizontal: false, vertical: true)
+                    if let image = picture(card) {
+                        MuseThumbnail(image: image, height: palette.isDark ? 92 : 72, radius: 11)
+                    }
+                    HStack(spacing: 5) {
+                        Image(systemName: card.icon).font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.iris).accessibilityHidden(true)
+                        Text(card.title).font(FadedTypography.action).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
                     if card == .journal, phase == .active {
                         Text(HeadquartersCounts(coordinator.records, owner: ChatView.mainPreferenceOwnerID).summary)
                             .font(.caption).foregroundStyle(palette.secondary)
@@ -506,10 +979,12 @@ extension Home {
     // Calendar titles stay on this device.
     @ViewBuilder var header: some View {
         FadedTodayPanel(entry: model.isDemo ? demoEntry : homeEntry,
-                        openGuide: { showHomeGuide = true }, unreadGuide: !model.isDemo && !hasSeenHomeGuide,
+                        openGuide: { showHomeGuide = true }, openAttention: { showAttentionQueue = true },
+                        unreadGuide: !model.isDemo && !hasSeenHomeGuide,
                         demo: model.isDemo, activeTab: selectedHomeTab == Space.brain.rawValue,
                         pcOnline: model.isDemo || !showConnectionBanner ? nil : model.connected, openWork: { selectSpace(.resume) },
                         openChat: { homeChatFocus = true; selectSpace(.notes) }, openVillage: openDashboardVillage,
+                        openMusic: { selectSpace(.music) },
                         openPlan: { showMorningOverview = true }, openCamera: { showFadedCamera = true })
         if !model.isDemo && !privateStudioPresented {
             dashboardConnection
@@ -528,7 +1003,14 @@ extension Home {
                 }
             }
         }
-        DisclosureGroup("Tilpas Hjem") {
+        MusePanel("Tilpas Hjem", icon: "house.lodge") {
+            if !model.isDemo {
+                Toggle(isOn: $dashboardWeather) {
+                    MuseControlLabel(title: "Vis lokalt vejr", icon: "cloud.sun.rain")
+                }
+                Text("Ved brug deles din omtrentlige placering med Open-Meteo.")
+                    .font(.footnote).foregroundStyle(palette.secondary)
+            }
             if !model.isDemo { Toggle("Vis næste aftale på Hjem", isOn: $includeNextEventOnHome) }
             if !model.isDemo { Toggle("Vis påmindelser på Hjem", isOn: $includeHomeReminders) }
             FadedSecondaryButton("Assistent og opgaver", icon: "sparkles") { showAgentAssistant = true }
@@ -539,7 +1021,7 @@ extension Home {
             }
             FadedSecondaryButton("Skab noget med dit kreative hold", icon: "paintbrush.pointed") { showCreativeHub = true }
         }
-        DisclosureGroup("Flere værktøjer") {
+        MusePanel("Flere værktøjer", icon: "dial.medium") {
             dashboardMainActions
             quickActions
         }

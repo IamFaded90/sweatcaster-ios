@@ -99,6 +99,9 @@ enum AssistantPDFProfileField: String, Codable, CaseIterable, Identifiable {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: FadedSpacing.m) {
+                    if source == nil {
+                        MuseIllustratedHeader("Vælg en formular", pose: .mail)
+                    }
                     controls
                     if !fields.isEmpty { fieldCard }
                     if !placements.isEmpty { placedTextCard }

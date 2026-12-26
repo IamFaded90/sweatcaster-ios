@@ -45,7 +45,7 @@ import SwiftUI
                         }
                     }
                     FadedCard {
-                        DisclosureGroup("Opret en sag", isExpanded: $formOpen) {
+                        MusePanel("Opret en sag", icon: "pencil", isExpanded: $formOpen) {
                             VStack(alignment: .leading, spacing: 12) {
                                 TextField("Kort titel · fx Skærmen virker ikke", text: $title)
                                 TextField("Butik eller firma", text: $merchant)

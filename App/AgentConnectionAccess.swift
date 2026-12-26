@@ -201,7 +201,7 @@ extension EnvironmentValues {
                         if AgentConnectionAccess.options(service).isEmpty {
                             Text("Opdatér konti hos udbyderen, før du vælger adgang.").font(.footnote)
                         }
-                    } else { NavigationLink("Værktøjer og adgang") { PhoneToolPermissionsView(owner:owner) } }
+                    } else { MuseRoute("Værktøjer og adgang", icon: "lock.shield") { PhoneToolPermissionsView(owner:owner) } }
                 }.museRowSurface()
             }
         }.musePageSurface().navigationTitle("Læseadgang pr. AI")

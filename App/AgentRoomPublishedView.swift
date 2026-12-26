@@ -8,12 +8,13 @@ import SwiftUI
 
     var body: some View {
         List {
-            if let message = store.message { Section { FadedDetailText(message) } }
+            if let message = store.message { Section { FadedDetailText(message) }.museRowSurface() }
             Section("Mine agentrum") {
-                if store.rooms.isEmpty {
+                let published = store.rooms.filter { $0.published != nil }
+                if published.isEmpty {
                     FadedDetailText("Byg et rum fra en skitse i en bots chat. Når du beholder det, vises det her.")
                 }
-                ForEach(store.rooms.filter { $0.published != nil }) { room in
+                ForEach(published) { room in
                     NavigationLink {
                         AgentRoomPublishedRoom(room: room, api: api, onOpenBot: onOpenBot)
                     } label: {
@@ -25,7 +26,7 @@ import SwiftUI
                         .frame(minHeight: 44)
                     }
                 }
-            }
+            }.museRowSurface()
         }
         .scrollContentBackground(.hidden)
         .background { FadedBackground(variant: .village) }

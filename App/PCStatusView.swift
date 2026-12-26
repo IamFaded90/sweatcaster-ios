@@ -10,6 +10,7 @@ struct PCStatusView: View {
     @Environment(\.fadedPalette) private var palette
     @State private var refreshCount = 0
     @State private var reportCopied = false
+    @State private var liveTarget: String?
     @State private var snapshot: Snapshot?
     @State private var setupResult: PCSetupReceipt?
     @State private var samples: [ConnectionSample] = []
@@ -42,9 +43,12 @@ struct PCStatusView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.section) {
-                MuseIllustratedHeader("Din PC.\nUnder kontrol.", pose: .pc)
+                MuseIllustratedHeader(api == nil ? "Forbind\ndin PC." : "Fra iPhone\ntil PC.", pose: .pc)
                 if let api {
                     selectedPCHeader(api)
+                    FadedPrimaryButton("Se og styr PC’en", icon: "play.desktopcomputer") {
+                        liveTarget = api.queueTargetID
+                    }
                     PCLiveMetrics(api: api, refreshCount: refreshCount)
                     PCSetupOverview(api: api, refreshCount: refreshCount, status: $setupResult)
                     if let snapshot, snapshot.request == request {
@@ -55,8 +59,8 @@ struct PCStatusView: View {
                         LoadingSkeleton(label: "Tjekker øvrige funktioner på PC’en…")
                     }
                 } else {
-                    FadedEmptyState(icon: "desktopcomputer", title: "Ingen parret PC",
-                                    detail: "Forbind til din PC under Indstillinger → Forbindelse. Demo har ingen PC-status.")
+                    FadedEmptyState(icon: "link.badge.plus", title: "Ingen parret PC",
+                                    detail: "Gå til Indstillinger → Forbindelse for at parre din PC.")
                 }
                 reportActions
             }
@@ -72,6 +76,13 @@ struct PCStatusView: View {
                 .disabled(api == nil)
         }
         .task(id: request) { await refresh() }
+        .fullScreenCover(isPresented: Binding(get: { liveTarget != nil }, set: { if !$0 { liveTarget = nil } })) {
+            if let api, api.queueTargetID == liveTarget {
+                AgentRemoteDesktop(api: api, botName: "Manuel PC-styring", bot: nil)
+                    .id(api.queueTargetID)
+            }
+        }
+        .onChange(of: request.targetID) { _, _ in liveTarget = nil }
     }
 
     private var reportActions: some View {
@@ -137,7 +148,7 @@ struct PCStatusView: View {
     // route and the latest measurement. The status badge only turns green from an
     // actual successful measurement, so a powered-off PC never looks live.
     private func selectedPCHeader(_ api: LiveAPI) -> some View {
-        let latest = snapshot?.request.targetID == api.queueTargetID ? samples.first : nil
+        let latest = snapshot?.request == request ? samples.first : nil
         return FadedCard(size: .compact, accent: palette.iris) {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 HStack(spacing: 10) {
@@ -151,28 +162,55 @@ struct PCStatusView: View {
                     }
                     Spacer(minLength: 0)
                     if let latest {
-                        FadedBadge(latest.milliseconds == nil ? "Intet svar" : "Forbundet",
+                        FadedBadge(latest.milliseconds == nil ? "Intet svar" : "Svarede",
                                    tone: latest.milliseconds == nil ? .warning : .success)
                     } else {
-                        FadedBadge("Ikke målt endnu", tone: .info)
+                        ProgressView().accessibilityLabel("Måler forbindelsen")
                     }
                 }
                 if let latest {
-                    Text("Sidste måling \(latest.checkedAt.formatted(date: .omitted, time: .shortened)) · \(latest.status)")
+                    Text("\(latest.checkedAt.formatted(date: .omitted, time: .shortened)) · \(latest.status)")
                         .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                    if latest.milliseconds == nil {
+                        Label("Tjek, at PC’en er tændt, og at FadedAI kører.", systemImage: "network.slash")
+                            .font(.subheadline).foregroundStyle(palette.warning)
+                    }
                     if samples.count > 1 {
-                        DisclosureGroup("Seneste målinger") {
+                        DisclosureGroup {
                             ForEach(samples) { sample in
                                 Text("\(sample.checkedAt.formatted(date: .omitted, time: .shortened)) · \(sample.status)")
                                     .font(.footnote.monospacedDigit()).foregroundStyle(palette.secondary)
                             }
+                        } label: {
+                            HStack {
+                                Text("Svartider")
+                                Spacer()
+                                latencyHistory
+                            }
                         }.frame(minHeight: 44, alignment: .leading)
                     }
                 } else {
-                    Text("Forbindelsen måles, når siden åbnes.").font(.caption).foregroundStyle(palette.secondary)
+                    Text("Måler forbindelsen…").font(.caption).foregroundStyle(palette.secondary)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    // Ældste til venstre. Et manglende svar er aldrig en måling på nul ms.
+    private var latencyHistory: some View {
+        let peak = max(1, samples.compactMap(\.milliseconds).max() ?? 1)
+        return HStack(alignment: .bottom, spacing: 5) {
+            ForEach(Array(samples.reversed())) { sample in
+                if let ms = sample.milliseconds {
+                    Capsule().fill(LinearGradient(colors: [palette.lime, palette.cyan],
+                                                  startPoint: .top, endPoint: .bottom))
+                        .frame(width: 9, height: max(3, 26 * CGFloat(ms) / CGFloat(peak)))
+                } else {
+                    Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(palette.warning)
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     private func featureRow(_ row: PCFeatureCheck.Row) -> some View {

@@ -13,28 +13,24 @@ import UniformTypeIdentifiers
     @State private var removing: ClonedVoice.Voice?
     @State private var removeModel = false
     var body: some View {
-        Section("Egne stemmer fra optagelse") {
-            Text("Opret en stemme fra 25–30 sekunders tydelig tale. Prøv den på dansk, og vælg selv, hvilken agent der skal bruge den.").font(.footnote).foregroundStyle(.secondary)
+        Section("Din egen stemme · på iPhone") {
             if let progress = manager.progress {
-                ProgressView("Henter flersproget stemmemodel…", value: progress)
+                ProgressView("Henter stemmepakken · \(progress.formatted(.percent.precision(.fractionLength(0))))", value: progress)
                 Button("Sæt hentning på pause") { manager.pause() }
-            } else if !manager.installed {
-                Text("Kræver en særskilt modelpakke. Appen kontrollerer pladsen til de filer, der mangler. Efter hentning foregår oprettelse og tale på telefonen.").font(.footnote)
-                Button("Hent eller fortsæt stemmemodellen", systemImage: "arrow.down.circle") { manager.download() }.frame(minHeight: 44)
-            }
-            Button {
-                stop()
-                createVoice()
-            } label: {
-                Label("Opret en stemme", systemImage: "waveform.badge.plus")
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!manager.installed)
-            .accessibilityIdentifier("voice.create.open")
-            if !manager.installed {
-                FadedDetailText("Du kan oprette og afprøve stemmer, når den flersprogede model er hentet færdig.")
+            } else if manager.installed {
+                MusicPictureButton(title: "Lav din egen stemme", art: .mic, symbol: "mic.fill", height: 128) {
+                    stop()
+                    createVoice()
+                }.accessibilityIdentifier("voice.create.open")
+                .accessibilityHint("Optag din stemme, eller vælg en lydfil på iPhone")
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    MusicPictureButton(title: manager.partial ? "Fortsæt hentning" : "Hent stemmepakken",
+                                       art: .mic, symbol: "arrow.down.circle", height: 128) {
+                        stop(); manager.download()
+                    }
+                    FadedDetailText("Optag din stemme efter hentning. Både optagelse og oplæsning virker uden PC.")
+                }
             }
             ForEach(manager.voices) { voice in
                 let local = DownloadedAgentVoice(code: "clone." + voice.id.uuidString.lowercased())
@@ -46,26 +42,32 @@ import UniformTypeIdentifiers
                         Button { preview(local) } label: { Image(systemName: previewing == local.id ? "stop.circle" : "play.circle").font(.title2) }
                             .frame(width: 44, height: 44).buttonStyle(.borderless)
                             .accessibilityLabel((previewing == local.id ? "Stop " : "Hør ") + voice.name).disabled(!ready)
-                        Button("Slet stemme", systemImage: "trash", role: .destructive) { removing = voice }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        Button(role: .destructive) { removing = voice } label: {
+                            Image(systemName: "trash").frame(width: 44, height: 44)
+                        }.buttonStyle(.borderless).accessibilityLabel("Slet " + voice.name)
                     }
                     if manager.installed && !ready { FadedDetailText("Stemmens lyddata mangler. Opret den igen fra en optagelse.") }
                     else if ready && !voice.previewApproved { FadedDetailText("Prøvestemme · hør den før du vælger den") }
-                    Button(voice.previewApproved ? "Vælg denne stemme" : "Godkend prøven og vælg stemmen") {
+                    Button(selected == local.id ? "Valgt" : voice.previewApproved ? "Brug stemmen" : "Godkend og brug stemmen") {
                         manager.approve(voice)
                         if manager.voices.first(where: { $0.id == voice.id })?.previewApproved == true { choose(local.id) }
-                    }.frame(minHeight: 44).disabled(!ready)
+                    }.buttonStyle(.bordered).frame(minHeight: 44).disabled(!ready || selected == local.id)
                 }
             }
             if let notice = manager.notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-            if manager.progress == nil && (manager.installed || manager.partial) {
-                Button(manager.installed ? "Slet kun den flersprogede model" : "Slet delvist hentet model", role: .destructive) { removeModel = true }
-                    .frame(minHeight: 44)
+            DisclosureGroup("Om stemmepakken") {
+                Link("ChatterboxCoreML · kilde og model", destination: URL(string: "https://github.com/iliasaz/chatterbox-coreml")!).font(.footnote)
+                if manager.progress == nil && (manager.installed || manager.partial) {
+                    Button(manager.installed ? "Slet kun stemmepakken" : "Slet delvist hentet pakke", role: .destructive) { removeModel = true }
+                        .frame(minHeight: 44)
+                }
             }
-            Link("ChatterboxCoreML · kilde og model", destination: URL(string: "https://github.com/iliasaz/chatterbox-coreml")!).font(.footnote)
-        }
+        }.museRowSurface()
         .onAppear { manager.refresh() }
-        .confirmationDialog("Slet \(removing?.name ?? "stemmen") fra telefonen?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            Button("Slet stemmen", role: .destructive) { if let removing { stop(); manager.remove(removing) }; removing = nil }
+        .confirmationDialog("Slet \(removing?.name ?? "stemmen") fra telefonen?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { voice in
+            Button("Slet stemmen", role: .destructive) { stop(); manager.remove(voice); removing = nil }
+        } message: { _ in
+            Text("Hvis stemmen er valgt i en chat, skal du vælge en anden bagefter.")
         }
         .confirmationDialog("Slet modelpakken? Dine navngivne stemmer bevares.", isPresented: $removeModel, titleVisibility: .visible) {
             Button("Slet modelpakken", role: .destructive) { stop(); Task { await manager.removeModel() } }
@@ -74,6 +76,15 @@ import UniformTypeIdentifiers
 }
 
 @MainActor struct VoiceCloneCreationView: View {
+    var language = "da-DK"
+    var useVoice: ((String) -> String?)? = nil
+    var destinationName = "chatten"
+    var rate: Double = 1
+    @StateObject private var sample = ChristelPlayer()
+    @State private var removeSample = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    @Environment(\.dynamicTypeSize) private var textSize
     private struct ImportedAudio {
         let copy: URL
         let filename: String
@@ -114,31 +125,32 @@ import UniformTypeIdentifiers
             ScrollView {
                 VStack(alignment: .leading, spacing: FadedSpacing.l) {
                     if let made {
-                        Label("Stemmen er oprettet", systemImage: "checkmark.circle.fill")
-                            .font(.title2.bold()).foregroundStyle(palette.green)
-                        Text("Hør \(made.name) i stemmelisten, og godkend prøven, hvis du vil bruge den.")
-                        FadedPrimaryButton("Tilbage til stemmerne", icon: "waveform") { dismiss() }
+                        createdVoice(made)
                     } else {
-                        nameField
                         referenceCard
+                        nameField
                         if let notice { Text(notice).foregroundStyle(palette.coralText).textSelection(.enabled) }
                         if busy {
                             ProgressView("Opretter stemmen lokalt… Første gang kan det tage lidt tid.")
                             Button("Stop") { operation?.cancel() }.frame(minHeight: 44)
                         } else {
-                            if let blocked {
+                            if let blocked, reference != nil {
                                 Label(blocked, systemImage: "info.circle").font(.subheadline)
                                     .foregroundStyle(palette.secondary)
                                     .accessibilityIdentifier("voice.create.help")
                             }
-                            FadedPrimaryButton("Opret prøvestemmen", icon: "waveform.path") { create() }
-                                .disabled(blocked != nil)
-                                .accessibilityIdentifier("voice.create.submit")
+                            if reference != nil {
+                                FadedPrimaryButton("Opret prøvestemmen", icon: "waveform.path") { create() }
+                                    .disabled(blocked != nil)
+                                    .accessibilityIdentifier("voice.create.submit")
+                            }
                         }
                     }
                 }
                 .foregroundStyle(palette.text).padding(FadedSpacing.edge)
                 .frame(maxWidth: 620).frame(maxWidth: .infinity)
+                .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.2), value: recorder.recording)
+                .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.2), value: made?.id)
             }
             .scrollDismissesKeyboard(.interactively)
             .background { FadedBackground() }
@@ -165,21 +177,68 @@ import UniformTypeIdentifiers
                 if recording { clearImported(); suggestName(nil) }
             }
             .onChange(of: phase) { _, next in
-                if next != .active { preview.stop() }
+                if next != .active { preview.stop(); sample.stop() }
                 if next == .background { recorder.stop() }
             }
             .onDisappear {
                 leaving = true
-                preview.stop()
+                preview.stop(); sample.stop()
                 operation?.cancel()
                 if !busy { clearReference() }
             }
         }
     }
 
+    private func createdVoice(_ voice: ClonedVoice.Voice) -> some View {
+        let local = DownloadedAgentVoice(code: "clone." + voice.id.uuidString.lowercased())
+        let playing = sample.playing || sample.loading
+        let locale = language.hasPrefix("en") ? "en-US" : "da-DK"
+        let line = LocalSpeechVoice.previewSentence(language: locale)
+        return VStack(alignment: .leading, spacing: FadedSpacing.l) {
+            Label("Prøven er gemt på iPhone", systemImage: "checkmark.circle.fill")
+                .font(.headline).foregroundStyle(palette.green)
+            MusicPictureButton(title: playing ? "Stop prøven" : "Hør " + voice.name,
+                               art: .headphones, symbol: playing ? "stop.circle" : "play.circle", height: 170) {
+                notice = nil
+                if playing { sample.stop() }
+                else { sample.playDownloaded(text: line, voice: local, agentID: nil, language: locale, rate: rate) }
+            }.accessibilityIdentifier("voice.create.listen")
+            if sample.loading { ProgressView("Gør stemmen klar på iPhone…") }
+            Text("“\(line)”").font(.body.italic()).foregroundStyle(palette.secondary)
+            if let message = notice ?? sample.notice { Text(message).foregroundStyle(palette.coralText) }
+            if let useVoice {
+                FadedPrimaryButton("Brug stemmen til " + destinationName, icon: "checkmark.circle") {
+                    sample.stop()
+                    let manager = ClonedVoiceManager.shared
+                    guard manager.installed, ClonedVoice.Store().ready(voice.id) else {
+                        notice = "Stemmen er ikke længere klar. Tjek stemmelisten."; return
+                    }
+                    manager.approve(voice)
+                    guard manager.voices.contains(where: { $0.id == voice.id && $0.previewApproved }) else {
+                        notice = manager.notice ?? "Kunne ikke gemme valget."; return
+                    }
+                    if let message = useVoice(local.id) { notice = message } else { dismiss() }
+                }.accessibilityIdentifier("voice.create.use")
+            }
+            FadedSecondaryButton("Tilbage til stemmerne", icon: "waveform") { dismiss() }
+            Button("Slet prøven", systemImage: "trash", role: .destructive) {
+                sample.stop(); removeSample = true
+            }.frame(minHeight: 44)
+            .confirmationDialog("Slet \(voice.name) fra telefonen?", isPresented: $removeSample, titleVisibility: .visible) {
+                Button("Slet prøven", role: .destructive) {
+                    let manager = ClonedVoiceManager.shared
+                    manager.remove(voice)
+                    if manager.voices.contains(where: { $0.id == voice.id }) {
+                        notice = manager.notice ?? "Stemmen kunne ikke slettes."
+                    } else { dismiss() }
+                }
+            }
+        }
+    }
+
     private var nameField: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.s) {
-            Text("Giv stemmen sit eget navn").font(.title2.bold())
+            Text("Navn på stemmen").font(.headline)
                 .accessibilityIdentifier("voice.create.heading")
             HStack(spacing: 8) {
                 TextField("Stemmens navn", text: Binding(get: { draft.name }, set: { draft.edit($0) }),
@@ -195,16 +254,17 @@ import UniformTypeIdentifiers
             }
             .padding(.leading, 14).padding(.trailing, 6)
             .frame(minHeight: 54).fadedInputSurface(focused: naming).disabled(busy)
-            FadedDetailText("Du kan ændre navnet, inden du opretter stemmen. Højst 60 tegn.")
         }
     }
 
     private var referenceCard: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                Text("Stemmeprøve").font(.headline)
-                FadedDetailText("Brug 10–60 sekunders tydelig tale uden musik. 25–30 sekunder er bedst. Lydfiler må fylde op til 20 MB.")
+                Label("På din iPhone", systemImage: "iphone").font(.headline)
                 if recorder.recording {
+                    Text("Tal i dit normale tempo. Fortæl fx om din dag, eller læs højt herfra.")
+                    Text("I dag står jeg ved vinduet og ser skyerne glide forbi. Lidt længere nede ad vejen står en cykel. Hvem mon har stillet den der? Jeg tager en jakke på og går en lille tur. Luften er frisk, og fra haven kan jeg høre fuglene synge.")
+                        .font(.body).foregroundStyle(palette.secondary)
                     ProgressView(value: min(1, recorder.seconds / 30))
                     Text("\(Int(recorder.seconds)) af 30 sekunder").monospacedDigit()
                     FadedSecondaryButton("Stop optagelsen", icon: "stop.circle") { recorder.stop() }
@@ -239,12 +299,17 @@ import UniformTypeIdentifiers
                             : "Kun den midlertidige kopi fjernes. Originalen bevares i Filer.")
                         Divider()
                     }
-                    FadedSecondaryButton(reference == nil ? "Optag med mikrofonen" : "Optag igen", icon: "mic") {
-                        preview.stop(); naming = false; notice = nil; recorder.start()
+                    FadedDetailText("Tal tydeligt uden musik i 25–30 sekunder. Brug kun din egen stemme eller en stemme, du har fået lov at bruge.")
+                    let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                    layout {
+                        MusicPictureButton(title: reference == nil ? "Optag" : "Optag igen", art: .mic, symbol: "mic") {
+                            preview.stop(); naming = false; notice = nil; recorder.start()
+                        }.accessibilityIdentifier("voice.create.record")
+                        MusicPictureButton(title: reference == nil ? "Vælg lydfil" : "Skift lydfil", art: .turntable, symbol: "folder") {
+                            preview.stop(); naming = false; choosing = true
+                        }.accessibilityIdentifier("voice.create.import")
                     }
-                    FadedSecondaryButton(reference == nil ? "Vælg en lydfil" : "Vælg en anden lydfil", icon: "folder") {
-                        preview.stop(); naming = false; choosing = true
-                    }
+                    FadedDetailText("Lydfil · 10–60 sekunder · højst 20 MB")
                 }
                 if let message = recorder.notice { FadedDetailText(message) }
             }.disabled(busy)

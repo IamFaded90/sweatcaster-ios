@@ -193,20 +193,25 @@ import UniformTypeIdentifiers
                 }
             }
             .disabled(server.listening)
-            Text("En anden enhed på dit Wi-Fi kan bruge modellen, mens denne side er åben. Del kun koden med et værktøj, du selv vil forbinde.")
+            Text("Kun mens siden er åben. Del kun koden med en betroet enhed på dit Wi-Fi.")
             if server.listening {
                 Button("Stop deling", role: .destructive) { server.stop() }
                 if let address = server.address, let token = server.token {
                     LabeledContent("Adresse", value: address).textSelection(.enabled)
-                    Button("Kopiér adresse") { UIPasteboard.general.string = address }
-                    Button("Kopiér adgangskode") {
+                    Button { UIPasteboard.general.string = address } label: {
+                        MuseControlLabel(title: "Kopiér adresse", icon: "network")
+                    }.buttonStyle(MusePress()).museRowSurface()
+                    Button {
                         UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: token]], options: [.localOnly: true])
-                    }
+                    } label: {
+                        MuseControlLabel(title: "Kopiér adgangskode", icon: "key")
+                    }.buttonStyle(MusePress()).museRowSurface()
                     FadedDetailText("OpenAI-kompatibel klient · Modelnavn fadedai-phone")
                 } else { ProgressView("Forbinder til Wi-Fi…") }
             } else {
-                Button("Start deling på Wi-Fi") { server.start(model: selected) }
-                    .disabled(selected.isEmpty)
+                Button { server.start(model: selected) } label: {
+                    MuseChoice(title: "Start deling på Wi-Fi", icon: "wifi", height: 85)
+                }.buttonStyle(MusePress()).disabled(selected.isEmpty).museRowSurface()
             }
             if let notice = server.notice { FadedDetailText(notice) }
         }.musePageSurface()

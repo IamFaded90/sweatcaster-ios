@@ -8,16 +8,23 @@ struct ArcadeBrowser: View {
         NavigationStack {
             VStack(spacing: 8) {
                 HStack {
-                    Button("Tilbage", systemImage: "chevron.left") { browser.web.goBack() }.disabled(!browser.canGoBack)
+                    Button { browser.web.goBack() } label: {
+                        Label("Tilbage", systemImage: "chevron.left")
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.disabled(!browser.canGoBack)
                     Text(browser.host).font(.caption).lineLimit(1).frame(maxWidth: .infinity)
-                    Button("Genindlæs", systemImage: "arrow.clockwise") { browser.web.reload() }
-                }.padding(.horizontal).labelStyle(.iconOnly)
+                    Button { browser.web.reload() } label: {
+                        Label("Genindlæs", systemImage: "arrow.clockwise")
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                }.padding(.horizontal).labelStyle(.iconOnly).buttonStyle(MusePress())
                 if let progress = browser.progress {
                     ProgressView(value: progress).padding(.horizontal)
                     HStack {
-                        Text("Henter spil · \(Int(progress * 100)) %").font(.caption)
-                        Spacer()
-                        Button("Stop") { browser.cancel() }
+                        MuseControlLabel(title: "Henter spil · \(Int(progress * 100)) %", icon: "gamecontroller")
+                        Button { browser.cancel() } label: {
+                            Text("Stop").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(MusePress())
                     }.padding(.horizontal)
                 }
                 if let message = browser.message { Text(message).font(.callout).padding(.horizontal) }

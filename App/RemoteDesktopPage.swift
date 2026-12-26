@@ -22,6 +22,20 @@ enum RemoteDesktopPage {
       const post=(type,data={})=>window.webkit.messageHandlers.livePC.postMessage({type,...data});
       let pc=null,channel=null,statsTimer=null,epoch=0,dragging=false,touch=null,lastMove=0,lastTap=0,lastPoint=null;
       let lastFrames=0,lastBytes=0,lastStatsTime=0;
+      let frameCallback=null,frameTimeout=null,lastReported=-Infinity,fresh=false;
+      function invalidate(){
+        clearTimeout(frameTimeout);fresh=false;lastReported=-Infinity;
+        cancelAction();finishDrag();touch=null;dot.style.display='none';
+        video.style.opacity='0';hint.textContent='Venter på nyt billede…';hint.style.display='grid';
+        post('stale');
+      }
+      function presented(){
+        if(!pc||pc.connectionState!=='connected'||video.paused||!video.videoWidth||!video.videoHeight)return;
+        const now=performance.now();
+        if(now-lastReported<500)return;
+        fresh=true;lastReported=now;video.style.opacity='1';hint.style.display='none';post('frame');
+        clearTimeout(frameTimeout);frameTimeout=setTimeout(invalidate,3000);
+      }
       function point(clientX,clientY){
         if(!video.videoWidth||!video.videoHeight)return null;
         const box=stage.getBoundingClientRect(),scale=Math.min(box.width/video.videoWidth,box.height/video.videoHeight);
@@ -46,7 +60,7 @@ enum RemoteDesktopPage {
         if(!p||id!==p.id)return;
         cancelAction();
         if(!allow)return;
-        if(p.run!==epoch||channel!==p.channel||document.hidden||performance.now()>=p.until||
+        if(!fresh||p.run!==epoch||channel!==p.channel||document.hidden||performance.now()>=p.until||
            p.w!==video.videoWidth||p.h!==video.videoHeight||!p.sameTarget()||!transmit({requestID:id,input:p.action})){
           post('inputReceipt',{id,ok:false});
           post('notice',{message:'Handlingen udløb eller forbindelsen skiftede. Vælg igen.'});
@@ -55,6 +69,7 @@ enum RemoteDesktopPage {
         waiting={id,run:epoch,link:channel,timer:setTimeout(()=>acknowledge(id,false),10000)};
       }
       function send(action){
+        if(action.type!=='release'&&(!fresh||!pc||pc.connectionState!=='connected'||document.hidden))return false;
         if(action.type!=='release' && (action.x!=null || action.y!=null) &&
            (!Number.isFinite(action.x)||!Number.isFinite(action.y)||action.x<0||action.x>1||action.y<0||action.y>1))return false;
         if(!guarded||action.type==='release')return transmit(action);
@@ -103,6 +118,8 @@ enum RemoteDesktopPage {
       }
       function finishDrag(){if(dragging)send({type:'release'});dragging=false;}
       function close(){
+        if(frameCallback!==null)video.cancelVideoFrameCallback(frameCallback);
+        frameCallback=null;video.ontimeupdate=null;clearTimeout(frameTimeout);fresh=false;lastReported=-Infinity;
         if(waiting){clearTimeout(waiting.timer);waiting=null;}cancelAction();guarded=true;showMarker=true;++epoch;finishDrag();touch=null;clearInterval(statsTimer);statsTimer=null;
         if(pc){pc.onconnectionstatechange=null;pc.close();pc=null;}channel=null;
         video.pause();video.srcObject=null;dot.style.display='none';play.style.display='none';
@@ -117,9 +134,21 @@ enum RemoteDesktopPage {
           channel=peer.createDataChannel('faded-input',{ordered:true});
           channel.onmessage=e=>{if(run!==epoch||e.target!==channel)return;try{const value=JSON.parse(e.data);if(value.requestID!=null)acknowledge(value.requestID,value.inputAccepted===true);if(value.error)post('notice',{message:value.error});}catch(_){}};
           const stream=new MediaStream();video.srcObject=stream;video.muted=!audio;
-          peer.ontrack=e=>{stream.addTrack(e.track);video.play().catch(()=>{play.style.display='block';});};
+          video.style.opacity='0';
+          if(video.requestVideoFrameCallback&&video.cancelVideoFrameCallback){
+            const next=()=>{if(run!==epoch||pc!==peer)return;presented();frameCallback=video.requestVideoFrameCallback(next);};
+            frameCallback=video.requestVideoFrameCallback(next);
+          }else{
+            let frames=0;
+            video.ontimeupdate=()=>{if(run!==epoch||pc!==peer)return;
+              const count=video.getVideoPlaybackQuality?.().totalVideoFrames??video.webkitDecodedFrameCount;
+              if(count>frames){frames=count;presented();}
+            };
+          }
+          peer.ontrack=e=>{if(run!==epoch)return;stream.addTrack(e.track);video.play().catch(()=>{if(run===epoch)play.style.display='block';});};
           peer.onconnectionstatechange=()=>{
             if(run!==epoch)return;
+            if(peer.connectionState==='disconnected')invalidate();
             post('state',{state:peer.connectionState});
             if(peer.connectionState==='failed'){post('error',{message:'Liveforbindelsen blev afbrudt. Tjek Wi-Fi eller Tailscale og start igen.'});}
           };
@@ -146,7 +175,6 @@ enum RemoteDesktopPage {
           },2000);
         }catch(_){if(run===epoch)post('error',{message:'Videoopkoblingen kunne ikke oprettes. Prøv igen.'});}
       }
-      video.onloadeddata=()=>{hint.style.display='none';post('frame');};
       play.onclick=()=>{video.play().then(()=>{play.style.display='none';}).catch(()=>post('notice',{message:'Tryk igen for at tillade lyd.'}));};
       stage.addEventListener('pointerdown',e=>{
         if(e.pointerType==='touch'||(guarded&&e.button!==0))return;

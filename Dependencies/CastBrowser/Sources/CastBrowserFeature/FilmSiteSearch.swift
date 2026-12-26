@@ -32,6 +32,63 @@ enum FilmSiteSearch {
         return !page.pathComponents.map { $0.lowercased() }.contains(where: { excluded.contains($0) })
     }
 
+    /// Binding is narrower than browsing. A search/form URL or signed stream
+    /// must never become the persistent destination of a library card.
+    static func canLinkPage(_ page: URL, on site: URL) -> Bool {
+        guard page.absoluteString.utf8.count <= 2_000, canUsePage(page, on: site),
+              page.scheme?.lowercased() == site.scheme?.lowercased(),
+              let parts = URLComponents(url: page, resolvingAgainstBaseURL: false),
+              parts.fragment == nil || parts.fragment == "player" else { return false }
+        let routes: Set<String> = ["watch", "movie", "movies", "film", "title", "tv", "show",
+                                   "shows", "series", "serie", "episode", "video", "play"]
+        let excluded: Set<String> = ["search", "find", "results", "home", "browse", "account",
+                                     "auth", "oauth", "logout", "signin", "login", "signup", "password",
+                                     "token", "session", "profile", "user", "register", "settings",
+                                     "payment", "privacy", "terms", "redirect", "callback", "api"]
+        var path = parts.percentEncodedPath.split(separator: "/").map { String($0).lowercased() }
+        if let first = path.first, first.range(of: #"^[a-z]{2}(-[a-z]{2})?$"#, options: .regularExpression) != nil,
+           !routes.contains(first) { path.removeFirst() }
+        guard let route = path.first, routes.contains(route) else { return false }
+        for component in path.dropFirst() {
+            guard !excluded.contains(component),
+                  component.range(of: #"^[a-z0-9][a-z0-9_-]{0,149}$"#, options: .regularExpression) != nil,
+                  component.range(of: #"^[a-z0-9]{32,}$"#, options: .regularExpression) == nil else { return false }
+        }
+        let allowed: Set<String> = ["id", "movie", "show", "series", "season", "episode", "e", "tmdb", "imdb"]
+        var names = Set<String>()
+        for field in parts.queryItems ?? [] {
+            let key = field.name.lowercased()
+            guard allowed.contains(key), names.insert(key).inserted, let value = field.value,
+                  value.range(of: #"^(tt)?[0-9]{1,14}$"#, options: .regularExpression) != nil else { return false }
+        }
+        return path.count > 1 || !names.isDisjoint(with: ["id", "movie", "series", "show", "tmdb", "imdb"])
+    }
+
+    /// Only labelled numbers can identify episodes. A movie ID, token or
+    /// unrelated number in a slug must never surface as an episode number.
+    static func episodeLabel(for page: URL) -> String? {
+        guard canLinkPage(page, on: page), let parts = URLComponents(url: page, resolvingAgainstBaseURL: false) else { return nil }
+        let path = page.pathComponents.map { $0.lowercased() }
+        var season: Int?
+        var episode: Int?
+        let fields = (parts.queryItems ?? []).map { ($0.name.lowercased(), $0.value ?? "") }
+        for (name, value) in Array(zip(path, path.dropFirst())) + fields {
+            guard value.count <= 4, let n = Int(value), n > 0 else { continue }
+            switch name {
+            case "season":
+                if let season, season != n { return nil }
+                season = n
+            case "episode", "e":
+                if let episode, episode != n { return nil }
+                episode = n
+            default: continue
+            }
+        }
+        guard let episode else { return nil }
+        if let season { return String(format: "S%02dE%02d", season, episode) }
+        return "Afsnit " + String(episode)
+    }
+
     static func samePage(_ page: URL, as selected: URL) -> Bool {
         guard sameSite(page, as: selected),
               let current = URLComponents(url: page, resolvingAgainstBaseURL: false),
@@ -80,7 +137,8 @@ extension BrowserController {
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                 guard !Task.isCancelled else { return }
                 guard !self.isLoading else { continue }
-                guard let url = self.webView.url, FilmSiteSearch.host(url) == expected else { continue }
+                guard let url = self.webView.url, FilmSiteSearch.sameSite(url, as: site),
+                      url.scheme?.lowercased() == site.scheme?.lowercased() else { continue }
                 let value = try? await self.webView.callAsyncJavaScript(script,
                     arguments: ["query": query, "expectedHost": expected], in: nil, contentWorld: .page)
                 guard !Task.isCancelled else { return }

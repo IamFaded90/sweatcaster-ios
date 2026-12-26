@@ -12,6 +12,7 @@
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>NSSupportsLiveActivities</key><true/>
+    <key>NSLocationWhenInUseUsageDescription</key><string>Lokalt vejr på Hjem bruger en afrundet placering, som sendes til Open-Meteo, når du slår vejret til.</string>
     <key>UIBackgroundModes</key><array><string>audio</string><string>processing</string></array>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
     <array>

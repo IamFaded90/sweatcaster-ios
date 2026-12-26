@@ -242,13 +242,14 @@ struct BotPhoneActionReview: View {
             Text(action.title).font(.headline)
             if let proposed { Text(proposed.formatted(date: .abbreviated, time: .shortened)) }
             else if action.needsDate == true { Text("Vælg tidspunktet, når du godkender.").foregroundStyle(.secondary) }
-            Button("Gennemgå \(kind.title.lowercased())", systemImage: "checkmark.circle") {
+            Button {
                 let date = AgentPhoneLanguage.day(in: request.prompt, now: request.created,
                                                   calendar: AgentCalendarAvailability.clock)
                 review = Review(id: request.id, action: action, suggestedDay: date)
-            }
-            .buttonStyle(FadedPressStyle())
-            .frame(minHeight: 44)
+            } label: {
+                MuseChoice(title: "Gennemgå \(kind.title.lowercased())",
+                           icon: kind == .alarm ? "clock" : kind == .reminder ? "doc" : "sun.max", height: 68)
+            }.buttonStyle(MusePress())
         }
     }
 

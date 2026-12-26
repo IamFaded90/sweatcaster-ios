@@ -53,7 +53,14 @@ struct BatchReviewView: View {
     @State private var projectToRemove: String?
     @State private var showRepositorySearch = false
     @State private var showProjectTools = false
-    @State private var showQueue = false
+    private enum ProjectTab: Hashable { case code, builds, changes }
+    @State private var tab: ProjectTab = .code
+    @State private var logRepo: String?
+    private var logProject: String {
+        (logRepo ?? repo).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    @State private var showQueue = true
+    @Environment(\.dynamicTypeSize) private var projectTypeSize
 
     private var projectName: String { repo.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var taskGoal: String { goal.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -76,11 +83,30 @@ struct BatchReviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.edge) {
-                queuePanel
+                projectTabs.disabled(busy)
                 feedback
-                projectForm.disabled(busy)
-                scopeForm.disabled(busy)
-                submitForm.disabled(busy)
+                switch tab {
+                case .code:
+                    projectForm.disabled(busy)
+                    scopeForm.disabled(busy)
+                    submitForm.disabled(busy)
+                case .builds:
+                    FadedCard {
+                        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                            Label("Seneste fejl på GitHub", systemImage: "hammer")
+                                .font(FadedTypography.action)
+                            TextField("ejer/projekt", text: Binding(get: { logRepo ?? repo }, set: { logRepo = $0 }))
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .textFieldStyle(.fadedTask).accessibilityLabel("Projekt til byggelog")
+                            if logProject != projectName && !projectName.isEmpty {
+                                Button("Brug kodeprojektet") { logRepo = nil }.frame(minHeight: 44)
+                            }
+                            GitHubFailurePanel(api: api, repo: logProject).id(logProject)
+                        }
+                    }
+                case .changes:
+                    queuePanel
+                }
             }
             .padding(FadedSpacing.edge)
             .frame(maxWidth: 680)
@@ -89,7 +115,7 @@ struct BatchReviewView: View {
         .scrollDismissesKeyboard(.interactively)
         .background { FadedBackground(variant: .terminal) }
         .foregroundStyle(palette.text)
-        .navigationTitle("Projektarbejde")
+        .navigationTitle("Code Bot")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationDestination(for: ProposalRoute.self) { proposal in
@@ -117,6 +143,27 @@ struct BatchReviewView: View {
         .refreshable { await reload() }
     }
 
+    @ViewBuilder private var projectTabs: some View {
+        HStack {
+            Image(systemName: "folder.fill").foregroundStyle(palette.cyan)
+            let name = tab == .builds ? logProject : projectName
+            Text(tab == .changes ? "Alle projekter" : (name.isEmpty ? "GitHub-projekt" : name))
+                .font(FadedTypography.action).lineLimit(2).privacySensitive()
+            Spacer()
+            if loadingJobs { ProgressView() }
+        }.padding(14).fadedGlassSurface(radius: 16)
+        if projectTypeSize.isAccessibilitySize { projectPicker.pickerStyle(.menu) }
+        else { projectPicker.pickerStyle(.segmented) }
+    }
+
+    private var projectPicker: some View {
+        Picker("Projektvisning", selection: $tab) {
+            Text("Kode").tag(ProjectTab.code)
+            Text("Byggelog").tag(ProjectTab.builds)
+            Text("Ændringer").tag(ProjectTab.changes)
+        }
+    }
+
     @ViewBuilder private var feedback: some View {
         if let work {
             FadedCard(size: .compact) {
@@ -133,16 +180,15 @@ struct BatchReviewView: View {
     private var projectForm: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                FadedSectionHeader("GitHub-projekt",
-                                   detail: "Opgaver læser fra FadedAIs projektkopi på PC’en.")
+                if tab == .code { FadedSectionLabel("1 · Vælg projekt") }
                 TextField("ejer/projekt", text: $repo)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .textFieldStyle(.fadedTask)
                     .accessibilityLabel("GitHub-projekt")
-                DisclosureGroup("Projekt og byggelog", isExpanded: $showProjectTools) {
+                if tab == .code {
+                MusePanel("Projekt på PC’en", icon: "terminal", isExpanded: $showProjectTools) {
                     VStack(alignment: .leading, spacing: FadedSpacing.s) {
                         FadedSecondaryButton("Hent projekt til PC’en", icon: "arrow.down.circle") { projectToClone = projectName }
-                        GitHubFailurePanel(api: api, repo: projectName).id(projectName)
                         Button("Slet lokal projektkopi", systemImage: "trash", role: .destructive) {
                             projectToRemove = projectName
                         }.frame(minHeight: 44)
@@ -152,6 +198,7 @@ struct BatchReviewView: View {
                     .disabled(projectName.isEmpty)
                 }
                 .frame(minHeight: 44)
+                }
             }
         }
     }
@@ -159,22 +206,26 @@ struct BatchReviewView: View {
     private var scopeForm: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                FadedSectionLabel("Opgave og filer")
+                FadedSectionLabel("2 · Beskriv opgaven")
                 TextField("Hvad skal ændres, og hvordan skal det virke?", text: $goal, axis: .vertical)
                     .lineLimit(3...7)
                     .textFieldStyle(.fadedTask)
                     .accessibilityLabel("Beskriv kodeopgaven")
                 VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                    FadedSectionHeader("Filstier · \(batchFiles.count)/5", detail: "Én sti pr. linje.")
+                    FadedSectionHeader("3 · Filer · \(batchFiles.count)/5", detail: "Søg, eller skriv én filsti pr. linje.")
+                    MusicPictureButton(title: "Søg i projektet", art: .office, symbol: "magnifyingglass", height: 98) {
+                        showRepositorySearch = true
+                    }.disabled(projectName.isEmpty || batchFiles.count >= 5)
                     TextField("Fx App/Settings.swift", text: $paths, axis: .vertical)
                         .lineLimit(2...6)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .textFieldStyle(.fadedTask)
                         .accessibilityLabel("Filstier")
                 }
-                FadedSecondaryButton("Søg i projektet", icon: "magnifyingglass") {
-                    showRepositorySearch = true
-                }.disabled(projectName.isEmpty || batchFiles.count >= 5)
+                if !taskGoal.isEmpty {
+                    Text("\(taskGoal.count) / 1.000 tegn")
+                        .font(.caption.monospacedDigit()).foregroundStyle(taskGoal.count > 1_000 ? palette.coral : palette.secondary)
+                }
             }
         }
     }
@@ -187,7 +238,7 @@ struct BatchReviewView: View {
                     Task { await enqueue() }
                 }
                     .disabled(batchBlocker != nil)
-                FadedDetailText(batchBlocker ?? "Gennemgå diff og kontroller, før du godkender en ændring.")
+                FadedDetailText(batchBlocker ?? "Gennemgå ændringer og testresultater, før du godkender.")
             }
         }
     }
@@ -227,8 +278,15 @@ struct BatchReviewView: View {
     private func jobLink(_ job: CodeBatchList.Job) -> some View {
         NavigationLink(value: ProposalRoute(id: job.id, goal: job.goal, repo: job.repo)) {
             HStack(spacing: FadedSpacing.m) {
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .foregroundStyle(palette.secondary).accessibilityHidden(true)
+                Group {
+                    switch job.status {
+                    case "running": ProgressView().tint(palette.cyan)
+                    case "queued": Image(systemName: "clock")
+                    case "review": Image(systemName: "doc.text.magnifyingglass")
+                    case "failed": Image(systemName: "exclamationmark.triangle")
+                    default: Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    }
+                }.foregroundStyle(palette.cyan).frame(width: 32, height: 40).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(job.goal).font(FadedTypography.action).lineLimit(2)
                     FadedDetailText(job.repo)
@@ -277,6 +335,8 @@ struct BatchReviewView: View {
             try await api.enqueueCodeBatch(repo: projectName, goal: taskGoal, files: batchFiles, highPriority: highPriority)
             goal = ""
             highPriority = false
+            showQueue = true
+            tab = .changes
             notice = "PC’en har taget imod opgaven. Du finder forslaget i kodekøen."
             await reload()
         } catch { AppDiagnostics.record(error); failure = pcBusyMessage(error) ?? "Opgaven kunne ikke sættes i kø. Tjek repo og filstier." }
@@ -344,8 +404,9 @@ private struct GitHubFailurePanel: View {
 
     var body: some View {
         FadedSecondaryButton("Hvorfor fejlede buildet?", icon: "doc.text.magnifyingglass") {
+            guard !loading, !repo.isEmpty else { return }
+            loading = true
             Task {
-                loading = true
                 failure = nil
                 report = nil
                 defer { loading = false }
@@ -477,8 +538,7 @@ struct FadedNumberedDiff: View {
     @State private var onlyChanges = false
     @Environment(\.fadedPalette) private var palette
 
-    private var lines: [FadedDiffLine] {
-        let parsed = FadedDiffParser.lines(diff)
+    private func visibleLines(_ parsed: [FadedDiffLine]) -> [FadedDiffLine] {
         guard onlyChanges else { return parsed }
         // Med "Kun ændringer" beholdes tilføjede/fjernede linjer plus
         // filhovederne, så man stadig kan se, hvilken fil man er i.
@@ -493,8 +553,24 @@ struct FadedNumberedDiff: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle("Kun ændringer", isOn: $onlyChanges)
-                .font(.footnote)
+            let parsed = FadedDiffParser.lines(diff)
+            let lines = visibleLines(parsed)
+            let added = parsed.lazy.filter { $0.kind == .added }.count
+            let removed = parsed.lazy.filter { $0.kind == .removed }.count
+            if palette.theme == .faded {
+                HStack {
+                    Label("+\(added)", systemImage: "plus.square.fill")
+                        .foregroundStyle(FadedColors.green).accessibilityLabel("Tilføjet \(added) linjer")
+                    Label("−\(removed)", systemImage: "minus.square.fill")
+                        .foregroundStyle(FadedColors.coral).accessibilityLabel("Fjernet \(removed) linjer")
+                }.font(.subheadline.bold()).monospacedDigit()
+                Picker("Vis kode", selection: $onlyChanges) {
+                    Text("Med sammenhæng").tag(false)
+                    Text("Kun ændringer").tag(true)
+                }.pickerStyle(.segmented)
+            } else {
+                Toggle("Kun ændringer", isOn: $onlyChanges).font(.footnote)
+            }
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(lines) { line in
@@ -509,6 +585,11 @@ struct FadedNumberedDiff: View {
                             Text(line.text.isEmpty ? " " : line.text)
                         }
                         .font(FadedTypography.code)
+                        .padding(.vertical, palette.theme == .faded ? 3 : 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background((line.kind == .added ? FadedColors.green
+                            : line.kind == .removed ? FadedColors.coral : Color.clear)
+                            .opacity(palette.theme == .faded ? 0.16 : 0))
                         .foregroundStyle(line.kind == .added ? FadedColors.green
                             : line.kind == .removed ? FadedColors.coral : palette.secondary)
                         .textSelection(.enabled)

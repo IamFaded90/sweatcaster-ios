@@ -4,11 +4,20 @@ import FadedAIWhisperRuntime
 import SwiftUI
 import UIKit
 
+extension GamingEditPlan {
+    // A speed applied to the entire selection follows both trim handles.
+    // A separately requested slow ending retains its original duration.
+    var slowsEntireSelection: Bool {
+        slowLast > 0 && abs(slowLast - (trimEnd - trimStart)) < 0.000001
+    }
+}
+
 /// Same segment boundaries as export, with original-track offsets accounted for.
 enum GamingClipTimeline {
     static func trim(_ existing: GamingEditPlan?, from start: Double, to end: Double,
                      duration: Double) throws -> GamingEditPlan {
         var plan = existing ?? .initial(duration: duration)
+        if plan.slowsEntireSelection { plan.slowLast = end - start }
         plan.trimStart = start
         plan.trimEnd = end
         _ = try plan.segments(duration: duration)
@@ -236,10 +245,16 @@ enum GamingClipComposition {
 
     func closeHighlightPreview() { highlightItem = nil; highlightSelection = nil }
 
-    func trim(from start: Double, to end: Double, duration: Double, mix: GamingAudioMix) {
+    func trim(from start: Double, to end: Double, duration: Double, mix: GamingAudioMix, rate: Double? = nil) {
         guard !busy else { return }
         do {
-            var edit = try GamingClipTimeline.trim(plan, from: start, to: end, duration: duration)
+            var base = plan
+            if rate != nil { base?.slowLast = 0 }
+            var edit = try GamingClipTimeline.trim(base, from: start, to: end, duration: duration)
+            if let rate {
+                edit.slowLast = rate == 1 ? 0 : end - start
+                edit.slowRate = rate == 1 ? 0.5 : rate
+            }
             edit.gameVolume = Double(mix.gameVolume)
             edit.musicVolume = Double(mix.musicVolume)
             _ = try edit.segments(duration: duration)

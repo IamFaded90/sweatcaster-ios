@@ -16,6 +16,10 @@ import SwiftUI
     var body: some View {
         NavigationStack {
             Form {
+                if let picture = MusePlace.shop.artwork {
+                    MuseThumbnail(image: picture, height: 118, radius: 16)
+                        .accessibilityHidden(true).museRowSurface()
+                }
                 if access?.authorized == true {
                     Section {
                         Label("Tradera er forbundet", systemImage: "checkmark.circle.fill")
@@ -23,20 +27,9 @@ import SwiftUI
                         Text("Salgsagenten kan klargøre dine annoncer og følge deres salgsstatus.")
                     }.museRowSurface()
                 } else {
-                    Section("Dit Tradera-login") {
-                        TextField("Dit Tradera-brugernavn", text: $alias).textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        Button("Log ind hos Tradera") { login() }
-                            .disabled(alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                                      access?.hasPublicKey != true || busy)
-                        if waiting {
-                            Text("Godkend adgangen hos Tradera. Vend tilbage og tryk her.")
-                            Button("Jeg har godkendt · Opdatér") { finish() }.disabled(busy)
-                        }
-                    }.museRowSurface()
                     if access?.hasPublicKey != true {
-                        Section("Forbindelsen på PC’en") {
-                            Text("Traderas annonce-API bruger en appforbindelse. Har du allerede den til prisvagter, genbruger vi den.")
+                        Section("1 · Forbind Tradera på PC’en") {
+                            Text("Har du allerede koblet Tradera til prisvagter, genbruges forbindelsen.")
                             if access?.configured != true {
                                 TextField("Tradera-appens ID", text: $appID).keyboardType(.numberPad)
                                 SecureField("Appnøgle", text: $appKey)
@@ -47,8 +40,19 @@ import SwiftUI
                             Link("Åbn Traderas udviklerside", destination: URL(string: "https://api.tradera.com/")!)
                         }.museRowSurface()
                     }
+                    Section(access?.hasPublicKey == true ? "Log ind hos Tradera" : "2 · Log ind hos Tradera") {
+                        TextField("Dit Tradera-brugernavn", text: $alias).textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button("Log ind hos Tradera", systemImage: "arrow.up.forward.app") { login() }
+                            .disabled(alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                      access?.hasPublicKey != true || busy)
+                        if waiting {
+                            Text("Godkend adgangen hos Tradera, og vend tilbage.")
+                            Button("Jeg har godkendt · Opdatér") { finish() }.disabled(busy)
+                        }
+                    }.museRowSurface()
                     Section {
-                        Text("Du kan også arbejde med annoncen i Tradera-vinduet på PC’en gennem salgsagentens PC-knap.")
+                        Label("Du kan også bruge Tradera på PC’en via salgsagentens PC-knap.", systemImage: "desktopcomputer")
                             .font(.callout)
                     }.museRowSurface()
                 }

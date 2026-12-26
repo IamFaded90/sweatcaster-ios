@@ -24,17 +24,19 @@ import SwiftUI
         List {
             Section {
                 NavigationLink { PhoneAPIKeyView() } label: {
-                    Label("Tilføj API-nøgle", systemImage: "key").font(.headline)
+                    MuseControlLabel(title: "Tilføj API-nøgle", icon: "key")
                 }
-            }
+            }.museRowSurface()
             if showSearch {
                 Section("Internet uden PC") {
                     NavigationLink {
                         ScrollView { PhoneWebSearchSettings().padding(FadedSpacing.edge) }
                             .background { FadedBackground() }
-                            .navigationTitle("Offentlig websøgning")
-                    } label: { Label("Offentlig websøgning", systemImage: "magnifyingglass") }
-                }
+                            .navigationTitle("Websøgning")
+                    } label: {
+                        MuseChoice(title: "Vælg websøgning", icon: "globe", height: 85)
+                    }
+                }.museRowSurface()
             }
             if !review.isEmpty {
                 Section {
@@ -262,7 +264,7 @@ enum PhoneAPIKey {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
                 FadedCard(accent: FadedBrand.pc) { PhoneAPIKeyForm() }
-                FadedDetailText("Har du et kontologin til fx Google eller Microsoft? Vælg tjenesten under Forbindelser. Her skal du bruge en API-nøgle fra udbyderen.")
+                FadedDetailText("Google- eller Microsoft-login? Vælg tjenesten under Forbindelser. Her skal du bruge en API-nøgle.")
             }
             .padding(FadedSpacing.edge).frame(maxWidth: 560).frame(maxWidth: .infinity)
         }
@@ -289,12 +291,19 @@ enum PhoneAPIKey {
     var body: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.m) {
             if fixed == nil {
-                Picker("Udbyder", selection: $selection) {
-                    Text("Vælg udbyder").tag(PhoneConnection?.none)
-                    ForEach(PhoneConnection.allCases) { item in
-                        Text(item.rawValue + (saved.contains(item) ? " · Gemt" : "")).tag(Optional(item))
+                Menu {
+                    Picker("Udbyder", selection: $selection) {
+                        Text("Vælg udbyder").tag(PhoneConnection?.none)
+                        ForEach(PhoneConnection.allCases) { item in
+                            Text(item.rawValue + (saved.contains(item) ? " · Gemt" : "")).tag(Optional(item))
+                        }
+                    }.pickerStyle(.inline)
+                } label: {
+                    HStack {
+                        MuseControlLabel(title: selection?.rawValue ?? "Vælg udbyder", icon: "icloud")
+                        Image(systemName: "chevron.up.chevron.down").accessibilityHidden(true)
                     }
-                }.pickerStyle(.menu).frame(minHeight: 44).disabled(busy)
+                }.disabled(busy)
             }
             SecureField("Indsæt API-nøgle", text: $draft)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -303,8 +312,9 @@ enum PhoneAPIKey {
             if let service {
                 controls(service)
             } else if let matched {
-                Button("Vælg \(matched.rawValue)", systemImage: "checkmark.circle") { selection = matched }
-                    .frame(minHeight: 44)
+                Button { selection = matched } label: {
+                    MuseControlLabel(title: "Vælg \(matched.rawValue)", icon: "icloud")
+                }.buttonStyle(MusePress())
             } else {
                 FadedDetailText("Indsæt nøglen, og vælg udbyderen. Først når du trykker på gem, sendes nøglen til den valgte udbyder.")
             }
@@ -398,6 +408,8 @@ enum PhoneAPIKey {
     @State private var installed = false
     @State private var evidence = PhoneConnection.Evidence()
     @State private var forget = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
 
     var body: some View {
         ScrollView {
@@ -412,6 +424,7 @@ enum PhoneAPIKey {
                         }
                         if installed { checkSummary }
                     }.frame(maxWidth: .infinity, alignment: .leading)
+                    .animation(reduced || calm ? nil : .easeInOut(duration: 0.18), value: installed)
                 }
                 Group {
                     switch service {
@@ -455,7 +468,7 @@ enum PhoneAPIKey {
             }
             FadedDetailText("Tjek henter \(service == .composio ? "tjenestestatus" : "modellisten") fra udbyderen uden at sende chat, filer eller mail.")
             let retry = evidence.state(configured: installed, now: Date()) == .retry
-            FadedSecondaryButton(checking ? "Tjekker…" : (retry ? "Prøv igen" : "Tjek forbindelse"), icon: "arrow.clockwise") {
+            FadedSecondaryButton(checking ? "Tjekker…" : (retry ? "Prøv igen" : "Tjek forbindelse"), icon: "network") {
                 checking = true
             }.disabled(checking)
         }
@@ -524,7 +537,9 @@ enum PhoneAPIKey {
                 FadedDetailText(provider == .openAI
                     ? "Vælg en API-nøgle fra det OpenAI-projekt, der skal betale for chatten. Når du sender, får OpenAI beskeden og den relevante samtalekontekst."
                     : "Brug en Anthropic API-nøgle til Claude. Når du sender, får Anthropic beskeden og den relevante samtalekontekst.")
-                Link("Åbn \(provider.title) og hent nøgle", destination: provider.keyPage)
+                Link(destination: provider.keyPage) {
+                    MuseControlLabel(title: "Hent nøgle hos \(provider.title)", icon: "key")
+                }
                 SecureField(connected ? "Ny API-nøgle" : "API-nøgle", text: $key)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .textFieldStyle(.fadedTask).privacySensitive()
@@ -533,8 +548,9 @@ enum PhoneAPIKey {
                     update(reuseKey: false)
                 }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
                 if connected {
-                    FadedSecondaryButton("Opdatér modelliste", icon: "arrow.clockwise") { update(reuseKey: true) }
-                        .disabled(busy)
+                    Button { update(reuseKey: true) } label: {
+                        MuseControlLabel(title: "Opdatér modelliste", icon: "network")
+                    }.buttonStyle(MusePress()).disabled(busy)
                     FadedSecondaryButton("Fjern nøgle", icon: "trash", role: .destructive) { confirmsRemoval = true }
                         .disabled(busy)
                 }
@@ -581,8 +597,10 @@ enum PhoneAPIKey {
     var body: some View {
         NavigationLink { MobileCloudConnections(api: api) } label: {
             HStack(spacing: 12) {
-                Image(systemName: "cloud").frame(width: 32, height: 36)
-                    .foregroundStyle(palette.iris).accessibilityHidden(true)
+                if let image = MusePlace.buttonImage("icloud", palette: palette) {
+                    MuseThumbnail(image: image, height: 54, radius: 11)
+                        .frame(width: 68).accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Cloud og API-nøgler").font(.headline)
                     FadedDetailText(names.isEmpty ? "Tilføj en tjeneste til brug over internet" :

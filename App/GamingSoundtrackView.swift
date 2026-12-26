@@ -105,9 +105,9 @@ struct GamingSoundtrackView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(audio.title).font(.headline)
-            HStack {
-                Button("Mine sange", systemImage: "music.note.list") { showSongs = true }
-                Button("Lydfil", systemImage: "folder") { importingVoice = false; showFiles = true }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)]) {
+                MusicPictureButton(title: "Mine sange", art: .vinyl, symbol: "music.note.list", height: 94) { showSongs = true }
+                MusicPictureButton(title: "Lydfil", art: .headphones, symbol: "folder", height: 94) { importingVoice = false; showFiles = true }
             }
             if audio.mix.music != nil {
                 Text("Start ved \(audio.mix.musicStart, specifier: "%.1f") sek.").font(.caption)
@@ -127,9 +127,13 @@ struct GamingSoundtrackView: View {
             Slider(value: $audio.mix.gameVolume, in: 0...1)
             Divider()
             Text(audio.voiceTitle).font(.subheadline)
-            HStack {
-                Button(audio.recording ? "Stop speak" : "Optag speak", systemImage: audio.recording ? "stop.circle.fill" : "mic") { audio.toggleRecording() }
-                Button("Speak fra fil") { importingVoice = true; showFiles = true }.disabled(audio.recording)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)]) {
+                MusicPictureButton(title: audio.recording ? "Stop speak" : "Optag speak", art: .mic, symbol: "mic", height: 94) {
+                    audio.toggleRecording()
+                }
+                MusicPictureButton(title: "Speak fra fil", art: .radio, symbol: "folder", height: 94) {
+                    importingVoice = true; showFiles = true
+                }.disabled(audio.recording)
             }
             if audio.mix.voice != nil {
                 Text("Ekstra speak · \(Int(audio.mix.voiceVolume * 100)) %").font(.caption)
@@ -138,7 +142,7 @@ struct GamingSoundtrackView: View {
             }
             if audio.busy { ProgressView("Åbner lyd …") }
             if let notice = audio.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-            Text("Musik og ekstra speak begynder ved videoens start. Et kort uddrag gentages ikke. Speak, som allerede er gemt ind i et klip, følger klippets lydstyrke.").font(.caption).foregroundStyle(.secondary)
+            Text("Musik og speak starter ved 0 og gentages ikke. Indbygget tale følger klippets lydstyrke.").font(.caption).foregroundStyle(.secondary)
         }.disabled(audio.busy)
         .onChange(of: audio.mix.musicStart) { _, value in audio.mix.musicLength = min(audio.mix.musicLength, max(0.1, audio.seconds - value)); audio.stopPreview() }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.audio]) { result in

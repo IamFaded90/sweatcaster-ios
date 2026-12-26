@@ -49,7 +49,7 @@ import SwiftUI
                         if included { excluded.remove(name) } else { excluded.insert(name) }
                     }))
                     if !excluded.contains(name) {
-                        DisclosureGroup("Varedetaljer") {
+                        MusePanel("Varedetaljer", icon: "bag") {
                             ShoppingDetailsEditor(draft: Binding(get: { details[name] ?? ShoppingDetailsDraft() },
                                                                 set: { details[name] = $0 }))
                         }

@@ -51,6 +51,20 @@ def fixture(dependency, rpaths=("/usr/lib/swift",), minimum_os="18.0", native_in
     return buffer
 
 
+class MuseResourceTests(unittest.TestCase):
+    def test_artwork_must_exist_in_the_exact_subfolder(self):
+        for missing in ("muse-dark.png", "muse-tools.png", "youngYN/portraet.webp"):
+            for wrong_path in (True, False):
+                with self.subTest(asset=missing, wrong_path=wrong_path), zipfile.ZipFile(io.BytesIO(), "w") as archive:
+                    for asset in (*verify_ipa.MUSE_SHEETS, *verify_ipa.MUSE_PORTRAITS):
+                        if asset == missing and wrong_path:
+                            archive.writestr(verify_ipa.ROOT + asset, b"fixture")
+                        else:
+                            archive.writestr(verify_ipa.ROOT + "Mascots/" + asset, b"" if asset == missing else b"fixture")
+                    with self.assertRaisesRegex(ValueError, "Muse resource"):
+                        verify_ipa.verify_muse_resources(archive, set(archive.namelist()))
+
+
 class VillageResourceTests(unittest.TestCase):
     def test_map_is_required_even_when_the_rest_of_the_bundle_exists(self):
         path = verify_ipa.ROOT + "Village/layout/village.tmj"
@@ -58,6 +72,8 @@ class VillageResourceTests(unittest.TestCase):
             with self.subTest(contents=contents), zipfile.ZipFile(io.BytesIO(), "w") as archive:
                 if contents is not None:
                     archive.writestr(path, contents)
+                for asset in (*verify_ipa.MUSE_SHEETS, *verify_ipa.MUSE_PORTRAITS):
+                    archive.writestr(verify_ipa.ROOT + "Mascots/" + asset, b"fixture")
                 for other in verify_ipa.VILLAGE_REQUIRED:
                     name = verify_ipa.ROOT + "Village/" + other
                     if name != path:

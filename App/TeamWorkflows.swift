@@ -443,7 +443,7 @@ private struct TeamWorkflowTurn: Identifiable {
                 Link(source.title, destination: source.url).font(.footnote)
             }
             if !turn.teamSteps.isEmpty {
-                DisclosureGroup("Se holdets arbejde") {
+                MusePanel("Se holdets arbejde", icon: "person.3.fill") {
                     ForEach(Array(turn.teamSteps.enumerated()), id: \.offset) { _, step in
                         Text(step).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
                     }

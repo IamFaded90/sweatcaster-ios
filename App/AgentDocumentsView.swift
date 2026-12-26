@@ -101,7 +101,7 @@ extension AgentPhoneChat {
                         .disabled(importTask != nil || documents.count >= AgentDocumentLibrary.limit)
                     FadedDetailText("Læs Word, Excel, PowerPoint, PDF, tekst, CSV og JSON direkte på iPhone. Ved Excel læses gemte celleværdier.")
                     if api != nil {
-                        DisclosureGroup("Læs Office-fil via PC") {
+                        MusePanel("Læs Office-fil via PC", icon: "desktopcomputer") {
                             FadedDetailText("Office-filen sendes til din parrede PC. Uddragene gemmes på iPhone.")
                             Button("Vælg Office-fil til PC", systemImage: "desktopcomputer") { officeImport = true; picker = true }
                                 .frame(minHeight: 44)

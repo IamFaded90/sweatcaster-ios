@@ -8,25 +8,29 @@ import SwiftUI
 import UIKit
 
 extension OfflineStudio {
+    // Keep the editor reachable when a dock would take up the entire viewport.
+    private var scrollsImageComposer: Bool {
+        studioHeightClass == .compact || studioTypeSize.isAccessibilitySize
+    }
+
     @ViewBuilder var studioImagesPage: some View {
-        let composer = AnyView(studioImageComposer)
-        if privateSession {
+        if scrollsImageComposer {
+            studioImageScroll
+        } else if privateSession {
             VStack(spacing: 0) {
                 studioImageScroll
-                composer
+                AnyView(studioImageComposer)
             }
         } else {
-            studioImageScroll.safeAreaInset(edge: .bottom, spacing: 0) { composer }
+            studioImageScroll.safeAreaInset(edge: .bottom, spacing: 0) { AnyView(studioImageComposer) }
         }
     }
 
     private var studioImageScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if imageURL == nil || generatingImages || imagePhase == .failed || imagePhase == .stopped {
+                if showsImageAttempt || (imageURL == nil && (privateSession || palette.theme != .faded)) {
                     imageProjectCard
-                } else {
-                    DisclosureGroup("Billedoplysninger") { imageProjectCard }
                 }
                 if privateSession {
                     studioOperationStatus
@@ -36,64 +40,264 @@ extension OfflineStudio {
                 if let style = agentImageStyle {
                     Toggle("Brug min billedstil · " + style.title, isOn: $useAgentImageStyle).disabled(task != nil)
                 }
-                if generatingImages { imageShimmer }
                 if idleAsleep {
                     FadedSecondaryButton("Vis resultat igen", icon: "photo") { resetIdleTimer() }
                 } else {
+                    if let imageURL, showsImageAttempt, !currentImageResults.contains(imageURL) {
+                        Label("Tidligere billede", systemImage: "clock.arrow.circlepath")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(palette.secondary)
+                    }
+                    if palette.theme == .faded, !privateSession, !showsImageAttempt,
+                       sessionUnlocked, studioPhase == .active, let source = studioImageRequest.sourceImage,
+                       let reference = imageProjectThumbnail(source, limit: 768) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Dit udgangspunkt", systemImage: "photo.on.rectangle").font(.headline)
+                            Image(uiImage: reference).resizable().scaledToFit()
+                                .frame(maxWidth: .infinity, maxHeight: 260)
+                                .clipShape(.rect(cornerRadius: 16)).accessibilityLabel("Valgt referencebillede")
+                            if studioImageRequest.secondReference != nil { imageReferences(studioImageRequest) }
+                            if imageURL != nil {
+                                Label("Seneste resultat", systemImage: "clock.arrow.circlepath")
+                                    .font(.subheadline).foregroundStyle(palette.secondary)
+                            }
+                        }
+                    }
                     imageResults
+                    if let imageURL, !showsImageAttempt {
+                        savedImageInfo(imageURL)
+                    }
                     if imageURL == nil && task == nil {
-                        FadedEmptyState(icon: "photo", title: "Dit næste billede",
-                                        detail: "Beskriv motivet nedenfor, og tryk Lav billede.")
+                        imageStartingPoints
                     }
                 }
                 if batchTurnID != nil && !imageOnly {
                     Button("Se billedet i chatten", systemImage: "bubble.left") { studioPage = .chat }
                         .frame(minHeight: 44)
                 }
-                if privateSession || studioImageRoute != .pc {
-                    DisclosureGroup("Billedindstillinger") { AnyView(imageInlineOptions) }
+                DisclosureGroup {
+                    AnyView(imageInlineOptions).padding(.top, 12)
+                } label: {
+                    LumiStudioTile(title: "Billedindstillinger", symbol: "slider.horizontal.3",
+                                   picture: palette.isDark ? MusePlace.studio.darkArtwork : MusePlace.studio.artwork,
+                                   height: 84)
                 }
             }.padding(FadedSpacing.edge)
+            if scrollsImageComposer { AnyView(studioImageComposer) }
         }
         .scrollDismissesKeyboard(.interactively)
         .onScrollPhaseChange { _, phase in if phase == .interacting { resetIdleTimer() } }
     }
 
+    @ViewBuilder private var imageStartingPoints: some View {
+        let showPrivateGallery = privateSession && canShowStudio && !history.isEmpty && !imagePromptFocused
+        if showPrivateGallery {
+            Button { studioPage = .gallery } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Private billeder", systemImage: "lock.shield").font(.headline)
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(palette.cyan)
+                    }
+                    HStack(spacing: 8) {
+                        ForEach(Array(history.prefix(3)), id: \.self) { file in
+                            Color.clear.frame(height: 124).overlay {
+                                if let sample = studioThumbnail(file, maxPixelSize: 480) {
+                                    Image(uiImage: sample).resizable().scaledToFill()
+                                } else {
+                                    Image(systemName: "photo").foregroundStyle(palette.secondary)
+                                }
+                            }.clipShape(.rect(cornerRadius: 16))
+                        }
+                    }
+                }
+            }
+            .buttonStyle(MusePress()).accessibilityLabel("Åbn dit private galleri")
+        }
+        if palette.theme == .faded {
+            let style = StudioImageDraft(imagePrompt).style
+            if baseImage == nil && !showsImageAttempt && !imagePromptFocused && !showPrivateGallery {
+                studioStyleExample(style)
+            }
+            studioStyleChoices
+        }
+        if !privateSession && sessionUnlocked && studioPhase == .active && !galleryIndex.files.isEmpty {
+            Button { studioPage = .gallery } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Dine billeder", systemImage: "photo.stack").font(.headline)
+                    HStack(spacing: 8) {
+                        ForEach(Array(galleryIndex.files.prefix(3)), id: \.self) { file in
+                            Color.clear.frame(height: 106)
+                                .overlay {
+                                    StudioGalleryThumbnail(file: file, modified: galleryIndex.modified[file], fallback: .secondary)
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                        }
+                    }
+                }
+            }.buttonStyle(MusePress()).accessibilityLabel("Åbn dit galleri")
+        }
+        if palette.theme != .faded {
+            Text("Stileksempler").font(.headline)
+            studioStyleChoices
+        }
+    }
+
+    // Bundled art is a style sample only. Never put it in the gallery, attach it
+    // to the request or use it as a preview of a job running on a device.
+    @ViewBuilder private func studioStyleExample(_ style: String?) -> some View {
+        let art: MuseTool = style == "Akvarel" ? .watercolor : style == "Tegning" ? .sketch : .photo
+        if let picture = palette.theme == .faded ? MuseBoardPhoto.style(art) : art.artwork {
+            let animate = !reduceMotion && !calmMotion && studioPhase == .active
+            let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
+            let label = "Stileksempel · " + (style ?? "Foto")
+            Color.clear.aspectRatio(palette.theme == .faded ? 1.18 : 1.24, contentMode: .fit)
+                .overlay {
+                    picture.resizable().scaledToFill()
+                        .id(art.rawValue).transition(.opacity)
+                }
+                .clipShape(shape)
+                .overlay { shape.strokeBorder(FadedBoardTheme.rim) }
+                .overlay(alignment: .topLeading) {
+                    Text(label).font(.caption.weight(.medium)).foregroundStyle(.white)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(.black.opacity(0.7), in: Capsule())
+                        .padding(10)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label + ". Hus ved en sø i solnedgang.")
+                .animation(animate ? .easeInOut(duration: 0.22) : nil, value: art.rawValue)
+        }
+    }
+
+    private var studioStyleChoices: some View {
+        let count = studioTypeSize.isAccessibilitySize ? 1 : 3
+        let columns = palette.theme == .faded
+            ? Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
+            : [GridItem(.adaptive(minimum: studioTypeSize.isAccessibilitySize ? 152 : 88), spacing: 9)]
+        return LazyVGrid(columns: columns, spacing: 9) {
+            styleTile("Foto", .photo)
+            styleTile("Akvarel", .watercolor)
+            styleTile("Tegning", .sketch)
+        }
+    }
+
+    private func styleTile(_ title: String, _ tool: MuseTool) -> some View {
+        let draft = StudioImageDraft(imagePrompt)
+        let selected = draft.style == title
+        let updated = draft.toggling(title)
+        return Button {
+            imagePrompt = updated
+            if palette.theme != .faded { imagePromptFocused = true }
+        } label: {
+            VStack(spacing: 5) {
+                if palette.theme == .faded, let picture = MuseBoardPhoto.style(tool) {
+                    let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    Color.clear.aspectRatio(studioTypeSize.isAccessibilitySize ? 2.5 : 1, contentMode: .fit)
+                        .overlay { picture.resizable().scaledToFill() }
+                        .clipShape(shape)
+                        .overlay {
+                            shape.strokeBorder(selected ? palette.cyan : palette.border, lineWidth: selected ? 3 : 1)
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            if selected {
+                                Image(systemName: "checkmark.circle.fill").font(.title3)
+                                    .foregroundStyle(palette.onIris, palette.cyan)
+                                    .padding(6).accessibilityHidden(true)
+                            }
+                        }
+                        .shadow(color: palette.cyan.opacity(selected ? 0.26 : 0), radius: 7)
+                        .animation(reduceMotion || calmMotion || studioPhase != .active ? nil : .easeOut(duration: 0.15),
+                                   value: selected)
+                } else if let picture = tool.artwork {
+                    MuseThumbnail(image: picture, height: 88)
+                        .overlay(alignment: .topTrailing) {
+                            if selected {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.onIris, palette.iris)
+                                    .padding(5).accessibilityHidden(true)
+                            }
+                        }
+                }
+                Text(title).font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? palette.iris : palette.text)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }.buttonStyle(MusePress()).disabled(updated.count > 2000)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityHint(selected ? "Fjern stilen" : "Brug denne stil til dit motiv")
+    }
+
+    private var showsImageAttempt: Bool {
+        generatingImages || imagePhase == .failed || imagePhase == .stopped
+    }
+
+    @ViewBuilder private func savedImageInfo(_ file: URL) -> some View {
+        let details = imageDetails(file)
+        if details.model != nil || details.prompt != nil {
+            DisclosureGroup("Billedoplysninger") {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let model = details.model {
+                        Text(StudioImageModel(rawValue: model)?.title ?? model).font(.subheadline.weight(.semibold))
+                    }
+                    if let prompt = details.prompt { Text(prompt).font(.subheadline) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.id(file)
+        }
+    }
+
     private var imageProjectCard: some View {
-        let showsAttempt = generatingImages || imagePhase == .failed || imagePhase == .stopped
+        let showsAttempt = showsImageAttempt
         let request = showsAttempt ? activeImageRequest ?? studioImageRequest : studioImageRequest
         let usesPC = showsAttempt && !imageActualRoute.isEmpty ? imageActualRoute == "PC" : request.route == .pc
         let modelTitle = if request.route == .nvidia { NvidiaCloud.imageTitle }
             else if usesPC { request.isPrivate ? request.pcModel.title : StudioImageModel.stableDiffusion.title }
             else { StudioImageModel(rawValue: request.model)?.title ?? request.model }
-        return FadedCard {
+        let title = (showsAttempt && !imageActualRoute.isEmpty ? imageActualRoute : request.route.title) + " · " + modelTitle
+        return FadedCard(size: .compact) {
             VStack(alignment: .leading, spacing: 10) {
-                Label(imagePhase.title, systemImage: generatingImages ? "circle.dotted" : "photo").font(.headline)
-                    .accessibilityAddTraits(.updatesFrequently)
-                Text((showsAttempt && !imageActualRoute.isEmpty ? imageActualRoute : request.route.title) + " · " + modelTitle)
-                    .font(.caption).foregroundStyle(palette.secondary)
-                if !request.prompt.isEmpty { Text(request.prompt).font(.subheadline).lineLimit(3) }
-                HStack(spacing: 12) {
-                    ForEach(Array([request.sourceImage, request.secondReference].enumerated()), id: \.offset) { index, data in
-                        if let data, let image = imageProjectThumbnail(data) {
-                            VStack(spacing: 4) {
-                                Image(uiImage: image).resizable().scaledToFill().frame(width: 56, height: 56).clipShape(.rect(cornerRadius: 12))
-                                Text("Foto \(index + 1)").font(.caption)
-                            }.accessibilityLabel("Referencebillede \(index + 1)")
-                        }
-                    }
+                if showsAttempt {
+                    imagePhaseHeading
+                    Text(title).font(.caption).foregroundStyle(palette.secondary)
+                    if !request.prompt.isEmpty { Text(request.prompt).font(.subheadline).lineLimit(3) }
+                } else {
+                    Label(title, systemImage: "photo").font(.subheadline.weight(.medium))
                 }
+                imageReferences(request)
                 if generatingImages {
-                    Text(status).font(.subheadline).foregroundStyle(palette.secondary)
+                    if !status.isEmpty && status != imagePhase.title { Text(status).font(.subheadline).foregroundStyle(palette.secondary) }
                     if !pendingImages.isEmpty { Text("Yderligere \(pendingImages.count) i kø").font(.caption) }
-                    FadedSecondaryButton("Stop billedopgaven", icon: "stop.circle") { stopStudioImageQueue() }
                 } else if imagePhase == .failed || imagePhase == .stopped {
-                    Text(status).font(.subheadline).foregroundStyle(palette.secondary)
                     if let activeImageRequest {
                         FadedSecondaryButton("Prøv igen med samme valg", icon: "arrow.clockwise") { generateImage(activeImageRequest) }
                             .disabled(task != nil || imageBlocker(for: activeImageRequest) != nil)
                     }
-                    FadedDetailText("Beskrivelse, model og referencebilleder er bevaret. Du kan også rette dem nedenfor og starte et nyt billede.")
+                }
+            }
+        }
+    }
+
+    private var imagePhaseHeading: some View {
+        HStack(spacing: 10) {
+            if generatingImages && !reduceMotion && !calmMotion && studioPhase == .active && imagePhase != .stopped {
+                ProgressView().tint(palette.iris).accessibilityHidden(true)
+            } else {
+                Image(systemName: imagePhase == .failed ? "exclamationmark.triangle" :
+                        imagePhase == .stopped ? "stop.circle" : "circle.dotted").accessibilityHidden(true)
+            }
+            Text(imagePhase.title).font(.headline).accessibilityAddTraits(.updatesFrequently)
+        }
+    }
+
+    @ViewBuilder private func imageReferences(_ request: StudioImageRequest) -> some View {
+        if request.sourceImage != nil || request.secondReference != nil {
+            HStack(spacing: 12) {
+                ForEach(Array([request.sourceImage, request.secondReference].enumerated()), id: \.offset) { index, data in
+                    if let data, let image = imageProjectThumbnail(data) {
+                        VStack(spacing: 4) {
+                            Image(uiImage: image).resizable().scaledToFill().frame(width: 56, height: 56).clipShape(.rect(cornerRadius: 12))
+                            Text("Foto \(index + 1)").font(.caption)
+                        }.accessibilityLabel("Referencebillede \(index + 1)")
+                    }
                 }
             }
         }
@@ -112,15 +316,28 @@ extension OfflineStudio {
     private var studioImageComposer: some View {
         let request = studioImageRequest
         let blocker = imageBlocker(for: request)
+        let draft = StudioImageDraft(imagePrompt)
         return VStack(alignment: .leading, spacing: 8) {
             if !privateSession {
-                Picker("Lav billedet på", selection: $studioImageRoute) {
-                    ForEach(StudioImageRoute.allCases) { route in Text(route.title).tag(route) }
-                }.pickerStyle(.segmented)
-                FadedDetailText(imageRouteDetail(for: request))
+                if palette.theme == .faded {
+                    studioRouteMenu(request)
+                } else if studioTypeSize >= .xxLarge {
+                    imageRoutePicker.pickerStyle(.menu).frame(minHeight: 44)
+                } else {
+                    imageRoutePicker.pickerStyle(.segmented)
+                }
+                if palette.theme != .faded || request.route != .phone {
+                    FadedDetailText(imageRouteDetail(for: request))
+                }
             }
-            if imagePromptFocused && !privateSession { imagePromptSuggestions }
+            if imagePromptFocused && !privateSession && draft.hasSubject && studioHeightClass != .compact {
+                imagePromptSuggestions
+            }
             HStack(alignment: .bottom, spacing: 8) {
+                if palette.theme == .faded, !studioTypeSize.isAccessibilitySize {
+                    Image(systemName: "pencil").foregroundStyle(palette.cyan)
+                        .frame(height: 44).padding(.leading, 10).accessibilityHidden(true)
+                }
                 TextField(privateSession && baseImage != nil ? "Hvad vil du ændre?" : "Beskriv dit billede…", text: $imagePrompt, axis: .vertical)
                     .lineLimit(1...(privateSession && imagePromptFocused ? 3 : 5))
                     .frame(minHeight: 44).focused($imagePromptFocused)
@@ -129,16 +346,83 @@ extension OfflineStudio {
                         return acceptStudioImageDrop(first.preview, editingPhoto: request.isPrivate ? first : nil)
                     }
                 studioEditorButton(forImage: true)
+                if imagePromptFocused {
+                    Button { imagePromptFocused = false } label: {
+                        Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Skjul tastatur")
+                }
             }
-            imageGenerationButton(request, blocked: blocker != nil)
+            .padding(.horizontal, palette.theme == .faded ? 5 : 0)
+            .background {
+                if palette.theme == .faded {
+                    RoundedRectangle(cornerRadius: 13).fill(FadedBoardTheme.reflection)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 13)
+                                .strokeBorder(imagePromptFocused ? palette.cyan : palette.border)
+                        }
+                        .allowsHitTesting(false)
+                }
+            }
+            if draft.style != nil && !draft.hasSubject {
+                FadedDetailText("Skriv, hvad der skal være på billedet.")
+            }
+            imageGenerationButton(request, blocked: blocker != nil || !draft.hasSubject)
             if !privateSession, let blocker { FadedDetailText(blocker).accessibilityAddTraits(.updatesFrequently) }
-            if !privateSession && task != nil {
-                FadedSecondaryButton("Stop billedkø", icon: "stop.fill") { stopStudioImageQueue() }
+            if generatingImages {
+                FadedSecondaryButton(pendingImages.isEmpty ? "Stop billedet" : "Stop hele billedkøen", icon: "stop.fill") {
+                    stopStudioImageQueue()
+                }.disabled(task?.isCancelled == true)
             }
         }
         .padding(12).background(palette.card, in: RoundedRectangle(cornerRadius: 22))
         .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(privateSession ? palette.purple : palette.border).allowsHitTesting(false) }
         .padding(.horizontal, 12).padding(.vertical, 6)
+    }
+
+    // This is the selected route for the next request, not a PC heartbeat.
+    // During generation the project card above shows the actual route.
+    private func studioRouteMenu(_ request: StudioImageRequest) -> some View {
+        let icon: String
+        let title: String
+        switch request.route {
+        case .pc:
+            icon = "desktopcomputer"
+            title = StudioImageModel.stableDiffusion.title + " · PC"
+        case .nvidia:
+            icon = "cloud"
+            title = NvidiaCloud.imageTitle + " · NVIDIA"
+        case .automatic, .phone:
+            let installed = isImageModelReady(request.model)
+            icon = installed ? "iphone" : "arrow.down.circle"
+            let model = StudioImageModel(rawValue: request.model)?.title ?? request.model
+            if installed {
+                title = model + (request.route == .automatic ? " · Auto" : " · iPhone")
+            } else if request.route == .automatic && request.allowPCFallback && request.supportsPC && api != nil {
+                title = "Auto · PC som reserve"
+            } else {
+                title = model + " · Ikke klar på iPhone"
+            }
+        }
+        return Menu {
+            imageRoutePicker.pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon).foregroundStyle(palette.cyan)
+                Text(title).font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).foregroundStyle(palette.cyan)
+            }
+            .foregroundStyle(palette.text).padding(.horizontal, 12).frame(minHeight: 44)
+            .background(FadedBoardTheme.reflection, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .accessibilityLabel("Lav billedet på")
+        .accessibilityValue(title)
+    }
+
+    private var imageRoutePicker: some View {
+        Picker("Lav billedet på", selection: $studioImageRoute) {
+            ForEach(StudioImageRoute.allCases) { route in Text(route.title).tag(route) }
+        }
     }
 
     func imageBlocker(for request: StudioImageRequest) -> String? {
@@ -192,7 +476,7 @@ extension OfflineStudio {
         case .nvidia:
             NvidiaCloud.imageTitle + " · " + NvidiaCloud.imageDetail
         case .pc:
-            "Din PC bruger sin ComfyUI-model og får kun din billedbeskrivelse."
+            "Kun din billedbeskrivelse sendes til PC’en."
         case .phone:
             if let model = StudioImageModel(rawValue: request.model), isImageModelReady(model.id) {
                 "Telefonen bruger \(model.title)."
@@ -201,8 +485,8 @@ extension OfflineStudio {
             }
         case .automatic:
             request.allowPCFallback && api != nil
-                ? "Prøver telefonen først. PC’en kan overtage en enkel billedbeskrivelse."
-                : "Prøver telefonen først. Vælg PC, hvis du vil bruge dens billedmotor."
+                ? "iPhone først. PC’en kan overtage en tekstbeskrivelse."
+                : "Bruger din iPhone. Du kan selv vælge PC."
         }
     }
 
@@ -246,17 +530,55 @@ extension OfflineStudio {
         })).sorted()
     }
 
+    @ViewBuilder private var imageDeviceSettings: some View {
+        let routes: [StudioImageRoute] = privateSession ? [.phone, .pc] : StudioImageRoute.allCases
+        let selected = privateSession ? sessionPreferences.imageRoute : studioImageRoute
+        Text("Lav billedet på").font(.headline)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: studioTypeSize.isAccessibilitySize ? 210 : 120), spacing: 10)], spacing: 10) {
+            ForEach(routes) { route in
+                let offline = route == .pc && (privateSession ? privateImagePC : api) == nil
+                Button {
+                    if privateSession { sessionPreferences.imageRoute = route }
+                    else { studioImageRoute = route }
+                } label: {
+                    imageDeviceTile(route, selected: selected == route, offline: offline)
+                }.buttonStyle(MusePress())
+                .disabled(task != nil || (privateSession && offline))
+            }
+        }
+    }
+
+    private func imageDeviceTile(_ route: StudioImageRoute, selected: Bool, offline: Bool) -> some View {
+        let picture: Image?
+        let symbol: String
+        switch route {
+        case .automatic: picture = MuseTool.lofi.artwork; symbol = "sparkles"
+        case .phone: picture = MuseTool.photo.artwork; symbol = "iphone"
+        case .pc: picture = palette.isDark ? MusePlace.pc.darkArtwork : MusePlace.pc.artwork; symbol = "desktopcomputer"
+        case .nvidia: picture = palette.isDark ? MusePlace.network.darkArtwork : MusePlace.network.artwork; symbol = "cloud"
+        }
+        return LumiStudioTile(title: route == .phone ? "iPhone" : route.title, symbol: symbol,
+                              picture: picture, subtitle: offline ? "Ikke forbundet" : nil,
+                              height: 94, selected: selected)
+    }
+
     @ViewBuilder var privateImageSettings: some View {
+        imageDeviceSettings
         if !privateSession && studioImageRoute == .nvidia {
             VStack(alignment: .leading, spacing: 6) {
                 Label(NvidiaCloud.imageTitle, systemImage: "cloud")
                 FadedDetailText(NvidiaCloud.imageDetail)
             }
         } else if privateSession && sessionPreferences.imageRoute == .pc {
-            VStack(alignment: .leading, spacing: 6) {
+            if showStudioSettings {
+                privatePCModelPicker.disabled(task != nil)
+                if let blocker = pcImageCatalog.blocker(for: sessionPreferences.pcImageModel) { FadedDetailText(blocker) }
+            } else {
                 Label(sessionPreferences.pcImageModel.title + " på din PC", systemImage: "desktopcomputer")
-                FadedDetailText("Brug modelmenuen ved skrivefeltet, hvis du vil skifte tilbage til iPhone.")
             }
+        } else if !privateSession && studioImageRoute == .pc {
+            Label(StudioImageModel.stableDiffusion.title + " · PC", systemImage: "desktopcomputer")
+            FadedDetailText(imageRouteDetail(for: studioImageRequest))
         } else {
             phoneImageSettings
         }
@@ -264,15 +586,31 @@ extension OfflineStudio {
 
     private var phoneImageSettings: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("Billedmodel", selection: privateSession ? $sessionPreferences.imageModel : $savedImageModel) {
-                ForEach(StudioImageModel.allCases) { model in Text(model.title).tag(model.id) }
+            Text("Billedmodel på iPhone").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: studioTypeSize.isAccessibilitySize ? 220 : 128), spacing: 10)]) {
+                ForEach(StudioImageModel.allCases) { model in
+                    Button {
+                        if privateSession { sessionPreferences.imageModel = model.id }
+                        else { savedImageModel = model.id }
+                    } label: {
+                        LumiStudioTile(title: model.title, symbol: "cpu",
+                                       picture: model == .stableDiffusion ? MuseTool.watercolor.artwork : MuseTool.camera.artwork,
+                                       subtitle: isImageModelReady(model.id) ? "Hentet" : "Ikke hentet",
+                                       height: 116, selected: model.id == imageModel)
+                    }.buttonStyle(MusePress())
+                }
             }.disabled(task != nil)
+            if studioImageRequest.model != imageModel, let actual = StudioImageModel(rawValue: studioImageRequest.model) {
+                FadedDetailText("Indtil modellen er hentet, bruger iPhone " + actual.title + ".")
+            }
             if let model = StudioImageModel(rawValue: imageModel) {
                 StudioImageModelDeleteButton(model: model, canChange: task == nil)
             }
             if privateSession {
-                Text(imageReady ? "Billedmodellen er hentet på telefonen." : "Hent billedmodellen under Hjem → ⋯ → Lokale modeller → Billeder.")
-                    .font(.caption).foregroundStyle(palette.secondary)
+                Button("Hent billedmodeller", systemImage: "arrow.down.circle") {
+                    imagePromptFocused = false
+                    showImageDownloads = true
+                }.frame(minHeight: 44).disabled(task != nil)
                 let names = importedLoRAs
                 if !names.isEmpty {
                     DisclosureGroup("Installeret LoRA") {
@@ -363,39 +701,43 @@ extension OfflineStudio {
 
     private var imageInlineOptions: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.section) {
-            if api != nil && !privateSession { Toggle("Tillad PC som reserve", isOn: $allowPCFallback) }
-            FadedFieldLabel(privateSession && sessionPreferences.imageRoute == .pc ? "Billedmodel på PC" : "Billedmodel på telefonen")
-            AnyView(privateImageSettings)
-            if !(privateSession && sessionPreferences.imageRoute == .pc && sessionPreferences.pcImageModel.isFlux) {
-                FadedFieldLabel("Negativ prompt")
-                TextField("Negativ prompt", text: $negativeImagePrompt, axis: .vertical)
+            AnyView(VStack(alignment: .leading, spacing: 12) { privateImageSettings })
+            if api != nil && !privateSession && studioImageRoute == .automatic { Toggle("Tillad PC som reserve", isOn: $allowPCFallback) }
+            let supportsSeed = privateSession || (studioImageRoute != .pc && studioImageRoute != .nvidia)
+            if supportsSeed && !(privateSession && sessionPreferences.imageRoute == .pc && sessionPreferences.pcImageModel.isFlux) {
+                FadedFieldLabel("Undgå i billedet")
+                TextField("Hvad skal udelades?", text: $negativeImagePrompt, axis: .vertical)
                     .textFieldStyle(.fadedTask).lineLimit(1...3).frame(minHeight: 44)
                     .accessibilityHint("Motiver og detaljer, der skal undgås")
             }
             HStack(spacing: 10) {
-                Button {
-                    studioSeed = studioSeed == nil ? UInt32.random(in: 1...(UInt32.max - 4)) : nil
-                } label: {
-                    Image(systemName: studioSeed == nil ? "lock.open" : "lock.fill")
-                        .frame(minWidth: 44, minHeight: 44)
-                }.accessibilityLabel(studioSeed == nil ? "Lås seed" : "Lås seed op")
-                Button { saveImageFavorite() } label: {
-                    Image(systemName: "star").frame(minWidth: 44, minHeight: 44)
-                }.accessibilityLabel("Gem billedprompt som favorit")
-                    .disabled(privateSession || imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || imagePrompt.count > 2_000)
-                if !imageFavorites.isEmpty && !privateSession {
-                    Menu {
-                        ForEach(imageFavorites, id: \.self) { favorite in
-                            Button(String(favorite.prefix(80))) { imagePrompt = favorite }
-                        }
+                if supportsSeed {
+                    Button {
+                        studioSeed = studioSeed == nil ? UInt32.random(in: 1...(UInt32.max - 4)) : nil
                     } label: {
-                        Image(systemName: "star.square.on.square").frame(minWidth: 44, minHeight: 44)
-                    }.accessibilityLabel("Brug gemt billedprompt")
+                        Label(studioSeed == nil ? "Lås variation" : "Lås op", systemImage: studioSeed == nil ? "lock.open" : "lock.fill")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }.accessibilityHint("Genbrug samme tilfældige udgangspunkt til næste billede.")
+                }
+                if !privateSession {
+                    Button { saveImageFavorite() } label: {
+                        Image(systemName: "star").frame(minWidth: 44, minHeight: 44)
+                    }.accessibilityLabel("Gem billedprompt som favorit")
+                        .disabled(imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || imagePrompt.count > 2_000)
+                    if !imageFavorites.isEmpty {
+                        Menu {
+                            ForEach(imageFavorites, id: \.self) { favorite in
+                                Button(String(favorite.prefix(80))) { imagePrompt = favorite }
+                            }
+                        } label: {
+                            Image(systemName: "star.square.on.square").frame(minWidth: 44, minHeight: 44)
+                        }.accessibilityLabel("Brug gemt billedprompt")
+                    }
                 }
                 Spacer(minLength: 0)
             }.disabled(task != nil && !generatingImages)
-            if !privateSession { imageReferencePicker }
-            if studioSeed != nil {
+            if !privateSession && studioImageRoute != .pc { imageReferencePicker }
+            if supportsSeed && studioSeed != nil {
                 HStack(spacing: 10) {
                     if let studioSeed { Text("Seed: \(String(studioSeed)) låst") }
                     Spacer(minLength: 0)
@@ -410,43 +752,21 @@ extension OfflineStudio {
         case .nvidia: "Lav billede med NVIDIA"
         default: "Lav billede"
         }
-        let label = pendingImages.isEmpty ? action : "\(action) · I kø (\(pendingImages.count))"
+        let label = generatingImages ? "Læg i kø" : action
         let waitingForBase = (request.isPrivate || request.route != .pc) && (loadingBaseImage || loadingSecondBase)
-        return HStack(spacing: 12) {
+        let layout = studioTypeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
             FadedPrimaryButton(label, icon: "photo.badge.plus") { generateImage(request) }
             if request.route != .nvidia {
                 Button("4 forslag", systemImage: "square.grid.2x2") {
                     var batch = request
                     batch.count = 4
                     generateImage(batch)
-                }.frame(minHeight: 44).accessibilityLabel("Lav fire billedforslag")
+                }.frame(minHeight: 44).accessibilityLabel(generatingImages ? "Læg fire billedforslag i kø" : "Lav fire billedforslag")
             }
         }
         .disabled(blocked || !canEnqueueImage || waitingForBase || pendingImages.count >= 5
             || request.prompt.isEmpty || request.prompt.count > 2_000 || request.negative.count > 1_000)
-    }
-
-    private var imageShimmer: some View {
-        let paused = reduceMotion || calmMotion || studioPhase != .active
-        return TimelineView(.animation(minimumInterval: 1.0 / 15, paused: paused)) { context in
-            let phase = paused ? 0.5 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
-            FadedCard(accent: palette.lime) {
-                VStack(alignment: .leading, spacing: 10) {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(palette.raised)
-                        .overlay {
-                            GeometryReader { geometry in
-                                LinearGradient(colors: [.clear, palette.lime.opacity(0.16), .clear], startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: geometry.size.width * 0.55)
-                                    .offset(x: geometry.size.width * (CGFloat(phase) * 1.55 - 0.55))
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        .frame(height: 90).accessibilityHidden(true)
-                    Text("Maleren sveder…").font(.subheadline.weight(.semibold)).foregroundStyle(palette.text)
-                }
-            }
-        }
     }
 
     private var canEnqueueImage: Bool {
@@ -502,6 +822,10 @@ extension OfflineStudio {
         if let imageURL, let thumbnail = studioThumbnail(imageURL, maxPixelSize: 1024) {
             if !generatingImages, let comparison = imageComparisonSource, comparison.results.contains(imageURL),
                let base = imageProjectThumbnail(comparison.bytes, limit: 1024) {
+                if palette.theme == .faded {
+                    Label("Før og efter", systemImage: "rectangle.split.2x1")
+                        .font(.headline).foregroundStyle(palette.cyan).accessibilityAddTraits(.isHeader)
+                }
                 StudioImageComparisonCanvas(base: base, result: thumbnail, mask: comparison.mask).id(imageURL)
                 Button("Åbn resultat", systemImage: "arrow.up.left.and.arrow.down.right") {
                     imageViewer = StudioImageSheet(url: imageURL)
@@ -571,10 +895,13 @@ extension OfflineStudio {
         }
         let pcPair = second != nil && sessionPreferences.imageRoute == .pc
             ? pcImageCatalog.pairModel(preferred: sessionPreferences.pcImageModel) : nil
+        // Only the chat action that actually supplied the selected original
+        // owns the edit. Switching to Billeder must leave that draft intact.
+        let revision = imageRevision.flatMap { first == $0.bytes && second == nil ? $0 : nil }
         var request = studioImageRequest(prompt: text, reference: reference, second: second,
-                                         pairModel: pcPair, useReferenceMask: false)
+                                         pairModel: pcPair, useReferenceMask: false, isChatRevision: revision != nil)
         request.chatDraft = prompt
-        request.imageParentName = imageRevision?.name
+        request.imageParentName = revision?.name
         guard request.prompt.count <= 2_000 else {
             status = "Forkort billedbeskrivelsen til højst 2.000 tegn."
             return
@@ -583,11 +910,12 @@ extension OfflineStudio {
     }
 
     private func studioImageRequest(prompt: String, reference: Data?, second: Data? = nil,
-                                    pairModel: StudioPCImageModel? = nil, useReferenceMask: Bool = true) -> StudioImageRequest {
+                                    pairModel: StudioPCImageModel? = nil, useReferenceMask: Bool = true,
+                                    isChatRevision: Bool = false) -> StudioImageRequest {
         let route = privateSession ? sessionPreferences.imageRoute : studioImageRoute
         let pcModel = pairModel ?? sessionPreferences.pcImageModel
         let usesPhoneOptions = route != .pc && route != .nvidia
-        let model = route == .nvidia ? NvidiaCloud.imageModel : imageRevision != nil ? StudioImageModel.fluxKlein.id : usesPhoneOptions && !imageReady
+        let model = route == .nvidia ? NvidiaCloud.imageModel : isChatRevision ? StudioImageModel.fluxKlein.id : usesPhoneOptions && !imageReady
             ? StudioImageModel.allCases.first(where: { isImageModelReady($0.id) })?.id ?? imageModel
             : imageModel
         let usesNegative = (usesPhoneOptions || privateSession) && !(privateSession && route == .pc && pcModel.isFlux)
@@ -599,7 +927,7 @@ extension OfflineStudio {
             negative: negative, lora: lora, count: 1,
             seed: usesPhoneOptions || privateSession ? studioSeed : nil, sourceImage: usesPhoneOptions || privateSession || route == .nvidia ? reference : nil,
             secondReference: second,
-            referenceMode: imageRevision != nil ? .edit : privateSession && reference != nil ? sessionPreferences.referenceMode : nil,
+            referenceMode: isChatRevision ? .edit : privateSession && reference != nil ? sessionPreferences.referenceMode : nil,
             referenceMask: mask, maskPhoto: route == .phone && mask != nil ? baseEditingPhoto : nil,
             isPrivate: privateSession, autoSave: autoSaveStudioPhotos && !privateSession,
             botID: selectedPrivateBot?.id, allowPCFallback: !privateSession && allowPCFallback
@@ -613,9 +941,12 @@ extension OfflineStudio {
             status = blocker
             return
         }
-        if privateSession { imagePromptFocused = false }
+        imagePromptFocused = false
         pendingImages.append(request)
         guard !generatingImages else { return }
+        currentImageResults.removeAll()
+        activeImageRequest = request
+        imageActualRoute = ""
         imagePhase = .queued
         generatingImages = true
         run("Starter billedopgaven…") {
@@ -632,6 +963,7 @@ extension OfflineStudio {
                     ? PublicImageWork.shared.begin() : nil
                 defer { if let ticket { PublicImageWork.shared.end(ticket) } }
                 activeImageRequest = next
+                currentImageResults.removeAll()
                 imagePhase = .preparing
                 imageActualRoute = ""
                 let previousResults = batchImageURLs

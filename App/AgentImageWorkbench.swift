@@ -87,7 +87,7 @@ import UIKit
                 LazyVStack(alignment: .leading, spacing: 18) {
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
-                            if palette.isNormal {
+                            if palette.isNormal || palette.theme == .faded {
                                 MuseIllustratedHeader("Billeder med \(bot.name)", pose: .studio)
                             } else {
                                 Text("Billeder med \(bot.name)").font(.title2.bold())

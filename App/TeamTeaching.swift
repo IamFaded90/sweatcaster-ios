@@ -27,7 +27,7 @@ import SwiftUI
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: FadedSpacing.section) {
-                    Text("Fortæl botten, hvordan du vil have en opgave løst. Du gennemgår trinnene og vælger selv, om de skal gemmes.")
+                    Text("Beskriv opgaven. Du gennemgår trinnene, før du gemmer.")
                         .font(.subheadline).foregroundStyle(palette.secondary)
                     TextField("Beskriv opgaven og dine trin", text: $description, axis: .vertical)
                         .textFieldStyle(.fadedTask).lineLimit(4...8)
@@ -38,7 +38,7 @@ import SwiftUI
                     if let task {
                         FadedPrimaryButton("Stop", icon: "stop.fill") { task.cancel() }
                     } else {
-                        FadedPrimaryButton("Lav udkast på telefonen", icon: "list.number") { create() }
+                        MusicPictureButton(title: "Lav udkast på iPhone", art: .sketch, symbol: "list.number", height: 90) { create() }
                             .disabled(!ready || !(1...2_000).contains(goal.unicodeScalars.count))
                     }
                 }

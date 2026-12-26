@@ -124,7 +124,7 @@ struct Home: View {
     @State var showHoldchatFromMore = false
     @State var showBackupFromMore = false
     @AppStorage(AppStorageKeys.appearanceLookPreset) var v0LookPresetID = ""
-    @State var pendingMoreDestination: FadedMoreDestination?
+    @State var moreSnapshot: MoreSnapshot?
     @State var enteredWithoutPC = false
     @State var showSettings = false
     @State var showClaudeFunctions = false
@@ -139,6 +139,7 @@ struct Home: View {
     @State var teamSidebarCompact = false
     @State var dashboardApproval: DashboardApproval?
     @State var showAttentionQueue = false
+    @AppStorage("faded.home.weather.v1") var dashboardWeather = false
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     var teamPinned: Bool { UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular }
     @State var settingsFollowup: SettingsFollowup?
@@ -180,7 +181,12 @@ struct Home: View {
     @State var showHomeCheck = false
     @AppStorage(HomeGuide.seenKey) var hasSeenHomeGuide = false
     @State var preferPhoneInChat = false
-    @State private var tabHistory: [TabDestination] = []
+    private struct TabStep {
+        let destination: TabDestination
+        let menu: MoreSnapshot?
+    }
+    @State private var tabHistory: [TabStep] = []
+    @State private var appliedVideoPage: VideoPage?
     @State private var restoredNavigation = false
     @State var errorDetails = false
     @AccessibilityFocusState var errorFocus: Bool
@@ -196,7 +202,9 @@ struct Home: View {
     @State var showHelp = false
     @State var showCodeWorkspace = false
     @State var showPhoneModels = false
-    @State private var privateTabUnlocked = false
+    @State private var finishPrivateTab: (() -> Bool)?
+    private var privateTabUnlocked: Bool { finishPrivateTab != nil }
+    @AppStorage(PrivateStudioArchive.autoClearKey) private var privateAutoClear = true
     @State private var pendingPrivateTabExit: PrivateTabExit?
     @State var showOfflineStudio = false
     @State var showBots = false
@@ -319,8 +327,22 @@ struct Home: View {
             }
             .animation(FadedMotion.navigationAnimation(reduceMotion: reduceMotion || calmMotion), value: showsDock)
         }
+        .accessibilityHidden(showMoreDestinations)
+        .overlay {
+            if showMoreDestinations {
+                moreLayer.transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion))
+            }
+        }
+        .animation(FadedMotion.navigationAnimation(reduceMotion: reduceMotion || calmMotion), value: showMoreDestinations)
         .modifier(PhoneAgendaDelivery(api: model.isDemo || privateStudioPresented || !model.connected ? nil : model.api as? LiveAPI))
         .modifier(ArianCaseDelivery(api: model.isDemo || privateStudioPresented || !model.connected ? nil : model.api as? LiveAPI))
+        .onChange(of: videoPage) { old, new in
+            // Direct picker and recipe changes bypass navigate. Applying an existing
+            // history entry must not add the page we just left back to the stack.
+            defer { appliedVideoPage = nil }
+            guard currentDestination == .video(new), appliedVideoPage != new else { return }
+            remember(.video(old), menu: nil)
+        }
         .onChange(of: showJobs) {
             navigate(to: .video(.jobs))
         }
@@ -397,7 +419,7 @@ struct Home: View {
                     onPrivateSessionEnded: showPrivateSessionNotice, initialPage: .chat,
                     ephemeralOnly: true, privateImagePC: model.isDemo || model.needsPairing ? nil : model.api as? LiveAPI,
                     onBack: leavePrivateTabAfterLock,
-                    onPrivateUnlockChanged: { privateTabUnlocked = $0 }))
+                    onPrivateUnlockChanged: { finishPrivateTab = $0 }))
             }.toolbarVisibility(.hidden, for: .tabBar)
                 .tabItem { Label("Privat chat", systemImage: "lock.shield.fill") }.tag(Space.privateChat.rawValue)
             DeferredHomeTab(isSelected: selectedHomeTab == Space.gallery.rawValue, keepAlive: false) {
@@ -429,8 +451,12 @@ struct Home: View {
             DeferredHomeTab(isSelected: selectedHomeTab == Space.resume.rawValue) {
                 model.isDemo
                     ? AnyView(ContentUnavailableView("Arbejde i demoen", systemImage: "tray",
-                        description: Text("Dine egne opgaver og filer er skjult, indtil du forlader demoen.")))
-                    : AnyView(FadedContinueView(api: studioAPI, open: openEvening))
+                        description: Text("Dine egne opgaver og filer er skjult, indtil du forlader demoen."))
+                        .safeAreaInset(edge: .top, alignment: .leading) {
+                            Button("Tilbage", systemImage: "chevron.left", action: goBack)
+                                .frame(minHeight: 44).padding(.horizontal)
+                        })
+                    : AnyView(FadedContinueView(api: studioAPI, open: openEvening, onBack: goBack))
             }.toolbarVisibility(.hidden, for: .tabBar)
                 .tabItem { Label("Arbejde", systemImage: "tray.full") }.tag(Space.resume.rawValue)
             Color.clear
@@ -540,11 +566,18 @@ struct Home: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     HStack(spacing: FadedSpacing.xs) {
-                        dashboardWordmark
+                        if tabHistory.isEmpty {
+                            dashboardWordmark
+                        } else {
+                            Button("Tilbage", systemImage: "chevron.left", action: goBack)
+                                .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                            FadedArtwork(.mark).frame(width: 34, height: 34)
+                                .accessibilityLabel("FadedAI").accessibilityAddTraits(.isHeader)
+                        }
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !model.isDemo {
+                    if !model.isDemo && palette.theme != .faded {
                         Button("Afventer dig", systemImage: "bell") { showAttentionQueue = true }
                             .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                     }
@@ -638,24 +671,23 @@ struct Home: View {
         }
     }
 
+    private func remember(_ origin: TabDestination, menu: MoreSnapshot?) {
+        tabHistory = tabHistory.filter { canShow($0.destination) }
+        guard origin != .fixed(.privateChat), canShow(origin) else { return }
+        if tabHistory.count >= 50 { tabHistory.removeFirst() }
+        tabHistory.append(TabStep(destination: origin, menu: menu))
+    }
+
     private func navigate(to destination: TabDestination) {
         let origin = currentDestination
-        guard origin != destination else { return }
+        let previousMenu = showMoreDestinations ? moreSnapshot : nil
+        if showMoreDestinations { closeMoreLayer() }
+        guard origin != destination || previousMenu != nil else { return }
         if origin == .fixed(.privateChat), privateTabUnlocked {
             pendingPrivateTabExit = .destination(destination)
             return
         }
-        if case .video = origin, case .video = destination {
-            apply(destination)
-            return
-        }
-        // Kilde navigation history: retain the nearest surviving destination,
-        // never the private room, expired dynamic tabs or consecutive duplicates.
-        tabHistory = tabHistory.filter { canShow($0) }
-        if origin != .fixed(.privateChat), tabHistory.last != origin, canShow(origin) {
-            if tabHistory.count >= 50 { tabHistory.removeFirst() }
-            tabHistory.append(origin)
-        }
+        remember(origin, menu: previousMenu)
         apply(destination)
     }
 
@@ -668,8 +700,13 @@ struct Home: View {
             return
         }
         while let previous = tabHistory.popLast() {
-            if previous != current, canShow(previous) {
-                apply(previous)
+            if (previous.destination != current || previous.menu != nil), canShow(previous.destination) {
+                apply(previous.destination)
+                if let menu = previous.menu {
+                    moreSnapshot = menu
+                    showCreativeStudioShortcut = menu.studio
+                    showMoreDestinations = true
+                }
                 return
             }
         }
@@ -677,14 +714,15 @@ struct Home: View {
     }
 
     private func leavePrivateTabAfterLock() {
-        privateTabUnlocked = false
+        finishPrivateTab = nil
         goBack()
     }
 
     private func confirmPrivateTabExit(_ exit: PrivateTabExit) {
         guard space == .privateChat else { return }
         pendingPrivateTabExit = nil
-        privateTabUnlocked = false
+        guard finishPrivateTab?() != false else { return }
+        finishPrivateTab = nil
         switch exit {
         case .destination(let destination): navigate(to: destination)
         case .back: goBack()
@@ -704,6 +742,7 @@ struct Home: View {
             space = target
         case .video(let page):
             selectedModuleTab = nil
+            if videoPage != page { appliedVideoPage = page }
             videoPage = page
             space = .gallery
         case .module(let selection, _):
@@ -725,10 +764,12 @@ struct Home: View {
                 get: { pendingPrivateTabExit != nil },
                 set: { if !$0 { pendingPrivateTabExit = nil } }),
                 titleVisibility: .visible, presenting: pendingPrivateTabExit) { exit in
-                    Button("Afslut og skift fane", role: .destructive) { confirmPrivateTabExit(exit) }
+                    Button(privateAutoClear ? "Ryd og skift fane" : "Lås og skift fane",
+                           role: privateAutoClear ? .destructive : nil) { confirmPrivateTabExit(exit) }
                     Button("Bliv i samtalen", role: .cancel) { pendingPrivateTabExit = nil }
                 } message: { _ in
-                    Text("Samtalen, kladden og midlertidige billeder ryddes, når du går videre.")
+                    Text(privateAutoClear ? "Samtalen, kladden og midlertidige billeder ryddes, når du går videre."
+                         : "Studiet låses. Lås op igen for at fortsætte på denne iPhone.")
                 }
             .sheet(item: $media) { Preview(media: $0) }
             .sheet(isPresented: $showChat, onDismiss: refreshAfterChat) { chatSheet }
@@ -747,6 +788,7 @@ struct Home: View {
 /// A single compact pill above the navigation hosts. Keep playback updates out of
 /// Home.body, so player time ticks never invalidate all the tabs.
 private struct MuseActivityStrip: View {
+    @Environment(\.fadedPalette) private var palette
     let connected: Bool
     let hasPC: Bool
     let videoStamp: Date?
@@ -787,14 +829,18 @@ private struct MuseActivityStrip: View {
     var body: some View {
         let current = status
         let expiry = phase == .active ? LiveObservation.nextExpiry([videoStamp, codeStamp], cast: nil, at: .now) : nil
-        FadedStatusBubble(status: current.0, tone: current.1)
+        VStack(spacing: 0) {
+            if palette.theme != .faded || current.0 != "Klar" {
+                FadedStatusBubble(status: current.0, tone: current.1)
+                    .padding(.vertical, 3)
+            }
+        }
             .task(id: expiry) {
                 guard let expiry else { return }
                 do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
                 catch { return }
                 lastExpiryCheck = .now
             }
-            .padding(.vertical, 3)
             .frame(maxWidth: .infinity)
             .animation(reduceMotion || calm ? nil : .easeInOut(duration: 0.18), value: current.0)
             .onReceive(MusicPlayer.shared.$playing.removeDuplicates()) { music = $0 }

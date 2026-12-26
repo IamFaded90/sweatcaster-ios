@@ -2,6 +2,61 @@ import FoundationModels
 import XCTest
 @testable import SweatCaster
 
+final class PhoneStorageChartTests: XCTestCase {
+    func testAppSharesAreIndependentOfDeviceUsage() throws {
+        var storage = PhoneStorage.Snapshot()
+        storage.bytes = [.models: 300, .clips: 100]
+        storage.capacity = 2_000
+        storage.available = 1_000
+        let disk = try XCTUnwrap(storage.diskUsage)
+        XCTAssertEqual(disk.fraction, 0.5)
+        XCTAssertEqual(disk.used, 1_000)
+        let parts = storage.segments
+        XCTAssertEqual(parts.map(\.kind).prefix(2), [.models, .clips])
+        XCTAssertEqual(parts.first?.start, 0)
+        XCTAssertEqual(parts.first?.end, 0.75)
+        XCTAssertEqual(parts[1].start, 0.75)
+        XCTAssertEqual(parts[1].end, 1)
+        XCTAssertTrue(parts.dropFirst(2).allSatisfy { $0.start == $0.end })
+    }
+
+    func testEmptyPartialAndUnavailableMeasurements() {
+        var storage = PhoneStorage.Snapshot()
+        XCTAssertNil(storage.diskUsage)
+        XCTAssertTrue(storage.segments.allSatisfy { $0.start == 0 && $0.end == 0 })
+        storage.capacity = 500
+        storage.available = 501
+        XCTAssertNil(storage.diskUsage)
+        storage.available = -1
+        XCTAssertNil(storage.diskUsage)
+        storage.available = 0
+        XCTAssertEqual(storage.diskUsage?.fraction, 1)
+        storage.available = 500
+        XCTAssertEqual(storage.diskUsage?.fraction, 0)
+        storage.partial = true
+        storage.bytes = [.games: 3, .other: 3, .music: 3]
+        let parts = storage.segments
+        XCTAssertEqual(parts.last?.end, 1)
+        XCTAssertTrue(zip(parts, parts.dropFirst()).allSatisfy { $0.end == $1.start })
+    }
+
+    func testTwoNamesForTheSameModelCountOnce() throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let first = folder.appendingPathComponent("first.gguf")
+        try Data(repeating: 1, count: 8192).write(to: first)
+        try manager.linkItem(at: first, to: folder.appendingPathComponent("other.gguf"))
+        let value = PhoneStorage.scan(roots: [folder])
+        XCTAssertEqual(value.files, 1)
+        XCTAssertEqual(value.counts[.models], 1)
+        XCTAssertEqual(value.logicalBytes, 8192)
+        XCTAssertEqual(value.segments.first?.kind, .models)
+        XCTAssertEqual(value.segments.first?.end, 1)
+    }
+}
+
 final class StudioImageSamplingTests: XCTestCase {
     func testKleinKeepsAllFourStepsForOneOrTwoReferencesAndMaskedEdits() {
         let model = StudioImageModel.fluxKlein

@@ -98,14 +98,14 @@ import UIKit
                         }
                     }
                     if !anchors.isEmpty && session.current == nil {
-                        DisclosureGroup("Læsbar tekst på fotoet") {
+                        MusePanel("Læsbar tekst på fotoet", icon: "photo") {
                             ForEach(Array(anchors.enumerated()), id: \.offset) { _, anchor in
                                 Button("Markér: " + anchor.text) { marks = [.init(label: anchor.text, box: anchor.box, origin: .text)] }.frame(minHeight: 44)
                             }
                         }
                     }
                     if !session.steps.isEmpty {
-                        DisclosureGroup("Tidligere trin · \(session.steps.count)") {
+                        MusePanel("Tidligere trin · \(session.steps.count)", icon: "clock") {
                             ForEach(session.steps) { step in
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(step.question).font(.headline); Text(step.answer)

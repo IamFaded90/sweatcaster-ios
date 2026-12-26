@@ -2,17 +2,28 @@ import SwiftUI
 import UIKit
 
 enum AgentWindowIntent {
+    // In Danish a PC screen may be written as one word, e.g. "pcskærmen".
+    static func mentionsComputer(_ text: String) -> Bool {
+        text.range(of: #"\b(?:(?:pc|computer|windows)(?:[ -]?(?:skærm(?:en)?|vindue(?:t)?))?|vindue(?:t)?)\b"#,
+                   options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     static func matches(_ prompt: String) -> Bool {
         let text = prompt.lowercased()
+        // A question about the current display opens the existing consent UI.
+        // Never treat hypothetical troubleshooting questions as invitations.
+        if mentionsComputer(text),
+           text.range(of: #"^\s*(?:(?:kan|vil)\s+du\s+(?:lige\s+)?)?(?:(?:vis|vise|tjek|tjekke|se|læs|læse)\s+(?:mig\s*)?,?\s*)?hvad\s+(?:(?:sker|står|vises)\s+der|der\s+(?:sker|står|vises)|kan\s+du\s+se)\s+på\s+(?:min\s+(?:pc|computer)(?:[ -]?skærm)?|(?:pc|computer)[ -]?skærmen|skærmen\s+på\s+min\s+(?:pc|computer))(?:\s+lige\s+nu)?[.?!\s]*$"#,
+                      options: .regularExpression) != nil { return true }
         let patterns = [
-            #"\b(?:se|kig|kikke|kigge|tjek|tjekke|vis|læs|læse|del)(?:\s+(?:lige|på|til|mig|hvad|der|står|er|sker)){0,6}\s+(?:min|mit|dette|det|den|et)\s+(?:pc[ -]?)?(?:skærm|vindue)\b"#,
+            #"\b(?:se|kig|kikke|kigge|tjek|tjekke|vis|vise|læs|læse|del)(?:\s+(?:lige|på|til|mig|hvad|der|står|er|sker)){0,6}\s+(?:(?:min|mit|dette|det|den|et)\s+(?:(?:pc|computer|windows)[ -]?)?(?:skærm|vindue)|(?:pc|computer)[ -]?skærmen|skærmen\s+på\s+min\s+(?:pc|computer))\b"#,
             #"\b(?:vis|åbn|start)\s+skærmhjælp\b"#,
             #"\b(?:look at|check|read|see|inspect)\s+(?:my|this)\s+(?:screen|window)\b"#
         ]
         for pattern in patterns {
             guard let match = text.range(of: pattern, options: .regularExpression) else { continue }
             let preceding = String(text[..<match.lowerBound].suffix(36))
-            if preceding.range(of: #"\b(?:ikke|aldrig|never|don't|do not|lad være med at)\s+(?:lige\s+)?$"#,
+            if preceding.range(of: #"\b(?:ikke|aldrig|never|don't|do not|lad være med at)\b[^.!?]*$"#,
                                options: .regularExpression) == nil { return true }
         }
         return false
@@ -100,7 +111,7 @@ struct AgentWindowHelp: View {
                             Text("Seneste billede · " + lastFrame.formatted(date: .omitted, time: .standard)).font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
                         }
                         Text("Billedet fornyes cirka hvert andet sekund. Video og beskyttet indhold kan afhænge af, hvad programmet deler med Windows.").font(.caption).foregroundStyle(palette.secondary)
-                        DisclosureGroup("Browserfaner i dette vindue") {
+                        MusePanel("Browserfaner i dette vindue", icon: "safari") {
                             VStack(alignment: .leading, spacing: 10) {
                                 FadedSecondaryButton("Hent browserfaner", icon: "rectangle.on.rectangle") { loadTabs(choice) }
                                 ForEach(browserTabs) { tab in

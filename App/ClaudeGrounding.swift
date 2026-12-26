@@ -240,13 +240,13 @@ struct ClaudeGroundingDemoView: View {
     var body: some View {
         List {
             Section("Sådan virker det") {
-                Text("Ved fjernstyring skal du godkende det, du kan se — ikke et koordinattal. Her kan du prøve markørvisningen på et hvilket som helst skærmbillede: Beskriv målet, og sæt markører ved tryk. Når grounding-modellen er koblet på (Codex), kommer kandidaterne automatisk, og manuelle markører bruges kun ved tvivl.")
+                Text("Demo på et skærmbillede. Beskriv målet og tryk for at sætte markører. Ingen automatisk udpegning eller klik på din PC.")
                     .font(.callout).foregroundStyle(.secondary)
             }.museRowSurface()
             Section("Skærmbillede og mål") {
                 PhotosPicker(selection: $pickerItem, matching: .images) {
-                    Label(image == nil ? "Vælg et skærmbillede" : "Vælg et andet skærmbillede", systemImage: "photo")
-                }
+                    MuseChoice(title: image == nil ? "Vælg et skærmbillede" : "Skift skærmbillede", icon: "desktopcomputer", height: 75)
+                }.buttonStyle(MusePress())
                 TextField("Hvad skal der peges på? (fx Send-knappen)", text: $target.targetDescription)
             }.museRowSurface()
             if let image {

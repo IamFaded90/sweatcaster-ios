@@ -74,9 +74,11 @@ import SwiftUI
                             .submitLabel(.search)
                             .onSubmit { search.search(query, turns: turns) }
                             .onChange(of: query) { search.reset() }
-                        Button("Søg i samtalen", systemImage: "magnifyingglass") {
+                        Button {
                             search.search(query, turns: turns)
-                        }.disabled(search.busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        } label: {
+                            MuseControlLabel(title: "Søg i samtalen", icon: "lock.shield")
+                        }.buttonStyle(MusePress()).disabled(search.busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     if search.busy { ProgressView("Søger i beskederne…") }
                     if let notice = search.notice { Text(notice).foregroundStyle(.secondary) }

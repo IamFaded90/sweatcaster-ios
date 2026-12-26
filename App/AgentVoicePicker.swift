@@ -247,14 +247,12 @@ struct AgentVoicePicker: View {
                     } else {
                         Text(AgentVoiceSelection.unavailable)
                     }
-                    Text("Et fast valg gælder kun for denne agent. Vælg Auto i Stemmecenter for automatisk skift mellem hentede pakker.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Button("Vælg automatisk til sproget") { choose(language) }
+                    Button("Brug sprogets standardstemme") { choose(language) }
                     if let saveNotice { Text(saveNotice).foregroundStyle(.red) }
                     Picker("Vis stemmer på", selection: $language) {
                         Text("Dansk").tag("da-DK")
                         Text("Engelsk (USA)").tag("en-US")
-                    }
+                    }.pickerStyle(.segmented)
                 }.museRowSurface()
                 AgentVoicePackSection(selected: selectedID, previewing: pcSpeech.playing || pcSpeech.loading ? previewID : nil,
                                       choose: choose, preview: previewLocal, stop: stopPreview,
@@ -274,18 +272,18 @@ struct AgentVoicePicker: View {
                     Text(LocalSpeechVoice.downloadHint)
                     Text("Apple styrer hentningen af telefonstemmer. Når du vender tilbage hertil, opdateres listen automatisk. Standard og Premium med samme navn er kvaliteter af samme stemme.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    NavigationLink("Din personlige Apple-stemme") {
+                    MuseRoute("Din personlige Apple-stemme", icon: "iphone") {
                         Form { PersonalVoiceSettings() }.musePageSurface().navigationTitle("Personlig stemme")
                     }
                     Button("Opdatér stemmelisten", systemImage: "arrow.clockwise") { refresh(); refreshPC += 1 }
                 }.museRowSurface()
             }.musePageSurface()
-            .navigationTitle("Vælg og hør stemme")
+            .navigationTitle("Stemmer").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Færdig") { dismiss() } } }
             .onAppear { refresh() }
             .task(id: "\(api?.queueTargetID ?? ""):\(phase == .active):\(refreshPC)") {
                 guard phase == .active else { return }
-                guard let api else {
+                guard !offlineOnly, let api else {
                     pcVoices = []
                     pcVoiceConnectionFailed = false
                     return
@@ -312,7 +310,10 @@ struct AgentVoicePicker: View {
         }
         // Present from the stable screen, not a Section recycled by List.
         .sheet(isPresented: $showVoiceCreation, onDismiss: { ClonedVoiceManager.shared.refresh() }) {
-            VoiceCloneCreationView()
+            VoiceCloneCreationView(language: language, useVoice: { identifier in
+                choose(identifier)
+                return saveNotice
+            }, destinationName: name, rate: rate)
         }
     }
 
@@ -330,7 +331,7 @@ struct AgentVoicePicker: View {
         // Show people, not separate entries for each quality of the same Apple voice.
         var names = Set<String>()
         let distinct = voices.filter { names.insert($0.name.lowercased()).inserted }
-        var choices = pcVoices.filter { $0.language == "en-US" }.map(EnglishVoice.pc) + distinct.map(EnglishVoice.phone)
+        var choices = pcVoices.filter { !offlineOnly && $0.language == "en-US" }.map(EnglishVoice.pc) + distinct.map(EnglishVoice.phone)
         if let selected = voices.first(where: { $0.identifier == selectedID }),
            !choices.prefix(14).contains(where: { $0.id == selectedID }) {
             choices.removeAll { $0.id == selectedID }
@@ -523,8 +524,12 @@ struct AgentVoiceProfileCard: View {
                 let selected = AgentVoiceSelection.resolve(identifier: identifier, language: bot.language ?? "da-DK")
                 Text(DownloadedAgentVoice.selected(identifier)?.label ?? AgentPCVoice(rawValue: identifier)?.label
                      ?? selected.map(LocalSpeechVoice.label) ?? AgentVoiceSelection.unavailable).font(.subheadline)
-                FadedSecondaryButton("Vælg og hør stemmer", icon: "person.wave.2") { showPicker = true }
-                FadedSecondaryButton("Sammenlign to danske stemmer", icon: "headphones") { showTasteTest = true }
+                MusicPictureButton(title: "Lav eller vælg en stemme", art: .mic, symbol: "person.wave.2", height: 110) {
+                    showPicker = true
+                }.accessibilityHint("Optag din stemme på iPhone, eller lyt til andre stemmer.")
+                Button { showTasteTest = true } label: {
+                    MuseControlLabel(title: "Sammenlign to danske stemmer", icon: "headphones")
+                }.buttonStyle(MusePress())
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: "\(api?.queueTargetID ?? ""):\(phase == .active)") {

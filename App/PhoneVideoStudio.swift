@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Combine
 import CoreMedia
 import CryptoKit
 import MediaGenerationKit
@@ -738,6 +739,31 @@ private enum PhoneVideoExport {
     }
 }
 
+/// Respect the orientation reported by the player. The maximum bounds portrait
+/// footage, while a wide movie needs only the space occupied by its picture.
+@MainActor struct StudioFittedVideo: View {
+    let player: AVPlayer
+    @State private var ratio: CGFloat = 16.0 / 9.0
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .aspectRatio(ratio, contentMode: .fit)
+            .frame(maxHeight: 420)
+            .onReceive(player.publisher(for: \.currentItem)
+                .map { item -> AnyPublisher<CGSize, Never> in
+                    guard let item else { return Just(CGSize.zero).eraseToAnyPublisher() }
+                    return item.publisher(for: \.presentationSize).eraseToAnyPublisher()
+                }
+                .switchToLatest()
+                .removeDuplicates()
+                .receive(on: RunLoop.main)) { size in
+                    guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
+                    let measured = size.width / size.height
+                    if measured.isFinite, measured > 0, measured != ratio { ratio = measured }
+                }
+    }
+}
+
 @MainActor struct PhoneVideoPanel: View {
     @Binding var prompt: String
     let privateSession: Bool
@@ -746,6 +772,10 @@ private enum PhoneVideoExport {
     private let openPCPhotoMode: ((Int) -> Void)?
     @StateObject private var studio: PhoneVideoStudio
     @State private var showReferenceProbe = false
+    @State private var showPhotoTools = false
+    @State private var showModelControls = false
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @State private var modelToDelete: PhoneVideoStudio.Engine?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.fadedPalette) private var palette
@@ -769,6 +799,10 @@ private enum PhoneVideoExport {
 
     var body: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.m) {
+            if palette.theme == .faded, let result = studio.result {
+                videoPreview(result)
+            }
+            if studio.busy { activeVideoJob }
             generationCard
             if !privateSession, let result = studio.result {
                 if let player {
@@ -828,9 +862,11 @@ private enum PhoneVideoExport {
             guard try await asset.load(.isPlayable),
                   let track = try await asset.loadTracks(withMediaType: .video).first else { throw PhoneVideoError.invalidVideo }
             let size = try await track.load(.naturalSize)
-            guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { throw PhoneVideoError.invalidVideo }
+            let transform = try await track.load(.preferredTransform)
+            let frame = CGRect(origin: .zero, size: size).applying(transform)
+            guard frame.width.isFinite, frame.height.isFinite, frame.width > 0, frame.height > 0 else { throw PhoneVideoError.invalidVideo }
             guard !Task.isCancelled, studio.result == file else { return }
-            previewRatio = size.width / size.height
+            previewRatio = frame.width / frame.height
             player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
         } catch {
             guard !Task.isCancelled, studio.result == file else { return }
@@ -844,32 +880,66 @@ private enum PhoneVideoExport {
         player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
+    @ViewBuilder private func videoPreview(_ result: URL) -> some View {
+        FadedSectionLabel(studio.busy ? "Sidste video" : "Din video")
+        if let player {
+            VideoPlayer(player: player).aspectRatio(previewRatio, contentMode: .fit).frame(maxHeight: 420)
+                .clipShape(RoundedRectangle(cornerRadius: FadedRadius.medium))
+            StudioFrameTimeline(file: result, player: player).id(result)
+        } else if let previewIssue { FadedDetailText(previewIssue) }
+        else { ProgressView("Åbner videoen…") }
+        ShareLink(item: result) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }
+            .frame(minHeight: 44)
+    }
+
+    private var activeVideoJob: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "movieclapper.fill").font(.title2).foregroundStyle(palette.cyan)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(studio.status).font(.subheadline.weight(.semibold))
+                    if let progress = studio.fraction, progress.isFinite, (0...1).contains(progress) {
+                        ProgressView(value: progress).tint(palette.cyan)
+                            .accessibilityLabel("Aktuelt trin")
+                    } else { ProgressView().accessibilityLabel("Arbejder") }
+                    if let started = studio.started {
+                        Text(started, style: .timer).font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            FadedDetailText("Bliv i appen. Skærmen holdes vågen under arbejdet.")
+            FadedSecondaryButton(studio.stopping ? "Stopper…" : "Stop", icon: "stop.circle", action: studio.stop)
+                .disabled(studio.stopping)
+            if !studio.memory.readings.isEmpty {
+                DisclosureGroup("Hukommelse") {
+                    Text("\(studio.memory.phase.title) · RAM-råderum \(studio.memory.availableMiB) MiB")
+                        .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                }
+            }
+        }.padding(FadedSpacing.m)
+            .fadedGlassSurface(radius: FadedRadius.medium, tint: palette.raised)
+    }
+
     private var generationCard: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                FadedSectionLabel("Ny video på iPhone")
-                if !privateSession, let openPCPhotoMode {
-                    VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                        FadedDetailText(pcAvailable ? "Brug din PC til længere videoer med referencebilleder."
-                            : WanReferenceVideoProbe.available ? "Forbind din PC for at lave længere videoer med billeder."
-                            : "Video med billeder kræver en forbindelse til din PC.")
-                        FadedSecondaryButton("Fra ét foto · PC", icon: "photo") { openPCPhotoMode(1) }
-                        FadedSecondaryButton("Fra start- og slutbillede · PC", icon: "photo.on.rectangle.angled") { openPCPhotoMode(2) }
-                    }
-                    .disabled(studio.busy || pcPhotoModesLocked)
+                if palette.theme == .faded && studio.result == nil && !studio.busy,
+                   let art = MuseBoardPhoto.coast {
+                    MuseThumbnail(image: art, height: 112)
                 }
-                modelSetup
-                if !privateSession, WanReferenceVideoProbe.available {
-                    FadedSecondaryButton("Test referencevideo på iPhone", icon: "photo.on.rectangle.angled") {
-                        showReferenceProbe = true
-                    }
-                    .disabled(studio.busy)
+                FadedSectionLabel("Ny video på iPhone")
+                if !privateSession && (openPCPhotoMode != nil || WanReferenceVideoProbe.available) {
+                    photoTools
                 }
                 TextField("Hvad skal der ske i videoen?", text: $prompt, axis: .vertical)
-                    .lineLimit(3...6).textFieldStyle(.fadedTask).disabled(studio.busy)
-                FadedDetailText("Beskriv motiv, én handling og kameraets bevægelse. Videoen laves fra tekst og uden lyd.")
+                    .lineLimit(2...6).textFieldStyle(.fadedTask).disabled(studio.busy)
+                Label("Tekst til video · uden lyd", systemImage: "speaker.slash")
+                    .font(.caption).foregroundStyle(palette.secondary)
                 if !privateSession {
-                    StudioVideoPromptCoach(prompt: $prompt, photoCount: 0, rendering: studio.busy)
+                    DisclosureGroup("Forbedr beskrivelsen") {
+                        StudioVideoPromptCoach(prompt: $prompt, photoCount: 0, rendering: studio.busy)
+                    }
                 }
                 Picker("Kliplængde", selection: $studio.length) {
                     ForEach(PhoneVideoLength.allCases) { Text($0.title).tag($0) }
@@ -877,21 +947,14 @@ private enum PhoneVideoExport {
                 .pickerStyle(.segmented)
                 .frame(minHeight: 44, alignment: .leading)
                 .disabled(studio.busy)
-                if studio.busy {
-                    VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                        ProgressView(value: studio.fraction) { Text(studio.status).font(.subheadline.weight(.semibold)) }
-                        if !studio.memory.readings.isEmpty {
-                            Text("\(studio.memory.phase.title) · RAM-råderum \(studio.memory.availableMiB) MiB")
-                                .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
-                        }
-                        FadedDetailText("Bliv i appen, mens arbejdet kører. Skærmen holdes vågen her.")
-                        if let started = studio.started { Text(started, style: .relative).font(.caption).foregroundStyle(palette.secondary) }
-                        FadedSecondaryButton("Stop", icon: "stop.circle", action: studio.stop)
-                            .disabled(studio.stopping)
-                    }
-                    .padding(FadedSpacing.m)
-                    .fadedGlassSurface(radius: FadedRadius.medium, tint: palette.raised)
-                } else if studio.ready {
+                if studio.ready {
+                    DisclosureGroup(isExpanded: $showModelControls) {
+                        modelSetup
+                    } label: { Label(studio.engine.title + " · iPhone", systemImage: "cpu") }
+                } else {
+                    modelSetup
+                }
+                if !studio.busy && studio.ready {
                     Button("Lav video på iPhone", systemImage: "play.fill") { studio.generate(prompt: prompt, length: studio.length) }
                         .buttonStyle(MuseStudioButtonStyle())
                         .disabled(promptProblem != nil)
@@ -903,14 +966,7 @@ private enum PhoneVideoExport {
                     FadedSecondaryButton("Kontrollér og reparér FastWan", icon: "arrow.triangle.2.circlepath", action: studio.repair)
                 }
                 if let result = studio.result {
-                    FadedSectionLabel("Din video")
-                    if let player {
-                        VideoPlayer(player: player).aspectRatio(previewRatio, contentMode: .fit).frame(maxHeight: 420)
-                            .clipShape(RoundedRectangle(cornerRadius: FadedRadius.medium))
-                    } else if let previewIssue { FadedDetailText(previewIssue) }
-                    else { ProgressView("Åbner videoen…") }
-                    ShareLink(item: result) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }
-                        .frame(minHeight: 44)
+                    if palette.theme != .faded { videoPreview(result) }
                     Button("Slet video på iPhone", systemImage: "trash", role: .destructive) { deletionTarget = result }
                         .frame(minHeight: 44).disabled(studio.busy)
                         .confirmationDialog("Slet video på iPhone?", isPresented: Binding(
@@ -927,6 +983,36 @@ private enum PhoneVideoExport {
                 }
             }
         }
+    }
+
+    private var photoTools: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MusicPictureButton(title: showPhotoTools ? "Luk billedvalg" : "Video fra billeder",
+                               art: .camera, symbol: "video", height: 128) {
+                showPhotoTools.toggle()
+            }
+            if showPhotoTools {
+                if let openPCPhotoMode {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 10)], spacing: 10) {
+                        MusicPictureButton(title: "Ét foto · PC", art: .photo, symbol: "photo", height: 104) {
+                            openPCPhotoMode(1)
+                        }
+                        MusicPictureButton(title: "Start og slut · PC", art: .dawn, symbol: "photo.on.rectangle", height: 104) {
+                            openPCPhotoMode(2)
+                        }
+                    }.disabled(pcPhotoModesLocked)
+                    if !pcAvailable { Label("Forbind PC’en for at bruge billedvalgene.", systemImage: "desktopcomputer")
+                        .font(.caption).foregroundStyle(palette.secondary) }
+                }
+                if WanReferenceVideoProbe.available {
+                    FadedSecondaryButton("Test referencevideo på iPhone", icon: "photo.on.rectangle.angled") {
+                        showReferenceProbe = true
+                    }
+                }
+            }
+        }
+        .disabled(studio.busy)
+        .animation(reducedMotion || calmMotion ? nil : .easeInOut(duration: 0.18), value: showPhotoTools)
     }
 
     private var modelSetup: some View {
@@ -1067,6 +1153,7 @@ private enum PhoneReferencePhoto {
                         if let notice = studio.notice { FadedToast(notice, tone: .info) }
                         if let player, let result = studio.result {
                             VideoPlayer(player: player).aspectRatio(1, contentMode: .fit).frame(maxHeight: 300)
+                            StudioFrameTimeline(file: result, player: player).id(result)
                             ShareLink(item: result) { Label("Gem eller del prøven", systemImage: "square.and.arrow.up") }
                                 .frame(minHeight: 44)
                             Button("Slet videoprøven", systemImage: "trash", role: .destructive) {
@@ -1111,9 +1198,21 @@ private enum PhoneReferencePhoto {
 
     @ViewBuilder private var referencePicker: some View {
         PhotosPicker(selection: $photos, maxSelectionCount: 2, selectionBehavior: .ordered, matching: .images) {
-            Label("Vælg startbillede og evt. slutbillede", systemImage: "photo.on.rectangle")
+            Label(photos.isEmpty ? "Vælg startbillede" : "Skift billeder", systemImage: "photo.on.rectangle")
+                .font(.headline).foregroundStyle(.white).padding(12)
+                .frame(maxWidth: .infinity, minHeight: photos.isEmpty ? 110 : 52, alignment: .bottomLeading)
+                .background {
+                    Color.black.overlay {
+                        if let art = MuseTool.photo.artwork {
+                            art.resizable().scaledToFill()
+                        }
+                    }.overlay(LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.85)],
+                                              startPoint: .top, endPoint: .bottom))
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16))
         }
-        .frame(minHeight: 44).disabled(busy)
+        .buttonStyle(MusePress()).disabled(busy)
+        Text("Billede 2 er valgfrit og bliver slutbilledet.").font(.caption).foregroundStyle(palette.secondary)
         if loaded != photos {
             ProgressView("Klargør billeder…")
         } else if !references.isEmpty {

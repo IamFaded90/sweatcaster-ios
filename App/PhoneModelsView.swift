@@ -9,7 +9,7 @@ private struct PhoneMoEResourceCheck: View {
     @State private var status = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Sammenlign RAM til chat og opgaver før download. Estimaterne er ikke en kompatibilitetstest. Målingen henter intet.")
+            Text("Anslået RAM. Målingen henter intet og garanterer ikke, at modellen kan køre.")
             Button("Mål nu") {
                 let ram = LocalCompute.headroom / 1_048_576
                 let heat = ProcessInfo.processInfo.thermalState
@@ -43,6 +43,32 @@ private struct PhoneMoEResourceCheck: View {
     }
 }
 import UniformTypeIdentifiers
+
+@MainActor struct PhoneComputeMeter: View {
+    @Environment(\.scenePhase) private var phase
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: phase == .active ? 2 : 60)) { _ in
+            let system = ProcessInfo.processInfo
+            let room = LocalCompute.headroom / 1_048_576
+            let heat = system.thermalState
+            VStack(alignment: .leading, spacing: 10) {
+                Label(LocalCompute.isRunning ? (LocalCompute.engineLabel ?? "Lokal opgave") : "iPhone klar",
+                      systemImage: LocalCompute.isRunning ? "waveform" : "cpu").font(.headline)
+                HStack {
+                    Label("\(room) MiB", systemImage: "memorychip")
+                    Spacer()
+                    Label(heat == .critical ? "Meget varm" : heat == .serious ? "Varm" : heat == .fair ? "Lun" : "Normal",
+                          systemImage: "thermometer.medium")
+                }.font(.subheadline.monospacedDigit())
+                if LocalCompute.economical {
+                    Label(system.isLowPowerModeEnabled ? "Energibesparelse" : "Skånsom drift anbefalet", systemImage: "leaf")
+                }
+                Text("Viser valgt motor og ledig RAM til appen. iOS fordeler arbejdet.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.padding(14).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+    }
+}
 
 @MainActor struct PhoneModelsView: View {
     let allowsImageDownloads: Bool
@@ -106,6 +132,12 @@ import UniformTypeIdentifiers
     @State private var catalogFilter: CatalogFilter = .all
     @State private var manageModels = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceModelMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmModels = false
+    private var storageAtTop: Bool {
+        palette.theme == .faded && onSelection == nil && privateSessionModel == nil && allowsImageDownloads
+            && (page == .models || page == .storage)
+    }
 
     private enum Page: String, CaseIterable {
         case models = "Modeller"
@@ -180,27 +212,20 @@ import UniformTypeIdentifiers
         ScrollView {
             LazyVStack(alignment: .leading, spacing: FadedSpacing.section) {
                 if onSelection == nil && privateSessionModel == nil && allowsImageDownloads {
-                    if page == .models && !textDownloadBusy {
-                        MuseIllustratedHeader("Modeller\nog plads", pose: .models)
+                    if palette.theme == .faded, let art = MuseBoardPhoto.device {
+                        MuseThumbnail(image: art, height: 176, radius: 20)
+                            .accessibilityHidden(true)
                     }
-                    HStack(spacing: 8) {
-                        Button { page = .models } label: { destinationChip("iPhone", "iphone", active: true) }
-                        NavigationLink { PCModelsView(api: pcAPI) } label: { destinationChip("PC", "desktopcomputer") }
-                        NavigationLink { MobileCloudConnections(api: pcAPI) } label: { destinationChip("Cloud", "cloud") }
-                    }.buttonStyle(.plain)
-                    NavigationLink {
-                        Plan6DownloadCenterView()
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "arrow.down.circle")
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Modeller og downloads").font(.headline)
-                                Text("Tekst, billeder, video, sang og stemmer").font(.caption).foregroundStyle(palette.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").accessibilityHidden(true)
-                        }.frame(minHeight: 48)
-                    }.buttonStyle(.plain)
+                    if storageAtTop {
+                        if let storage, let used = storage.used, let capacity = storage.capacity, capacity > 0 {
+                            phoneStorage(used: used, capacity: capacity, models: storage.total)
+                                .padding(14)
+                                .background(palette.text.opacity(0.055), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        } else { diskMetric }
+                    }
+                    if storageAtTop && page == .models { Plan6DownloadCenterView(summaryOnly: true) }
+                    PhoneComputeMeter()
+                    modelDestinations
                 }
                 if typeSize.isAccessibilitySize { pagePicker.pickerStyle(.menu) }
                 else { pagePicker.pickerStyle(.segmented) }
@@ -217,8 +242,8 @@ import UniformTypeIdentifiers
         .background { FadedBackground() }
         .foregroundStyle(palette.text)
         .tint(palette.isNormal ? palette.lime : palette.iris)
-        .navigationTitle(privateSessionModel == nil ? "Modelcenter" : "Modeller på iPhone")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(privateSessionModel == nil ? (palette.theme == .faded ? "Modeller og plads" : "Modelcenter") : "Modeller på iPhone")
+        .navigationBarTitleDisplayMode(palette.theme == .faded && onSelection == nil && privateSessionModel == nil ? .large : .inline)
         .toolbar { Button("Luk") { dismiss() }.disabled(working) }
         .interactiveDismissDisabled(working)
     }
@@ -326,13 +351,12 @@ import UniformTypeIdentifiers
             otherInstalledModels
             if !showImported || (onSelection == nil && allowsImageDownloads) {
                 FadedCard(size: .compact) {
-                    DisclosureGroup("Administrér modeller", isExpanded: $manageModels) {
+                    MusePanel("Administrér modeller", icon: "internaldrive", isExpanded: $manageModels) {
                         VStack(alignment: .leading, spacing: FadedSpacing.m) {
                             if !showImported { importSection(installed: imported) }
                             if onSelection == nil && allowsImageDownloads {
                                 NavigationLink { PhoneModelServerScreen() } label: {
-                                    Label("Del iPhone-modellen på Wi-Fi", systemImage: "network")
-                                        .frame(minHeight: 44, alignment: .leading)
+                                    MuseControlLabel(title: "Del iPhone-modellen på Wi-Fi", icon: "network")
                                 }
                             }
                         }.padding(.top, FadedSpacing.s)
@@ -346,7 +370,7 @@ import UniformTypeIdentifiers
             }
             StudioImageDownloadsView(canStart: !mutationBusy)
         case .storage:
-            storageSection
+            if !storageAtTop { storageSection }
             downloadedTextModelsSection
             extraModelsLink
             if storage?.text.isEmpty == true && GGUFPhoneModel.installed.isEmpty {
@@ -360,11 +384,63 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func destinationChip(_ title: String, _ symbol: String, active: Bool = false) -> some View {
-        Label(title, systemImage: symbol).font(.subheadline.bold()).minimumScaleFactor(0.78)
-            .frame(maxWidth: .infinity, minHeight: 46)
-            .foregroundStyle(active && !palette.isNormal ? palette.onIris : palette.text)
-            .background(active ? (palette.isNormal ? palette.actionFill : palette.iris) : palette.raised, in: Capsule())
+
+    private var modelDestinations: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(spacing: 12) {
+            layout {
+                Button { page = .models } label: { destinationChip("iPhone", "iphone", .models, active: true) }
+                NavigationLink { PCModelsView(api: pcAPI) } label: { destinationChip("PC", "desktopcomputer", .pc) }
+                NavigationLink { MobileCloudConnections(api: pcAPI) } label: { destinationChip("Cloud", "cloud", .network) }
+            }
+            NavigationLink {
+                Plan6DownloadCenterView()
+            } label: {
+                HStack(spacing: 12) {
+                    if !typeSize.isAccessibilitySize {
+                        HStack(spacing: -12) {
+                            ForEach([MuseTool.mic, .camera, .photo], id: \.rawValue) { art in
+                                if let image = art.artwork {
+                                    image.resizable().scaledToFill().frame(width: 38, height: 46)
+                                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                                        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(palette.card, lineWidth: 2) }
+                                }
+                            }
+                        }.accessibilityHidden(true)
+                    }
+                    Text("Downloadcenter").font(.headline)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").accessibilityHidden(true)
+                }
+                .padding(10).frame(maxWidth: .infinity, minHeight: 54)
+                .fadedGlassSurface(radius: 18, tint: palette.card, border: palette.border)
+            }.accessibilityHint("Hent modeller til chat, tale, billeder, video og sang")
+        }.buttonStyle(MusePress())
+    }
+
+    private func destinationChip(_ title: String, _ symbol: String, _ scene: MusePlace, active: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
+        return Text(title).font(.subheadline.bold()).foregroundStyle(.white)
+            .padding(8)
+            .frame(maxWidth: .infinity, minHeight: textDownloadBusy ? 64 : 102, alignment: .bottom)
+            .background {
+                palette.card.overlay {
+                    if let image = palette.isDark ? scene.darkArtwork : scene.artwork {
+                        image.resizable().scaledToFill()
+                    } else { Image(systemName: symbol).font(.title2).padding(.bottom, 24) }
+                }.overlay {
+                    LinearGradient(colors: [.clear, .black.opacity(0.88)], startPoint: .center, endPoint: .bottom)
+                }.accessibilityHidden(true)
+            }
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(active ? palette.cyan : palette.border, lineWidth: active ? 2 : 1) }
+            .overlay(alignment: .topTrailing) {
+                if active {
+                    Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
+                        .foregroundStyle(.black, palette.cyan).padding(7).accessibilityHidden(true)
+                }
+            }
+            .contentShape(shape)
             .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -375,10 +451,12 @@ import UniformTypeIdentifiers
             let available = LocalCompute.headroom / 1_048_576
             let required = PhoneModels.minimumMemory(for: effective)
             VStack(alignment: .leading, spacing: 14) {
-                if let storage, let used = storage.used, let capacity = storage.capacity, capacity > 0 {
-                    phoneStorage(used: used, capacity: capacity, models: storage.total)
-                } else { diskMetric }
-                Divider()
+                if !storageAtTop {
+                    if let storage, let used = storage.used, let capacity = storage.capacity, capacity > 0 {
+                        phoneStorage(used: used, capacity: capacity, models: storage.total)
+                    } else { diskMetric }
+                    Divider()
+                }
                 ramMetric(available: available, required: installed ? required : nil)
                 let modelLayout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
                 modelLayout {
@@ -395,7 +473,7 @@ import UniformTypeIdentifiers
                         .font(.caption).foregroundStyle(palette.secondary)
                 }
                 if installed && required > available {
-                    Text("Vælg en lettere model eller frigiv RAM under Ressourcer. Dine downloads beholdes.")
+                    Text("Frigiv RAM eller vælg en lettere model. Hentede filer bevares.")
                         .font(.caption).foregroundStyle(palette.secondary)
                 }
                 if installed {
@@ -405,7 +483,7 @@ import UniformTypeIdentifiers
                     }.disabled(benchmarkBusy)
                 }
                 if !installed {
-                    Text("Vælg eller hent en tekstmodel nedenfor. Når den er klar, kan den bruges uden net.")
+                    Text("Vælg eller hent en tekstmodel. Derefter virker den offline.")
                         .font(.caption).foregroundStyle(palette.secondary)
                     // Direkte fra manglende model til Hent, uden at lede i
                     // kataloget først (13F). Store hentninger bekræftes som
@@ -425,18 +503,25 @@ import UniformTypeIdentifiers
     }
 
     private func phoneStorage(used: Int64, capacity: Int64, models: Int64) -> some View {
-        let fraction = max(0, min(1, Double(used) / Double(capacity)))
+        let fraction = max(0, min(1, Double(used) / Double(max(1, capacity))))
+        let modelShare = min(fraction, max(0, Double(models) / Double(max(1, capacity))))
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 14))
         return layout {
             if palette.isDark {
                 ZStack {
-                    Circle().stroke(palette.text.opacity(0.16), lineWidth: 7)
+                    Circle().stroke(palette.text.opacity(0.16), lineWidth: 10)
                     Circle().trim(from: 0, to: CGFloat(fraction))
-                        .stroke(palette.iris, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                        .stroke(palette.cyan, style: StrokeStyle(lineWidth: 10, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Circle().trim(from: 0, to: CGFloat(modelShare))
+                        .stroke(palette.purple, style: StrokeStyle(lineWidth: 10, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     Text(fraction, format: .percent.precision(.fractionLength(0)))
                         .font(.subheadline.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                }.frame(width: 64, height: 64).padding(4).accessibilityHidden(true)
+                }.frame(width: storageAtTop ? 100 : 82, height: storageAtTop ? 100 : 82)
+                    .padding(5).accessibilityHidden(true)
+                    .animation(reduceModelMotion || calmModels ? nil : .easeInOut(duration: 0.28), value: fraction)
+                    .animation(reduceModelMotion || calmModels ? nil : .easeInOut(duration: 0.28), value: modelShare)
             }
             VStack(alignment: .leading, spacing: 6) {
                 Label("Lager på iPhone", systemImage: "internaldrive").font(.headline)
@@ -446,10 +531,25 @@ import UniformTypeIdentifiers
                     ProgressView(value: fraction).tint(palette.isNormal ? palette.actionFill : palette.iris)
                         .accessibilityHidden(true)
                 }
-                Text("Modeller · \(ModelDiskStorage.gigabytes(models))")
-                    .font(.caption).foregroundStyle(palette.secondary)
+                if palette.isDark {
+                    storageKey("Modeller", bytes: models, color: palette.purple)
+                    storageKey("Øvrigt", bytes: max(0, used - models), color: palette.cyan)
+                    storageKey("Ledigt", bytes: max(0, capacity - used), color: palette.text.opacity(0.35))
+                } else {
+                    Text("Modeller · \(ModelDiskStorage.gigabytes(models))")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.accessibilityElement(children: .combine)
+    }
+
+    private func storageKey(_ name: String, bytes: Int64, color: Color) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 9, height: 9).accessibilityHidden(true)
+            Text(name)
+            Spacer(minLength: 2)
+            Text(ModelDiskStorage.gigabytes(bytes)).monospacedDigit()
+        }.font(.caption)
     }
 
     private func ramMetric(available: UInt64, required: UInt64?) -> some View {
@@ -572,10 +672,17 @@ import UniformTypeIdentifiers
         NavigationLink {
             GGUFModelsView(privateSessionModel: privateSessionModel, onSelection: ggufSelection)
         } label: {
-            Label("Hugging Face-modelcenter", systemImage: "square.stack.3d.up")
-                .frame(maxWidth: .infinity)
+            HStack(spacing: 12) {
+                if let image = MuseTool.office.artwork {
+                    image.resizable().scaledToFill().frame(width: 70, height: 54)
+                        .clipShape(RoundedRectangle(cornerRadius: 12)).accessibilityHidden(true)
+                }
+                Text("Find flere på Hugging Face").font(.headline)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").accessibilityHidden(true)
+            }.padding(9).fadedGlassSurface(radius: 18, tint: palette.card, border: palette.border)
         }
-        .buttonStyle(FadedButtonStyle(kind: .secondary))
+        .buttonStyle(MusePress())
         .disabled(working)
     }
 
@@ -694,9 +801,12 @@ import UniformTypeIdentifiers
                     }.padding(.top, FadedSpacing.s)
                 } label: {
                     let installedCount = group.entries.filter { installed.contains($0.id) }.count
-                    Text("\(group.format.rawValue)-modeller · \(group.entries.count) modeller · \(installedCount) på iPhone · samlet ca. \(ModelDiskStorage.gigabytes(group.entries.reduce(0) { $0 + $1.estimatedDownloadBytes }))")
-                        .font(.subheadline.weight(.semibold))
-                        .accessibilityLabel("\(group.format.rawValue)-modeller, \(group.entries.count) modeller, \(installedCount) på iPhone")
+                    let size = ModelDiskStorage.gigabytes(group.entries.reduce(0) { $0 + $1.estimatedDownloadBytes })
+                    FadedNavigationRow(title: "\(group.format.rawValue) · \(group.entries.count)",
+                        detail: "\(installedCount) på iPhone · ca. \(size) i alt",
+                        icon: group.format == .gguf ? "memorychip" : group.format == .coreAI ? "network" : "cpu",
+                        showsChevron: false)
+                        .accessibilityLabel("\(group.format.rawValue)-modeller, \(group.entries.count) modeller, \(installedCount) på iPhone, ca. \(size) i alt")
                 }
             }
         }
@@ -949,7 +1059,7 @@ import UniformTypeIdentifiers
         FadedCard {
             VStack(alignment: .leading, spacing: 10) {
                 modelHeader(SwiftletPack.name, icon: "memorychip", id: SwiftletPack.id, ready: SwiftletPack.ready)
-                Text("Eksperimentel · 19,53 GB. Hent over Wi-Fi i baggrunden. Henter du via PC eller fortsætter en gammel delpakke, skal appen være åben. Modellen kan være langsom og gøre telefonen varm.")
+                Text("Forsøg · 19,53 GB. Wi-Fi kan hente i baggrunden. Hold åbent ved PC eller ældre delpakker. Kan være langsom og gøre iPhone varm.")
                     .font(.footnote)
                 Link("Se den understøttede modelpakke", destination: URL(string: "https://huggingface.co/jbenzaquen/Qwen3.6-35B-A3B-Uncensored-Heretic-QPack/tree/15d6c8355e798f312417b460eb116f623f3b81fe")!)
                 if !packStatus.isEmpty { Text(packStatus).font(.caption) }
@@ -1028,7 +1138,7 @@ import UniformTypeIdentifiers
                 modelHeader(pack.name, icon: "memorychip", id: pack.id, ready: ready)
                 Text("Swiftlet · \(ModelDiskStorage.gigabytes(pack.packageBytes)) · \(pack.fileCount) filer")
                     .font(.subheadline).monospacedDigit()
-                Text("Eksperimentel model til manuel test. Den blandede dansk og engelsk i PC-prøven. Sammenlign den med XXS på din iPhone. Auto vælger den ikke.")
+                Text("Kun manuel test. Modellen blandede dansk og engelsk på PC. Sammenlign med XXS.")
                     .font(.footnote).foregroundStyle(palette.secondary)
                 if !compactStatus.isEmpty {
                     Text(compactStatus).font(.caption).accessibilityAddTraits(.updatesFrequently)
@@ -1062,7 +1172,7 @@ import UniformTypeIdentifiers
                         }.disabled(mutationBusy).accessibilityLabel("Slet \(pack.name)")
                     }
                 } else {
-                    FadedDetailText("Hentes fra din parrede PC via lokalt netværk eller Tailscale. Hold Modelcenteret åbent. Efter hentning kan PC’en slukkes.")
+                    FadedDetailText("Hold åbent under hentning fra din parrede PC via lokalt net eller Tailscale.")
                     packDownloadButton(compact: true, resume: false)
                     FadedSecondaryButton("Importér QPack-mappe", icon: "folder") { pickCompact = true }
                         .disabled(mutationBusy)
@@ -1127,12 +1237,13 @@ import UniformTypeIdentifiers
         return FadedCard(accent: selectedID == "imported" && installed ? palette.cyan : nil) {
             VStack(alignment: .leading, spacing: 10) {
                 FadedSectionLabel("Importér fra Filer")
-                Text("Gem modellen via AirDrop eller en filserver i Filer. Pak ZIP-filen ud, og vælg hele Core ML-modelmappen.")
-                    .font(.caption).foregroundStyle(palette.secondary)
-                FadedPrimaryButton("Vælg modelmappe", icon: "folder") { importing = true }.disabled(mutationBusy)
+                FadedDetailText("Pak ZIP-filen ud i Filer. Vælg hele mappen med Core ML-modellen.")
                 if hasFiles {
                     FadedDetailText("En ny import erstatter modelkopien og nulstiller dens tilknyttede roller og læring. Originalen i Filer bevares.")
                 }
+                Button { importing = true } label: {
+                    MuseChoice(title: "Vælg modelmappe", icon: "folder", height: 75)
+                }.buttonStyle(MusePress()).disabled(mutationBusy)
                 if working { ProgressView("Arbejder…") }
                 if hasFiles {
                     modelHeader("Importeret model", icon: "tray.and.arrow.down", id: "imported", ready: installed)
@@ -1175,7 +1286,7 @@ import UniformTypeIdentifiers
                                         deleteTarget = .text(id: id, name: name)
                                     }.disabled(mutationBusy).accessibilityLabel("Slet \(name)")
                                 } else {
-                                    FadedDetailText("Slettes under Modeller, hvor valg og agenter, der bruger modellen, håndteres først.")
+                                    FadedDetailText("Fjern modellen under Modeller, så bottens valg opdateres først.")
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -1244,7 +1355,9 @@ import UniformTypeIdentifiers
             if benchmarkRun.isRunning {
                 FadedSecondaryButton("Stop måling", icon: "stop.fill") { benchmarkRun.stop() }
             } else {
-                FadedPrimaryButton("Start hastighedstest", icon: "speedometer", action: benchmark)
+                Button(action: benchmark) {
+                    MuseChoice(title: "Start hastighedstest", icon: "chart.xyaxis.line", height: 75)
+                }.buttonStyle(MusePress())
                     .disabled(benchmarkBusy || id == nil)
             }
             if id == nil {
@@ -1277,8 +1390,8 @@ import UniformTypeIdentifiers
             : (models.first(where: { $0.id != choiceA })?.id ?? "")
         return FadedCard {
             VStack(alignment: .leading, spacing: 10) {
-                FadedSectionLabel("Sammenlign to modeller på denne iPhone")
-                FadedDetailText("Begge modeller får den samme korte prøveopgave på denne iPhone. Måletiden er hele prøven fra start til færdigt svar, inklusive indlæsning.")
+                FadedSectionLabel("Sammenlign to modeller")
+                FadedDetailText("Samme opgave på iPhone. Vi måler fra indlæsning til sidste ord.")
                 Picker("Model A", selection: Binding(get: { choiceA }, set: { pairChoiceA = $0 })) {
                     ForEach(models) { model in Text(model.name).tag(model.id) }
                 }.disabled(pairTask != nil)
@@ -1288,11 +1401,14 @@ import UniformTypeIdentifiers
                 if pairTask != nil {
                     FadedSecondaryButton("Stop sammenligning", icon: "stop.fill") { pairTask?.cancel() }
                 } else {
-                    FadedPrimaryButton("Mål begge modeller", icon: "chart.bar") {
+                    Button {
                         pairChoiceA = choiceA
                         pairChoiceB = choiceB
                         comparePair()
-                    }.disabled(benchmarkBusy || benchmarkRun.isRunning || choiceA.isEmpty || choiceB.isEmpty || choiceA == choiceB)
+                    } label: {
+                        MuseControlLabel(title: "Mål begge modeller", icon: "cpu")
+                    }.buttonStyle(MusePress())
+                        .disabled(benchmarkBusy || benchmarkRun.isRunning || choiceA.isEmpty || choiceB.isEmpty || choiceA == choiceB)
                 }
                 if !pairStatus.isEmpty { Text(pairStatus).font(.subheadline) }
                 ForEach(pairRows, id: \.self) { row in Text(row).font(.footnote).monospacedDigit() }
@@ -1352,11 +1468,12 @@ import UniformTypeIdentifiers
 
     private var installedPair: [BenchmarkModel] {
         let local = GGUFPhoneModel.installed
-        return [true, false].compactMap { hauhau in
+        let qwen: [BenchmarkModel] = [true, false].compactMap { hauhau in
             guard let file = local.first(where: { $0.supportsAdaptiveAgent && $0.isQwenHauhau == hauhau })
             else { return nil }
             return BenchmarkModel(id: file.id, name: hauhau ? "HauhauCS 9B Q4_K_M" : "XXS")
         }
+        return qwen + local.filter(\.isTrialModel).map { BenchmarkModel(id: $0.id, name: $0.name) }
     }
 
     private var comparisonCard: some View {
@@ -1373,10 +1490,10 @@ import UniformTypeIdentifiers
                     PhoneModelMeasurement(modelID: candidate.id, locked: mutationBusy)
                 }
                 if pair.isEmpty {
-                    Text("Hent XXS eller HauhauCS 9B Q4_K_M for at måle på telefonen.").font(.footnote)
+                    Text("Hent Qwen 9B, LFM2.5 8B-A1B eller Gemma 4 E4B for at måle på telefonen.").font(.footnote)
                 }
                 Text(PhoneModels.appleDiagnostics)
-                DisclosureGroup("Større modeller · Tjek plads og RAM") { PhoneMoEResourceCheck() }
+                MusePanel("Større modeller · Tjek plads og RAM", icon: "memorychip") { PhoneMoEResourceCheck() }
                 if !packs.isEmpty {
                     Picker("Ekstra runde", selection: Binding(
                         get: { extra?.id ?? "" }, set: { comparePackID = $0 }
@@ -1390,7 +1507,7 @@ import UniformTypeIdentifiers
                         .disabled(mutationBusy)
                 }
                 Toggle("Test også værktøjer på 9B", isOn: $includeToolTrial).disabled(mutationBusy)
-                Text("10 tekstprøver pr. model. Værktøjsprøven bruger et fiktivt bilag, lommeregneren og en afbrydelse. Ingen adgang til dine konti eller filer. Hold skærmen åben.")
+                Text("Hold åbent. 10 tekstprøver og en test af bilag, beregning og stop. Kun testdata.")
                     .font(.footnote).foregroundStyle(palette.secondary)
                 if comparisonTask != nil {
                     FadedSecondaryButton("Stop sammenligning", icon: "stop.fill") { comparisonTask?.cancel() }
@@ -1736,19 +1853,20 @@ import UniformTypeIdentifiers
             VStack(alignment: .leading, spacing: FadedSpacing.section) {
                 FadedCard(accent: palette.cyan) {
                     VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                        Toggle("Brug Auto i nye samtaler", isOn: $startWithAuto)
-                            .font(.headline).frame(minHeight: 44)
-                        FadedDetailText("Gælder nye chats på iPhone og PC. I en åben chat kan du vælge iPhone og derefter Auto ved skrivefeltet.")
+                        Toggle(isOn: $startWithAuto) {
+                            MuseControlLabel(title: "Auto i nye samtaler", icon: "iphone")
+                        }
+                        FadedDetailText("Gælder iPhone og PC. I en åben chat vælger du iPhone og Auto ved skrivefeltet.")
                     }
                 }
-                FadedSectionHeader("Roller på iPhone", detail: "Auto viser sit forslag lige nu. Det kan skifte med opgaven og ledig RAM. Manuelle valg i chatten og Privat chat ændres ikke her.")
+                FadedSectionHeader("Hvilken model løser hvad?", detail: "Auto følger opgaven og ledig RAM. Dine valg i chatten og Privat chat bevares.")
                 FadedCard(size: .compact) {
                     VStack(alignment: .leading, spacing: FadedSpacing.xs) {
                         ForEach(PhoneSpecialistRole.allCases, id: \.self) { role in
                             if role != PhoneSpecialistRole.allCases.first { Divider() }
                             Button { activeRole = role } label: {
                                 FadedNavigationRow(title: role.title, detail: choiceText(role), icon: icon(role))
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(MusePress())
                         }
                     }
                 }
@@ -1816,11 +1934,11 @@ import UniformTypeIdentifiers
     private func icon(_ role: PhoneSpecialistRole) -> String {
         switch role {
         case .chat: "bubble.left.and.bubble.right"
-        case .agent: "checklist"
-        case .research: "magnifyingglass"
+        case .agent: "list.bullet.clipboard"
+        case .research: "globe"
         case .code: "chevron.left.forwardslash.chevron.right"
         case .vision: "viewfinder"
-        case .review: "checkmark.seal"
+        case .review: "pencil.line"
         }
     }
 
@@ -1834,7 +1952,7 @@ import UniformTypeIdentifiers
                         reload()
                     }
                 )).font(.headline).frame(minHeight: 44)
-                FadedDetailText("Auto kan lære af resultater, rettelser og fejl. Der gemmes kun hændelses-id, model, rolle og udfald på din iPhone. Når du slår læring fra, bruges eller opdateres tallene ikke.")
+                FadedDetailText("Læring gemmer kun hændelses-id, model, rolle og udfald på iPhone. Slå fra for at stoppe brug og opdatering.")
                 if stats.isEmpty {
                     FadedDetailText("Ingen lokale tællinger endnu.")
                 } else {
@@ -1937,7 +2055,7 @@ import UniformTypeIdentifiers
             FadedCard(accent: chosen ? palette.cyan : nil) {
                 HStack(alignment: .top, spacing: FadedSpacing.s) {
                     VStack(alignment: .leading, spacing: FadedSpacing.xs) {
-                        Text(title).font(.headline)
+                        MuseControlLabel(title: title, icon: id == nil ? "iphone" : "cpu")
                         FadedDetailText(detail)
                         if let resources { FadedDetailText(resources) }
                         if let measured {

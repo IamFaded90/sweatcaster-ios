@@ -322,16 +322,20 @@ extension PhoneModels {
                                               objectReply: Bool, reuseWeights: Bool, effort: ChatEffort, update: @escaping (String) -> Void) async throws {
         var answer = ""
         let replyLimit = effort.tokens(task: taskMode, structured: objectReply)
+        LocalCompute.engineLabel = "Lokal tekstmodel"
         if SwiftletPack.supports(modelID) {
+            LocalCompute.engineLabel = "Swiftlet · MoE"
             try await streamMoE(modelID: modelID, prompt: prompt, instructions: instructions, history: history,
                                 limit: replyLimit, structured: objectReply, update: update)
             return
         }
         if modelID == DolphinPhoneRuntime.modelID {
+            LocalCompute.engineLabel = "Dolphin · CPU + GPU"
             try await DolphinPhoneRuntime.streamInComputeSlot(prompt: prompt, instructions: instructions,
                                                               history: history, update: update)
             return
         } else if let model = GGUFPhoneModel.installed(id: modelID) {
+            LocalCompute.engineLabel = "GGUF · automatisk grafikvalg"
             let report = try await GGUFPhoneRuntime.generate(model, prompt: prompt, instructions: instructions,
                                                     history: history, maximumTokens: Int32(replyLimit), prefixCache: prefixCache,
                                                     taskContext: taskMode, objectReply: objectReply,
@@ -339,6 +343,7 @@ extension PhoneModels {
             if objectReply && report.reachedLimit { throw PhoneAgentGenerationError.truncated }
             return
         } else if modelID == "apple" {
+            LocalCompute.engineLabel = "Apple Intelligence"
             guard #available(iOS 26.0, *), appleAvailable else { throw PhoneModelError.unavailable }
             let defaults = "Svar kort på brugerens sprog. Du har kun adgang til teksten i chatten."
             let rules = instructions.isEmpty ? defaults : instructions
@@ -412,12 +417,12 @@ extension PhoneModels {
         folder: URL, modelID: String, messages: [CoreMLLLM.Message], maxTokens: Int = 384,
         update: @escaping (String) -> Void
     ) async throws -> Double {
-        let units: [MLComputeUnits] = modelID == ModelDownloader.ModelInfo.lfm2_5_350m.id
-            ? [.cpuAndNeuralEngine, .cpuOnly] : [.cpuAndNeuralEngine]
+        let units: [MLComputeUnits] = [.cpuAndNeuralEngine, .cpuOnly]
         for (attempt, computeUnits) in units.enumerated() {
             var answer = ""
             do {
                 LocalCompute.beginModelLoad()
+                LocalCompute.engineLabel = computeUnits == .cpuOnly ? "Core ML · CPU" : "Core ML · CPU + Neural Engine"
                 let model = try await CoreMLLLM.load(from: folder, computeUnits: computeUnits)
                 try Task.checkCancellation()
                 LocalCompute.didLoadModel()
@@ -434,7 +439,8 @@ extension PhoneModels {
                 return model.tokensPerSecond
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      attempt + 1 < units.count else { throw error }
+                      attempt + 1 < units.count, LocalCompute.headroom > 768 * 1_048_576,
+                      ProcessInfo.processInfo.thermalState != .critical else { throw error }
                 AppDiagnostics.record(error)
             }
         }

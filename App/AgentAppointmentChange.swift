@@ -243,11 +243,17 @@ enum PhoneAppointmentEvidence {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if receipt == nil {
+                        if selected == nil, let image = MusePlace.mail.artwork {
+                            MuseThumbnail(image: image, height: 124, radius: 16).accessibilityHidden(true)
+                        }
+                        Label(selected == nil ? "1 · Find mailen" : snapshot == nil ? "2 · Find aftalen" : "3 · Gennemgå ændringen",
+                              systemImage: selected == nil ? "envelope" : "calendar")
+                            .font(.headline).accessibilityAddTraits(.isHeader)
+                    }
                     if api != nil && receipt == nil {
-                        Picker("Gmail-forbindelse", selection: $usePhone) {
-                            Label("PC", systemImage: "desktopcomputer").tag(false)
-                            Label("iPhone", systemImage: "iphone").tag(true)
-                        }.pickerStyle(.segmented).disabled(busy)
+                        MuseStudioDevice(onPC: Binding(get: { !usePhone }, set: { usePhone = !$0 }))
+                            .accessibilityLabel("Gmail-forbindelse").disabled(busy)
                     }
                     if let receipt {
                         FadedCard { Label(receipt, systemImage: "checkmark.circle").textSelection(.enabled) }

@@ -101,24 +101,26 @@ struct PersonalVoiceSettings: View {
             switch authorization {
             case .authorized:
                 if voices.isEmpty {
-                    FadedDetailText("Opret eller færdiggør din stemme i iPhones Indstillinger → Tilgængelighed → Personlig stemme.")
+                    FadedDetailText("Opret den under Indstillinger → Tilgængelighed → Personlig stemme.")
                 }
                 ForEach(voices, id: \.identifier, content: voiceRow)
                 if !voices.isEmpty {
-                    FadedDetailText("Tryk på stemmenavnet for at vælge det til chatten. Brug Afspil prøve for at høre stemmen.")
+                    FadedDetailText("Tryk på navnet for at vælge. Afspil prøve lader dig lytte først.")
                 }
             case .notDetermined:
-                Button("Tillad personlig stemme", systemImage: "waveform") { requestAccess() }
+                Button { requestAccess() } label: {
+                    MuseControlLabel(title: "Tillad personlig stemme", icon: "mic")
+                }.buttonStyle(MusePress())
                     .disabled(requesting)
-                FadedDetailText("Slå Apps må anmode om at bruge til under Tilgængelighed → Personlig stemme på din iPhone.")
+                FadedDetailText("Tillad apps under Tilgængelighed → Personlig stemme.")
             case .denied:
-                FadedDetailText("Giv FadedAI adgang under iPhones Indstillinger → Tilgængelighed → Personlig stemme.")
+                FadedDetailText("Tillad FadedAI under Indstillinger → Tilgængelighed → Personlig stemme.")
             case .unsupported:
-                FadedDetailText("Denne enhed understøtter ikke Personlig stemme. Du kan vælge en systemstemme i chatten.")
+                FadedDetailText("Personlig stemme understøttes ikke her. Prøv en systemstemme i chatten.")
             @unknown default:
                 FadedDetailText("Personlig stemme er utilgængelig. Du kan vælge en systemstemme i chatten.")
             }
-            FadedDetailText("Personlig stemme følger optagelsens sprog. Vælg en dansk systemstemme til dansk oplæsning.")
+            FadedDetailText("Vælg en dansk stemme til dansk tekst.")
         }
         .onAppear(perform: refresh)
         .onDisappear(perform: stopPreview)
@@ -304,8 +306,9 @@ extension Home {
             ScrollView {
                 SettingsOverview(category: { category in
                         NavigationLink(value: category) { settingsRow(category) }
-                            .buttonStyle(.plain)
-                }, api: studioAPI, openNavigation: { closeSettings(for: .navigation) })
+                            .buttonStyle(MusePress())
+                }, api: studioAPI, wheelItems: settingsWheelItems, openNavigation: { closeSettings(for: .navigation) },
+                openBots: { closeSettings(for: .bots) }, openPrivate: { closeSettings(for: .privateChat) })
                 .padding(FadedSpacing.edge)
                 .frame(maxWidth: 560)
                 .frame(maxWidth: .infinity)
@@ -313,7 +316,7 @@ extension Home {
             .scrollDismissesKeyboard(.interactively)
             .background(FadedBackground())
             .navigationTitle("Indstillinger")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(palette.theme == .faded ? .large : .inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Luk") { showSettings = false } }
@@ -331,16 +334,14 @@ extension Home {
     }
 
     private func settingsRow(_ category: SettingsCategory) -> some View {
-        let accent: Color = switch category {
-        case .connection: palette.cyan
-        case .models: palette.purple
-        case .appearance: palette.lime
-        case .diagnostics: palette.secondary
+        let label: String = switch category {
+        case .connection: "Din PC"
+        case .models: "AI og værktøjer"
+        case .appearance: "Skærm og lyd"
+        case .diagnostics: "System og beskeder"
         }
-        return FadedCard(size: .compact) {
-            FadedNavigationRow(title: category.rawValue, detail: category.detail, icon: category.icon, accent: accent)
-                .padding(.horizontal, FadedSpacing.s)
-        }
+        return MuseChoice(title: label, icon: category.icon, height: 72)
+            .accessibilityHint(Text(category.detail))
     }
 
     private func settingsPage(_ category: SettingsCategory) -> some View {
@@ -351,7 +352,7 @@ extension Home {
                     connectionIndicator
                     pingSetting
                     Button("Skift forbindelse") { closeSettings(for: .login) }.disabled(switchDisabled)
-                    NavigationLink("Forbindelser") {
+                    MuseRoute("Forbindelser", icon: "network") {
                         ConnectionsView(pcConnected: model.connected && !model.isDemo && !privateStudioPresented,
                                         openPairing: {
                                             guard !switchDisabled else { return }
@@ -366,25 +367,26 @@ extension Home {
                 }.listRowBackground(palette.card)
             case .models:
                 Section("Telefon og PC") {
-                    Button("iPhone AI", systemImage: "iphone") { closeSettings(for: .models) }
-                    FadedDetailText("Hent tekst- og billedmodeller til iPhone, og brug dem igen uden download.")
+                    Button { closeSettings(for: .models) } label: {
+                        MuseControlLabel(title: "Modeller på iPhone", icon: "iphone")
+                    }
                     NavigationLink {
                         PCModelsView(api: studioAPI)
                     } label: {
-                        Label("PC-modeller (RTX 3070)", systemImage: "desktopcomputer")
+                        MuseControlLabel(title: "Modeller på PC", icon: "desktopcomputer")
                     }
                     Toggle("Brug Auto i nye samtaler", isOn: $autoModelRouter)
-                    FadedDetailText("Auto vælger blandt modellerne på den enhed, du har valgt i chatten. Under Cloud vælger du selv tjeneste og model.")
+                    FadedDetailText("Auto vælger på iPhone og PC. I Cloud vælger du selv.")
                 }.listRowBackground(palette.card)
                 Section("AI og værktøjer på nettet") {
                     NavigationLink { MobileCloudConnections(api: studioAPI) } label: {
-                        Label("API-nøgler", systemImage: "key")
+                        MuseControlLabel(title: "Nøgler til tjenester", icon: "key")
                     }
                 }.listRowBackground(palette.card)
                 Section("Værktøjer") {
-                    Button("Privat chat") { closeSettings(for: .privateChat) }
-                    Button("Mine agenter") { closeSettings(for: .bots) }
-                    Button("Code Bot og arbejdsrum") { closeSettings(for: .code) }
+                    Button { closeSettings(for: .privateChat) } label: { MuseControlLabel(title: "Privat chat", icon: "lock") }
+                    Button { closeSettings(for: .bots) } label: { MuseControlLabel(title: "Mine bots", icon: "person.3.fill") }
+                    Button { closeSettings(for: .code) } label: { MuseControlLabel(title: "Code Bot og arbejdsrum", icon: "terminal") }
                 }.listRowBackground(palette.card)
             case .appearance:
                 appearanceSettings
@@ -392,7 +394,9 @@ extension Home {
                     Toggle("Vis værktøjsstatus", isOn: $showChatTools)
                     Toggle("Læs chatsvar op", isOn: $readChatAloud)
                     Toggle("Haptisk feedback", isOn: $appHaptics)
-                    Text("Vælg stemme i chatten eller på din bots profil.").font(.callout).foregroundStyle(palette.secondary)
+                    NavigationLink { SettingsDownloadedVoices() } label: {
+                        MuseControlLabel(title: "Vælg eller lav en stemme", icon: "mic")
+                    }
                 }.listRowBackground(palette.card)
                 PersonalVoiceSettings().listRowBackground(palette.card)
             case .diagnostics:
@@ -417,7 +421,7 @@ extension Home {
                 }.listRowBackground(palette.card)
                 Section("Eksperimentelle funktioner") { ExperimentalVillageSetting() }.listRowBackground(palette.card)
                 Section("Lokale data") {
-                    NavigationLink("Backup og gendan") {
+                    MuseRoute("Backup og gendan", icon: "archivebox") {
                         BackupSettingsView(canRestore: {
                             !model.busy && !model.refreshing && !model.checkingVideoOutbox &&
                                 !model.mediaLoading && model.cancelling.isEmpty
@@ -516,7 +520,7 @@ extension Home {
             Picker("Mørk stil", selection: Binding(get: { theme == .day ? .faded : theme }, set: { theme = $0 })) {
                 ForEach([FadedTheme.faded, .oled]) { choice in Text(choice.rawValue).tag(choice) }
             }
-            FadedDetailText("Normal bruger varme farver og figurer. Dark har blåviolet glas. Light er en lys notesbog. OLED Sort gælder kun i mørk tilstand.")
+            FadedDetailText("OLED Sort kræver mørk tilstand.")
             textSizeSetting
             Picker("Skrift", selection: $font) {
                 ForEach(["Standard", "Afrundet", "Monospace"], id: \.self) { Text($0) }
@@ -531,13 +535,14 @@ extension Home {
             } else {
                 BlueGlassMotionStatus()
             }
-            Toggle("Ekstra rolig bevægelse", isOn: $calmMotion)
+            Toggle("Rolig visning", isOn: $calmMotion)
+                .accessibilityHint("Dæmper den mørke baggrund og begrænser bevægelse i appen.")
             Toggle("Husk seneste fane", isOn: $rememberLastSpace)
             FadedDetailText(rememberLastSpace
                 ? "FadedAI husker din fane. Efter Privat chat starter appen på Hjem."
                 : "FadedAI åbner på Hjem, næste gang appen starter.")
             Toggle("Hold skærmen vågen", isOn: $keepScreenAwake)
-            FadedDetailText("Forhindrer automatisk skærmlås, mens FadedAI er åben. Du kan stadig låse telefonen selv.")
+            FadedDetailText("Du kan altid låse skærmen selv.")
         }.listRowBackground(palette.card)
         Section {
             Toggle("Kompakte klipkort", isOn: $compactClipCards)
@@ -546,7 +551,7 @@ extension Home {
         } header: {
             Text("Video Studio")
         } footer: {
-            Text("Gælder kliplisten og jobs i Video Studio. Film-afspilleren har sine egne kontroller.")
+            Text("Gælder kun Video Studio. Film har egne kontroller.")
         }
         .listRowBackground(palette.card)
     }

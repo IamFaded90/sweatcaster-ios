@@ -25,7 +25,7 @@ import UIKit
             .confirmationDialog("Slet \(name)?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Slet \(name)", role: .destructive, action: remote)
             } message: {
-                Text("Det genererede resultat slettes. Dine originale billeder og eventuelle eksporter bliver liggende.")
+                Text("Kun videoen slettes. Originaler og eksporter bevares.")
             }
     }
 }
@@ -194,7 +194,7 @@ import UIKit
             Button("Luk forsøget", role: .destructive) { forgetMissingReceipt() }
             Button("Behold og tjek igen", role: .cancel) {}
         } message: {
-            Text("PC’en kan ikke finde dette jobnummer. Hvis den senere modtager forsøget, kan videoen stadig blive lavet.")
+            Text("PC’en fandt ikke opgaven. Den kan stadig nå frem og starte.")
         }
         .task(id: "\(videoSource)-\(refresh)") { await reload() }
         .task(id: photos) { await loadPhotos(photos) }
@@ -257,13 +257,13 @@ import UIKit
                 }
                 if let message = catalog.message { FadedDetailText(message) }
                 if let mode, !mode.ready, !mode.missing.isEmpty {
-                    DisclosureGroup("Det mangler på PC’en") {
+                    MusePanel("Det mangler på PC’en", icon: "desktopcomputer") {
                         ForEach(mode.missing, id: \.self) { FadedDetailText($0) }
                     }
                 }
                 TextField("Hvad skal der ske i videoen?", text: $prompt, axis: .vertical)
                     .lineLimit(3...6).textFieldStyle(.fadedTask).focused($editing)
-                FadedDetailText("Beskriv motivet, én handling og hvad kameraet skal gøre. Du kan se og godkende et forslag inden afsendelse.")
+                FadedDetailText("Beskriv motiv, bevægelse og kamera. Du godkender før afsendelse.")
                 StudioVideoPromptCoach(prompt: $prompt, photoCount: mode?.photos ?? 0, rendering: submitting != nil)
                 if let mode, mode.photos > 0 {
                     if let continuationFrame, mode.photos == 1, photos.isEmpty {
@@ -280,7 +280,7 @@ import UIKit
                                 }.disabled(locked)
                             }
                         }
-                        FadedDetailText("Kun dette billede og din beskrivelse sendes til PC’en, når du starter en ny video.")
+                        FadedDetailText("Kun foto og beskrivelse sendes til PC’en ved start.")
                     }
                     PhotosPicker(selection: $photos, maxSelectionCount: mode.photos, selectionBehavior: .ordered,
                                  matching: .images) {
@@ -372,6 +372,7 @@ import UIKit
                         if let player, let file {
                             VideoPlayer(player: player).aspectRatio(previewRatio, contentMode: .fit).frame(maxHeight: 420)
                                 .clipShape(RoundedRectangle(cornerRadius: FadedRadius.medium))
+                            StudioFrameTimeline(file: file, player: player).id(file)
                             if let target = catalog?.modes.first(where: { $0.ready && $0.photos == 1 }) {
                                 Button("Brug dette øjeblik til næste scene", systemImage: "photo.on.rectangle") {
                                     player.pause()
@@ -379,7 +380,7 @@ import UIKit
                                 }
                                 .disabled(locked || loadingPhotos || loading || pendingReceipt != nil)
                                 .frame(minHeight: 44)
-                                FadedDetailText("Sæt videoen på pause ved det billede, du vil bygge videre på. Den nye scene starter først, når du selv vælger det.")
+                                FadedDetailText("Sæt på pause ved startbilledet. Du starter selv næste scene.")
                             }
                             ShareLink(item: file) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }.frame(minHeight: 44)
                             StudioClipTransferButton(url: file, title: "Video fra PC", onPause: { player.pause() })

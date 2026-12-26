@@ -382,18 +382,27 @@ struct VillageSpritePhoto: Transferable {
     }
 
     private var portraitSize: CGFloat {
-        bot.sprite == nil && FadedMascotFigure.isFigure(bot.villageFigure) ? min(size, 36) : size
+        size
+    }
+
+    // Display only. Never change the resident or its saved village character.
+    private var profileMascot: UIImage? {
+        if FadedMascotFigure.isFigure(bot.villageFigure) {
+            return FadedMascotFigure.portraitImage(bot.villageFigure)
+        }
+        guard !bot.villageFigureWasPicked, bot.sprite == nil,
+              VillagePortraitIdentity.name(for: bot) == nil else { return nil }
+        let choices = VillageCharacterCatalog.mascots
+        guard !choices.isEmpty else { return nil }
+        let index = Int(bot.id.uuid.15) % choices.count
+        return FadedMascotFigure.portraitImage(choices[index].id)
     }
 
     private var placeholder: some View {
         Group {
-            if let name = VillagePortraitIdentity.name(for: bot), let image = VillageProductionArt.portrait(name) {
+            if let image = profileMascot {
                 Image(uiImage: image).resizable().scaledToFill()
-            } else if let image = FadedMascotFigure.portraitImage(bot.villageFigure) {
-                // Maskotintegration: har botten en af de tre nye maskotfigurer,
-                // vises figurens eget portræt fra Mascots-mappen. Opslaget
-                // giver nil for alle landsbyfigurer, så deres visning er
-                // uændret; statiske lister viser altid kun portrættet.
+            } else if let name = VillagePortraitIdentity.name(for: bot), let image = VillageProductionArt.portrait(name) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if let image = VillageProductionArt.still(character: bot.villageFigure) {
                 Image(uiImage: image).resizable().interpolation(.high).scaledToFit()

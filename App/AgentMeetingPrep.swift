@@ -106,7 +106,7 @@ import UIKit
                     .font(.subheadline)
             }
             if let notes = appointment.notes {
-                DisclosureGroup("Noter fra aftalen") { Text(notes).textSelection(.enabled) }
+                MusePanel("Noter fra aftalen", icon: "pencil.line") { Text(notes).textSelection(.enabled) }
             }
             ForEach(appointment.links, id: \.self) { url in
                 Link(destination: url) {

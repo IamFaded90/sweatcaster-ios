@@ -146,14 +146,20 @@ final class AgentChatActionTests: XCTestCase {
     }
 
     @MainActor func testWindowHelpOpensOnAnInvitation() {
-        for prompt in ["Se mit PC-vindue", "Tag over på min PC"] {
+        for prompt in ["Se mit PC-vindue", "Tag over på min PC", "Vis min pcskærm",
+                       "Kan du vise mig computerskærmen?", "Hvad sker der på min PC?",
+                       "Hvad kan du se på min pc-skærm?", "Hvad står der på skærmen på min computer?",
+                       "Vis mig, hvad der sker på min PC lige nu", "Se skærmen på min PC"] {
             guard case .windowHelp? = AgentActionIntent.match(prompt) else { return XCTFail(prompt) }
         }
         for prompt in ["Adam, se lige min skærm.", "Åbn skærmhjælp",
                        "Adam, se lige min skærm, jeg kan ikke åbne filen", "Del min iPhone skærm"] {
             guard case .phoneScreen? = AgentActionIntent.match(prompt) else { return XCTFail(prompt) }
         }
-        for prompt in ["Se ikke min skærm", "Du må ikke se min skærm", "Min skærm er mørk", "Hvad koster et nyt vindue?"] {
+        for prompt in ["Se ikke min skærm", "Du må ikke se min skærm", "Min skærm er mørk", "Hvad koster et nyt vindue?",
+                       "Vis ikke min pcskærm", "Lad være med at vise mig computerskærmen",
+                       "Du skal aldrig prøve at se min computerskærm", "Vis ikke hvad der sker på min PC",
+                       "Hvad sker der på min PC hvis jeg lukker programmet?", "Hvad koster en PC-skærm?"] {
             if case .windowHelp? = AgentActionIntent.match(prompt) { XCTFail(prompt) }
             if case .phoneScreen? = AgentActionIntent.match(prompt) { XCTFail(prompt) }
         }

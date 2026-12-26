@@ -10,13 +10,15 @@ extension OfflineStudio {
         let composer = AnyView(privateComposer)
         if privateSession {
             VStack(spacing: 0) {
-                if !promptFocused && privateChatReadinessDetail == nil && task == nil {
+                if sessionScene != nil && !promptFocused {
+                    activeRoleplay
+                } else if !promptFocused && privateChatReadinessDetail == nil && task == nil {
                     Label(sessionPreferences.imageRoute == .pc
                           ? "Tekst på iPhone · billeder via PC"
                           : "Privat tekst på iPhone", systemImage: "lock.shield")
                         .font(.caption).foregroundStyle(palette.secondary)
                         .frame(maxWidth: 690).padding(.vertical, 4)
-                        .accessibilityHint("Samtalen ryddes, når sessionen slutter.")
+                        .accessibilityHint(privateRetentionHint)
                 }
                 studioChatTranscript
                 composer
@@ -34,7 +36,15 @@ extension OfflineStudio {
                     if !privateSession { privateHeader }
                     if currentBotTurns.isEmpty {
                         if privateSession {
-                            if !promptFocused { privateChatWelcome }
+                            if !promptFocused {
+                                if let scene = sessionScene {
+                                    Button { promptFocused = true } label: {
+                                        LumiStudioTile(title: hasPrompt ? "Fortsæt din besked" : "Skriv den første replik",
+                                            symbol: "bubble.left.and.bubble.right", picture: scene.mood.illustration.artwork,
+                                            subtitle: scene.setting.isEmpty ? scene.title : scene.setting, height: 154)
+                                    }.buttonStyle(MusePress())
+                                } else { privateChatWelcome }
+                            }
                         } else {
                             VStack(alignment: .leading, spacing: 12) {
                                 Label("Klar, når du er", systemImage: "bubble.left.and.bubble.right")
@@ -100,37 +110,70 @@ extension OfflineStudio {
         }
     }
 
-    private var privateChatWelcome: some View {
-        VStack(spacing: 17) {
-            Image(systemName: "lock")
-                .font(.largeTitle.weight(.medium)).foregroundStyle(palette.iris)
-                .accessibilityHidden(true)
-            VStack(spacing: 6) {
-                Text("Hvad har du på hjerte?")
-                    .font(.largeTitle.bold()).foregroundStyle(palette.text)
-                    .accessibilityAddTraits(.isHeader)
-                Text("Skriv, tal eller vedhæft et foto. Tekstchatten kører på din iPhone.")
-                    .font(.subheadline).foregroundStyle(palette.secondary)
+    private func editLocalScene() {
+        guard privateSession, !imageOnly, canShowStudio, task == nil else { return }
+        dictation.stop()
+        promptFocused = false
+        resetIdleTimer()
+        showRoleplayEditor = true
+    }
+
+    @ViewBuilder private var activeRoleplay: some View {
+        if let scene = sessionScene {
+            HStack(spacing: 10) {
+                Button(action: editLocalScene) {
+                    HStack(spacing: 10) {
+                        if let art = scene.mood.illustration.artwork {
+                            MuseThumbnail(image: art, height: 50, radius: 11).frame(width: 56)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(scene.title).font(.headline).lineLimit(studioTypeSize.isAccessibilitySize ? nil : 1)
+                            Text(scene.mood.title + " · iPhone").font(.caption).foregroundStyle(palette.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "pencil").foregroundStyle(palette.cyan)
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(MusePress()).accessibilityHint("Redigér den private scene")
+                Button {
+                    sessionScene = nil
+                    resetIdleTimer()
+                } label: {
+                    Image(systemName: "xmark.circle").frame(width: 44, height: 44)
+                }.buttonStyle(.plain)
+                    .accessibilityLabel("Afslut rollespil og behold samtalen")
             }
-            if textReady && !hasPrompt {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) { privateWelcomeActions }
-                    VStack(spacing: 6) { privateWelcomeActions }
-                }
-            }
+            .padding(8).fadedGlassSurface(radius: 18)
+            .padding(.horizontal, 16).frame(maxWidth: 720)
+            .disabled(task != nil)
         }
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, 14).padding(.vertical, 16)
-        .frame(maxWidth: 440).frame(maxWidth: .infinity)
+    }
+
+    private var privateChatWelcome: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(hasPrompt ? "Din kladde" : "Hvad har du på hjerte?").font(.title2.bold())
+                .foregroundStyle(palette.text).accessibilityAddTraits(.isHeader)
+            if textReady {
+                Button { promptFocused = true } label: {
+                    LumiStudioTile(title: hasPrompt ? "Fortsæt din besked" : "Start en samtale",
+                                   symbol: "bubble.left.and.bubble.right", picture: MuseTool.lofi.artwork,
+                                   subtitle: hasPrompt ? "Åbn tastaturet" : "Skriv, tal eller tilføj et foto", height: 138)
+                }.buttonStyle(MusePress())
+            }
+            let layout = studioTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+            layout { privateWelcomeActions }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var privateWelcomeActions: some View {
-        Button("Start en samtale", systemImage: "square.and.pencil") {
-            promptFocused = true
-        }.buttonStyle(.bordered).frame(minHeight: 44)
-        Button("Sessionsnote", systemImage: "note.text") {
+        Button(action: editLocalScene) {
+            LumiStudioTile(title: "Rollespil · 18+", symbol: "theatermasks", picture: MuseTool.garden.artwork)
+        }.buttonStyle(MusePress())
+        Button {
             showSessionNote = true
-        }.buttonStyle(.bordered).frame(minHeight: 44)
+        } label: {
+            LumiStudioTile(title: sessionNote.isEmpty ? "Sessionsnote" : "Åbn note", symbol: "note.text",
+                           picture: MuseTool.feather.artwork)
+        }.buttonStyle(MusePress())
     }
 
     var privateChatModelMenu: some View {
@@ -263,12 +306,18 @@ extension OfflineStudio {
             }
             HStack(spacing: 0) {
                 sessionPlusMenu
-                ChatPhotoPicker(photo: $attachedChatPhoto, loading: $loadingChatPhoto,
-                                onError: { status = $0 }, compact: true,
-                                onEditingPhoto: { attachedEditingPhoto = $0 })
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.text)
-                    .disabled(task != nil)
+                if promptFocused {
+                    Button { promptFocused = false } label: {
+                        Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
+                    }.buttonStyle(.plain).accessibilityLabel("Skjul tastatur")
+                } else {
+                    ChatPhotoPicker(photo: $attachedChatPhoto, loading: $loadingChatPhoto,
+                                    onError: { status = $0 }, compact: true,
+                                    onEditingPhoto: { attachedEditingPhoto = $0 })
+                        .buttonStyle(.plain)
+                        .foregroundStyle(palette.text)
+                        .disabled(task != nil)
+                }
                 Divider().frame(height: 22).accessibilityHidden(true)
                 TextField("Privat besked", text: $prompt, prompt: Text("Skriv privat…").foregroundStyle(palette.secondary), axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...(promptFocused ? 3 : 5))
@@ -428,6 +477,11 @@ extension OfflineStudio {
             }
             Button(dictation.microphoneLabel, systemImage: dictation.active ? "stop.circle" : "mic", action: toggleSessionDictation)
             if usesLumiReplyLanguage { lumiQuickSpeechControl }
+            Button(sessionScene == nil ? "Rollespil · 18+" : "Redigér scene", systemImage: "theatermasks",
+                   action: editLocalScene)
+            if sessionScene != nil {
+                Button("Afslut rollespil", systemImage: "xmark.circle") { sessionScene = nil; resetIdleTimer() }
+            }
             privateImageButton
             Button("Skriv en sessionsnote", systemImage: "note.text") {
                 dictation.stop()
@@ -455,7 +509,8 @@ extension OfflineStudio {
         NavigationStack {
             if canShowStudio {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Noten slettes sammen med sessionen.").font(.footnote).foregroundStyle(palette.secondary)
+                    Text(keepsPrivateSession ? "Noten gemmes med den låste samtale." : "Noten slettes sammen med sessionen.")
+                        .font(.footnote).foregroundStyle(palette.secondary)
                     TextEditor(text: $sessionNote)
                         .scrollContentBackground(.hidden).padding(12).fadedGlassSurface(radius: 18)
                         .accessibilityLabel("Privat sessionsnote")
@@ -783,7 +838,9 @@ extension OfflineStudio {
                     ? "Always write your entire reply in English, including when the user or earlier replies use Danish."
                     : "Du er Lumi. Hele dit svar skal være på naturligt dansk, også når brugeren skriver på engelsk eller tidligere svar var på engelsk."
             } else { languageRule = "Svar på samme sprog som brugeren." }
-            return Self.companionInstructions(for: configuredPrivateBot, preset: personalityPreset) + " " + languageRule
+            let role = sessionScene?.localDirection ?? ""
+            return [Self.companionInstructions(for: configuredPrivateBot, preset: personalityPreset), role, languageRule]
+                .filter { !$0.isEmpty }.joined(separator: "\n")
         }
         return Self.companionInstructions(for: selectedPrivateBot, preset: personalityPreset)
     }

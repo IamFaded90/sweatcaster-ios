@@ -7,6 +7,7 @@ struct AssistantWatchView: View {
     @ObservedObject private var store = AssistantWatches.shared
     @ObservedObject private var jobs = AssistantJobs.shared
     @State private var link = ""
+    @State private var showWebsite = false
     @State private var onPC = false
     @State private var notice: String?
     @State private var work: Task<Void, Never>?
@@ -17,32 +18,50 @@ struct AssistantWatchView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Følg pakker, ændringer på sider og færdige sange.").font(.title3.bold())
-                    FadedCard {
-                        VStack(alignment: .leading, spacing: 12) {
-                            TextField("https://…", text: $link).keyboardType(.URL)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                                .padding(12).fadedGlassSurface(radius: 12)
-                                .accessibilityLabel("Hjemmeside at holde øje med")
-                            Toggle("Lad PC’en holde øje", isOn: $onPC).disabled(api == nil)
-                            Text(onPC ? "PC-tjenesten kontrollerer cirka hvert 15. minut. Telefonen henter hændelser ved næste forbindelse."
-                                 : "Bruger din Composio-webforbindelse og eventuel saldo. Kontrollerer mens appen er åben og når iOS giver baggrundstid.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Button("Hold øje med siden", systemImage: "eye") {
-                                perform { notice = try await store.create(owner: owner, kind: .website, target: link.trimmingCharacters(in: .whitespacesAndNewlines), onPC: onPC, api: api) }
-                            }.disabled(AssistantWatchRequest.url(link.trimmingCharacters(in: .whitespacesAndNewlines)) == nil || work != nil)
+                    MusicPictureButton(title: showWebsite ? "Luk webadresse" : "Følg en hjemmeside",
+                                       art: .office, symbol: "globe", height: 122) {
+                        showWebsite.toggle()
+                    }
+                    if showWebsite {
+                        FadedCard {
+                            VStack(alignment: .leading, spacing: 12) {
+                                TextField("https://…", text: $link).keyboardType(.URL)
+                                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                    .padding(12).fadedGlassSurface(radius: 12)
+                                    .accessibilityLabel("Hjemmeside at holde øje med")
+                                Toggle("Lad PC’en holde øje", isOn: $onPC).disabled(api == nil)
+                                Text(onPC ? "PC-tjenesten kontrollerer cirka hvert 15. minut. Telefonen henter hændelser ved næste forbindelse."
+                                     : "Bruger din Composio-webforbindelse og eventuel saldo. Kontrollerer mens appen er åben og når iOS giver baggrundstid.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Button("Hold øje med siden", systemImage: "eye") {
+                                    perform { notice = try await store.create(owner: owner, kind: .website, target: link.trimmingCharacters(in: .whitespacesAndNewlines), onPC: onPC, api: api) }
+                                }.disabled(AssistantWatchRequest.url(link.trimmingCharacters(in: .whitespacesAndNewlines)) == nil || work != nil)
+                            }
                         }
                     }
                     let songJobs = jobs.records.filter { $0.owner == owner && !$0.isVideo && $0.removed != true && ($0.active || $0.state == .waiting || $0.state == .completed) }
                     if !songJobs.isEmpty {
                         Text("Sangopgaver fra chatten").font(.headline)
                         ForEach(songJobs.prefix(6)) { record in
-                            Button("Giv besked: " + record.title, systemImage: "music.note") {
+                            Button {
                                 perform {
                                     guard record.phone || record.pcTarget == api?.queueTargetID else { throw AssistantJobError.message("Forbind den PC, hvor sangjobbet kører.") }
                                     notice = try await store.create(owner: owner, kind: .song, target: record.id.uuidString, onPC: !record.phone, api: api)
                                 }
-                            }.disabled(work != nil)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    if let image = MuseTool.vinyl.artwork {
+                                        image.resizable().scaledToFill().frame(width: 62, height: 62)
+                                            .clipShape(RoundedRectangle(cornerRadius: 12)).accessibilityHidden(true)
+                                    }
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(record.title).font(.headline)
+                                        Label(record.phone ? "Giv besked · iPhone" : "Giv besked · PC", systemImage: "bell")
+                                            .font(.subheadline)
+                                    }
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                                    .fadedGlassSurface(radius: 16, interactive: true)
+                            }.buttonStyle(MusePress()).disabled(work != nil)
                         }
                     }
                     if let notice { Text(notice).font(.callout).accessibilityAddTraits(.updatesFrequently) }
@@ -64,7 +83,10 @@ struct AssistantWatchView: View {
                         }.disabled(work != nil)
                     }.font(.subheadline)
                     Text("Mine overvågninger").font(.headline)
-                    if watches.isEmpty { Text("Tilføj en side eller sangopgave her, eller bed agenten følge en PostNord-pakke i chatten.").foregroundStyle(.secondary) }
+                    if watches.isEmpty {
+                        Label("Følg en side eller en sang her. PostNord-pakker tilføjes i chatten.", systemImage: "shippingbox")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                     ForEach(watches) { watch in
                         FadedCard {
                             VStack(alignment: .leading, spacing: 10) {

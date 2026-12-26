@@ -11,7 +11,11 @@ import UniformTypeIdentifiers
 struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     let turn: ChatTurn
+    var replyBot: VillageBot? = nil
+    var mainAssistant = false
     var mediaSession: UUID? = nil
     var mediaAPI: LiveAPI? = nil
     var photo: Data? = nil
@@ -37,7 +41,7 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
             HStack {
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: FadedSpacing.xs) {
-                    if showsTime, let date = turn.createdAt {
+                    if !palette.isDark, showsTime, let date = turn.createdAt {
                         Text(date, format: .dateTime.hour().minute()).font(.caption).foregroundStyle(palette.secondary)
                     }
                     if let photo { ChatPhotoPreview(data: photo) }
@@ -48,14 +52,26 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                         .background { ChatUserSurface() }
                         .accessibilityLabel("Dig. " + turn.prompt)
                         .accessibilityAction(named: Text("Kopiér prompt")) { copyPrompt() }
+                    if palette.isDark, showsTime, let date = turn.createdAt {
+                        Text(date, format: .dateTime.hour().minute())
+                            .font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                            .padding(.trailing, 6)
+                    }
                 }
                 .frame(maxWidth: userBubbleWidth, alignment: .trailing)
             }
             if !turn.reply.isEmpty || turn.phoneTaskID != nil {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 7) {
-                        FadedArtwork(.mark).frame(width: 19, height: 21)
-                        Text("FadedAI").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+                    if !palette.isDark || needsFullWidth {
+                        HStack(spacing: 7) {
+                            if palette.isDark {
+                                replyPortrait
+                            } else {
+                                FadedArtwork(.mark).frame(width: 19, height: 21)
+                            }
+                            Text(palette.isDark ? (replyBot?.name ?? "FadedAI") : "FadedAI")
+                                .font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+                        }
                     }
                     if turn.source == "Telefon", turn.branchSource == nil, turn.specialistRole != nil,
                        let reason = turn.autoModelReason, turn.notice == nil {
@@ -64,12 +80,17 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                         }
                         .font(.footnote).foregroundStyle(palette.secondary)
                     }
-                    answerContent
-                        .padding(.horizontal, 12).padding(.vertical, 9)
-                        .background { ChatAssistantSurface() }
-                        .overlay(alignment: .leading) {
-                            if isSpeaking { ChatReplyStripe(speaking: true).padding(.vertical, 10) }
+                    if palette.isDark && !needsFullWidth {
+                        HStack(alignment: .top, spacing: 8) {
+                            replyPortrait
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(replyBot?.name ?? "FadedAI")
+                                .accessibilityAddTraits(.isHeader)
+                            answerBubble
                         }
+                    } else {
+                        answerBubble
+                    }
                     if turn.mediaJobID == nil && turn.imageName == nil {
                         let stack = typeSize.isAccessibilitySize || userBubbleWidth < 252
                             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
@@ -92,6 +113,29 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    // Keep the entire width for media, task cards, narrow displays and Dynamic Type.
+    private var needsFullWidth: Bool {
+        typeSize.isAccessibilitySize || userBubbleWidth < 252 || turn.mediaJobID != nil ||
+        turn.imageName != nil || turn.phoneTaskID != nil
+    }
+
+    private var replyPortrait: some View {
+        ChatReplyPortrait(bot: replyBot, main: mainAssistant)
+    }
+
+    @ViewBuilder private var answerBubble: some View {
+        if palette.theme == .faded && (turn.mediaJobID != nil || turn.imageName != nil) {
+            answerContent
+        } else {
+        answerContent
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background { ChatAssistantSurface() }
+            .overlay(alignment: .leading) {
+                if isSpeaking { ChatReplyStripe(speaking: true).padding(.vertical, 10) }
+            }
+        }
+    }
+
     private var answerContent: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.s) {
             if let id = turn.mediaJobID, let taskOwner, taskOwner == turn.agentOwnerID, let mediaSession {
@@ -108,6 +152,20 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                                          showsToolActivity: showsToolActivity)
                 } else {
                     ChatTranscriptView(reply: turn.reply, streaming: streaming)
+                    if palette.isDark && streaming && !turn.reply.isEmpty {
+                        HStack(spacing: 6) {
+                            if reducedMotion || calmMotion {
+                                Image(systemName: "ellipsis")
+                            } else {
+                                ProgressView().controlSize(.mini).tint(palette.cyan)
+                            }
+                            Text("Skriver…")
+                        }
+                        .font(.caption.weight(.medium)).foregroundStyle(palette.cyan)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(palette.cyan.opacity(0.10), in: Capsule())
+                        .accessibilityElement(children: .ignore).accessibilityLabel("Skriver svar")
+                    }
                 }
                 if let readAlong { ChatReadAlong(progress: readAlong) }
             }
@@ -135,18 +193,59 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
     }
 }
 
+/// Static portraits only. The live status pill owns animation, never old replies.
+private struct ChatReplyPortrait: View {
+    let bot: VillageBot?
+    let main: Bool
+    @AppStorage("fadedai.mascot.status.v1") private var selected = "youngYN"
+    @Environment(\.fadedPalette) private var palette
+
+    var body: some View {
+        ZStack {
+            Circle().fill(palette.raised)
+            if main {
+                if FadedMascotFigure.isFigure(selected) {
+                    FadedMascotFigureView(figure: selected, state: nil, size: 36)
+                } else {
+                    FadedYNStill.idle.image.resizable().scaledToFill()
+                }
+            } else if let bot {
+                VillageBotAvatar(bot: bot, size: 36, radius: 18)
+            } else {
+                FadedArtwork(.mark).frame(width: 22, height: 24)
+            }
+        }
+        .frame(width: 36, height: 36).clipShape(Circle())
+        .overlay { Circle().strokeBorder(palette.cyan.opacity(0.54), lineWidth: 1) }
+        .shadow(color: palette.cyan.opacity(0.15), radius: 6)
+    }
+}
+
 struct ChatUserSurface: View {
     var privateMode = false
     @Environment(\.fadedPalette) private var palette
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16,
+                                           bottomTrailingRadius: palette.isDark ? 5 : 16, topTrailingRadius: 16)
         Group {
             if palette.isNormal {
                 shape.fill(palette.text)
             } else if palette.theme == .day {
                 shape.fill(palette.iris)
+            } else if !privateMode && contrast != .increased {
+                // Keep the bright cyan on the rim, under white type use deeper ink.
+                shape.fill(LinearGradient(colors: [
+                    Color(red: 0.01, green: 0.415, blue: 0.58),
+                    Color(red: 0.10, green: 0.32, blue: 0.78),
+                    Color(red: 0.29, green: 0.22, blue: 0.75)
+                ], startPoint: .leading, endPoint: .trailing))
+                .overlay {
+                    shape.strokeBorder(LinearGradient(colors: [palette.cyan, palette.purple.opacity(0.6)],
+                                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
+                .shadow(color: palette.purple.opacity(0.18), radius: 8, y: 3)
             } else {
                 let blue = Color(red: 0.025, green: 0.38, blue: 0.65)
                 let indigo = Color(red: 0.22, green: 0.23, blue: 0.68)
@@ -166,7 +265,21 @@ struct ChatAssistantSurface: View {
     @Environment(\.fadedPalette) private var palette
     var body: some View {
         if palette.isDark {
-            ChatGlassSurface(radius: 16, colors: [palette.cyan, palette.purple])
+            let shape = UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 5,
+                                               bottomTrailingRadius: 16, topTrailingRadius: 16)
+            FadedContentMaterial(radius: 5, tint: palette.card)
+                .clipShape(shape)
+                .overlay {
+                    shape
+                        .fill(LinearGradient(colors: [.white.opacity(0.09), palette.purple.opacity(0.10)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .allowsHitTesting(false)
+                }
+                .overlay {
+                    shape.strokeBorder(LinearGradient(colors: [palette.cyan.opacity(0.35), palette.purple.opacity(0.25)],
+                                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
+                .allowsHitTesting(false).accessibilityHidden(true)
         } else {
             RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.raised)
                 .allowsHitTesting(false).accessibilityHidden(true)
@@ -203,6 +316,8 @@ struct ChatGlassSurface: View {
 }
 
 private struct ChatGeneratedImage: View {
+    @Environment(\.dynamicTypeSize) private var labelSize
+    @Environment(\.fadedPalette) private var palette
     let name: String
     let revise: () -> Void
     @State private var photo: UIImage?
@@ -217,13 +332,25 @@ private struct ChatGeneratedImage: View {
                 ChatZoomPhoto(image: photo, title: "AI-genereret billede")
                     .clipShape(.rect(cornerRadius: 12))
                     .accessibilityLabel("AI-genereret billede")
-                Button("Ret i chat", systemImage: "pencil", action: revise).frame(minHeight: 44)
-                HStack {
-                    ShareLink(item: file) { Label("Del billede", systemImage: "square.and.arrow.up") }
-                        .frame(minHeight: 44)
-                    Button("Slet billede", systemImage: "trash", role: .destructive) { confirmDeletion = true }
-                        .frame(minHeight: 44)
+                let layout = labelSize >= .xxLarge
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    Button(action: revise) {
+                        Label("Ret i chat", systemImage: "pencil")
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(MusePress()).foregroundStyle(palette.cyan)
+                    ShareLink(item: file) {
+                        Label("Del", systemImage: "square.and.arrow.up")
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(MusePress()).accessibilityLabel("Del billede")
+                    if labelSize < .xxLarge { Spacer(minLength: 0) }
+                    Button(role: .destructive) { confirmDeletion = true } label: {
+                        Label("Slet billede", systemImage: "trash").labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
                 }
+                .font(.subheadline.weight(.semibold))
             } else if loaded {
                 Text("Billedet er ikke længere i galleriet.").foregroundStyle(.secondary)
             } else {
@@ -396,7 +523,9 @@ extension ChatView {
             let reading = activeChatPlayback == .reply(turn.id)
             let source = answerSource(turn, owner: owner, record: record)
             ChatMessageRow(
-                turn: turn, mediaSession: sessionID, mediaAPI: api as? LiveAPI, photo: sentPhotos[turn.id], taskOwner: owner,
+                turn: turn, replyBot: chatOwners.first(where: { $0.id == owner }),
+                mainAssistant: owner == Self.mainPreferenceOwnerID,
+                mediaSession: sessionID, mediaAPI: api as? LiveAPI, photo: sentPhotos[turn.id], taskOwner: owner,
                 liveTaskAnswer: live, showsToolActivity: aiShowTools,
                 streaming: task != nil && turns.last?.id == turn.id,
                 userBubbleWidth: userBubbleWidth, accent: replyColor(turn.source),

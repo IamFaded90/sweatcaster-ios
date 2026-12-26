@@ -350,7 +350,7 @@ import UniformTypeIdentifiers
             } else {
                 PhoneAgentComputerPanel(bot: bot, api: api, request: $phoneDraft)
                     .id(bot.id)
-                DisclosureGroup("Personligt rum") {
+                MusePanel("Personligt rum", icon: "lock.shield") {
                     VillagePixelImage(name: "room-" + VillageAssets.newArtName(name: bot.name, id: bot.id.uuidString),
                                       folder: "new")
                         .frame(height: 112).frame(maxWidth: .infinity)

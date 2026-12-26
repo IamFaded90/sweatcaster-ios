@@ -2,6 +2,74 @@ import XCTest
 @testable import SweatCaster
 
 final class SongStudioTests: XCTestCase {
+    func testSwitchingAllThreeLyricsChoicesAndImportingPreservesEdits() {
+        var editor = SongLyricDrafts()
+        var song = SongDraft()
+        song.mode = .remix
+        song.lyrics = "edited original"
+        editor.receive(nil, in: &song)
+        XCTAssertEqual(song.lyrics, "edited original")
+        editor.change(&song, mode: .remix, choice: .backing)
+        song.lyrics = "edited backing"
+        editor.receive("another file", in: &song)
+        editor.change(&song, mode: .remix, choice: .original)
+        XCTAssertEqual(song.lyrics, "edited original")
+        editor.change(&song, mode: .remix, choice: .new)
+        song.lyrics = "edited new"
+        editor.change(&song, mode: .remix, choice: .original)
+        XCTAssertEqual(song.lyrics, "edited original")
+        editor.change(&song, mode: .remix, choice: .backing)
+        XCTAssertEqual(song.lyrics, "edited backing")
+        editor.change(&song, mode: .remix, choice: .new)
+        XCTAssertEqual(song.lyrics, "edited new")
+    }
+
+    func testImportedLyricsOnlyReplaceAnUneditedOriginal() {
+        var editor = SongLyricDrafts()
+        var song = SongDraft()
+        song.mode = .remix
+        editor.receive("first", in: &song)
+        editor.receive("second", in: &song)
+        XCTAssertEqual(song.lyrics, "second")
+        song.lyrics = "manual edit"
+        editor.receive("third", in: &song)
+        XCTAssertEqual(song.lyrics, "manual edit")
+    }
+
+    func testPersonalMusicLinkHelpNeverWidensHostAccess() {
+        let dropbox = "https://www.dropbox.com/scl/fi/abc/song.mp3?dl=1"
+        let regional = "https://bucket.s3.eu-west-1.amazonaws.com/song.mp3"
+        XCTAssertNil(SongOwnedAudio.directFile(dropbox))
+        XCTAssertNil(SongOwnedAudio.directFile(regional))
+        XCTAssertTrue(SongOwnedAudio.linkHelp(dropbox)?.contains("Dropbox-delingslink") == true)
+        XCTAssertTrue(SongOwnedAudio.linkHelp(regional)?.contains("s3.amazonaws.com") == true)
+        XCTAssertNil(SongOwnedAudio.linkHelp("https://bucket.s3.amazonaws.com/song.mp3"))
+    }
+
+    func testOwnBackingUsesNewVocalAndRequiresTextPreview() {
+        var draft = SongDraft()
+        draft.mode = .remix
+        draft.lyricsChoice = .backing
+        XCTAssertTrue(draft.keepsBacking)
+        XCTAssertFalse(draft.keepsRecordedVocal)
+        XCTAssertTrue(draft.shouldWriteLyrics)
+        draft.lyrics = "test"
+        XCTAssertFalse(draft.shouldWriteLyrics)
+        draft.instrumental = true
+        XCTAssertFalse(draft.keepsBacking)
+        draft.instrumental = false
+        draft.lyricsChoice = nil
+        XCTAssertTrue(draft.keepsRecordedVocal)
+    }
+
+    func testPersonalMusicRequiresDirectSecureFileWithoutEmbeddedLogin() {
+        XCTAssertNotNil(SongOwnedAudio.directFile("https://storage.googleapis.com/user/demo.MP3?token=short"))
+        for address in ["http://storage.googleapis.com/song.mp3", "https://storage.googleapis.com.invalid/song.mp3",
+                        "https://user:pass@storage.googleapis.com/song.mp3", "https://localhost/a.wav",
+                        "https://storage.googleapis.com/page", "https://storage.googleapis.com:8080/a.mp3"] {
+            XCTAssertNil(SongOwnedAudio.directFile(address))
+        }
+    }
     func testSongRemovalCannotSwitchOriginOrDeleteANewResult() {
         let id = UUID()
         func job(_ state: String) -> SongJob {

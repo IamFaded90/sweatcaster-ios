@@ -22,12 +22,12 @@ import SwiftUI
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("\(bot.name) følger sagen til dørs").font(.title2.bold())
-                    Text("Svar, dokumenterede handlinger og din næste frist på samme sted. Du gennemser mails, før der sendes.").foregroundStyle(.secondary)
+                    Text("Du godkender selv hver mail.").foregroundStyle(.secondary)
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             TextField("Sagens titel", text: $title)
                             TextField("Hvad vil du have ordnet?", text: $goal, axis: .vertical).lineLimit(2...6)
-                            FadedPrimaryButton("Opret og gør første handling klar", icon: "folder.badge.plus") {
+                            MusicPictureButton(title: "Opret sag og klargør første trin", art: .office, symbol: "folder.badge.plus", height: 110) {
                                 var record = CaseTracker(botID: bot.id); record.title = title.trimmingCharacters(in: .whitespacesAndNewlines); record.goal = goal
                                 do { try storage.save(record); selected = record; title = ""; goal = ""; load() }
                                 catch { notice = "Sagen kunne ikke gemmes." }
@@ -35,7 +35,9 @@ import SwiftUI
                         }
                     }
                     if let oldJourney, oldJourney.mailReceipt != nil, !records.contains(where: { $0.id == oldJourney.id }) {
-                        Button("Følg min gemte retursag", systemImage: "shippingbox") { Task { await importJourney(oldJourney) } }
+                        Button { Task { await importJourney(oldJourney) } } label: {
+                            MuseControlLabel(title: "Følg min gemte retursag", icon: "bag")
+                        }.buttonStyle(MusePress())
                             .frame(minHeight: 44).disabled(importing)
                     }
                     ForEach(records) { record in
@@ -50,7 +52,7 @@ import SwiftUI
                             }
                         }.buttonStyle(.plain)
                     }
-                    if api != nil { NavigationLink("Åbn sager og dokumentation på PC") { AgentCaseView(api: api, bot: bot) } }
+                    if api != nil { MuseRoute("Åbn sager og dokumentation på PC", icon: "desktopcomputer") { AgentCaseView(api: api, bot: bot) } }
                     if importing { ProgressView("Tilknytter den bekræftede Gmail-tråd…") }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                 }.padding()
@@ -133,11 +135,13 @@ import SwiftUI
                     if record.completedAt == nil {
                         if record.mail == nil { firstMail }
                         else {
-                            FadedSecondaryButton("Tjek for svar nu", icon: "envelope.badge") { refresh() }
+                            Button { refresh() } label: {
+                                MuseControlLabel(title: "Tjek for svar nu", icon: "envelope.badge")
+                            }.buttonStyle(MusePress())
                             Toggle("Kontrollér sagen, når jeg åbner den", isOn: $record.watch).onChange(of: record.watch) { _, _ in
                                 do { try storage.queue(record, kind: .watch); try storage.save(record); flush() } catch { notice = "Valget kunne ikke gemmes." }
                             }
-                            Text("Uden PC kontrolleres Gmail ved åbning eller dit tryk. PC’en kan følge tråden i baggrunden, når den er tilsluttet og kører FadedAI.").font(.caption).foregroundStyle(.secondary)
+                            Text("iPhone tjekker ved åbning eller tryk. Baggrundstjek kræver FadedAI på en tilsluttet PC.").font(.caption).foregroundStyle(.secondary)
                         }
                         deadlines
                     }
@@ -146,7 +150,7 @@ import SwiftUI
                             VStack(alignment: .leading, spacing: 10) {
                                 Text(reply.subject).font(.headline); Text(reply.sender).font(.caption)
                                 Text(reply.received.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
-                                DisclosureGroup("Læs svaruddraget") { Text(reply.text).textSelection(.enabled) }
+                                MusePanel("Læs svaruddraget", icon: "envelope") { Text(reply.text).textSelection(.enabled) }
                             }
                         }
                     }

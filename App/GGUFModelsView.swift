@@ -158,7 +158,7 @@ import UniformTypeIdentifiers
         .background { FadedBackground() }
         .foregroundStyle(palette.text)
         .tint(palette.isDark ? palette.cyan : palette.text)
-        .navigationTitle("Hugging Face-modelcenter")
+        .navigationTitle("Hugging Face")
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
             if case .success(let urls) = result, let first = urls.first { importFile(first) }
@@ -176,13 +176,18 @@ import UniformTypeIdentifiers
     }
 
     private var libraryHeader: some View {
-        FadedCard(accent: palette.cyan) {
-            VStack(alignment: .leading, spacing: 7) {
-                Label("Find en model til iPhone", systemImage: "square.stack.3d.up").font(.title2.bold())
-                    .accessibilityAddTraits(.isHeader)
-                Text("Søg hos Hugging Face, åbn et modelkort fra et link eller importér en GGUF-fil. Hentede modeller kan bruges uden PC.")
-                    .font(.subheadline).foregroundStyle(palette.secondary)
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Modeller til iPhone").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            layout {
+                MusicPictureButton(title: "Senest opdateret", art: .office, symbol: "clock") {
+                    searchRecent()
+                }.disabled(lookingUp).accessibilityHint("Søg efter nye tekstmodeller på Hugging Face")
+                MusicPictureButton(title: "Vælg GGUF-fil", art: .sketch, symbol: "folder") {
+                    importing = true
+                }.disabled(!canStartTransfer).accessibilityHint("Importér en model fra Filer")
             }
+            Text("Hentede modeller virker uden PC.").font(.caption).foregroundStyle(palette.secondary)
         }
     }
 
@@ -195,8 +200,6 @@ import UniformTypeIdentifiers
                 }
                 if working { ProgressView("Arbejder med modelfilen…") }
                 ForEach(sortedModels) { model in installedRow(model) }
-                FadedSecondaryButton("Importér GGUF fra Filer", icon: "folder") { importing = true }
-                    .disabled(!canStartTransfer)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -253,29 +256,43 @@ import UniformTypeIdentifiers
     private var searchSection: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 10) {
-                FadedSectionLabel("Søg i Hugging Face")
+                FadedSectionLabel("Søg eller indsæt et link")
                 if typeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 6) { searchField; searchButton }
                 } else {
                     HStack(spacing: 8) { searchField; searchButton }
                 }
-                FadedSecondaryButton("Senest opdaterede tekstmodeller", icon: "clock") { searchRecent() }
-                    .disabled(lookingUp)
-                FadedSecondaryButton("Se Qwen3 1.7B", icon: "cpu") { openModelCard("Qwen/Qwen3-1.7B-GGUF") }
-                    .disabled(lookingUp)
-                if OfflineAgentModels.installedChat == nil {
-                    FadedSecondaryButton("Qwen3 4B · samtale · 2,5 GB", icon: "arrow.down.circle") { downloadChoice = OfflineAgentModels.chat }
-                        .disabled(lookingUp || !canStartTransfer)
-                }
-                if GGUFPhoneModel.installed(id: Qwen35HauhauCS.phoneID) == nil {
-                    FadedSecondaryButton("Qwen3.5 9B · HauhauCS · 5,63 GB", icon: "arrow.down.circle") {
-                        downloadChoice = GGUFHub.qwenHauhau
-                    }.disabled(lookingUp || !canStartTransfer)
-                }
-                if GGUFPhoneModel.installed(id: Dolphin8B.phoneID) == nil {
-                    FadedSecondaryButton("Dolphin 3.0 Llama 3.1 8B · 4,02 GB", icon: "arrow.down.circle") {
-                        downloadChoice = GGUFHub.dolphin8B
-                    }.disabled(lookingUp || !canStartTransfer)
+                DisclosureGroup("Forslag til tekstmodeller") {
+                    VStack(spacing: 10) {
+                        if GGUFPhoneModel.installed(GGUFHub.liquidFolder) == nil {
+                            FadedSecondaryButton("LFM2.5 8B-A1B · 5,16 GB", icon: "arrow.down.circle") {
+                                downloadChoice = GGUFHub.liquid8
+                            }.disabled(lookingUp || !canStartTransfer)
+                        }
+                        if GGUFPhoneModel.installed(GGUFHub.gemmaFolder) == nil {
+                            FadedSecondaryButton("Gemma 4 E4B · 4,98 GB", icon: "arrow.down.circle") {
+                                downloadChoice = GGUFHub.gemma4E4
+                            }.disabled(lookingUp || !canStartTransfer)
+                        }
+                        Text("Begge er testmodeller til tekst på iPhone. De bruger GGUF med CPU og grafik.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        FadedSecondaryButton("Se Qwen3 1.7B", icon: "cpu") { openModelCard("Qwen/Qwen3-1.7B-GGUF") }
+                            .disabled(lookingUp)
+                        if OfflineAgentModels.installedChat == nil {
+                            FadedSecondaryButton("Qwen3 4B · samtale · 2,5 GB", icon: "arrow.down.circle") { downloadChoice = OfflineAgentModels.chat }
+                                .disabled(lookingUp || !canStartTransfer)
+                        }
+                        if GGUFPhoneModel.installed(id: Qwen35HauhauCS.phoneID) == nil {
+                            FadedSecondaryButton("Qwen3.5 9B · HauhauCS · 5,63 GB", icon: "arrow.down.circle") {
+                                downloadChoice = GGUFHub.qwenHauhau
+                            }.disabled(lookingUp || !canStartTransfer)
+                        }
+                        if GGUFPhoneModel.installed(id: Dolphin8B.phoneID) == nil {
+                            FadedSecondaryButton("Dolphin 3.0 Llama 3.1 8B · 4,02 GB", icon: "arrow.down.circle") {
+                                downloadChoice = GGUFHub.dolphin8B
+                            }.disabled(lookingUp || !canStartTransfer)
+                        }
+                    }.padding(.top, 8)
                 }
                 DisclosureGroup("Adgang til lukkede modeller") {
                     Button("Hugging Face-adgang", systemImage: "key") { showKey = true }

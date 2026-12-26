@@ -1,3 +1,4 @@
+import AVFoundation
 import AVKit
 import Foundation
 import SwiftUI
@@ -142,7 +143,9 @@ struct VeoCloudJob: Codable, Identifiable {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Veo")
         .toolbar {
-            Button("Opdatér modeller", systemImage: "arrow.clockwise") { Task { await loadModels() } }.disabled(busy || !account.enabled)
+            Button { Task { await loadModels() } } label: {
+                MuseControlLabel(title: "Opdatér modeller", icon: "video")
+            }.buttonStyle(MusePress()).disabled(busy || !account.enabled)
         }
         .onAppear { if prompt.isEmpty { prompt = initialPrompt } }
         .task(id: account.enabled) { if account.enabled { await loadModels() } }
@@ -154,7 +157,15 @@ struct VeoCloudJob: Codable, Identifiable {
             }
         }
         .sheet(isPresented: $playing, onDismiss: { player?.pause(); player = nil }) {
-            if let player { VideoPlayer(player: player).onAppear { player.play() } }
+            if let player {
+                VStack {
+                    VideoPlayer(player: player).onAppear { player.play() }
+                    if let file = (player.currentItem?.asset as? AVURLAsset)?.url {
+                        StudioFrameTimeline(file: file, player: player).id(file)
+                            .padding(.horizontal)
+                    }
+                }
+            }
         }
     }
 
@@ -164,7 +175,7 @@ struct VeoCloudJob: Codable, Identifiable {
                 Text(job.prompt).font(.subheadline.weight(.semibold)).lineLimit(3)
                 switch job.state {
                 case .submitting:
-                    FadedDetailText("Start blev ikke bekræftet. Status er ukendt. Der startes ikke automatisk en ny video.")
+                    FadedDetailText("Ukendt status. En ny video starter aldrig automatisk.")
                 case .working:
                     ProgressView("Veo arbejder…")
                     Button("Tjek status") { Task { await check(job) } }.disabled(checking.contains(job.id))

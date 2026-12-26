@@ -5,7 +5,7 @@ import plistlib
 import re
 import xml.etree.ElementTree as ET
 
-from verify_ipa import VILLAGE_REQUIRED
+from verify_ipa import MUSE_SHEETS, MUSE_PORTRAITS, VILLAGE_REQUIRED
 from tools.verify_dynamic_packages import references, verify_dynamic_packages, verify_test_dynamic_links
 from tools.verify_arcade import verify_arcade_projects
 
@@ -107,6 +107,30 @@ resource_phase, = [row for row in app_phases if "isa = PBXResourcesBuildPhase" i
 village_ref, = [key for key, row in rows.items() if "lastKnownFileType = folder;" in row and "path = Assets/Village;" in row]
 village_build, = [key for key, row in rows.items() if f"fileRef = {village_ref};" in row]
 assert village_build in resource_phase
+mascot_ref, = [key for key, row in rows.items() if "lastKnownFileType = folder;" in row and "path = Mascots;" in row]
+mascot_build, = [key for key, row in rows.items() if f"fileRef = {mascot_ref};" in row]
+assert mascot_build in resource_phase, "Mascots missing from FadedAI resources"
+mascots = root / "App" / "Mascots"
+import re
+gallery = (root / "App" / "FadedVisualRound.swift").read_text(encoding="utf-8").split("private enum YNExpression {", 1)[1].split("static func url", 1)[0]
+expressions = re.findall(r'\("([a-z-]+)",\s*"', gallery)
+assert len(expressions) == len(set(expressions)) == 28, "Check Young YN gallery entries"
+media = mascots / "youngYN" / "udtryk"
+for ext, count, magic in [("mp4", 24, b"ftyp"), ("webp", 10, b"WEBP")]:
+    clips = list(media.glob("*." + ext))
+    assert len(clips) == count, f"Missing Young YN {ext} files"
+    for clip in clips:
+        with clip.open("rb") as stream:
+            assert clip.stem in expressions and magic in stream.read(12), clip
+assert set(expressions) == {p.stem for p in media.iterdir() if p.suffix in (".mp4", ".webp")}, "Incomplete YN gallery"
+for asset, dimensions in MUSE_SHEETS.items():
+    with (mascots / asset).open("rb") as image:
+        header = image.read(24)
+    assert header[:8] == b"\x89PNG\r\n\x1a\n" and header[12:16] == b"IHDR", asset
+    assert (int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big")) == dimensions, asset
+for asset in MUSE_PORTRAITS:
+    with (mascots / asset).open("rb") as image:
+        assert image.read(12)[8:12] == b"WEBP", asset
 extension_phase, = [row for row in app_phases if 'name = "Embed App Extensions"' in row]
 for product in ("FadedAIWidgets", "FadedAIShare", "FadedAIBroadcast"):
     product_ref, = [key for key, row in rows.items() if f"path = {product}.appex;" in row]
@@ -193,4 +217,4 @@ assert ats["NSAllowsLocalNetworking"] is True
 assert "NSAllowsArbitraryLoads" not in ats
 assert set(ats["NSExceptionDomains"]) == {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"}
 assert all(v == {"NSExceptionAllowsInsecureHTTPLoads": True} for v in ats["NSExceptionDomains"].values())
-print(f"OK: {len(rows)} Xcode objects, test scheme, Village, VRM and Cast resources, embedded extensions and LAN Info.plist.")
+print(f"OK: {len(rows)} Xcode objects, test scheme, Muse, Village, VRM and Cast resources, embedded extensions and LAN Info.plist.")

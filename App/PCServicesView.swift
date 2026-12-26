@@ -42,20 +42,33 @@ struct PCServicesView: View {
     let api: LiveAPI?
     var onUse: ((String) -> Bool)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private func serviceCard(_ title: String, _ place: MusePlace, _ symbol: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let picture = palette.theme == .faded ? place.darkArtwork : place.artwork {
+                MuseThumbnail(image: picture, height: typeSize.isAccessibilitySize ? 94 : 132, radius: 16)
+                    .accessibilityHidden(true)
+            }
+            Label(title, systemImage: symbol).font(.headline).frame(minHeight: 44)
+        }
+        .padding(.vertical, 8).contentShape(Rectangle())
+    }
 
     var body: some View {
         List {
             NavigationLink {
                 ComposioLibraryView(api: api, onUse: attach)
             } label: {
-                Label("Composio og biblioteker", systemImage: "link")
-            }
+                serviceCard("Forbindelser og biblioteker", .network, "link")
+            }.museRowSurface()
             if onUse == nil {
                 NavigationLink {
                     PCStatusView(api: api, commentaryEnabled: true)
                 } label: {
-                    Label("PC-status og målinger", systemImage: "gauge.with.dots.needle.50percent")
-                }
+                    serviceCard("PC-status og målinger", .pc, "gauge.with.dots.needle.50percent")
+                }.museRowSurface()
             }
         }.musePageSurface()
         .navigationTitle("Tjenester på PC’en")
@@ -300,7 +313,7 @@ struct PCLiveMetrics: View {
 
     private func system(_ sample: PCMetrics) -> some View {
         FadedCard(size: .compact) {
-            DisclosureGroup("Hukommelse, disk og kø") {
+            MusePanel("Hukommelse, disk og kø", icon: "cpu") {
                 VStack(alignment: .leading, spacing: FadedSpacing.s) {
                     if let used = sample.memoryUsed, let total = sample.memoryTotal {
                         LabeledContent("Hukommelse", value: "\(size(used)) / \(size(total))")

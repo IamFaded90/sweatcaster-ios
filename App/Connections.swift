@@ -237,6 +237,8 @@ private struct ConnectorPhoto: Transferable {
     private let pairingDisabled: Bool
     private let pcAPI: LiveAPI?
     @Environment(\.scenePhase) private var connectionPhase
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @Environment(\.fadedPalette) private var palette
     @State private var photos = PickerConnector(source: .photos)
     @State private var files = PickerConnector(source: .files)
@@ -276,7 +278,7 @@ private struct ConnectorPhoto: Transferable {
         }
         .background { FadedBackground() }
         .foregroundStyle(palette.text)
-        .navigationTitle(onChooseNote == nil && showServices ? "FadedAI" : title)
+        .navigationTitle(onChooseNote == nil && showServices ? (palette.isDark ? "" : "FadedAI") : title)
         .onAppear { if showServices { readSettings() } }
         .onReceive(NotificationCenter.default.publisher(for: ConnectionLedger.changed)) { _ in if showServices { readSettings() } }
         .onChange(of: pcAPI?.queueTargetID) { _, _ in clearPCProof() }
@@ -301,6 +303,7 @@ private struct ConnectorPhoto: Transferable {
     }
 
     @State private var connectionQuery = ""
+    @State private var showServiceSearch = false
     @State private var statusFilter = 0
     @State private var providers: [ComposioProviders.Provider] = []
     @State private var providerIssue: String?
@@ -346,27 +349,51 @@ private struct ConnectorPhoto: Transferable {
         }
     }
 
+    private func serviceIcon(_ symbol: String, slug: String) -> some View {
+        let tint: Color = switch symbol {
+        case "calendar": palette.coral
+        case "list.bullet.circle": palette.green
+        case "person.crop.circle": palette.purple
+        default: palette.cyan
+        }
+        let icon = ["openai": "bubble.left.and.bubble.right", "claude": "sparkle",
+                    "grok": "bolt.circle", "nvidia": "cpu", "openrouter": "arrow.triangle.branch",
+                    "composio": "link"][slug] ?? symbol
+        return Image(systemName: icon).font(.title2.weight(.medium)).foregroundStyle(tint)
+            .frame(width: 34, height: 34).accessibilityHidden(true)
+    }
+
     private func serviceLink<Content: View>(_ name: String, _ detail: String, _ slug: String, _ symbol: String,
                                            ready: Bool, @ViewBuilder destination: @escaping () -> Content) -> some View {
         NavigationLink(destination: destination) {
             HStack(spacing: 12) {
                 if UIImage(named: "Composio-" + slug) != nil {
-                    ComposioLogo(slug: slug, size: 42, fallback: symbol)
+                    ComposioLogo(slug: slug, size: palette.isDark ? 34 : 42, fallback: symbol)
+                } else if palette.isDark {
+                    serviceIcon(symbol, slug: slug)
                 } else {
                     Image(systemName: symbol).font(.title2).foregroundStyle(palette.iris)
                         .frame(width: 42, height: 42).background(palette.iris.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
                 }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(name).font(.headline)
+                VStack(alignment: .leading, spacing: palette.isDark ? 1 : 3) {
+                    Text(name).font(palette.isDark ? .body.weight(.medium) : .headline)
                     HStack(spacing: 5) {
-                        Image(systemName: ready ? "checkmark.circle.fill" : "info.circle")
-                            .foregroundStyle(ready ? palette.green : palette.secondary)
+                        if !palette.isDark {
+                            Image(systemName: ready ? "checkmark.circle.fill" : "info.circle")
+                                .foregroundStyle(ready ? palette.green : palette.secondary)
+                        }
                         Text(detail).foregroundStyle(palette.secondary)
-                    }.font(.subheadline)
+                    }.font(palette.isDark ? .caption : .subheadline)
                 }
                 Spacer(minLength: 0)
+                if palette.isDark && ready {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.cyan)
+                        .accessibilityLabel("Adgang kontrolleret")
+                }
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(palette.secondary)
-            }.padding(.vertical, 9).contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }.padding(.vertical, palette.isDark ? 4 : 9).frame(minHeight: 46).contentShape(Rectangle())
+                .animation(reducedMotion || calmMotion ? nil : .easeInOut(duration: 0.18), value: ready)
         }.buttonStyle(.plain)
     }
 
@@ -396,7 +423,8 @@ private struct ConnectorPhoto: Transferable {
                 serviceLink("Kontakter", "Du vælger selv en kontakt", "", "person.crop.circle", ready: false) { AppleContactView(onChooseNote: nil) }
                 Divider()
             }
-            ForEach(PhoneConnection.allCases.filter { matches($0.rawValue + " " + $0.purpose, checked.contains($0)) }) { service in
+            let filtered = PhoneConnection.allCases.filter { matches($0.rawValue + " " + $0.purpose, checked.contains($0)) }
+            ForEach(filtered) { service in
                 let ready = checked.contains(service)
                 serviceLink(service.rawValue, ready ? service.proof : (keys.contains(service) ? "Nøgle gemt · Tjek adgang" : "Tilføj nøgle"),
                             service.rawValue.lowercased(), "cloud", ready: ready) {
@@ -406,6 +434,10 @@ private struct ConnectorPhoto: Transferable {
             }
             if statusFilter == 1 && checked.isEmpty && !mailboxReady && !calendarReady && !remindersReady {
                 FadedDetailText("Ingen bekræftede forbindelser her. Vælg Alle for at tjekke en nøgle.")
+            } else if filtered.isEmpty && !matches("Gmail indbakke mail Composio", mailboxReady)
+                        && !matches("Kalender Apple", calendarReady) && !matches("Påmindelser Apple", remindersReady)
+                        && !matches("Kontakter Apple", false) {
+                FadedDetailText("Ingen match på iPhone. Prøv hele kataloget.")
             }
         }
     }
@@ -442,22 +474,96 @@ private struct ConnectorPhoto: Transferable {
         }
     }
 
+    private var connectionHero: some View {
+        let isOnline = pcConnected == true && pcAPI != nil
+        let label = isOnline ? "PC forbundet" : (pcConnected == false ? "PC offline" : "PC ikke bekræftet")
+        let filtering = showServiceSearch || !connectionQuery.isEmpty || statusFilter != 0
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title).font(palette.theme == .faded ? FadedTypography.darkPage : .title.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button {
+                    showServiceSearch = !filtering
+                    if !showServiceSearch { connectionQuery = ""; statusFilter = 0 }
+                } label: {
+                    Image(systemName: filtering ? "xmark" : "magnifyingglass")
+                        .foregroundStyle(palette.cyan).frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel(filtering ? "Luk og nulstil søgning" : "Søg og filtrer forbindelser")
+            }
+            if !filtering {
+                Color.clear.aspectRatio(435.0 / 286.0, contentMode: .fit)
+                    .background(palette.card)
+                    .overlay(alignment: .top) {
+                        if let image = MuseBoardPhoto.connections ?? MusePlace.network.darkArtwork {
+                            image.resizable().scaledToFit().accessibilityHidden(true)
+                        }
+                    }
+                    .overlay {
+                        LinearGradient(stops: [.init(color: .clear, location: 0.62),
+                                               .init(color: palette.card, location: 0.83)],
+                                       startPoint: .top, endPoint: .bottom)
+                    }
+                    .clipShape(.rect(cornerRadius: 16))
+                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.border) }
+                    .overlay(alignment: .bottomTrailing) {
+                        HStack(spacing: 7) {
+                            Circle().fill(isOnline ? palette.green : palette.secondary)
+                                .frame(width: 10, height: 10).accessibilityHidden(true)
+                            Text(label).font(.subheadline.weight(.medium))
+                        }
+                        .foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Color.black.opacity(0.82), in: Capsule())
+                        .overlay { Capsule().strokeBorder(palette.border) }
+                        .padding(8)
+                        .animation(reducedMotion || calmMotion ? nil : .easeInOut(duration: 0.18), value: label)
+                    }
+            }
+        }
+    }
+
+    @ViewBuilder private func serviceGroup<Content: View>(compact: Bool = false, @ViewBuilder content: () -> Content) -> some View {
+        if palette.isDark {
+            VStack(alignment: .leading, spacing: 6) {
+                Divider()
+                content()
+            }
+        } else {
+            FadedCard(size: compact ? .compact : .standard, accent: compact ? nil : palette.iris) { content() }
+        }
+    }
+
     private var connectionCenter: some View {
-        VStack(alignment: .leading, spacing: FadedSpacing.m) {
-            if palette.isNormal {
+        VStack(alignment: .leading, spacing: palette.isDark ? 9 : FadedSpacing.m) {
+            if palette.isDark {
+                connectionHero
+            } else if palette.isNormal || palette.theme == .faded {
                 MuseIllustratedHeader(title, pose: .network)
             } else {
-                Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
+                Text(title).font(palette.theme == .faded ? FadedTypography.darkPage : .title.bold()).accessibilityAddTraits(.isHeader)
             }
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary)
-                TextField("Find en tjeneste", text: $connectionQuery).autocorrectionDisabled()
-                if !connectionQuery.isEmpty {
-                    Button("Ryd", systemImage: "xmark.circle.fill") { connectionQuery = "" }
-                        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            if !palette.isDark || showServiceSearch || !connectionQuery.isEmpty || statusFilter != 0 {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary)
+                    TextField("Find en tjeneste", text: $connectionQuery).autocorrectionDisabled()
+                    if !connectionQuery.isEmpty {
+                        Button("Ryd", systemImage: "xmark.circle.fill") { connectionQuery = "" }
+                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    }
+                }.frame(minHeight: 46).padding(.horizontal).fadedGlassSurface(radius: 16, tint: palette.card, border: palette.border)
+                if palette.isDark {
+                    Picker("Adgang", selection: $statusFilter) {
+                        Text("Alle").tag(0); Text("Tilsluttet").tag(1); Text("Ledige").tag(2)
+                    }.pickerStyle(.segmented)
                 }
-            }.frame(minHeight: 46).padding(.horizontal).fadedGlassSurface(radius: 16, tint: palette.card, border: palette.border)
-            FadedCard(accent: palette.iris) {
+            }
+            if palette.isDark {
+                directServices.padding(.horizontal, 12).padding(.vertical, 3)
+                    .fadedGlassSurface(radius: 14, border: palette.border)
+                    .animation(reducedMotion || calmMotion ? nil : .easeInOut(duration: 0.18), value: statusFilter)
+            }
+            serviceGroup {
                 centerLink(connectionQuery.isEmpty ? "Alle tjenester" : "Søg i hele kataloget",
                            detail: "Forbind konti, test adgang og vælg, hvad dine AI’er må læse",
                            symbol: "square.grid.2x2") {
@@ -465,10 +571,12 @@ private struct ConnectorPhoto: Transferable {
                                             providers: providers, pcConnected: pcConnected) { route in destination(route) }
                 }
             }
-            Picker("Adgang", selection: $statusFilter) {
-                Text("Alle").tag(0); Text("Tilsluttet").tag(1); Text("Ledige").tag(2)
-            }.pickerStyle(.segmented)
-            FadedCard(size: .compact) {
+            if !palette.isDark {
+                Picker("Adgang", selection: $statusFilter) {
+                    Text("Alle").tag(0); Text("Tilsluttet").tag(1); Text("Ledige").tag(2)
+                }.pickerStyle(.segmented)
+            }
+            serviceGroup(compact: true) {
                 VStack(alignment: .leading, spacing: 0) {
                     centerLink("Tilføj API-nøgle", detail: "Gem eller udskift en nøgle på denne iPhone", symbol: "key") {
                         PhoneAPIKeyView()
@@ -479,11 +587,13 @@ private struct ConnectorPhoto: Transferable {
                     }
                 }
             }
-            Text("På iPhone").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
-            FadedCard { directServices }
+            if !palette.isDark {
+                Text("På iPhone").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
+                FadedCard { directServices }
+            }
             Text("Via PC").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
             FadedCard { pcServices }
-            FadedCard(accent: palette.iris) {
+            serviceGroup {
                 VStack(alignment: .leading, spacing: 4) {
                     centerLink("Adgang og aktivitet", detail: "Vælg, hvad hver AI må læse", symbol: "person.badge.key") { PhoneServiceAccessView() }
                     Divider()
@@ -492,7 +602,7 @@ private struct ConnectorPhoto: Transferable {
                         ScrollView {
                             VStack(spacing: FadedSpacing.m) {
                                 PhoneWebSearchSettings()
-                                NavigationLink("Gmail via Composio") { PhoneServiceSetup(service: .composio, api: pcAPI) }
+                                MuseRoute("Gmail via Composio", icon: "envelope") { PhoneServiceSetup(service: .composio, api: pcAPI) }
                                 FadedDetailText("Gmail kræver en tilsluttet mailkonto i Composio og læseadgang til den valgte AI.")
                             }.padding(FadedSpacing.edge)
                         }.navigationTitle("Gmail og søgning").background { FadedBackground() }
@@ -507,9 +617,14 @@ private struct ConnectorPhoto: Transferable {
             }
             Text("Del til denne session").font(FadedTypography.section).accessibilityAddTraits(.isHeader)
         }
+        .animation(reducedMotion || calmMotion ? nil : .easeInOut(duration: 0.2), value: showServiceSearch)
     }
 
     @ViewBuilder private func destination(_ route: FadedCatalogRoute) -> some View {
+        Self.serviceDestination(route, pcAPI: pcAPI, onChooseNote: onChooseNote)
+    }
+
+    @ViewBuilder static func serviceDestination(_ route: FadedCatalogRoute, pcAPI: LiveAPI?, onChooseNote: ((String) -> Void)? = nil) -> some View {
         switch route {
         case .apple: AppleConnectionsView(onChooseNote: onChooseNote, api: pcAPI)
         case .cloud: MobileCloudConnections(api: pcAPI)

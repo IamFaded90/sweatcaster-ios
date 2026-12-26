@@ -72,12 +72,38 @@ struct ClaudeBriefingView: View {
     /// gentagelsen ligner en fejl i filtreringen.
     @State private var deliveryLogSaveFailed = false
 
+    @ViewBuilder private func openList(for item: ClaudeBriefingItem) -> some View {
+        switch item.kind {
+        case "Forberedt":
+            NavigationLink { ClaudePreparedResultsView() } label: {
+                MuseControlLabel(title: "Forberedte resultater", icon: "tray.full")
+            }
+        case "Forslag":
+            NavigationLink { ClaudeImprovementInboxView() } label: {
+                MuseControlLabel(title: "Forbedringsforslag", icon: "pencil")
+            }
+        case "Overdragelse":
+            NavigationLink { ClaudeHandoffInboxView() } label: {
+                MuseControlLabel(title: "Overdragelser", icon: "person.2")
+            }
+        case "Mål":
+            NavigationLink { ClaudeGoalListView() } label: {
+                MuseControlLabel(title: "Mine mål", icon: "pencil.line")
+            }
+        case "System":
+            NavigationLink { ClaudeMaintenanceLogView() } label: {
+                MuseControlLabel(title: "Vedligeholdelse", icon: "hammer")
+            }
+        default: EmptyView()
+        }
+    }
+
     var body: some View {
         List {
-            Section("Sådan virker det") {
-                Text("Briefingen er skrevet ud fra dine egne data: forberedte resultater, forslag, overdragelser, mål og vedligeholdelse. Hvert indlæg vises kun én gang, og der står kun noget her, når der faktisk er noget nyt.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Toggle("Vis også allerede leverede indlæg", isOn: $showDelivered)
+            Section("Visning") {
+                Toggle(isOn: $showDelivered) {
+                    MuseControlLabel(title: "Vis også tidligere indlæg", icon: "sun.max")
+                }
                     .font(.callout)
                     .onChange(of: showDelivered) { _, _ in reload() }
                 if deliveryLogSaveFailed {
@@ -87,7 +113,7 @@ struct ClaudeBriefingView: View {
             }.museRowSurface()
             Section("Din briefing") {
                 if items.isEmpty {
-                    Text("Intet nyt lige nu. Når vagter finder noget, eller der forberedes et resultat til dig, står det her.")
+                    Text(showDelivered ? "Ingen indlæg endnu." : "Intet nyt. Du kan vise tidligere indlæg ovenfor.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(items) { item in
@@ -100,6 +126,7 @@ struct ClaudeBriefingView: View {
                         Text(item.body).font(.callout)
                         Text(item.date.formatted(date: .abbreviated, time: .shortened))
                             .font(.caption2).foregroundStyle(.secondary)
+                        openList(for: item).buttonStyle(MusePress())
                     }
                     .padding(.vertical, 2)
                 }

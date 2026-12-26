@@ -74,9 +74,10 @@ private struct VillageCommonsArt: View {
     var banner: String? = nil
     var paused = false
     var onSelect: (VillageLifeBot) -> Void
-    var onSelectBuilding: (VillageZoneID) -> Void = { _ in }
-    var onSelectCemetery: () -> Void = {}
-    var onSelectCreator: () -> Void = {}
+    let onSelectBuilding: (VillageZoneID) -> Void
+    let onSelectProject: (VillageZoneID) -> Void
+    let onSelectCemetery: () -> Void
+    let onSelectCreator: () -> Void
     var demo = false
     var chronicle = VillageChronicle()
     var onBless: (String) -> Void = { _ in }
@@ -300,10 +301,10 @@ private struct VillageCommonsArt: View {
             if !demo { Button("Lys, lyd og stemning", systemImage: "sun.haze") { ambienceOpen = true } }
             Section("Steder") {
                 ForEach(VillageZoneID.allCases, id: \.self) { zone in
-                    Button(zone.title) { onSelectBuilding(zone) }
+                    Button(zone.placeTitle) { onSelectBuilding(zone) }
                 }
                 if !demo { Button("Kirkegården", action: onSelectCemetery) }
-                Button(demo ? "Skaberens gaver" : "Skaberens kontor", action: onSelectCreator)
+                Button(demo ? "Skaberens gaver" : "Kontoret", action: onSelectCreator)
             }
             if !bots.isEmpty {
                 Section("Beboere") {
@@ -357,25 +358,23 @@ private struct VillageCommonsArt: View {
                 }
                 .buttonStyle(.plain)
                 .position(buildingCenter(zone, size: size))
-                .accessibilityLabel("Åbn \(zone.title)")
+                .accessibilityLabel("Åbn \(zone.placeTitle)")
                 .accessibilityValue(landmark(zone)?.description ?? "")
             }
-            if !demo {
-                Button(action: onSelectCemetery) {
-                    Color.clear.frame(width: 80, height: 76).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .position(VillageMapLayout.point(VillageMapLayout.cemetery, in: size))
-                .accessibilityLabel("Åbn Kirkegården")
+            if customMap == nil {
+                paintedPlaces(size: size)
+                VillageCommonsArt(book: chronicle, night: night)
+                projectTargets(size: size)
+            } else {
+                // A custom background may still rely on the original editor anchors.
+                // There is no painted cemetery in the bundled artwork. Both menus
+                // keep it available without opening it from the vegetable garden.
+                mapMarker("Kirkegård", symbol: "leaf", center: VillageMapLayout.cemetery,
+                          size: size, width: 80, height: 76, action: onSelectCemetery)
+                mapMarker("Kontoret", symbol: "desktopcomputer", center: VillageMapLayout.creator,
+                          size: size, width: max(48, size.width * 0.16), height: max(48, size.height * 0.063),
+                          action: onSelectCreator)
             }
-            Button(action: onSelectCreator) {
-                Color.clear.frame(width: max(48, size.width * 0.16), height: max(48, size.height * 0.063))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .position(VillageMapLayout.point(VillageMapLayout.creator, in: size))
-            .accessibilityLabel(demo ? "Åbn Skaberens gaver" : "Åbn Skaberens kontor")
-            if customMap == nil { VillageCommonsArt(book: chronicle, night: night) }
             ForEach(placements) { placement in
                 let look = VillageResidentLook(placement.bot)
                 let greeting = welcome(for: placement.bot, look: look, at: date)
@@ -432,6 +431,87 @@ private struct VillageCommonsArt: View {
         .padding(.top, 56)
         .padding(.horizontal, 12)
         .allowsHitTesting(false)
+    }
+
+    // Both day and night use the same 864 x 1821 artwork. These controls belong
+    // to the world, so they follow the same pan/zoom as the painted locations.
+    @ViewBuilder private func paintedPlaces(size: CGSize) -> some View {
+        let scale = VillageMapLayout.imageRect(in: size).width / VillageMapLayout.sourceSize.width
+        mapMarker(demo ? "Gaver" : "Kontoret", symbol: demo ? "gift.fill" : "desktopcomputer",
+                  center: VillageMapLayout.pixel(690, 526), size: size,
+                  width: 260 * scale, height: 164 * scale, action: onSelectCreator)
+        mapMarker("Haven", symbol: "leaf.fill", center: VillageMapLayout.pixel(750, 1472),
+                  size: size, width: 204 * scale, height: 168 * scale) { onSelectProject(.sleep) }
+        // Keep the beds distinct even on very narrow split-screen layouts.
+        let bedHeight = max(44, 124 * scale)
+        let greenhouseBottom = 1472 * scale + max(44, 168 * scale) / 2
+        let beds = VillageMapLayout.point(VillageMapLayout.pixel(658, 1624), in: size)
+        Button { onSelectProject(.sleep) } label: {
+            Color.clear.frame(width: max(44, 282 * scale), height: bedHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .position(x: beds.x, y: max(beds.y, greenhouseBottom + bedHeight / 2 + 0.5))
+        .accessibilityHidden(true)
+    }
+
+    private func mapMarker(_ title: String, symbol: String, center: CGPoint, size: CGSize,
+                           width: CGFloat, height: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    Image(systemName: symbol).foregroundStyle(palette.cyan)
+                    Text(title).foregroundStyle(palette.text)
+                }.fixedSize()
+                Image(systemName: symbol).foregroundStyle(palette.cyan).font(.system(size: 15, weight: .semibold))
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 7).padding(.vertical, 5)
+            .background(palette.raised, in: Capsule())
+            .overlay { Capsule().strokeBorder(palette.cyan.opacity(0.6)) }
+            .shadow(color: .black.opacity(0.32), radius: 3, y: 1)
+            .frame(width: max(44, width), height: max(44, height), alignment: .top)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(MusePress())
+        .position(VillageMapLayout.point(center, in: size))
+        .accessibilityLabel("Åbn " + title)
+    }
+
+    // Same image coordinates as VillageCommonsArt, under the residents so their
+    // taps win. Custom map images do not contain these illustrations.
+    @ViewBuilder private func projectTargets(size: CGSize) -> some View {
+        if chronicle.complete(.research) {
+            projectButton(.research, x: 0.084, y: 0.162, size: size)
+        }
+        if chronicle.complete(.video) {
+            projectButton(.video, x: 0.884, y: 0.185, size: size)
+        }
+        if chronicle.complete(.cafe) || chronicle.feastActive {
+            projectButton(.cafe, x: 0.084, y: 0.654, size: size)
+        }
+        let flowers = chronicle.steps(.sleep)
+        if flowers > 0 {
+            let span = CGFloat(flowers - 1) * 0.022
+            projectButton(.sleep, x: 0.035 + span / 2, y: 0.393, size: size, span: span + 0.030)
+        }
+    }
+
+    private func projectButton(_ zone: VillageZoneID, x: CGFloat, y: CGFloat,
+                               size: CGSize, span: CGFloat = 0.075) -> some View {
+        let width = VillageMapLayout.imageRect(in: size).width
+        let height = max(44, width * 0.06)
+        let origin = VillageMapLayout.point(CGPoint(x: x, y: y), in: size)
+        let buildingBottom = buildingCenter(zone, size: size).y + max(48, size.height * 0.079) / 2
+        let centerY = max(origin.y, buildingBottom + height / 2 + 0.5)
+        return Button { onSelectProject(zone) } label: {
+            Color.clear.frame(width: max(44, width * span), height: height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .position(x: origin.x, y: centerY)
+        .accessibilityLabel("Åbn " + VillageChronicle.project(zone))
+        .accessibilityHint("Viser projektet i " + zone.title)
     }
 
     private func buildingCenter(_ zone: VillageZoneID, size: CGSize) -> CGPoint {

@@ -234,7 +234,7 @@ struct DashboardConnectionStatus: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(error.title).font(.headline).accessibilityFocused(errorFocus)
                 if let detail = error.detail {
-                    DisclosureGroup("Tekniske detaljer", isExpanded: $errorDetails) {
+                    MusePanel("Tekniske detaljer", icon: "terminal", isExpanded: $errorDetails) {
                         Text(detail).textSelection(.enabled)
                     }
                 }

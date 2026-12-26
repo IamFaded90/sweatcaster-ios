@@ -86,24 +86,24 @@ import UIKit
                     Button("Åbn i Film", systemImage: "play.tv") { CastLibraryBridge.open(page); dismiss(); FadedHubRoute.open(.film) }.frame(minHeight: 44)
                 }
                 if let item = source.creative {
-                    NavigationLink("Arbejd videre med forløbet") { CreativeProjectView(bot: source.bot ?? VillageBot(id: item.botID, name: "Tidligere agent"), model: model, initial: item) }.frame(minHeight: 44)
+                    MuseRoute("Arbejd videre med forløbet", icon: "paintbrush") { CreativeProjectView(bot: source.bot ?? VillageBot(id: item.botID, name: "Tidligere agent"), model: model, initial: item) }.frame(minHeight: 44)
                 } else if let project = source.project {
-                    NavigationLink("Arbejd videre med projektet") { FadedProjectsView(initialProjectID: project.id) }.frame(minHeight: 44)
+                    MuseRoute("Arbejd videre med projektet", icon: "folder") { FadedProjectsView(initialProjectID: project.id) }.frame(minHeight: 44)
                 }
                 if let bot = source.bot {
                     if let native = source.native {
                         switch native {
-                        case .audio: NavigationLink("Åbn optagelser og tidskoder") { AudioJournalView(bot: bot, model: model) }.frame(minHeight: 44)
-                        case .scan: NavigationLink("Åbn scanninger og PDF") { DocumentScanView(bot: bot, model: model) }.frame(minHeight: 44)
-                        case .dayPlan: NavigationLink("Åbn dagsplanerne") { DayPlanView(bot: bot) }.frame(minHeight: 44)
-                        case .capture: NavigationLink("Åbn noter og kildeuddrag") { CaptureReviewView(bot: bot, model: model) }.frame(minHeight: 44)
-                        case .memory: NavigationLink("Åbn agentens hukommelse") { AgentMemoryView(bot: bot) }.frame(minHeight: 44)
+                        case .audio: MuseRoute("Åbn optagelser og tidskoder", icon: "mic") { AudioJournalView(bot: bot, model: model) }.frame(minHeight: 44)
+                        case .scan: MuseRoute("Åbn scanninger og PDF", icon: "photo") { DocumentScanView(bot: bot, model: model) }.frame(minHeight: 44)
+                        case .dayPlan: MuseRoute("Åbn dagsplanerne", icon: "calendar") { DayPlanView(bot: bot) }.frame(minHeight: 44)
+                        case .capture: MuseRoute("Åbn noter og kildeuddrag", icon: "pencil") { CaptureReviewView(bot: bot, model: model) }.frame(minHeight: 44)
+                        case .memory: MuseRoute("Åbn agentens hukommelse", icon: "books.vertical") { AgentMemoryView(bot: bot) }.frame(minHeight: 44)
                         }
                     }
-                    NavigationLink("Åbn samtalen med " + bot.name) { AgentPhoneChat(bot: bot, startsOnPhone: true) }.frame(minHeight: 44)
+                    MuseRoute("Åbn samtalen med " + bot.name, icon: "bubble.left") { AgentPhoneChat(bot: bot, startsOnPhone: true) }.frame(minHeight: 44)
                 }
                 if let file = source.workspace, let bot = source.bot {
-                    NavigationLink("Brug filen i chatten") {
+                    MuseRoute("Brug filen i chatten", icon: "doc") {
                         let document = AgentDocument(id: file.id, name: file.name, model: nil, passages: [.init(page: nil, text: file.text, vector: nil)])
                         AgentPhoneChat(bot: bot, startsOnPhone: true, sharedAttachment: .init(document: document, onUse: {}))
                     }.frame(minHeight: 44)
@@ -152,7 +152,7 @@ import UIKit
                     TextField("Spørg til denne mail", text: $question, axis: .vertical).lineLimit(2...5)
                     FadedPrimaryButton("Find svaret i mailen", icon: "sparkle.magnifyingglass") { explain() }.disabled(busy)
                     if !answer.isEmpty { FadedCard { Text(answer).textSelection(.enabled) } }
-                    DisclosureGroup("Original mail · kilden til svaret") { Text(text).textSelection(.enabled) }
+                    MusePanel("Original mail · kilden til svaret", icon: "envelope") { Text(text).textSelection(.enabled) }
                     if let link = URL(string: "https://mail.google.com/mail/u/0/#all/" + (mail.threadID ?? mail.id)) { Link("Åbn originalen i Gmail", destination: link).frame(minHeight: 44) }
                 }
                 if busy { ProgressView("Læser…") }

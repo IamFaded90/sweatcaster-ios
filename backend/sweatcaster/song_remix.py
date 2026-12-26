@@ -54,7 +54,7 @@ class SongRemix:
         except (OSError, wave.Error, EOFError):
             return False
 
-    def prepare(self, source, seconds):
+    def prepare(self, source, seconds, *, scratch=None):
         config = self.config()
         if config is None:
             raise SongEngineError("PC’ens vokaladskillelse er ikke klar. Opdatér PC-delen, og prøv igen.")
@@ -63,7 +63,7 @@ class SongRemix:
             for block in iter(lambda: handle.read(1_048_576), b""):
                 digest.update(block)
         key = digest.hexdigest()
-        folder = self.root / "remix-cache" / key
+        folder = scratch or self.root / "remix-cache" / key
         names = ("vocals", "drums", "bass", "other", "backing")
         files = {name: folder / (name + ".wav") for name in names}
         receipt = folder / "complete.json"

@@ -47,6 +47,8 @@ struct RenderActivityAttributes: ActivityAttributes {
         var isRunning: Bool? = nil
         var lastUpdatedAt: Date? = nil
         var surface: Surface? = nil
+        // The shared activity may switch songs without being recreated.
+        var songJobID: UUID? = nil
         var approvalsPending: Int? = nil
         var castToken: String? = nil
         var playing: Bool? = nil

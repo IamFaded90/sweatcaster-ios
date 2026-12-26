@@ -381,13 +381,39 @@ struct AgentVoicePackSection: View {
     @State private var confirmRemoval = false
 
     var body: some View {
-        Section("Stemmer uden PC") {
+        OwnVoiceSection(selected: selected, previewing: previewing, choose: choose, preview: preview,
+                        stop: stop, createVoice: createVoice)
+        Section("Flere stemmer på iPhone") {
             NavigationLink {
                 PhoneVoiceCenter(selected: selected, choose: choose, language: language)
             } label: {
-                Label("Stemmecenter · hent og sammenlign", systemImage: "waveform.badge.plus")
+                HStack(spacing: 12) {
+                    if let image = MuseTool.headphones.artwork {
+                        image.resizable().scaledToFill().frame(width: 72, height: 66)
+                            .clipShape(RoundedRectangle(cornerRadius: 13)).accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Sammenlign stemmer").font(.headline)
+                        Text("Hør forskellen, og hent flere").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(minHeight: 52)
             }
-            Text("Supertonic 3 · original · dansk og engelsk").font(.footnote).foregroundStyle(.secondary)
+            DisclosureGroup("10 stemmer · dansk og engelsk") {
+                supertonicRows
+            }
+        }.museRowSurface()
+        .confirmationDialog("Slet stemmepakken fra denne iPhone?", isPresented: $confirmRemoval, titleVisibility: .visible) {
+            Button("Slet stemmepakken", role: .destructive) { stop(); pack.remove() }
+            Button("Annuller", role: .cancel) {}
+        } message: {
+            let affected = AgentVoiceDownload.agentsAffectedBySupertonicRemoval()
+            Text(affected.isEmpty
+                 ? "Agenter med en stemme fra pakken kan bruge den igen, når du henter pakken. Dine egne stemmer, samtaler og andre pakker bevares."
+                 : "Stemmen bruges af \(affected.joined(separator: ", ")). De skal vælge en anden stemme eller hente pakken igen. Dine egne stemmer, samtaler og andre pakker bevares.")
+        }
+    }
+
+    @ViewBuilder private var supertonicRows: some View {
             if pack.installed {
                 ForEach(DownloadedAgentVoice.presets) { voice in
                     HStack {
@@ -410,7 +436,6 @@ struct AgentVoicePackSection: View {
                 ProgressView("Henter stemme … \(Int((progress * 100).rounded())) %", value: progress)
                 Button("Sæt på pause", systemImage: "pause") { pack.cancel() }
             } else {
-                Text("Supertonic laver syntetisk tale på din iPhone med fem kvinde- og fem mandestemmer. Efter hentning kan du høre og vælge en stemme til hver agent.")
                 Text("Kræver ca. \(ByteCountFormatter.string(fromByteCount: VoicePackFiles.total + 30_000_000, countStyle: .file)) ledig plads under hentningen.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button(pack.partial ? "Fortsæt hentning" : "Hent 10 stemmer · 401 MB", systemImage: "arrow.down.circle") { pack.download() }
@@ -421,18 +446,6 @@ struct AgentVoicePackSection: View {
             }
             Link("Supertonic 3 · model og licens", destination: URL(string: "https://huggingface.co/Supertone/supertonic-3")!)
                 .font(.footnote)
-        }
-        .confirmationDialog("Slet stemmepakken fra denne iPhone?", isPresented: $confirmRemoval, titleVisibility: .visible) {
-            Button("Slet stemmepakken", role: .destructive) { stop(); pack.remove() }
-            Button("Annuller", role: .cancel) {}
-        } message: {
-            let affected = AgentVoiceDownload.agentsAffectedBySupertonicRemoval()
-            Text(affected.isEmpty
-                 ? "Agenter med en stemme fra pakken kan bruge den igen, når du henter pakken. Dine egne stemmer, samtaler og andre pakker bevares."
-                 : "Stemmen bruges af \(affected.joined(separator: ", ")). De skal vælge en anden stemme eller hente pakken igen. Dine egne stemmer, samtaler og andre pakker bevares.")
-        }
-        OwnVoiceSection(selected: selected, previewing: previewing, choose: choose, preview: preview,
-                        stop: stop, createVoice: createVoice)
     }
 }
 
@@ -539,6 +552,7 @@ extension AgentVoiceDownload {
     @State private var current = ""
     @State private var sample = ""
     @State private var times: [String: Int] = [:]
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.scenePhase) private var phase
 
     private var line: String {
@@ -558,35 +572,44 @@ extension AgentVoiceDownload {
                     Text("Engelsk (USA)").tag("en-US")
                 }.pickerStyle(.segmented)
                 if language == "en-US" {
-                    Text("Phonon har 12 amerikanske stemmer. Auto bruger Zoey. Andre pakker kan vælges manuelt, men accenten varierer.")
+                    Text("Auto bruger Zoey fra Phonon. Du kan vælge andre accenter manuelt.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if let voice = DownloadedAgentVoice.selected(selected) {
                     Label(voice.name, systemImage: "checkmark.circle.fill")
                 }
-                Text("Prøver læses kun op på telefonen. Stemmen ændres først, når du trykker på Vælg.")
+                Text("Prøver afspilles på iPhone. Tryk Vælg for at skifte stemme.")
                     .font(.footnote).foregroundStyle(.secondary)
             }.museRowSurface()
             if !ready.isEmpty {
                 Section("Sammenlign samme tekst") {
                     TextField("Din egen testtekst (valgfri)", text: $sample, axis: .vertical)
                         .lineLimit(2...4)
-                    if sample.isEmpty { Text(line).font(.callout).foregroundStyle(.secondary) }
+                    if sample.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("“\(line)”").font(.callout.italic()).foregroundStyle(.secondary)
+                    }
                     comparison("A", $a, ready)
                     comparison("B", $b, ready)
                     if let notice = player.notice { Text(notice).font(.footnote) }
-                }
+                }.museRowSurface()
             }
             Section("Stemmevalg på iPhone") {
                 ForEach(["voice.auto","voice.fast","voice.natural"], id: \.self) { key in
                     let voice = DownloadedAgentVoice(code: key)
                     Button { player.stop(); choose(key) } label: {
-                        Label(voice.name, systemImage: key == selected ? "checkmark.circle.fill" : "wand.and.stars")
+                        HStack {
+                            MuseControlLabel(title: voice.name, icon: key == "voice.auto" ? "iphone" : key == "voice.fast" ? "clock" : "leaf")
+                            Image(systemName: key == selected ? "checkmark.circle.fill" : "circle")
+                                .font(.title2).accessibilityHidden(true)
+                        }
                     }
+                    .buttonStyle(MusePress()).accessibilityAddTraits(key == selected ? .isSelected : [])
                     .disabled(language == "en-US" ? !NativeVoicePack.phonon.installed :
                         !catalog.installed && !NativeVoicePack.allCases.contains { $0.installed && $0.supports(language) })
                 }
-                Text("På dansk prioriterer Hurtigst Supertonic og Mest naturlig Plapre. På engelsk kræver alle tre automatiske valg Phonon (USA). Egne optagelser kræver et fast valg.")
+                Text(language == "en-US"
+                     ? "Alle tre valg kræver Phonon. Vælg egne optagelser manuelt."
+                     : "Hurtigst foretrækker Supertonic. Mest naturlig foretrækker Plapre. Vælg egne optagelser manuelt.")
                     .font(.footnote).foregroundStyle(.secondary)
             }.museRowSurface()
             if let message = catalog.nativeNotice { Text(message).font(.callout) }
@@ -629,22 +652,23 @@ extension AgentVoiceDownload {
             }.pickerStyle(.navigationLink)
             if let voice = voices.first(where: { $0.id == id.wrappedValue }) {
                 let active = current == voice.id && (player.playing || player.loading)
-                HStack {
+                let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 10))
+                layout {
                     Button {
                         player.stop()
                         if active { return }
                         current = voice.id
                         player.playDownloaded(text: line, voice: voice, agentID: nil, language: language, quickStart: true)
                     } label: {
-                        Label(active ? "Stop" : "Hør " + side, systemImage: active ? "stop.fill" : "play.fill")
-                    }
-                    Spacer()
-                    if let ms = times[voice.id] {
-                        Text("\(ms) ms").font(.caption.monospacedDigit()).accessibilityLabel("Første lyd efter \(ms) millisekunder")
-                    }
+                        MuseControlLabel(title: active ? "Stop" : "Hør " + side, icon: side == "A" ? "headphones" : "waveform.path")
+                    }.buttonStyle(MusePress()).accessibilityLabel((active ? "Stop " : "Hør ") + voice.name)
                     Button(selected == voice.id ? "Valgt" : "Vælg " + side) { player.stop(); choose(voice.id) }
-                        .disabled(selected == voice.id)
-                }.buttonStyle(.borderless).frame(minHeight: 44)
+                        .buttonStyle(.bordered).frame(minHeight: 44).disabled(selected == voice.id)
+                }
+                if active && player.loading { ProgressView("Gør stemmen klar…") }
+                if let ms = times[voice.id] {
+                    Text("Første lyd efter \(ms) ms").font(.caption.monospacedDigit()).accessibilityLabel("Første lyd efter \(ms) millisekunder")
+                }
             }
         }
     }
@@ -680,9 +704,11 @@ extension AgentVoiceDownload {
                     Label(pack.supports(language) ? "Klar til sammenligning" : "Skift sprog for at lytte", systemImage: "checkmark.circle")
                 } else {
                     if pack.hasFiles { Text("Færdige filer genbruges. En afbrudt fil hentes forfra.").font(.caption) }
-                    Button(pack.hasFiles ? "Fortsæt hentning" : "Hent på iPhone", systemImage: "arrow.down.circle") {
+                    Button {
                         catalog.install(pack)
-                    }.disabled(catalog.installing != nil)
+                    } label: {
+                        MuseControlLabel(title: pack.hasFiles ? "Fortsæt hentning" : "Hent på iPhone", icon: "arrow.down.circle")
+                    }.buttonStyle(MusePress()).disabled(catalog.installing != nil)
                 }
                 if pack.hasFiles {
                     Button(pack.installed ? "Slet pakke" : "Slet delvis hentning", role: .destructive) {
@@ -691,7 +717,7 @@ extension AgentVoiceDownload {
                 }
             }
             if let source = pack.source { Link("Model og licens", destination: source).font(.footnote) }
-        }
+        }.museRowSurface()
     }
     private func detail(_ pack: NativeVoicePack) -> String {
         switch pack {

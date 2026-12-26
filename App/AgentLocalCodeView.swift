@@ -89,10 +89,19 @@ import SwiftUI
     private var workspaceForm: some View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 16) {
-                Text(linux ? "Linux på din iPhone" : "Et lille værktøj på din iPhone").font(.title2.bold())
-                Text(linux ? "Brug shell, BusyBox og Lua på en kopi af en fil. Du kan læse input.txt eller standardinput. Tekst fra standardoutput gemmes i agentens arbejdsrum." : "Bearbejd en kopi af tekst, JSON eller CSV. Koden får kun det valgte input og kan hverken bruge nettet eller ændre andre filer. Resultatet gemmes som en ny fil i agentens arbejdsrum.").font(.subheadline).foregroundStyle(.secondary)
+                Button { showingComputer = true } label: {
+                    MuseIllustratedHeader("Se computer", pose: .code)
+                        .overlay(alignment: .topTrailing) {
+                            Image(systemName: "arrow.up.forward").foregroundStyle(.white).padding(10)
+                                .background(.black.opacity(0.65), in: Circle()).padding(8)
+                        }
+                }
+                .buttonStyle(MusePress()).accessibilityLabel("Se \(bot.name)s computer på iPhone")
+                Text(linux ? "Linux på din iPhone" : "Kør på iPhone").font(.title2.bold())
+                Text(linux ? "Shell, BusyBox og Lua arbejder på en kopi. Læs input.txt eller standardinput. Resultatet gemmes i agentens arbejdsrum."
+                           : "Koden arbejder offline på en kopi af tekst, JSON eller CSV. Andre filer kan ikke ændres. Resultatet gemmes som en ny fil i agentens arbejdsrum.")
+                    .font(.subheadline).foregroundStyle(.secondary)
                 if linux { linuxCard }
-                FadedSecondaryButton("Se \(bot.name)s computer", icon: "desktopcomputer") { showingComputer = true }
                 if !packageBusy && (busy || computerScreen.phase != .ready) {
                     Label(computerScreen.phase.title, systemImage: computerScreen.phase.symbol)
                         .font(.subheadline).accessibilityAddTraits(.updatesFrequently)
@@ -100,7 +109,7 @@ import SwiftUI
                 if !mayWrite || !mayRead {
                     FadedDetailText(!mayWrite ? "Agenten skal have adgang til at gemme en resultatfil, før du kan køre koden." :
                         "Agentens gemte filer kræver læseadgang. Du kan arbejde med ny tekst.")
-                    NavigationLink("Værktøjer og adgang") { PhoneToolPermissionsView(owner: bot.id) }
+                    MuseRoute("Værktøjer og adgang", icon: "lock.shield") { PhoneToolPermissionsView(owner: bot.id) }
                 }
                 if mayRead || initialJob == nil && initialFiles.isEmpty && initialInput == nil { codeEditor }
                 if let output {
@@ -197,20 +206,25 @@ import SwiftUI
     private var codeEditor: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 12) {
-                TextField(linux ? "Fx: Sortér navnene i min fil og tæl gentagelser" : "Fx: Læg beløbene i min JSON-fil sammen", text: $request, axis: .vertical).lineLimit(2...5).textFieldStyle(.fadedTask).disabled(busy)
+                Label("1 · Opgave og input", systemImage: "doc.text").font(.headline)
+                TextField(linux ? "Sortér navne og tæl gentagelser" : "Læg beløbene i min JSON-fil sammen", text: $request, axis: .vertical)
+                    .lineLimit(2...5).textFieldStyle(.fadedTask).disabled(busy)
                 Picker("Brug fil", selection: $fileID) { Text("Indsæt selv tekst nedenfor").tag(Optional<UUID>.none); ForEach(files) { Text($0.name).tag(Optional($0.id)) } }.disabled(busy)
                     .onChange(of: fileID) { _, id in if let file = files.first(where: { $0.id == id }) { input = file.text } }
                 TextEditor(text: $input).scrollContentBackground(.hidden).font(.system(.footnote, design: .monospaced))
+                    .autocorrectionDisabled().textInputAutocapitalization(.never).accessibilityLabel("Input til koden")
                     .padding(10).frame(minHeight: 120).fadedGlassSurface(radius: 16).disabled(busy)
                 if linux { extraFileControls.disabled(busy) }
                 FadedSecondaryButton("Lad \(bot.name) skrive koden", icon: "curlybraces") { draft() }.disabled(busy || request.isEmpty || draftModel.isEmpty)
                 if draftModel.isEmpty {
                     Text("Vælg en klar tekstmodel under Lokale modeller for at lade agenten skrive koden. Du kan også skrive den selv.").font(.caption)
                 }
+                Label("2 · Gennemse koden", systemImage: "chevron.left.forwardslash.chevron.right").font(.headline)
                 TextField("Værktøjets navn", text: $name).textFieldStyle(.fadedTask).disabled(busy)
                 TextEditor(text: $code).scrollContentBackground(.hidden).font(.system(.footnote, design: .monospaced))
+                    .autocorrectionDisabled().textInputAutocapitalization(.never).accessibilityLabel("Kode")
                     .padding(10).frame(minHeight: 180).fadedGlassSurface(radius: 16).disabled(busy)
-                FadedPrimaryButton("Kør koden på kopien", icon: "play") { run() }.disabled(!canRun)
+                FadedPrimaryButton("3 · Kør på kopien", icon: "play") { run() }.disabled(!canRun)
                 if busy && !packageBusy { ProgressView("Arbejder…"); Button("Stop") { stopWork() }.frame(minHeight: 44) }
                 if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             }

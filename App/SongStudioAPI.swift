@@ -293,7 +293,9 @@ extension LiveAPI {
         outgoing.preserveRecordedVocal = draft.keepsRecordedVocal
         if outgoing.mode == .remix {
             outgoing.coverStrength = draft.effectiveCoverStrength
-            outgoing.lyricsChoice = draft.lyricsChoice ?? .original
+            outgoing.lyricsChoice = draft.instrumental ? .original : (draft.lyricsChoice ?? .original)
+        } else {
+            outgoing.lyricsChoice = nil
         }
         if draft.enhancePrompt { outgoing.prompt = SongPrompt.expanded(draft.prompt, instrumental: draft.instrumental) }
         return try await moduleJSON("song-studio/jobs/" + draft.id.uuidString.lowercased(),

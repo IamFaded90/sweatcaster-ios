@@ -20,9 +20,9 @@ import SwiftUI
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    Text("Din musik. Din retning.").font(.system(.title, design: .serif, weight: .bold))
-                    Text("Fortæl, hvad du vil høre. Din iPhone vælger sange og hjælper dig med at ændre mixet undervejs.")
-                        .foregroundStyle(palette.secondary)
+                    if let image = MuseTool.radio.artwork {
+                        MuseThumbnail(image: image, height: 164, radius: 18).accessibilityHidden(true)
+                    }
                     requestCard
                     if session.busy {
                         FadedCard {
@@ -69,33 +69,56 @@ import SwiftUI
         FadedCard {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Hvad vil du høre?").font(.headline)
-                TextField("Fx glad house, lidt vokal og mere energi til sidst", text: $session.draft.prompt, axis: .vertical)
-                    .textFieldStyle(.fadedTask).lineLimit(3...5).accessibilityLabel("Dit ønske til mixet")
-                Divider()
-                Picker("AI på iPhone", selection: $session.draft.modelID) {
-                    Text("Auto · lokal AI").tag("auto")
-                    ForEach(session.readyModels) { Text($0.name).tag($0.id) }
-                    if session.draft.modelID != "auto", !session.readyModels.contains(where: { $0.id == session.draft.modelID }) {
-                        Text("Valgt model er ikke klar").tag(session.draft.modelID)
+                TextField("Genre, kunstner eller stemning", text: $session.draft.prompt, axis: .vertical)
+                    .textFieldStyle(.fadedTask).lineLimit(1...5).accessibilityLabel("Dit ønske til mixet")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
+                    genreChoice("Pop", .pop)
+                    genreChoice("Rock", .rock)
+                    genreChoice("Lo-fi", .lofi)
+                }
+                Toggle("Kun hentet musik", isOn: $session.draft.offline)
+                Label(session.draft.offline ? "Kun på iPhone" : "Søgning bruger internet", systemImage: session.draft.offline ? "iphone" : "globe")
+                    .font(.caption).foregroundStyle(palette.secondary)
+                if session.model == nil { FadedDetailText("Uden en telefonmodel søger vi direkte med dine ord.") }
+                if let seed = session.draft.seed {
+                    HStack {
+                        MusicLinkedCover(url: seed.artwork, side: 46).accessibilityHidden(true)
+                        Text(seed.title).lineLimit(2)
+                        Spacer()
+                        Button("Fjern referencesang", systemImage: "xmark.circle") { session.draft.seed = nil }
+                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
                     }
                 }
-                if let model = session.model { Label(model.name, systemImage: "iphone").font(.caption).foregroundStyle(palette.secondary) }
-                Toggle("Kun hentet musik", isOn: $session.draft.offline)
-                Text(session.draft.offline ? "Mixet bruger kun sange, du har hentet på iPhone." : "Musiksøgning og nye sange bruger internet. PC’en kan være slukket.")
-                    .font(.caption).foregroundStyle(palette.secondary)
-                if session.model == nil { FadedDetailText("Uden en klar telefonmodel bruges dine ord direkte som søgning.") }
-                seedMenu
-                VStack(alignment: .leading) {
-                    Text("Favoritter · \(Int(session.draft.familiar * 100)) %").font(.subheadline)
-                    Slider(value: $session.draft.familiar, in: 0...1, step: 0.1).accessibilityLabel("Andel favoritter")
-                    HStack { Text("Opdag nyt"); Spacer(); Text("Mere velkendt") }.font(.caption).foregroundStyle(palette.secondary)
+                DisclosureGroup("Favoritter og model") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        seedMenu
+                        Text("Favoritter · \(Int(session.draft.familiar * 100)) %").font(.subheadline)
+                        Slider(value: $session.draft.familiar, in: 0...1, step: 0.1).accessibilityLabel("Andel favoritter")
+                        HStack { Text("Opdag nyt"); Spacer(); Text("Mere velkendt") }.font(.caption).foregroundStyle(palette.secondary)
+                        Picker("AI på iPhone", selection: $session.draft.modelID) {
+                            Text("Auto · lokal AI").tag("auto")
+                            ForEach(session.readyModels) { Text($0.name).tag($0.id) }
+                            if session.draft.modelID != "auto", !session.readyModels.contains(where: { $0.id == session.draft.modelID }) {
+                                Text("Valgt model er ikke klar").tag(session.draft.modelID)
+                            }
+                        }
+                        if let model = session.model { Label(model.name, systemImage: "iphone").font(.caption).foregroundStyle(palette.secondary) }
+                    }
                 }
-                if missingRequest { FadedDetailText("Skriv en genre, kunstner eller stemning øverst for at lave et mix.") }
                 FadedPrimaryButton(session.draft.tracks.isEmpty ? "Lav mit mix" : "Lav et nyt forslag", icon: "music.note.list") {
                     session.prepare(revising: false)
                 }.disabled(missingRequest)
             }.disabled(session.busy)
         }
+    }
+    private func genreChoice(_ title: String, _ art: MuseTool) -> some View {
+        MusicPictureButton(title: title, art: art, symbol: "music.note", height: 96) {
+            let existing = session.draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !existing.split(separator: ",").contains(where: {
+                String($0).trimmingCharacters(in: .whitespacesAndNewlines).localizedCaseInsensitiveCompare(title) == .orderedSame
+            }) else { return }
+            session.draft.prompt = existing.isEmpty ? title : existing + ", " + title
+        }.accessibilityHint("Tilføj genren til dit ønske")
     }
     private var seedMenu: some View {
         Menu {
@@ -150,7 +173,11 @@ import SwiftUI
             Text("Rækkefølgen er din").font(.headline)
             ForEach(Array(session.draft.tracks.enumerated()), id: \.element.id) { index, track in
                 HStack(spacing: 10) {
-                    Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                    MusicLinkedCover(url: track.artwork, side: 48)
+                        .overlay(alignment: .bottomLeading) {
+                            Text("\(index + 1)").font(.caption.bold().monospacedDigit()).foregroundStyle(.white)
+                                .padding(4).background(.black.opacity(0.8), in: Capsule())
+                        }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(2)
                         Text(track.artist).font(.caption).foregroundStyle(palette.secondary).lineLimit(1)

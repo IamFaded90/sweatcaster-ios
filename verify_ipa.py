@@ -12,6 +12,14 @@ from tools.fastwan_framework_metadata import validate_metadata as validate_fastw
 from tools.fastwan_framework_metadata import validate_flat_layout as validate_fastwan_layout
 
 ROOT = "Payload/FadedAI.app/"
+MUSE_SHEETS = {
+    "muse-dark.png": (1536, 1024),
+    "muse-tools.png": (1254, 1254),
+    "muse-scenes.png": (1536, 1024),
+    "youngYN/muse-poses.png": (1254, 1254),
+}
+MUSE_PORTRAITS = tuple(f"{name}/portraet.webp" for name in
+                       ("youngYN", "twists-mand", "hestehale-dame", "space-buns-dame"))
 VILLAGE = Path(__file__).resolve().parent / "App" / "Assets" / "Village"
 VILLAGE_FOLDERS = ("cubism", "final", "vrm")
 VILLAGE_REQUIRED = (
@@ -86,7 +94,16 @@ def load_commands(data):
     return paths, dependencies, platforms
 
 
+def verify_muse_resources(archive, files):
+    # SwiftUI loads these by relative path, so a flattened copy cannot work.
+    for asset in (*MUSE_SHEETS, *MUSE_PORTRAITS):
+        path = ROOT + "Mascots/" + asset
+        if path not in files or not archive.getinfo(path).file_size:
+            raise ValueError(f"Missing or empty Muse resource: {asset}")
+
+
 def verify_resources(archive, files):
+    verify_muse_resources(archive, files)
     for asset in VILLAGE_REQUIRED:
         path = ROOT + "Village/" + asset
         if path not in files or not archive.getinfo(path).file_size:

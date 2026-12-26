@@ -107,7 +107,7 @@ private struct VillageChiefPlan: Codable, Equatable {
                                 ForEach(models) { Text($0.name).tag($0.id) }
                             }.disabled(work != nil)
                             if goal.unicodeScalars.count > 1_000 { FadedDetailText("Brug højst 1.000 tegn.") }
-                            FadedPrimaryButton("Foreslå en plan", icon: "list.bullet.rectangle", action: propose)
+                            MusicPictureButton(title: "Foreslå en plan", art: .garden, symbol: "list.bullet.rectangle", height: 96, action: propose)
                                 .disabled(!loaded || work != nil || !models.contains { $0.id == model } ||
                                           !(1...1_000).contains(goal.unicodeScalars.count) || roster.isEmpty)
                         }

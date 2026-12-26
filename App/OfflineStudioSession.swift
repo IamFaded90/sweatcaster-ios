@@ -7,6 +7,102 @@ import UIKit
 import UniformTypeIdentifiers
 
 extension OfflineStudio {
+    var keepsPrivateSession: Bool { privateSession && !imageOnly && !privateAutoClear }
+
+    var privateRetentionHint: String {
+        keepsPrivateSession
+            ? "Lås op igen for at fortsætte med samtalen, kladder, scene, note og billeder på denne iPhone."
+            : "Samtale, kladder, note, scene og billeder ryddes ved lukning. Dine modeller bliver på iPhone."
+    }
+
+    func restorePrivateContinuation() {
+        guard keepsPrivateSession, loaded, sessionUnlocked else { return }
+        do {
+            guard let (snapshot, bytes) = try PrivateStudioArchive().load() else { return }
+            privateImageIDs = snapshot.images
+            privatePhotoIDs = snapshot.photos
+            for (name, id) in snapshot.images {
+                let url = privateImageFolder.appendingPathComponent(name)
+                privateImages[url] = bytes[id]
+                transientDetails[url] = snapshot.details[name]
+            }
+            for (turn, id) in snapshot.photos { sentChatPhotos[turn] = bytes[id] }
+            turns = snapshot.turns
+            privateReplyIssues = snapshot.issues
+            prompt = snapshot.draft
+            sessionNote = snapshot.note
+            sessionScene = snapshot.scene?.cleaned
+            imagePrompt = snapshot.imageDraft
+            negativeImagePrompt = snapshot.negative
+            sessionPreferences.idleMinutes = min(15, max(1, snapshot.idleMinutes))
+            if let model = installedPrivateTextModel(snapshot.model) { sessionPreferences.textModel = model }
+            if let image = FadedModelRegistry.chatImage(preferred: snapshot.imageModel), image.id == snapshot.imageModel {
+                sessionPreferences.imageModel = image.id
+            }
+            // Running jobs and permission to send photos to a PC never resume.
+            rebuildGalleryCache()
+            resetIdleTimer()
+        } catch {
+            privateArchiveBlocked = true
+            privateArchiveIssue = "Den gemte kopi kunne ikke åbnes. Den er bevaret. Luk og prøv igen, eller vælg Ryd session for at slette den."
+        }
+    }
+
+    @discardableResult
+    func savePrivateContinuation(enabling: Bool = false) -> Bool {
+        guard privateSession, !imageOnly, loaded, sessionUnlocked, enabling || keepsPrivateSession else { return true }
+        guard !privateArchiveBlocked else { return false }
+        var snapshot = PrivateStudioArchive.Snapshot(turns: turns, issues: privateReplyIssues,
+            draft: prompt, note: sessionNote, scene: sessionScene?.cleaned, imageDraft: imagePrompt,
+            negative: negativeImagePrompt, model: sessionPreferences.textModel,
+            imageModel: sessionPreferences.imageModel, idleMinutes: sessionPreferences.idleMinutes)
+        if let id = chatWorkID { snapshot.issues[id] = "Svaret blev afbrudt. Send beskeden igen, hvis du vil prøve på ny." }
+        var bytes = [UUID: Data]()
+        for (file, data) in privateImages {
+            let name = file.lastPathComponent
+            let id = privateImageIDs[name] ?? UUID()
+            snapshot.images[name] = id
+            snapshot.details[name] = transientDetails[file]
+            bytes[id] = data
+        }
+        for turn in turns {
+            guard let data = sentChatPhotos[turn.id] else { continue }
+            let id = privatePhotoIDs[turn.id] ?? UUID()
+            snapshot.photos[turn.id] = id
+            bytes[id] = data
+        }
+        do {
+            try PrivateStudioArchive().save(snapshot, bytes: bytes)
+            privateImageIDs = snapshot.images
+            privatePhotoIDs = snapshot.photos
+            privateArchiveIssue = nil
+            return true
+        } catch {
+            privateArchiveIssue = "Ændringerne kunne ikke gemmes på iPhone. Kontrollér ledig plads og prøv igen."
+            return false
+        }
+    }
+
+    func schedulePrivateSave() {
+        guard keepsPrivateSession, loaded, sessionUnlocked, !privateArchiveBlocked else { return }
+        privateSaveRevision = UUID()
+    }
+
+    @discardableResult
+    func discardPrivateContinuation() -> Bool {
+        guard privateSession, !imageOnly else { return true }
+        do { try PrivateStudioArchive().clear() }
+        catch {
+            privateArchiveIssue = "Den gemte kopi kunne ikke slettes. Prøv igen, mens iPhone er låst op."
+            return false
+        }
+        privateImageIDs = [:]
+        privatePhotoIDs = [:]
+        privateArchiveBlocked = false
+        privateArchiveIssue = nil
+        return true
+    }
+
     var canShowStudio: Bool {
         guard sessionUnlocked, studioPhase == .active else { return false }
         return !privateSession || !sessionExpired
@@ -73,6 +169,7 @@ extension OfflineStudio {
 
     func handleStudioPhase(_ phase: ScenePhase) {
         if phase != .active {
+            if keepsPrivateSession { savePrivateContinuation() }
             if lumiQuickSpeech { lumiQuickSpeech = false; stopStudioSpeech() }
             lumiReplyTiming = nil
             conversationSearch.close()
@@ -97,21 +194,25 @@ extension OfflineStudio {
         resetIdleTimer(extendPrivacy: false)
     }
 
-    private func wipeExpiredPrivateSession() {
+    private func wipeExpiredPrivateSession(discard: Bool = false) {
+        if discard && !discardPrivateContinuation() { return }
         stopStudioImageQueue()
         importPromptFile = false
         importChatText = false
         showPromptEditor = false
         showSessionNote = false
         studioShareSheet = nil
-        closeChatSession()
+        closeChatSession(save: !discard)
         sessionUnlocked = false
-        status = "Privat session afsluttet og slettet."
+        status = privateArchiveIssue ?? (keepsPrivateSession && !discard ? "Privat studie er låst." : "Privat session er ryddet.")
     }
 
     func clearStudioContent(includingModels: Bool) {
-        if !includingModels {
-            wipeExpiredPrivateSession()
+        // A private session can never delete the shared model libraries,
+        // even if an old confirmation state is present.
+        if privateSession || !includingModels {
+            panicDeletesDownloads = false
+            wipeExpiredPrivateSession(discard: true)
             return
         }
         guard !imageOnly else { return }
@@ -148,6 +249,7 @@ extension OfflineStudio {
         resetPublicGallery()
         imageURL = nil
         batchImageURLs = []
+        currentImageResults.removeAll()
         studioShareSheet = nil
         sessionUnlocked = false
         status = finished ? "Studiets samtaler, billeder og downloadede modeller er slettet."
@@ -165,6 +267,7 @@ extension OfflineStudio {
         if !ephemeralOnly, let id = pendingBotID, privateBots.contains(where: { $0.id == id }) { privateBotID = id.uuidString }
         pendingBotID = nil
         loadPrivateConversation()
+        restorePrivateContinuation()
         if !ephemeralOnly, privateBotID.isEmpty { privateBotID = privateBots.first?.id.uuidString ?? "" }
     }
 
@@ -200,12 +303,15 @@ extension OfflineStudio {
     }
 
     func savePrivateConversation() {
+        if keepsPrivateSession { savePrivateContinuation(); return }
         guard !privateSession, !imageOnly, loaded else { return }
         do { try MigratedAppData.shared.saveRegularStudioTurns(turns) }
         catch { AppDiagnostics.record(error); status = "Samtalen kunne ikke gemmes." }
     }
 
     func newPrivateConversation() {
+        guard task == nil, !privateArchiveBlocked else { return }
+        if privateSession && !discardPrivateContinuation() { return }
         lumiReplyTiming = nil
         conversationSearch.close()
         privateScrollState = ChatFollowState(); privateSearchJump = nil
@@ -213,6 +319,7 @@ extension OfflineStudio {
         imageComparisonSource = nil
         if privateSession {
             removeTemporaryStudioImages()
+            imagePrompt = ""
             sentChatPhotos.removeAll()
             imageRevision = nil
             attachedChatPhoto = nil
@@ -220,6 +327,8 @@ extension OfflineStudio {
             loadingSecondChatPhoto = false
             secondBaseImage = nil
             sessionNote = ""
+            sessionScene = nil
+            showRoleplayEditor = false
             turns = []
             privateReplyIssues.removeAll()
         } else {
@@ -234,10 +343,12 @@ extension OfflineStudio {
 
     var hasConversationToClear: Bool {
         !currentBotTurns.isEmpty || !prompt.isEmpty || attachedChatPhoto != nil || imageRevision != nil
-            || (privateSession && (!history.isEmpty || !sessionNote.isEmpty))
+            || (privateSession && (!history.isEmpty || !sessionNote.isEmpty || sessionScene != nil
+                || !imagePrompt.isEmpty || !negativeImagePrompt.isEmpty || privateArchiveBlocked))
     }
 
-    func closeChatSession() {
+    func closeChatSession(save: Bool = true) {
+        if save && keepsPrivateSession { savePrivateContinuation() }
         lumiQuickSpeech = false
         lumiReplyTiming = nil
         conversationSearch.close()
@@ -273,7 +384,12 @@ extension OfflineStudio {
             setReferenceImage(nil)
             privateDeadline = nil
             sessionPreferences = StudioSessionPreferences()
+            privateImageIDs = [:]
+            privatePhotoIDs = [:]
+            privateArchiveBlocked = false
             sessionNote = ""
+            sessionScene = nil
+            showRoleplayEditor = false
         } else if loaded && !imageOnly {
             savePrivateConversation()
             do { try MigratedAppData.shared.saveRegularStudioDraft(prompt) }
@@ -365,23 +481,20 @@ extension OfflineStudio {
                     ForEach(privateBots) { bot in Text(bot.name).tag(bot.id.uuidString) }
                 }
             }
-            Button("Opret eller redigér botprofil") { showBotBuilder = true }.frame(minHeight: 44)
-            Button("Lokale modeller") { showModels = true }.frame(minHeight: 44).disabled(task != nil)
+            Button { showBotBuilder = true } label: {
+                LumiStudioTile(title: "Opret eller redigér botprofil", symbol: "person.crop.circle.badge.plus",
+                               picture: MuseTool.garden.artwork, height: 92)
+            }.buttonStyle(MusePress())
+            Button("Lokale modeller", systemImage: "cpu") { showModels = true }.frame(minHeight: 44).disabled(task != nil)
             Text(textReady ? "Tekstmodellen er klar." : "Vælg en downloadet Core ML-model til privat chat.")
                 .font(.caption)
-            Picker("Stil i svarene", selection: $personalityPreset) {
-                Text("Bottens egen").tag("bot")
-                Text("Kort og rolig").tag("calm")
-                Text("Kreativ og legende").tag("creative")
-                Text("Direkte og konkret").tag("direct")
+            Text("Stil i svarene").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: studioTypeSize.isAccessibilitySize ? 220 : 124))]) {
+                replyStyleTile("bot", "Bottens egen", .office)
+                replyStyleTile("calm", "Kort og rolig", .lofi)
+                replyStyleTile("creative", "Kreativ og legende", .pop)
+                replyStyleTile("direct", "Direkte og konkret", .feather)
             }.disabled(task != nil)
-            Picker("Oplæsningssprog", selection: $previewLanguage) {
-                Text("Dansk").tag("da-DK")
-                Text("Engelsk (USA)").tag("en-US")
-            }
-            studioVoicePicker(language: previewLanguage, saved: previewLanguage == "da-DK" ? $danishVoiceID : $englishVoiceID)
-            Button(studioVoicePreviewTitle, systemImage: studioVoicePreviewIcon, action: previewStudioVoice)
-                .frame(minHeight: 44).disabled(task != nil)
             ColorPicker("Chatbaggrund", selection: Binding(get: { chatBackdrop }, set: { setChatBackdrop($0) }),
                         supportsOpacity: false)
             if !backdropData.isEmpty {
@@ -424,7 +537,7 @@ extension OfflineStudio {
             }
             Button("Hent flere lokale modeller", systemImage: "arrow.down.circle") { showModels = true }
                 .frame(minHeight: 44).disabled(task != nil)
-            Text("Modelvalget gælder denne session. Samtalen sendes ikke til PC eller en nettjeneste.")
+            Text("Den private tekstchat kører på iPhone.")
                 .font(.caption).foregroundStyle(palette.secondary)
             privateTextModelSetup
             Link("Built with Llama · Model og licens", destination: DolphinPhoneRuntime.modelCardURL)
@@ -435,20 +548,12 @@ extension OfflineStudio {
                     Text("Engelsk (USA)").tag("en-US")
                 }
             }
-            Picker("Oplæsningssprog", selection: $sessionPreferences.voiceLanguage) {
-                Text("Dansk").tag("da-DK")
-                Text("Engelsk (USA)").tag("en-US")
-            }
-            studioVoicePicker(language: sessionPreferences.voiceLanguage,
-                              saved: sessionPreferences.voiceLanguage == "da-DK" ? $sessionPreferences.danishVoice : $sessionPreferences.englishVoice)
-            FadedSecondaryButton(studioVoicePreviewTitle, icon: studioVoicePreviewIcon, action: previewStudioVoice)
-                .disabled(task != nil)
             ColorPicker("Chatbaggrund", selection: Binding(get: { chatBackdrop }, set: { setChatBackdrop($0) }),
                         supportsOpacity: false)
             if !sessionPreferences.backdrop.isEmpty {
                 Button("Brug standardbaggrund") { sessionPreferences.backdrop = Data() }.frame(minHeight: 44)
             }
-            Stepper("Ryd efter \(Int(sessionPreferences.idleMinutes)) min uden aktivitet", value: $sessionPreferences.idleMinutes,
+            Stepper("\(keepsPrivateSession ? "Lås" : "Ryd") efter \(Int(sessionPreferences.idleMinutes)) min uden aktivitet", value: $sessionPreferences.idleMinutes,
                     in: 1...15, step: 1)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Modeldvale efter \(Int(sessionPreferences.modelTimeoutMinutes)) min")
@@ -551,10 +656,65 @@ extension OfflineStudio {
         else { backdropData = data }
     }
 
+    private func replyStyleTile(_ id: String, _ title: String, _ tool: MuseTool) -> some View {
+        Button { personalityPreset = id } label: {
+            LumiStudioTile(title: title, symbol: "text.bubble", picture: tool.artwork, height: 100,
+                           selected: personalityPreset == id)
+        }.buttonStyle(MusePress())
+    }
+
+    private var previewVoiceName: String {
+        switch studioVoiceChoice(for: studioSpeaker()) {
+        case .pc(let voice): return voice.name + " · PC"
+        case .phone(let id):
+            let name = DownloadedAgentVoice.selected(id)?.name ??
+                AgentVoiceSelection.resolve(identifier: id, language: studioSpeechLanguage)?.name
+            return name.map { $0 + " · iPhone" } ?? "Vælg en tilgængelig stemme"
+        }
+    }
+
+    var studioVoiceSettings: some View {
+        let language = privateSession ? $sessionPreferences.voiceLanguage : $previewLanguage
+        let danish = privateSession ? $sessionPreferences.danishVoice : $danishVoiceID
+        let english = privateSession ? $sessionPreferences.englishVoice : $englishVoiceID
+        let previewing = isStudioReading(.preview)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Oplæsningssprog").font(.headline)
+            let layout = studioTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+            layout {
+                ForEach(["da-DK", "en-US"], id: \.self) { code in
+                    let chosen = language.wrappedValue == code
+                    Button {
+                        stopStudioSpeech()
+                        language.wrappedValue = code
+                    } label: {
+                        Text(code == "da-DK" ? "Dansk" : "Engelsk (USA)")
+                            .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(chosen ? palette.onIris : palette.text)
+                            .background(chosen ? palette.iris : palette.raised, in: RoundedRectangle(cornerRadius: 13))
+                    }.buttonStyle(MusePress()).accessibilityAddTraits(chosen ? .isSelected : [])
+                }
+            }
+            studioVoicePicker(language: language.wrappedValue,
+                              saved: language.wrappedValue == "da-DK" ? danish : english)
+            Button(action: previewStudioVoice) {
+                LumiStudioTile(title: studioVoicePreviewTitle, symbol: studioVoicePreviewIcon,
+                               picture: MuseTool.headphones.artwork, subtitle: previewVoiceName, height: 126,
+                               selected: previewing)
+            }
+            .buttonStyle(MusePress()).disabled(!previewing && task != nil)
+            if studioPCSpeech.loading, studioPCSlot == .preview { ProgressView("Gør stemmen klar…") }
+            if let notice = studioPCSpeech.notice { FadedDetailText(notice) }
+            if case .pc = studioVoiceChoice(for: studioSpeaker()), (privateSession ? privateImagePC : api) == nil {
+                FadedDetailText("Forbind PC’en, eller vælg en stemme på iPhone.")
+            }
+        }
+    }
+
     private var studioVoicePreviewTitle: String {
         if isStudioReading(.preview) { return "Stop stemmeprøve" }
         if case .pc(let voice) = studioVoiceChoice(for: studioSpeaker()) { return "Hør " + voice.name + " på PC" }
-        return "Afspil prøvesætning"
+        return "Prøv stemmen"
     }
     private var studioVoicePreviewIcon: String { isStudioReading(.preview) ? "stop.circle" : "play.circle" }
 
@@ -584,7 +744,7 @@ extension OfflineStudio {
                 FadedDetailText("Når du trykker Læs med " + voice.name + " på PC, sendes svarets tekst til din parrede PC.")
             }
             if !available.contains(where: { $0.quality != .default }) {
-                FadedDetailText(LocalSpeechVoice.downloadHint)
+                DisclosureGroup("Hent flere stemmer") { FadedDetailText(LocalSpeechVoice.downloadHint) }
             }
         }
     }

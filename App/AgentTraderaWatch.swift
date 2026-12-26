@@ -273,7 +273,7 @@ extension View {
                 if let link = AgentTraderaIntent.listing(address) {
                     Link("Åbn annoncen på Tradera", destination: link)
                 }
-                FadedDetailText("Prisvagten bruger FadedAI på PC’en. Vend tilbage til denne samtale, når PC’en er forbundet.")
+                FadedDetailText("Vend tilbage, når PC’en er klar til at følge prisen.")
             } else {
                 if loaded {
                     if listOnly && visible.isEmpty { Text("Ingen prisvagter hos " + bot.name + " endnu.") }
@@ -303,7 +303,7 @@ extension View {
 
     private var setup: some View {
         VStack(alignment: .leading, spacing: 8) {
-            FadedDetailText("For at hente prisen direkte fra Tradera skal PC’en forbindes én gang. Alle dine agenter kan dele den forbindelse.")
+            FadedDetailText("Forbind PC’en én gang. Alle bots kan dele forbindelsen.")
             Link("Hent adgang hos Tradera", destination: URL(string: "https://api.tradera.com/register")!)
             if savedKeys.isEmpty {
                 Button("Brug en gemt Tradera-nøgle fra Vault") {
@@ -346,18 +346,18 @@ extension View {
                 }
             }
             if source == .traderaMail {
-                FadedDetailText("Agenten følger nye Tradera-mails om netop denne annonce i din Gmail. Du får besked, hvis en mail angiver en pris under din grænse. Tradera sender kun mails om visse ændringer.")
+                FadedDetailText("Følger Tradera-mails i Gmail om denne annonce. Du får besked om priser under grænsen. Nogle ændringer kommer aldrig på mail.")
                 if access?.mailAvailable == false {
                     Button("Forbind min Gmail", systemImage: "envelope") { run { try await connectGmail() } }.disabled(busy)
                 }
             } else if source == .publicPage {
-                FadedDetailText("PC’en læser butikkens varepris hver halve time. Vælg den valuta, som butikken viser.")
+                FadedDetailText("PC’en tjekker hver halve time. Vælg butikkens valuta.")
             } else if access?.configured == false {
                 setup
             }
             if access?.ready(source) == true {
                 Toggle("Mail mig også ved en pris under grænsen", isOn: $email)
-                FadedDetailText("PC’en følger prisen, mens FadedAI kører. Du kan lukke appen på telefonen.")
+                FadedDetailText("Lad FadedAI køre på PC’en. Du kan lukke appen på iPhone.")
                 Button(source == .traderaMail ? "Følg prisen via min Gmail" : "Start prisvagt", systemImage: "bell") { run { try await create() } }
                     .disabled(busy || listingURL == nil || AgentTraderaIntent.amount(amount) == nil || currency.isEmpty)
             }
@@ -385,7 +385,7 @@ extension View {
             if row.emailStatus == "unavailable" { FadedDetailText("Mailen kunne ikke sendes. Tjek din Gmail-forbindelse.") }
             if row.emailStatus == "uncertain" { FadedDetailText("Gmail har endnu ikke bekræftet afsendelsen.") }
             if let history = row.priceHistory, history.count > 1 {
-                DisclosureGroup("Prishistorik") {
+                MusePanel("Prishistorik", icon: "tag") {
                     ForEach(history.indices.reversed(), id: \.self) { i in
                         let change = history[i]
                         LabeledContent(Date(timeIntervalSince1970: change.at).formatted(date: .abbreviated, time: .shortened),

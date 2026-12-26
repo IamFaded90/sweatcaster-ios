@@ -83,7 +83,7 @@ struct TeamPCRoutine: Decodable, Identifiable, Sendable {
                 if let notice { Text(notice).font(.subheadline).accessibilityAddTraits(.updatesFrequently) }
                 if busy { Text("Arbejder med rutinerne…").font(.footnote).foregroundStyle(palette.secondary) }
                 if saved == nil || needsReload {
-                    FadedPrimaryButton("Hent rutiner fra PC", icon: "arrow.clockwise") {
+                    MusicPictureButton(title: "Hent rutiner fra PC", art: .office, symbol: "arrow.clockwise", height: 100) {
                         Task { await load(discardDraft: true) }
                     }.disabled(busy)
                 }

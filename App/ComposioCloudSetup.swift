@@ -235,19 +235,15 @@ import SwiftUI
     var body: some View {
         FadedCard(accent: FadedBrand.pc) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    ComposioLogo(slug: "grok")
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Composio på iPhone").font(.headline)
-                        FadedDetailText(account.enabled ? "Bruger Wi-Fi eller mobildata, også når PC’en er slukket." : "Forbind Gmail, websøgning og dine cloudmodeller direkte fra telefonen.")
-                    }
-                }
+                MuseControlLabel(title: "Composio på iPhone", icon: "link")
+                FadedDetailText(account.enabled ? "Bruger Wi-Fi eller mobildata, også når PC’en er slukket." : "Forbind Gmail, websøgning og cloudmodeller fra iPhone.")
+                FadedDetailText("Tilslut tjenesterne hos Composio. Søgning og modelkald kan bruge din saldo.")
                 if account.enabled {
                     FadedDetailText("Når du skifter eller fjerner nøglen, slettes gemte forbindelser og AI-tilladelser på denne iPhone. Konti hos Composio bevares. Fjern en enkelt konto under den valgte tjeneste.")
                 }
                 if let api {
                     FadedSecondaryButton(account.enabled ? "Opdatér fra denne PC" : "Forbind via denne PC",
-                                         icon: "iphone.and.arrow.right.inward") {
+                                         icon: "desktopcomputer") {
                         begin {
                             let transfer = ConnectionLedger.shared.begin(.composio)
                             struct Credential: Decodable { let key: String }
@@ -258,13 +254,13 @@ import SwiftUI
                         }
                     }.disabled(busy)
                 }
-                DisclosureGroup("Brug Composio-nøgle") {
+                MusePanel("Brug Composio-nøgle", icon: "key") {
                     SecureField("Composio For You-nøgle", text: $key)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("Forbind") { begin { try await account.install(key.trimmingCharacters(in: .whitespacesAndNewlines)); key = "" } }
-                        .frame(minHeight: 44).disabled(busy || key.isEmpty)
+                    FadedPrimaryButton("Forbind", icon: "key") {
+                        begin { try await account.install(key.trimmingCharacters(in: .whitespacesAndNewlines)); key = "" }
+                    }.disabled(busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                FadedDetailText("Gmail-opslag og websøgning kan køre uden PC. Tjenesterne skal være tilsluttet i Composio. Søgning og modelkald kan bruge tjenestens saldo.")
                 if busy { ProgressView("Tjekker Composio…") }
                 if let notice { FadedDetailText(notice) }
                 if account.enabled {
@@ -294,26 +290,49 @@ import SwiftUI
 
 @MainActor struct PhoneWebSearchSettings: View {
     @AppStorage(AgentInternetTools.webProviderKey) private var provider = AgentInternetTools.WebProvider.exa
+    @ObservedObject private var account = ComposioCloudAccount.shared
+    @AppStorage(AgentInternetTools.paidSearchKey) private var paidSearch = false
+    @Environment(\.fadedPalette) private var palette
 
     var body: some View {
         FadedCard(accent: FadedBrand.pc) {
             VStack(alignment: .leading, spacing: 10) {
-                Label("Offentlig websøgning", systemImage: "magnifyingglass").font(.headline)
-                Picker("Søg fra iPhone med", selection: $provider) {
-                    ForEach(AgentInternetTools.WebProvider.allCases, id: \.self) { service in
-                        Text(service.title).tag(service)
-                    }
+                Text("Søg fra iPhone").font(.headline).accessibilityAddTraits(.isHeader)
+                FadedDetailText("Ved opslag sendes din søgning eller dit offentlige link til søgetjenesten.")
+                option(.exa, "Gratis med grænse", "globe", "Exa · Ingen konto eller nøgle. Kræver Wi-Fi eller mobildata.")
+                Divider()
+                option(.composio, "Brug Composio", "link",
+                       "Tavily · Egen konto følger din kvote. Søgning kan bruge Composio-saldo, hvis du tillader det.")
+                if account.enabled {
+                    Label(paidSearch ? "Brug af Composio-saldo er tilladt" : "Brug af Composio-saldo er slået fra",
+                          systemImage: paidSearch ? "exclamationmark.triangle" : "info.circle").font(.subheadline)
+                } else {
+                    Label("Kræver en Composio-nøgle på iPhone.", systemImage: "key").font(.subheadline)
                 }
-                FadedDetailText("Exa søger på nettet og læser offentlige links over Wi-Fi eller mobildata. Det kræver ingen konto eller API-nøgle og har en gratis brugsgrænse.")
-                if provider == .composio {
-                    FadedDetailText("Tavily bruger din Composio-forbindelse og kan bruge saldo, hvis du har tilladt det.")
-                }
+                Divider()
+                option(.disabled, "Slå fra på iPhone", "iphone", "En tilsluttet PC kan stadig bruges til opslag.")
             }
         }
+    }
+
+    private func option(_ choice: AgentInternetTools.WebProvider, _ title: String, _ symbol: String, _ detail: String) -> some View {
+        Button { provider = choice } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    MuseControlLabel(title: title, icon: symbol)
+                    Image(systemName: provider == choice ? "checkmark.circle.fill" : "circle")
+                        .font(.title2).foregroundStyle(provider == choice ? palette.green : palette.secondary)
+                        .accessibilityHidden(true)
+                }
+                FadedDetailText(detail)
+            }.contentShape(Rectangle())
+        }.buttonStyle(MusePress()).accessibilityElement(children: .combine)
+            .accessibilityAddTraits(provider == choice ? .isSelected : [])
     }
 }
 
 @MainActor struct AgentPhoneConnections: View {
+    @Environment(\.fadedPalette) private var palette
     let api: LiveAPI?
     @Environment(\.dismiss) private var dismiss
 
@@ -321,16 +340,18 @@ import SwiftUI
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("PC slukket? Telefonen kan stadig være på nettet.").font(.title2.bold())
-                    FadedDetailText("Brug samme chat med Wi-Fi eller mobildata. Hentede modeller og telefonens værktøjer kan bruges helt offline.")
+                    if palette.theme == .faded, let art = MuseBoardPhoto.connections {
+                        MuseThumbnail(image: art, height: 198)
+                    }
+                    FadedDetailText("Søg fra chatten via Wi-Fi eller mobildata.")
                     PhoneWebSearchSettings()
                     ComposioCloudSetup(api: api)
-                    FadedDetailText("PC-programmer, PC-filer og de store PC-modeller kræver stadig en tændt computer. De flytter ikke automatisk over på telefonen.")
+                    FadedDetailText("Lokale modeller virker offline. Tænd PC’en for at bruge dens filer, programmer og modeller.")
                 }.padding(FadedSpacing.edge)
             }
             .background { FadedBackground() }
-            .navigationTitle("Internet uden PC")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Forbindelser")
+            .navigationBarTitleDisplayMode(.large)
             .toolbar { Button("Luk") { dismiss() } }
         }
     }

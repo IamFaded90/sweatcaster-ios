@@ -136,7 +136,7 @@ struct HomeMarker: Shape {
     }
 }
 
-@MainActor private struct HomeComposer: View {
+@MainActor struct HomeComposer: View {
     @Bindable var entry: HomeChatEntry
     let demo: Bool
     let openChat: () -> Void
@@ -232,6 +232,36 @@ struct HomeMarker: Shape {
     }
 }
 
+/// Source photographs only. The rectangles exclude phone frames, labels, buttons
+/// and example data. Never render a full design board when a resource changes.
+@MainActor enum MuseHomeScenes {
+    private static func tiles(_ name: String, _ areas: [CGRect]) -> [Image?] {
+        guard let url = Bundle.main.url(forResource: "muse-\(name)-original", withExtension: "png", subdirectory: "Mascots"),
+              let source = UIImage(contentsOfFile: url.path)?.cgImage,
+              source.width == 1536, source.height == 1024 else { return areas.map { _ in nil } }
+        return areas.map { area in
+            guard let crop = source.cropping(to: area) else { return nil }
+            return Image(uiImage: UIImage(cgImage: crop, scale: 2, orientation: .up))
+        }
+    }
+    private static let home = tiles("core", [
+        CGRect(x: 55, y: 185, width: 449, height: 108),
+        CGRect(x: 69, y: 680, width: 199, height: 139),
+        CGRect(x: 288, y: 682, width: 200, height: 137)
+    ])
+    private static let village = tiles("world", [
+        CGRect(x: 64, y: 226, width: 422, height: 270),
+        CGRect(x: 65, y: 600, width: 204, height: 128),
+        CGRect(x: 288, y: 600, width: 199, height: 128)
+    ])
+    static var horizon: Image? { home[0] ?? MuseTool.dawn.artwork }
+    static var record: Image? { home[1] ?? MuseTool.turntable.artwork }
+    static var balcony: Image? { home[2] ?? MusePlace.terrace.darkArtwork }
+    static var terrace: Image? { village[0] ?? MusePlace.terrace.darkArtwork }
+    static var office: Image? { village[1] ?? MuseTool.office.artwork }
+    static var garden: Image? { village[2] ?? MuseTool.garden.artwork }
+}
+
 @MainActor struct FadedDashboardHero: View {
     let entry: HomeChatEntry
     let demo: Bool
@@ -240,6 +270,8 @@ struct HomeMarker: Shape {
     let openPlan: () -> Void
     let openVillage: () -> Void
     let openGuide: () -> Void
+    let openAttention: () -> Void
+    let awaitingApproval: UUID?
     let unread: Bool
     let planSummary: String?
     let pcOnline: Bool?
@@ -252,6 +284,7 @@ struct HomeMarker: Shape {
     @AppStorage("fadedai.home.nickname") private var nickname = ""
     @State private var draft = ""
     @State private var editing = false
+    @State private var greeted = false
     private var hour: Int { Calendar.current.component(.hour, from: now) }
     private var greeting: String {
         switch hour {
@@ -265,14 +298,16 @@ struct HomeMarker: Shape {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             welcome
-            HomeComposer(entry: entry, demo: demo, openChat: openChat, openCamera: openCamera)
-            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) :
-                AnyLayout(HStackLayout(spacing: 10))
-            layout {
-                gateway(palette.isNormal ? "Dagens fokus" : "Dagsplan", symbol: "calendar", tint: palette.iris,
-                        detail: planSummary ?? "Planlæg dagen", action: openPlan)
-                gateway("Landsbyen", symbol: "house.lodge", tint: palette.green,
-                        detail: "Besøg dine AI’er", village: true, action: openVillage)
+            if palette.theme != .faded {
+                HomeComposer(entry: entry, demo: demo, openChat: openChat, openCamera: openCamera)
+                let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) :
+                    AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    gateway(palette.isNormal ? "Dagens fokus" : "Dagsplan", symbol: "calendar", tint: palette.iris,
+                            detail: planSummary ?? "Planlæg dagen", action: openPlan)
+                    gateway("Landsbyen", symbol: "house.lodge", tint: palette.green,
+                            detail: "Besøg dine AI’er", village: true, action: openVillage)
+                }
             }
         }
     }
@@ -302,10 +337,12 @@ struct HomeMarker: Shape {
         Button { draft = nickname; editing = true } label: {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(salutation)
-                    .font(.system(palette.isNormal ? .largeTitle : palette.isDark ? .title : .title2,
+                    .font(.system(palette.isNormal || palette.theme == .faded ? .largeTitle : palette.isDark ? .title : .title2,
                                   design: palette.theme == .day ? .serif : .rounded, weight: palette.isNormal ? .heavy : .bold))
                     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(palette.secondary)
+                if palette.theme != .faded {
+                    Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(palette.secondary)
+                }
             }.frame(minHeight: 44)
         }.buttonStyle(.plain)
             .accessibilityAddTraits(.isHeader)
@@ -316,6 +353,76 @@ struct HomeMarker: Shape {
         VStack(alignment: .leading, spacing: 6) {
             if palette.isNormal {
                 illustratedGreeting
+            } else if palette.theme == .faded {
+                VStack(spacing: 0) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            nameButton
+                            Button(action: openPlan) {
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(spacing: 7) {
+                                        dateLabel
+                                        Text(now, style: .time).font(.subheadline.monospacedDigit())
+                                    }.fixedSize()
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        dateLabel
+                                        Text(now, style: .time).font(.subheadline.monospacedDigit())
+                                    }
+                                }.frame(minHeight: 44).contentShape(Rectangle())
+                            }.buttonStyle(MusePress()).accessibilityHint("Åbn dagsplanen")
+                            if let pcOnline { connection(pcOnline) }
+                        }
+                        Spacer(minLength: 4)
+                        let bell = Group {
+                            Image(systemName: demo ? "questionmark.circle" : "bell")
+                                .font(.title2).foregroundStyle(palette.cyan)
+                                .frame(width: 44, height: 44).background(palette.card, in: Circle())
+                                .overlay { Circle().strokeBorder(palette.border) }
+                                .overlay(alignment: .topTrailing) {
+                                    if awaitingApproval != nil { Circle().fill(palette.cyan).frame(width: 10, height: 10).padding(4) }
+                                }
+                        }
+                        if let awaitingApproval {
+                            NavigationLink {
+                                PhoneAgentTaskDetail(id: awaitingApproval, owner: ChatView.mainPreferenceOwnerID)
+                            } label: { bell }
+                            .buttonStyle(MusePress()).accessibilityLabel("Gennemgå opgaven, der afventer dit svar")
+                            .contextMenu { Button("Alle ventende handlinger", action: openAttention) }
+                        } else {
+                            Button(action: demo ? openGuide : openAttention) { bell }
+                                .buttonStyle(MusePress()).accessibilityLabel(demo ? "Åbn guiden" : "Afventer dig")
+                        }
+                    }
+                    .padding(.horizontal, FadedSpacing.edge).padding(.top, 6)
+                    .padding(.bottom, size.isAccessibilitySize ? 78 : 112)
+                    .background {
+                        LinearGradient(colors: [Color(red: 0.08, green: 0.22, blue: 0.56),
+                                                Color(red: 0.23, green: 0.43, blue: 0.73),
+                                                Color(red: 0.87, green: 0.62, blue: 0.64)],
+                                       startPoint: .top, endPoint: .bottom)
+                            .overlay(alignment: .bottom) {
+                                if let image = MuseHomeScenes.horizon {
+                                    image.resizable().scaledToFill()
+                                        .frame(maxWidth: .infinity).frame(height: 126, alignment: .center).clipped()
+                                        .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
+                                                                     .init(color: .white, location: 0.18)],
+                                                             startPoint: .top, endPoint: .bottom))
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            // Fade the photograph directly into the page at both edges.
+                            // This also avoids a hard band when the weather card is hidden.
+                            .mask(LinearGradient(stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .white, location: 0.26),
+                                .init(color: .white, location: 0.80),
+                                .init(color: .clear, location: 1)
+                            ], startPoint: .top, endPoint: .bottom))
+                            .allowsHitTesting(false)
+                    }.clipped()
+                }
+                .padding(.horizontal, -FadedSpacing.edge)
+                .padding(.top, -FadedSpacing.edge)
             } else {
                 HStack {
                     VStack(alignment: .leading, spacing: 0) {
@@ -326,7 +433,16 @@ struct HomeMarker: Shape {
                     Spacer(minLength: 4)
                     guide
                 }
-                if palette.isDark { clockCard }
+                if palette.isDark {
+                    if let image = MuseTool.dawn.artwork, palette.theme != .oled {
+                        VStack(spacing: 0) {
+                            MuseThumbnail(image: image, height: 100, radius: 0)
+                            clockCard
+                        }
+                        .clipShape(.rect(cornerRadius: 18))
+                        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(palette.border).allowsHitTesting(false) }
+                    } else { clockCard }
+                }
                 else { illustratedGreeting }
             }
         }
@@ -341,7 +457,7 @@ struct HomeMarker: Shape {
 
     private var illustratedGreeting: some View {
         let normal = palette.isNormal
-        let showHills = !normal && size <= .xLarge && nickname.count < 17
+        let showPortrait = size <= .xLarge && nickname.count < 17
         return VStack(alignment: .leading, spacing: 0) {
             if normal {
                 HStack(spacing: 6) {
@@ -369,8 +485,13 @@ struct HomeMarker: Shape {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, 16).padding(.vertical, normal ? 20 : 14)
-                if showHills {
-                    NotebookHills().frame(width: 112, height: 100).padding(.trailing, 10)
+                if showPortrait {
+                    MusePose.wave.image.resizable().scaledToFit()
+                        .frame(width: normal ? 134 : 102, height: normal ? 146 : 106, alignment: .bottom)
+                        .offset(y: greeted || reduceMotion || calmMotion ? 0 : 7)
+                        .animation(FadedMotion.navigationAnimation(reduceMotion: reduceMotion || calmMotion), value: greeted)
+                        .onAppear { greeted = true }
+                        .accessibilityHidden(true).allowsHitTesting(false)
                 } else {
                     Spacer(minLength: normal && size <= .large && nickname.count < 12 ? 96 : 14)
                 }
@@ -426,6 +547,9 @@ struct HomeMarker: Shape {
                          village: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 5) {
+                if palette.isDark, let image = village ? MusePlace.terrace.darkArtwork : MuseTool.office.artwork {
+                    MuseThumbnail(image: image, height: 90, radius: 10)
+                }
                 Label(title, systemImage: symbol)
                     .font(.subheadline.bold()).foregroundStyle(palette.isNormal ? palette.text : tint)
                 Text(detail).font(.caption).fixedSize(horizontal: false, vertical: true)

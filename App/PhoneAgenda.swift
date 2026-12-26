@@ -55,13 +55,15 @@ private struct ArianCaseDetail: Decodable {
                         }
                     }
                 }
-                Text("Nye svar hentes, mens FadedAI er åben og forbundet til PC’en. Der bruges ingen ekstern push-tjeneste.")
+                Label("Svar hentes, når appen er åben og har PC-forbindelse. Ingen ekstern push-tjeneste.", systemImage: "desktopcomputer")
                     .font(.caption).foregroundStyle(.secondary)
             }.museRowSurface()
             if loading { ProgressView("Henter sager fra PC…") }
             if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
             ForEach(cases) { item in
-                NavigationLink(item.title) { ArianSharedCaseDetail(api: api, item: item) }
+                NavigationLink { ArianSharedCaseDetail(api: api, item: item) } label: {
+                    Label(item.title, systemImage: "folder").frame(minHeight: 44)
+                }.museRowSurface()
             }
         }.musePageSurface()
         .navigationTitle("Arians sager")
@@ -448,7 +450,18 @@ struct PhoneAgendaSetup: View {
         Section {
             if let api {
                 NavigationLink { ArianSharedCases(api: api) } label: {
-                    Label("Arians sager fra PC", systemImage: "macwindow.on.rectangle")
+                    HStack(spacing: 12) {
+                        if let art = MuseTool.office.artwork {
+                            art.resizable().scaledToFill().frame(width: 68, height: 64)
+                                .clipShape(RoundedRectangle(cornerRadius: 12)).accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Arians sager fra PC").font(.headline)
+                            Label(active ? "Denne iPhone er valgt" : "Denne iPhone er ikke valgt",
+                                  systemImage: active ? "checkmark.iphone" : "iphone")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 4)
                 }
             }
             Button {
@@ -477,7 +490,7 @@ struct PhoneAgendaSetup: View {
             Text("Fra Arian på PC")
         } footer: {
             Text(api == nil ? "Forbind til din PC for at vælge denne iPhone som modtager."
-                 : "Godkend aftaler og påmindelser på PC’en. Din iPhone gemmer dem i Kalender og Påmindelser, når FadedAI er åben og har forbindelse til PC’en.")
+                 : "Godkend på PC’en. Aftaler og påmindelser gemmes på iPhone, når FadedAI er åben og har forbindelse til PC’en.")
         }
         .confirmationDialog("Brug denne iPhone som modtager?", isPresented: $replace) {
             Button("Skift til denne iPhone") { Task { await bind("replace") } }

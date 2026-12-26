@@ -33,12 +33,17 @@ final class PlapreEngine {
         }
         let files = Compilation()
         compilation = files
-        let config = MLModelConfiguration()
-        config.computeUnits = .cpuOnly
         func load(_ name: String) throws -> MLModel {
             try Task.checkCancellation()
             let compiled = try MLModel.compileModel(at: directory.appendingPathComponent(name + ".mlpackage"))
             files.urls.append(compiled)
+            let config = MLModelConfiguration()
+            config.computeUnits = .cpuAndNeuralEngine
+            do { return try MLModel(contentsOf: compiled, configuration: config) }
+            catch {
+                try Task.checkCancellation()
+                config.computeUnits = .cpuOnly
+            }
             return try MLModel(contentsOf: compiled, configuration: config)
         }
         tokenizer = try PlapreText(data("tokenizer.json"))

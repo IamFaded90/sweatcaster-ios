@@ -8,6 +8,35 @@ struct FadedWheelItem: Identifiable {
     var canPin = true
 }
 
+private struct WheelArtwork: View {
+    let item: FadedWheelItem
+    var compact = false
+    @Environment(\.fadedPalette) private var palette
+
+    private var picture: Image? {
+        switch item.id {
+        case "Brain", "PrivateChat", "attention", "all-tabs", "more": return nil
+        case "images": return MuseTool.photo.artwork
+        case "phone-ai": return MusePlace.buttonImage("cpu", palette: palette)
+        case "Gallery": return MuseTool.camera.artwork
+        default: return MusePlace.buttonImage(item.icon, palette: palette)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let picture {
+                MuseThumbnail(image: picture, height: compact ? 24 : 42, radius: compact ? 7 : 11)
+                    .frame(width: compact ? 33 : 58)
+            } else {
+                Image(systemName: UIImage(systemName: item.icon) == nil ? "square.grid.2x2" : item.icon)
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: compact ? 33 : 58, height: compact ? 24 : 42)
+            }
+        }.accessibilityHidden(true)
+    }
+}
+
 // One treatment for the wheel, fixed bar and editor preview.
 private struct FadedDockSelection: ViewModifier {
     let selected: Bool
@@ -23,10 +52,8 @@ private struct FadedDockSelection: ViewModifier {
             .background {
                 if selected {
                     if board {
-                        shape.fill(palette.cyan.opacity(0.11))
-                            .overlay(alignment: .bottom) {
-                                Capsule().fill(palette.cyan).frame(width: 20, height: 2)
-                            }
+                        shape.fill(RadialGradient(colors: [palette.cyan.opacity(0.15), .clear],
+                                                  center: .center, startRadius: 0, endRadius: 35))
                     } else if palette.isNormal {
                         shape.fill(palette.raised)
                             .overlay(alignment: .bottom) {
@@ -50,36 +77,39 @@ private struct FadedWheelEditor: View {
     @State private var draft: [String] = []
     @State private var reset = false
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.fadedPalette) private var palette
     private var available: [String] { items.map(\.id) }
-    private var preview: [String] {
+    private var preview: [String?] {
         let routes = mode.visible(available, pinned: pins, home: home, selected: home, custom: [home] + draft + pins)
         let sample = Array(NavigationWheelLoop.shortcuts(routes, home: home, pinned: pins).prefix(3))
-        return Array(sample.prefix(2)) + [home] + Array(sample.dropFirst(2)) + ["all-tabs"]
+        return [sample.first, sample.dropFirst().first, home, sample.dropFirst(2).first, "all-tabs"]
     }
     private var excluded: [FadedWheelItem] { items.filter { $0.id != home && !draft.contains($0.id) && !pins.contains($0.id) } }
     var body: some View {
         List {
             Section("Forhåndsvisning") {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(preview, id: \.self) { key in
-                            if let item = (key == "all-tabs" ? FadedWheelItem(id: key, title: "Alle faner", icon: "square.grid.2x2") : items.first(where: { $0.id == key })) {
-                                VStack {
-                                    Image(systemName: item.icon).font(.title3)
-                                    Text(item.title).font(.caption.bold())
-                                }.padding(9).frame(minWidth: 75)
+                let slots = preview
+                HStack(spacing: 2) {
+                    ForEach(slots.indices, id: \.self) { index in
+                        Group {
+                            if let key = slots[index], let item = (key == "all-tabs" ? FadedWheelItem(id: key, title: "Alle faner", icon: "square.grid.2x2") : items.first(where: { $0.id == key })) {
+                                WheelArtwork(item: item, compact: true)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
                                     .modifier(FadedDockSelection(selected: key == home))
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel(item.title)
+                            } else {
+                                Color.clear.frame(height: 44).accessibilityHidden(true)
                             }
-                        }
+                        }.frame(minWidth: 0, maxWidth: .infinity)
                     }
                 }
-            }.listRowBackground(palette.card)
+            }.museRowSurface()
             Section {
                 ForEach(draft, id: \.self) { id in
                     if let item = items.first(where: { $0.id == id }) {
                         HStack {
-                            Label(item.title, systemImage: item.icon)
+                            WheelArtwork(item: item, compact: true)
+                            Text(item.title)
                             Spacer()
                             if id != home {
                                 Button("Skjul " + item.title, systemImage: "minus.circle") {
@@ -93,13 +123,20 @@ private struct FadedWheelEditor: View {
                 Text("I hjulet")
             } footer: {
                 Text("Hjem står fast i midten. Træk for at flytte de andre genveje. Skjul fjerner kun genvejen fra dette hjul.")
-            }.listRowBackground(palette.card)
+            }.museRowSurface()
             if !excluded.isEmpty {
                 Section("Skjult i hjulet") {
                     ForEach(excluded) { item in
-                        Button(item.title, systemImage: "plus.circle") { draft.append(item.id) }
+                        Button { draft.append(item.id) } label: {
+                            HStack {
+                                WheelArtwork(item: item, compact: true)
+                                Text(item.title)
+                                Spacer()
+                                Image(systemName: "plus.circle")
+                            }.frame(minHeight: 44)
+                        }.accessibilityLabel("Tilføj " + item.title)
                     }
-                }.listRowBackground(palette.card)
+                }.museRowSurface()
             }
             if existing != nil {
                 Button("Slet min tilpasning", role: .destructive) { reset = true }
@@ -108,7 +145,7 @@ private struct FadedWheelEditor: View {
                     }
             }
         }
-        .scrollContentBackground(.hidden).background { FadedBackground() }
+        .musePageSurface()
         .environment(\.editMode, .constant(.active))
         .navigationTitle(mode.rawValue)
         .onAppear {
@@ -148,8 +185,10 @@ struct FadedNavigationWheel: View {
     @State private var firstRoute: String?
     @AppStorage("fadedai.navigation.fixed.v1") private var fixed = false
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.verticalSizeClass) private var verticalSize
     @State private var pendingTabID: String?
     @State private var tabSearch = ""
+    @State private var editingDock = false
 
     private var still: Bool { reduceMotion || systemReduceMotion }
     private var dockShape: RoundedRectangle { RoundedRectangle(cornerRadius: fixed ? 34 : 28, style: .continuous) }
@@ -198,7 +237,7 @@ struct FadedNavigationWheel: View {
         } footer: {
             Text("Hjem står fast i midten. Dine fastgjorte genveje vises først i hjulet.")
         }
-        .listRowBackground(palette.card)
+        .museRowSurface()
     }
 
     private var fixedItems: [FadedWheelItem] {
@@ -217,29 +256,50 @@ struct FadedNavigationWheel: View {
 
     private func showLibrary() {
         tabSearch = ""
+        editingDock = false
         showsTabs = true
     }
 
     private func shortcut(_ item: FadedWheelItem, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                Image(systemName: UIImage(systemName: item.icon) == nil ? "square.grid.2x2" : item.icon)
-                    .font(.system(size: 20, weight: .medium))
-                    .symbolVariant(selected ? .fill : .none)
-                    .foregroundStyle(selected ? (boardStyle ? FadedBoardTheme.accent : palette.isNormal ? palette.lime : palette.onIris) : palette.text)
-                    .scaleEffect(still || !selected ? 1 : 1.07)
-                Text(item.title).font(.caption.weight(.semibold))
-                    .multilineTextAlignment(.center).lineLimit(2)
-                    .minimumScaleFactor(0.85).fixedSize(horizontal: false, vertical: true)
+                Group {
+                    if boardStyle && [homeID, "Notes", "Continue", "create", "more", "all-tabs"].contains(item.id) {
+                        Image(systemName: boardSymbol(item))
+                            .font(.system(size: 21, weight: .medium))
+                            .frame(width: 33, height: 24)
+                            .shadow(color: selected ? dockAccent.opacity(0.45) : .clear, radius: 5)
+                            .accessibilityHidden(true)
+                    } else {
+                        WheelArtwork(item: item, compact: true)
+                    }
+                }.scaleEffect(still || !selected ? 1 : 1.07)
+                if !compactHeight {
+                    Text(item.title).font(.caption.weight(.semibold))
+                        .multilineTextAlignment(.center).lineLimit(2)
+                        .minimumScaleFactor(0.85).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.vertical, 5)
-            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 55)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: compactHeight ? 44 : 55)
             .modifier(FadedDockSelection(selected: selected))
             .contentShape(Rectangle())
         }
         .buttonStyle(FadedPressStyle())
         .accessibilityLabel(item.title)
+        .accessibilityShowsLargeContentViewer { Label(item.title, systemImage: item.icon) }
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func boardSymbol(_ item: FadedWheelItem) -> String {
+        if item.id == homeID { return "house.fill" }
+        switch item.id {
+        case "Notes": return "bubble.left"
+        case "Continue": return "briefcase"
+        case "create": return "square.3.layers.3d"
+        case "more", "all-tabs": return "ellipsis"
+        default: return item.icon
+        }
     }
 
     private func compactButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
@@ -268,7 +328,8 @@ struct FadedNavigationWheel: View {
         }
     }
 
-    private var largeLabels: Bool { textSize >= .xxLarge }
+    private var largeLabels: Bool { textSize >= .xxLarge && verticalSize != .compact }
+    private var compactHeight: Bool { textSize >= .xxLarge && verticalSize == .compact }
     private var library: some View {
         shortcut(FadedWheelItem(id: "all-tabs", title: "Alle faner", icon: "square.grid.2x2"),
                  selected: false, action: showLibrary)
@@ -365,6 +426,7 @@ struct FadedNavigationWheel: View {
                 .accessibilityHidden(true)
         }
         .animation(FadedMotion.navigationAnimation(reduceMotion: still), value: selectedID)
+        .animation(still ? nil : .easeInOut(duration: 0.18), value: collapsed)
         .onAppear { reveal(selectedID) }
         .onChange(of: fixed) { _, _ in reveal(selectedID) }
         .onChange(of: selectedID) { _, id in reveal(id) }
@@ -404,6 +466,19 @@ struct FadedNavigationWheel: View {
         return NavigationStack {
             List {
                 if query.isEmpty {
+                    Button {
+                        withAnimation(still ? nil : .easeInOut(duration: 0.18)) { editingDock.toggle() }
+                    } label: {
+                        HStack {
+                            Label("Tilpas genveje", systemImage: "slider.horizontal.3")
+                            Spacer()
+                            Image(systemName: editingDock ? "chevron.up" : "chevron.down")
+                        }.frame(minHeight: 44)
+                    }
+                    .accessibilityValue(editingDock ? "Åben" : "Lukket")
+                    .museRowSurface()
+                }
+                if query.isEmpty && editingDock {
                     Section {
                         Toggle("Vis genveje nederst", isOn: Binding(
                             get: { !collapsed }, set: { collapsed = !$0 }
@@ -432,7 +507,7 @@ struct FadedNavigationWheel: View {
                     } footer: {
                         Text(fixed ? "Fastgør op til tre genveje. De erstatter først Skab, så Arbejde og til sidst Chat. Alle findes stadig under Mere." : "Stryg til begge sider i hjulet. Vælg selv rækkefølge og synlige faner herunder.")
                     }
-                    .listRowBackground(palette.card)
+                    .museRowSurface()
                     if !fixed { layoutSection }
                 }
                 if matches.isEmpty {
@@ -456,11 +531,9 @@ struct FadedNavigationWheel: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background { FadedBackground() }
+            .musePageSurface()
             .tint(dockAccent)
             .navigationTitle("Alle faner")
-            .onDisappear { tabSearch = "" }
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $tabSearch, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find en fane")
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -478,7 +551,8 @@ struct FadedNavigationWheel: View {
                 showsTabs = false
             } label: {
                 HStack {
-                    Label(tab.title, systemImage: tab.icon)
+                    WheelArtwork(item: tab, compact: textSize.isAccessibilitySize)
+                    Text(tab.title).foregroundStyle(palette.text).multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
@@ -505,7 +579,7 @@ struct FadedNavigationWheel: View {
                 .accessibilityLabel((pinned ? "Frigør " : "Fastgør ") + tab.title)
             }
         }
-        .listRowBackground(palette.card)
+        .museRowSurface()
     }
 
     private func togglePin(_ id: String) {
@@ -518,6 +592,8 @@ struct FadedNavigationWheel: View {
     }
 
     private func openPendingTab() {
+        tabSearch = ""
+        editingDock = false
         guard let id = pendingTabID else { return }
         pendingTabID = nil
         if items.contains(where: { $0.id == id }) {

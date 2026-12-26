@@ -5,35 +5,24 @@ import SwiftUI
 private struct CodeWorkspaceHero: View {
     let connected: Bool?
     @Environment(\.fadedPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.s) {
-            MuseIllustratedHeader("Kode og\nprojekter", pose: .code)
-            HStack(spacing: FadedSpacing.m) {
-                if !palette.isNormal && !typeSize.isAccessibilitySize {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(palette.iris)
-                        .frame(width: 48, height: 48)
-                        .background(palette.iris.opacity(0.13), in: .rect(cornerRadius: 14))
-                        .accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                    if !palette.isNormal {
-                        Text("Dit kodearbejdsrum").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            if palette.theme == .faded, !type.isAccessibilitySize, let art = MusePlace.code.darkArtwork {
+                MuseThumbnail(image: art, height: 116, radius: 16)
+                    .overlay(alignment: .bottomLeading) {
+                        Text("Kode og projekter").font(.title3.bold()).foregroundStyle(.white)
+                            .padding(10).background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+                            .padding(8)
                     }
-                    if let connected {
-                        FadedBadge(connected ? "PC tilsluttet" : "PC offline", tone: connected ? .success : .info)
-                    }
-                    FadedDetailText(connected == false
-                        ? "Byg og afprøv faner på iPhone. PC-filer kræver forbindelse."
-                        : "Vælg et projekt, undersøg en fejl, eller åbn en fil.")
-                }.frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                MuseIllustratedHeader("Kode og\nprojekter", pose: .code)
             }
-            .padding(FadedSpacing.m)
-            .foregroundStyle(palette.text)
-            .fadedGlassSurface(radius: FadedRadius.card, tint: palette.card, border: palette.border)
+            if let connected {
+                FadedBadge(connected ? "PC tilsluttet" : "PC offline", tone: connected ? .success : .info)
+                if !connected { FadedDetailText("Lokale projekter og faner virker uden PC.") }
+            }
         }
     }
 }
@@ -251,6 +240,10 @@ struct CodeWorkspaceView: View {
                 VStack(alignment: .leading, spacing: FadedSpacing.s) {
                     FadedSectionLabel("Åbent forslag")
                     Text(proposal.path).font(FadedTypography.code).foregroundStyle(palette.secondary)
+                    if palette.theme == .faded, !proposal.diff.isEmpty {
+                        FadedNumberedDiff(diff: proposal.diff)
+                            .frame(maxHeight: 260).privacySensitive()
+                    }
                     FadedPrimaryButton("Gennemgå ændringen", icon: "checklist") { showFileDetails = true }
                 }
             }
@@ -263,7 +256,7 @@ struct CodeWorkspaceView: View {
             NavigationLink {
                 CodeWorkshopView()
             } label: {
-                workspaceRow("Projekter på iPhone", detail: "Redigér filer og genoptag faner uden PC", icon: "folder")
+                workspaceRow("Projekter på iPhone", detail: "Åbn filer og faner", icon: "folder", art: .office)
                     .padding(.horizontal, FadedSpacing.m)
                     .fadedGlassSurface(radius: FadedRadius.card, border: palette.cyan.opacity(0.35))
             }
@@ -281,15 +274,15 @@ struct CodeWorkspaceView: View {
                         Divider()
                     }
                     Button { showBatchReview = true } label: {
-                        workspaceRow("Projekt og forslag", detail: "Flere filer og tidligere kodejob", icon: "folder")
+                        workspaceRow("Projekt og forslag", detail: "Flere filer og tidligere opgaver", icon: "folder", place: .code)
                     }.buttonStyle(.plain)
                     Divider()
                     Button { showRepair = true } label: {
-                        workspaceRow("Fejlretning", detail: "Se testresultater og forslag til rettelser", icon: "wrench.and.screwdriver")
+                        workspaceRow("Fejlretning", detail: "Test og rettelser", icon: "wrench.and.screwdriver", place: .models)
                     }.buttonStyle(.plain)
                     Divider()
                     Button { Task { await load() } } label: {
-                        workspaceRow("Filer på PC’en", detail: "Find og åbn en fil til redigering", icon: "doc.text")
+                        workspaceRow("Filer på PC’en", detail: "Find og åbn en fil", icon: "doc.text", place: .pc)
                     }.buttonStyle(.plain)
                     Divider()
                     addOnsLink
@@ -308,7 +301,7 @@ struct CodeWorkspaceView: View {
         NavigationLink {
             CodeBotTabStudio(api: pcConnected == false ? nil : api)
         } label: {
-            workspaceRow("Byg en fane", detail: "Prøv den på iPhone, før du gemmer den", icon: "square.badge.plus")
+            workspaceRow("Byg en fane", detail: "Prøv et udkast på iPhone", icon: "square.badge.plus", art: .sketch)
                 .padding(.horizontal, FadedSpacing.m)
                 .fadedGlassSurface(radius: FadedRadius.card, border: palette.cyan.opacity(0.35))
         }
@@ -320,19 +313,21 @@ struct CodeWorkspaceView: View {
         NavigationLink {
             CodeAddOnsView(api: api)
         } label: {
-            workspaceRow("Tilføjelser", detail: "Se dine sider og værktøjer", icon: "square.stack.3d.up")
+            workspaceRow("Tilføjelser", detail: "Dine sider og værktøjer", icon: "square.stack.3d.up", place: .studio)
         }
         .buttonStyle(.plain)
     }
 
-    private func workspaceRow(_ title: String, detail: String, icon: String) -> some View {
-        HStack(spacing: FadedSpacing.m) {
-            Image(systemName: icon)
-                .font(.headline)
-                .foregroundStyle(palette.iris)
-                .frame(width: 38, height: 38)
-                .background(palette.isDark ? palette.iris.opacity(0.12) : palette.raised, in: .rect(cornerRadius: FadedRadius.small))
-                .accessibilityHidden(true)
+    private func workspaceRow(_ title: String, detail: String, icon: String, art: MuseTool? = nil, place: MusePlace? = nil) -> some View {
+        let photo = art?.artwork ?? (palette.theme == .faded ? place?.darkArtwork : place?.artwork) ?? MuseTool.office.artwork
+        return HStack(spacing: FadedSpacing.m) {
+            if let photo {
+                photo.resizable().scaledToFill().frame(width: 62, height: 66)
+                    .clipShape(RoundedRectangle(cornerRadius: 13)).accessibilityHidden(true)
+            } else {
+                Image(systemName: icon).foregroundStyle(palette.iris)
+                    .frame(width: 44, height: 44).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(FadedTypography.action).foregroundStyle(palette.text)
                 FadedDetailText(detail)
@@ -516,12 +511,15 @@ struct CodeWorkspaceView: View {
                     FadedBadge("Læsning", tone: .info)
                 }
                 Text(file).font(FadedTypography.code)
-                ScrollView {
+                ScrollView([.vertical, .horizontal]) {
                     Text(content).font(FadedTypography.code)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(palette.text)
                         .textSelection(.enabled)
+                        .padding(FadedSpacing.s)
                 }
-                .frame(maxHeight: 240)
+                .frame(maxWidth: .infinity, maxHeight: 240, alignment: .topLeading)
+                .background(palette.raised, in: .rect(cornerRadius: FadedRadius.small))
+                .clipShape(.rect(cornerRadius: FadedRadius.small))
                 FadedDetailText("Filen ændres ikke her. Ændringer kræver et forslag, du gennemgår og godkender.")
             }
         }
@@ -589,17 +587,27 @@ struct CodeWorkspaceView: View {
         FadedCard(accent: palette.cyan) {
             VStack(alignment: .leading, spacing: 10) {
                 FadedBadge("Afventer din godkendelse", tone: .warning)
-                FadedSectionLabel("Ændringer i filen")
-                Text(proposal.path).font(FadedTypography.code)
+                Label(proposal.path, systemImage: "folder")
+                    .font(FadedTypography.code).textSelection(.enabled).privacySensitive()
                 // 11B (Runde B): samme nummererede diff som i batch-
                 // visningen — linjenumre og Tilføjet/Fjernet-markører,
                 // så lange filer kan gennemgås uden at gætte linjer.
-                FadedNumberedDiff(diff: proposal.diff)
+                FadedNumberedDiff(diff: proposal.diff).privacySensitive()
                 if !testPlan.isEmpty {
-                    DisclosureGroup("Foreslået testplan") {
+                    MusePanel("Foreslået testplan", icon: "terminal") {
                         VStack(alignment: .leading, spacing: FadedSpacing.s) {
                             ForEach(Array(testPlan.enumerated()), id: \.offset) { item in
-                                FadedDetailText("\(item.offset + 1). \(item.element)")
+                                HStack(alignment: .top, spacing: 10) {
+                                    VStack(spacing: 0) {
+                                        Circle().strokeBorder(palette.cyan, lineWidth: 2)
+                                            .frame(width: 11, height: 11)
+                                        if item.offset + 1 < testPlan.count {
+                                            Rectangle().fill(palette.cyan.opacity(0.55)).frame(width: 2)
+                                        }
+                                    }.padding(.top, 4).accessibilityHidden(true)
+                                    FadedDetailText("\(item.offset + 1). \(item.element)")
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                         }.padding(.top, FadedSpacing.s)
                     }.frame(minHeight: 44, alignment: .leading)

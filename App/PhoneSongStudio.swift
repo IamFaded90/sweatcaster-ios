@@ -211,6 +211,7 @@ import MusicWorkbenchRuntime
         showingSongStatus = true
         guard installed else { notice = "Hent først sangmodellen på iPhone."; return }
         guard validated.problem == nil else { notice = validated.problem; return }
+        if draft.keepsBacking && draft.shouldWriteLyrics { notice = "Tilføj en sangtekst til din musik."; return }
         guard (musicReference == nil && voiceReference == nil && styleReference == nil) || referenceReady else {
             notice = "Hent først modeldelene til lydreference på iPhone."; return
         }
@@ -231,9 +232,14 @@ import MusicWorkbenchRuntime
                     let prepared = try await SongVocalRemix.prepare(musicReference, seconds: draft.seconds, in: remixFolder) { self.progress = $0 }
                     originalVocal = prepared.vocal; remixSource = prepared.backing
                 }
-                let engineStyle = draft.keepsRecordedVocal
-                    ? String(style.prefix(1_250)) + ", instrumental accompaniment only, no vocals, preserve the source tempo, key, chord changes and timing"
-                    : style
+                let engineStyle: String
+                if draft.keepsRecordedVocal {
+                    engineStyle = String(style.prefix(1_250)) + ", instrumental accompaniment only, no vocals, preserve the source tempo, key, chord changes and timing"
+                } else if draft.keepsBacking {
+                    engineStyle = String(style.prefix(1_250)) + ", sing the supplied lyrics, follow the instrumental tempo, key and phrasing"
+                } else {
+                    engineStyle = style
+                }
                 let input = PhoneSongInput(id: draft.id, style: engineStyle, lyrics: draft.keepsRecordedVocal ? "" : draft.lyrics,
                     seconds: draft.seconds, instrumental: draft.instrumental || draft.keepsRecordedVocal,
                     enhancePrompt: draft.enhancePrompt, language: draft.language,
@@ -262,6 +268,19 @@ import MusicWorkbenchRuntime
                     let mixed = remixFolder.appendingPathComponent("finished.wav")
                     balanceNote = try await SongVocalRemix.mix(vocal: originalVocal, backing: scratch,
                                                                seconds: draft.seconds, to: mixed)
+                    try Task.checkCancellation()
+                    finished = mixed
+                } else if draft.keepsBacking {
+                    guard let musicReference else { throw WorkbenchError.renderFailed }
+                    let take = try await SongVocalRemix.prepare(scratch, seconds: draft.seconds,
+                        in: remixFolder, generatedVocalOnly: true) { self.progress = $0 }
+                    try Task.checkCancellation()
+                    progress = "Lægger den nye vokal over din egen musik…"
+                    let backing = try await PhoneSongEngine.importReference(musicReference, into: remixFolder,
+                                                                            maximumSeconds: draft.seconds)
+                    let mixed = remixFolder.appendingPathComponent("finished.wav")
+                    balanceNote = try await SongVocalRemix.mix(vocal: take.vocal, backing: backing.url,
+                                                               seconds: draft.seconds, to: mixed, newVocal: true)
                     try Task.checkCancellation()
                     finished = mixed
                 }
@@ -357,7 +376,7 @@ import MusicWorkbenchRuntime
 }
 
 @MainActor private enum SongVocalRemix {
-    static func mix(vocal: URL, backing: URL, seconds: Double, to output: URL) async throws -> String {
+    static func mix(vocal: URL, backing: URL, seconds: Double, to output: URL, newVocal: Bool = false) async throws -> String {
         // Demucs runs at 44.1 kHz. Use ACE's bounded, cancellable conversion
         // to match its 48 kHz timeline. Never rewrite a cached vocal stem.
         let aligned = try await PhoneSongEngine.importReference(vocal, into: output.deletingLastPathComponent(),
@@ -365,12 +384,12 @@ import MusicWorkbenchRuntime
         defer { try? FileManager.default.removeItem(at: aligned.url) }
         try Task.checkCancellation()
         let worker = Task.detached(priority: .userInitiated) {
-            try render(vocal: aligned.url, backing: backing, seconds: seconds, output: output)
+            try render(vocal: aligned.url, backing: backing, seconds: seconds, output: output, newVocal: newVocal)
         }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }
 
-    nonisolated private static func render(vocal: URL, backing: URL, seconds: Double, output: URL) throws -> String {
+    nonisolated private static func render(vocal: URL, backing: URL, seconds: Double, output: URL, newVocal: Bool) throws -> String {
         try Task.checkCancellation()
         let voice = try AVAudioFile(forReading: vocal, commonFormat: .pcmFormatFloat32, interleaved: false)
         let music = try AVAudioFile(forReading: backing, commonFormat: .pcmFormatFloat32, interleaved: false)
@@ -437,10 +456,11 @@ import MusicWorkbenchRuntime
             try writer.write(from: b)
         }
         guard writer.framePosition == music.length else { throw SongVocalBalance.Failure.invalid }
-        return balance.note(master: gain)
+        return balance.note(master: gain, newVocal: newVocal)
     }
 
     static func prepare(_ source: URL, seconds: Double, in folder: URL,
+                        generatedVocalOnly: Bool = false,
                         progress: @escaping (String) -> Void) async throws -> (vocal: URL, backing: URL) {
         let root = URL.applicationSupportDirectory.appending(path: "FadedAI/MusicWorkbench", directoryHint: .isDirectory)
         StemSeparator.configure(root.appendingPathComponent("Models"))
@@ -453,7 +473,7 @@ import MusicWorkbenchRuntime
         let key = try StemCacheKey(source: sourceID ?? UUID(), start: 0, seconds: seconds, quality: .high)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stems: [String: URL]
-        if let saved = cache.files(for: key) {
+        if !generatedVocalOnly, let saved = cache.files(for: key) {
             progress("Genbruger originalens gemte lydspor…"); stems = saved
         } else {
             if !StemSeparator.installed(.high) {
@@ -464,8 +484,12 @@ import MusicWorkbenchRuntime
             _ = try await WorkbenchAudio.excerpt(source, start: 0, seconds: seconds, to: excerpt)
             let separated = try await LocalCompute.run(minimumMiB: StemQuality.high.minimumMiB, label: "Vokal til remix · Demucs",
                                                        prepare: LocalCompute.prepareForHeavyModel) {
-                progress("Isolerer originalens vokal · høj kvalitet…")
+                progress(generatedVocalOnly ? "Isolerer den nye sangstemme…" : "Isolerer originalens vokal · høj kvalitet…")
                 return try await StemSeparator.separate(excerpt, into: folder, quality: .high) { _ in }
+            }
+            if generatedVocalOnly {
+                guard let vocal = separated["vocals"] else { throw WorkbenchError.renderFailed }
+                return (vocal, source)
             }
             let saving = Task.detached { try cache.commit(separated, for: key) }
             stems = try await withTaskCancellationHandler { try await saving.value } onCancel: { saving.cancel() }

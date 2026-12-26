@@ -148,6 +148,31 @@ enum PhoneFilmResume {
 
 /// A local viewing list; not a replacement for Cast bookmarks or the scene transcript.
 enum PhoneFilmLibrary {
+    /// Only a local page identifier travels with a card. Stream URLs, cookies and
+    /// links to the metadata provider are never playback destinations.
+    static func validKey(_ key: String?) -> Bool {
+        guard let key else { return true }
+        return key.utf8.count == 64 && key.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    struct Target: Identifiable, Equatable, Sendable {
+        let entryID: UUID
+        let kind: Kind
+        let title: String
+        let year: Int?
+        let showID: Int?
+        let episodeID: Int?
+        let episodeLabel: String?
+        let pageKey: String?
+
+        var id: String { entryID.uuidString + "-" + (episodeID.map { String($0) } ?? "title") }
+        var query: String {
+            let suffix = (episodeLabel.map { " " + $0 } ?? "") + (year.map { " (\($0))" } ?? "")
+            return String(title.prefix(max(0, 200 - suffix.count))) + suffix
+        }
+        var label: String { episodeLabel ?? (kind == .movie ? "filmen" : "serien") }
+    }
+
     enum Kind: String, Codable, CaseIterable, Identifiable, Sendable {
         case movie, series
         var id: String { rawValue }
@@ -161,6 +186,7 @@ enum PhoneFilmLibrary {
         let title: String
         let airsAt: Date?
         let airDate: String?
+        var pageKey: String?
 
         func canMarkSeen(at now: Date) -> Bool {
             if let airsAt { return airsAt <= now }
@@ -189,13 +215,70 @@ enum PhoneFilmLibrary {
         var episodes: [Episode] = []
         var watchedEpisodes: [Int: Date] = [:]
         var reminderEpisode: Int?
+        // A small local thumbnail, deleted atomically with its shelf entry.
+        // Older lists decode without a poster. Never store the full photo.
+        var posterJPEG: Data?
+        var pageKey: String?
 
         var valid: Bool {
             !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && title.utf8.count <= 200 &&
                 collection.utf8.count <= 80 && (year == nil || (1870...2200).contains(year ?? 0)) &&
                 episodes.count <= 1_000 && Set(episodes.map(\.id)).count == episodes.count &&
-                watchedEpisodes.count <= 1_000 &&
-                episodes.allSatisfy { $0.id > 0 && $0.season > 0 && $0.number > 0 && $0.title.utf8.count <= 240 }
+                watchedEpisodes.count <= 1_000 && (posterJPEG?.count ?? 0) <= 64_000 &&
+                PhoneFilmLibrary.validKey(pageKey) &&
+                episodes.allSatisfy {
+                    $0.id > 0 && $0.season > 0 && $0.number > 0 && $0.title.utf8.count <= 240 &&
+                        PhoneFilmLibrary.validKey($0.pageKey)
+                }
+        }
+
+        var titleTarget: Target {
+            Target(entryID: id, kind: kind, title: title, year: year, showID: showID,
+                   episodeID: nil, episodeLabel: nil, pageKey: pageKey)
+        }
+
+        func target(for episode: Episode) -> Target {
+            let label = "S" + (episode.season < 10 ? "0" : "") + String(episode.season)
+                + "E" + (episode.number < 10 ? "0" : "") + String(episode.number)
+            return Target(entryID: id, kind: kind, title: title, year: year, showID: showID,
+                          episodeID: episode.id, episodeLabel: label, pageKey: episode.pageKey)
+        }
+
+        func cardTarget(asOf now: Date) -> Target {
+            guard let next = nextEpisode(asOf: now) else { return titleTarget }
+            return target(for: next)
+        }
+
+        func contains(_ target: Target) -> Bool {
+            if let episodeID = target.episodeID {
+                guard kind == .series, let episode = episodes.first(where: { $0.id == episodeID }) else { return false }
+                return self.target(for: episode) == target
+            }
+            return titleTarget == target
+        }
+
+        mutating func setPageKey(_ key: String?, for target: Target) throws {
+            guard contains(target), PhoneFilmLibrary.validKey(key) else { throw Failure.invalid }
+            if let episodeID = target.episodeID {
+                guard let index = episodes.firstIndex(where: { $0.id == episodeID }) else { throw Failure.invalid }
+                episodes[index].pageKey = key
+            } else {
+                pageKey = key
+            }
+        }
+
+        mutating func refreshEpisodes(_ updated: [Episode], show: Int) {
+            let existing = Dictionary(episodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let sameSeries = showID == show
+            episodes = updated.map { value in
+                var result = value
+                result.pageKey = nil
+                if sameSeries, let old = existing[value.id], old.season == value.season, old.number == value.number {
+                    result.pageKey = old.pageKey
+                }
+                return result
+            }
+            showID = show
         }
 
         // Adapted from Cronica's EpisodeHelper.swift at

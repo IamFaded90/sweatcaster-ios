@@ -47,6 +47,8 @@ struct V0CreativeStudioView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showingSong = false
     @State private var showingClips = false
+    @State private var planning = false
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     @State private var page: Page = .video
     @State private var videoDraft = Draft()
     @State private var imageDraft = Draft()
@@ -77,41 +79,42 @@ struct V0CreativeStudioView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.l) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 140 : 72), spacing: 8)], spacing: 8) {
-                    launcher("Billede", "photo") { openImages(imageDraft.idea) }
-                    launcher("Video", "video") { openVideo() }
-                    launcher("Sang", "music.note") { showingSong = true }
-                    launcher("Klip", "scissors") { showingClips = true }.disabled(!showRecentClips)
+                studioLaunchers
+                Button(action: openVideo) {
+                    HStack(spacing: 12) {
+                        if let art = palette.isDark ? MusePlace.studio.darkArtwork : MusePlace.studio.artwork {
+                            MuseThumbnail(image: art, height: 56).frame(width: 86)
+                        }
+                        Text("Video Studio").font(.headline)
+                        Spacer()
+                        Image(systemName: "chevron.right").accessibilityHidden(true)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+                    .fadedGlassSurface(radius: 18)
                 }
+                .buttonStyle(MusePress())
                 if showRecentClips { StudioRecentClips() }
-                Text("Planlæg et projekt").font(.title2.bold())
-                pagePicker
-                if page == .video { DisclosureGroup("Vis format") { compositionPreview } }
-                ideaCard
-                materialCard
-                expressionCard
-                NavigationLink {
-                    PCMeshGenerationView(api: api)
+                DisclosureGroup(isExpanded: $planning) {
+                    VStack(alignment: .leading, spacing: FadedSpacing.l) {
+                        pagePicker
+                        if page == .video { DisclosureGroup("Vis format") { compositionPreview } }
+                        ideaCard
+                        materialCard
+                        expressionCard
+                        if page == .video {
+                            NavigationLink {
+                                PCVideoGenerationView(api: api, initialPrompt: idea)
+                            } label: {
+                                Label("Brug idéen til AI-video", systemImage: "film")
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            }
+                            .buttonStyle(FadedButtonStyle(kind: .secondary))
+                        }
+                    }
                 } label: {
-                    Label("Generér 3D på PC", systemImage: "cube")
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                }
-                .buttonStyle(FadedButtonStyle(kind: .secondary))
-                if page == .video {
-                    NavigationLink {
-                        FadedCaptureView()
-                    } label: {
-                        Label("FadedAI Kamera", systemImage: "video")
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    }
-                    .buttonStyle(FadedButtonStyle(kind: .secondary))
-                    NavigationLink {
-                        PCVideoGenerationView(api: api, initialPrompt: idea)
-                    } label: {
-                        Label("AI-video · iPhone eller PC", systemImage: "film")
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    }
-                    .buttonStyle(FadedButtonStyle(kind: .secondary))
+                    Label("Planlæg et projekt", systemImage: "square.and.pencil")
+                        .font(.headline).frame(minHeight: 44)
                 }
                 if let notice { FadedToast(notice, tone: .info) }
             }
@@ -126,10 +129,12 @@ struct V0CreativeStudioView: View {
         .fullScreenCover(isPresented: $showingClips) { GamingClipsView { showingClips = false } }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button("Eksportér brief", systemImage: "square.and.arrow.up", action: exportBrief)
-                .labelStyle(.iconOnly).disabled(!canPrepare)
+            if planning {
+                Button("Eksportér brief", systemImage: "square.and.arrow.up", action: exportBrief)
+                    .labelStyle(.iconOnly).disabled(!canPrepare)
+            }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { primaryAction }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if planning { primaryAction } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.movie, .image, .audio, .pdf, .plainText],
                       allowsMultipleSelection: true, onCompletion: importMaterial)
         .fileExporter(isPresented: $exporting, document: document, contentType: V0StudioBriefDocument.contentType,
@@ -147,13 +152,52 @@ struct V0CreativeStudioView: View {
         else { picker.pickerStyle(.segmented) }
     }
 
-    private func launcher(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 9) {
-                Image(systemName: symbol).font(.title2).foregroundStyle(palette.cyan)
-                Text(title).font(.subheadline.bold())
-            }.frame(maxWidth: .infinity, minHeight: 82).fadedGlassSurface(radius: 18)
-        }.buttonStyle(.plain)
+    private var studioLaunchers: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2)
+        return LazyVGrid(columns: columns, spacing: 12) {
+            Button { openImages(imageDraft.idea) } label: {
+                studioTile("Billeder", "photo", MuseTool.photo.artwork)
+            }
+            NavigationLink {
+                PCVideoGenerationView(api: api, initialPrompt: videoDraft.idea.trimmingCharacters(in: .whitespacesAndNewlines))
+            } label: {
+                studioTile("AI-video", "film", palette.isDark ? MusePlace.video.darkArtwork : MusePlace.video.artwork)
+            }
+            Button { showingSong = true } label: {
+                studioTile("Lav sang", "music.mic", MuseTool.mic.artwork)
+            }
+            if showRecentClips {
+                Button { showingClips = true } label: {
+                    studioTile("Klip", "scissors", palette.isDark ? MusePlace.arcade.darkArtwork : MusePlace.arcade.artwork)
+                }
+            }
+            NavigationLink { FadedCaptureView() } label: {
+                studioTile("Kamera", "camera", MuseTool.camera.artwork)
+            }
+            NavigationLink { PCMeshGenerationView(api: api) } label: {
+                studioTile("3D på PC", "cube", palette.isDark ? MusePlace.models.darkArtwork : MusePlace.models.artwork)
+            }
+        }
+        .buttonStyle(MusePress())
+    }
+
+    private func studioTile(_ title: String, _ symbol: String, _ artwork: Image?) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.headline).foregroundStyle(.white)
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .background(opaque ? Color.black : Color.black.opacity(0.52))
+            .frame(maxWidth: .infinity, minHeight: 138, alignment: .bottomLeading)
+            .background {
+                if let artwork {
+                    artwork.resizable().scaledToFill().accessibilityHidden(true)
+                } else { palette.raised }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(palette.border)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 18))
     }
 
     private var compositionPreview: some View {
@@ -278,7 +322,7 @@ struct V0CreativeStudioView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
                 if let player {
-                    VideoPlayer(player: player).frame(height: 260)
+                    StudioFittedVideo(player: player).id(ObjectIdentifier(player))
                         .clipShape(.rect(cornerRadius: FadedRadius.medium))
                 }
                 if let clip {

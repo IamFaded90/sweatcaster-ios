@@ -101,7 +101,7 @@ struct Plan6DownloadGroupData: Identifiable {
     var knownBytes: Int64 { items.compactMap(\.sizeBytes).reduce(0, +) }
     var unknownSizes: Int { items.filter { $0.sizeBytes == nil }.count }
     var summaryText: String {
-        var text = "\(items.count) pakker"
+        var text = items.count == 1 ? "1 pakke" : "\(items.count) pakker"
         if knownBytes > 0 {
             text += " · " + ByteCountFormatter.string(fromByteCount: knownBytes, countStyle: .file)
             if unknownSizes > 0 { text += " kendt plads" }
@@ -220,6 +220,40 @@ struct Plan6DownloadRow: View {
 
 // MARK: - Gruppe (sammenfoldelig, med antal og samlet plads)
 
+extension FadedModelRegistry.Use {
+    var downloadArt: MuseTool {
+        switch self {
+        case .chat: .feather
+        case .voice: .headphones
+        case .dictation: .mic
+        case .image: .watercolor
+        case .video: .camera
+        case .song: .turntable
+        case .library: .vinyl
+        case .storage: .office
+        }
+    }
+
+    var downloadSymbol: String {
+        switch self {
+        case .chat: "bubble.left"
+        case .voice: "headphones"
+        case .dictation: "mic"
+        case .image: "photo"
+        case .video: "video"
+        case .song: "music.mic"
+        case .library: "music.note.list"
+        case .storage: "internaldrive"
+        }
+    }
+}
+
+private extension Plan6DownloadGroupData {
+    var needsAttention: Bool {
+        notice != nil || items.contains { $0.isActive || $0.statusTone == .error || $0.storageError || $0.notice != nil }
+    }
+}
+
 private struct Plan6DownloadGroupView: View {
     let group: Plan6DownloadGroupData
     let isExpanded: Bool
@@ -229,24 +263,34 @@ private struct Plan6DownloadGroupView: View {
     var body: some View {
         DisclosureGroup(isExpanded: Binding(get: { isExpanded }, set: { onToggle($0) })) {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                if let use = FadedModelRegistry.use(for: group.id) {
+                    Label(use.destination, systemImage: "arrow.turn.down.right").font(.subheadline)
+                }
+                if !group.detail.isEmpty { FadedDetailText(group.detail) }
                 if let notice = group.notice { FadedDetailText(notice) }
                 ForEach(group.items) { item in
                     Plan6DownloadRow(item: item, onFreeSpace: onFreeSpace)
                 }
             }.padding(.top, FadedSpacing.s)
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(group.title).font(.subheadline.weight(.semibold))
-                Text(group.summaryText).font(.caption).foregroundStyle(.secondary)
-                if let use = FadedModelRegistry.use(for: group.id) {
-                    Label(use.destination, systemImage: "arrow.turn.down.right").font(.subheadline)
+            HStack(spacing: 12) {
+                if let use = FadedModelRegistry.use(for: group.id), let image = use.downloadArt.artwork {
+                    image.resizable().scaledToFill().frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 13)).accessibilityHidden(true)
                 }
-                if !group.detail.isEmpty {
-                    Text(group.detail).font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(group.title).font(.subheadline.weight(.semibold))
+                    Text(group.summaryText).font(.caption).foregroundStyle(.secondary)
+                    if !isExpanded {
+                        if let notice = group.notice { FadedDetailText(notice) }
+                        ForEach(group.items.filter { $0.isActive || $0.statusTone == .error || $0.storageError || $0.notice != nil }) { item in
+                            Text(item.title + " · " + (item.notice ?? item.statusText)).font(.caption)
+                            if item.isActive, let progress = item.progress { FadedProgress(value: progress) }
+                        }
+                    }
                 }
-            }
+            }.frame(minHeight: 54)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(group.title), \(group.summaryText)")
         }
     }
 }
@@ -255,6 +299,13 @@ private struct Plan6DownloadGroupView: View {
 
 @MainActor struct Plan6DownloadCenterView: View {
     @State private var selectedUse: FadedModelRegistry.Use?
+    private let summaryOnly: Bool
+    @State private var openFamily: FadedModelRegistry.Use?
+    @State private var showStorageDetails = false
+    init(initialUse: FadedModelRegistry.Use? = nil, summaryOnly: Bool = false) {
+        self.summaryOnly = summaryOnly
+        _selectedUse = State(initialValue: initialUse)
+    }
     @ObservedObject private var voices = AgentVoiceDownload.shared
     @ObservedObject private var cloneVoices = ClonedVoiceManager.shared
     @ObservedObject private var videoStudio = PhoneVideoStudio.shared
@@ -269,7 +320,10 @@ private struct Plan6DownloadGroupView: View {
 
     @State private var storage: ModelDiskStorage.Snapshot?
     @State private var storageRevision = 0
-    @State private var collapsedGroups: Set<String> = []
+    @State private var expanded: [String: Bool] = [:]
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
     @State private var cloneBytes: Int64?
 
     // Tekstmodeller (CoreML): fejl og beskeder pr. model, som i
@@ -297,29 +351,94 @@ private struct Plan6DownloadGroupView: View {
     @State private var packNotice: [String: String] = [:]
 
     var body: some View {
+        if summaryOnly {
+            inlineModelFamilies
+                .sheet(isPresented: $showStorageDetails) { PhoneStorageView() }
+                .onAppear { ggufDownloads.activate(); videoStudio.refresh() }
+                .onReceive(NotificationCenter.default.publisher(for: SwiftletPack.didChange)) { _ in storageRevision += 1 }
+                .task(id: storageRevision) { await refreshStorage() }
+        } else {
+            centerPage
+        }
+    }
+
+    private var inlineModelFamilies: some View {
+        let families: [FadedModelRegistry.Use] = [.chat, .image, .song, .video]
+        let liveGroups = groups
+        return VStack(spacing: 0) {
+            ForEach(families, id: \.self) { use in
+                let matching = liveGroups.filter { FadedModelRegistry.use(for: $0.id) == use }
+                let items = matching.flatMap { $0.items }
+                let active = items.filter { $0.isActive }
+                let installed = items.filter { $0.statusTone == .success }.count
+                Button {
+                    withAnimation(reduced || calm ? nil : .easeInOut(duration: 0.18)) {
+                        openFamily = openFamily == use ? nil : use
+                    }
+                } label: {
+                    HStack(spacing: 14) {
+                        if let image = use.downloadArt.artwork {
+                            image.resizable().scaledToFill().frame(width: 96, height: 60)
+                                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                                .accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(use.rawValue).font(.headline)
+                            if let first = active.first {
+                                Text(active.count == 1 ? first.title : "\(active.count) aktive hentninger")
+                                    .font(.caption).lineLimit(1)
+                                if active.count == 1, let progress = first.progress, progress.isFinite, (0...1).contains(progress) {
+                                    HStack {
+                                        ProgressView(value: progress).tint(palette.cyan)
+                                        Text("\(Int((progress * 100).rounded(.down))) %").font(.caption.monospacedDigit())
+                                    }
+                                } else {
+                                    ProgressView().controlSize(.small).accessibilityLabel("Henter")
+                                }
+                            } else {
+                                Text(items.isEmpty ? "Ingen pakker fundet" : "\(installed) af \(items.count) på iPhone")
+                                    .font(.caption).foregroundStyle(palette.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }.multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.down").foregroundStyle(palette.cyan)
+                            .rotationEffect(.degrees(openFamily == use ? 180 : 0))
+                    }.padding(.vertical, 9).contentShape(Rectangle())
+                }.buttonStyle(MusePress()).accessibilityHint(openFamily == use ? "Skjul modeller" : "Vis modeller og hentninger her")
+                if openFamily == use {
+                    ForEach(matching) { group in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(group.title).font(.subheadline.bold())
+                            if let notice = group.notice { FadedDetailText(notice) }
+                            ForEach(group.items) { item in
+                                Plan6DownloadRow(item: item, onFreeSpace: { showStorageDetails = true })
+                            }
+                        }.padding(.vertical, 10)
+                    }
+                }
+                if use != .video { Divider() }
+            }
+        }
+    }
+
+    private var centerPage: some View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: FadedSpacing.section) {
-                    header.id("plan6-plads")
-                    Picker("Vis", selection: $selectedUse) {
-                        Text("Alt").tag(nil as FadedModelRegistry.Use?)
-                        ForEach(FadedModelRegistry.Use.allCases, id: \.self) { use in
-                            Text(use.rawValue).tag(Optional(use))
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .accessibilityLabel("Vælg hvad du vil bruge modellen til")
                     let visible = groups
+                    header(visible).id("plan6-plads")
+                    categoryChoices
                     if visible.isEmpty { FadedDetailText("Der er ingen pakker i denne kategori endnu.") }
                     ForEach(visible) { group in
-                        Plan6DownloadGroupView(group: group, isExpanded: !collapsedGroups.contains(group.id),
-                                               onToggle: { expanded in
-                                                   if expanded { collapsedGroups.remove(group.id) }
-                                                   else { collapsedGroups.insert(group.id) }
-                                               },
-                                               onFreeSpace: { freeSpace(reader) })
+                        Plan6DownloadGroupView(group: group,
+                            isExpanded: expanded[group.id] ?? (selectedUse != nil || group.needsAttention),
+                            onToggle: { expanded[group.id] = $0 },
+                            onFreeSpace: { freeSpace(reader) })
+                        .padding(12)
+                        .fadedGlassSurface(radius: 18, tint: palette.card, border: palette.border)
                     }
-                    FadedDetailText("Når en model er hentet, kan du vælge den i den funktion, den passer til. Hentning ændrer ikke dit faste modelvalg. Nogle modeller administreres i deres eget studie.")
+                    FadedDetailText("Hentning ændrer ikke dit valg. Vælg modellen i det studie, hvor du vil bruge den.")
                 }
                 .padding(FadedSpacing.edge)
                 .frame(maxWidth: 640)
@@ -339,38 +458,81 @@ private struct Plan6DownloadGroupView: View {
         .task { await measureCloneModel() }
     }
 
+    private var categoryChoices: some View {
+        let count = textSize.isAccessibilitySize ? 1 : (textSize >= .xLarge ? 2 : 4)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(selectedUse?.rawValue ?? "Alle pakker").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if selectedUse != nil {
+                    Button("Vis alle") { selectUse(nil) }.frame(minHeight: 44)
+                }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: count), spacing: 10) {
+                ForEach(FadedModelRegistry.Use.allCases, id: \.self) { use in
+                    let active = selectedUse == use
+                    Button { selectUse(active ? nil : use) } label: {
+                        VStack(spacing: 6) {
+                            palette.card.overlay {
+                                if let image = use.downloadArt.artwork {
+                                    image.resizable().scaledToFill()
+                                } else { Image(systemName: use.downloadSymbol) }
+                            }
+                            .frame(height: count == 4 ? 64 : 84)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(active ? palette.cyan : palette.border, lineWidth: active ? 2 : 1) }
+                            .overlay(alignment: .topTrailing) {
+                                if active {
+                                    Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
+                                        .foregroundStyle(.black, palette.cyan).padding(5)
+                                }
+                            }.accessibilityHidden(true)
+                            Text(use.rawValue).font(.caption.weight(.semibold))
+                                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        }.frame(maxHeight: .infinity, alignment: .top).contentShape(Rectangle())
+                    }.buttonStyle(MusePress()).accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private func selectUse(_ use: FadedModelRegistry.Use?) {
+        withAnimation(reduced || calm ? nil : .easeInOut(duration: 0.18)) {
+            selectedUse = use
+            expanded.removeAll()
+        }
+    }
+
     private func freeSpace(_ reader: ScrollViewProxy) {
         selectedUse = nil
-        collapsedGroups.removeAll()
+        expanded.removeAll()
         storageRevision += 1
-        withAnimation { reader.scrollTo("plan6-plads", anchor: .top) }
+        withAnimation(reduced || calm ? nil : .easeInOut(duration: 0.18)) { reader.scrollTo("plan6-plads", anchor: .top) }
     }
 
     // MARK: Oversigt over plads (mål med lagets eget lager-API)
 
-    private var header: some View {
+    private func header(_ visible: [Plan6DownloadGroupData]) -> some View {
         FadedCard(accent: palette.cyan) {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                FadedSectionHeader("Alt hentet indhold ét sted",
-                                   detail: "Stemmer, tale, modeller, billeder, video og sang — med den plads, de bruger på din iPhone.")
+                Label("Plads på iPhone", systemImage: "internaldrive").font(.headline)
                 if let storage {
                     if let used = storage.used, let capacity = storage.capacity, capacity > 0 {
                         FadedProgress(value: Double(used) / Double(capacity))
                         Text("\(ModelDiskStorage.gigabytes(max(0, capacity - used))) ledig af \(ModelDiskStorage.gigabytes(capacity)) på telefonen.")
                             .font(.caption).foregroundStyle(palette.secondary)
                     }
-                    Text("Modeller og billedfiler målt her: \(ModelDiskStorage.gigabytes(storage.total))")
-                        .font(.caption).foregroundStyle(palette.secondary)
                 } else {
                     ProgressView("Måler lagerplads …")
                 }
-                let allGroups = groups
-                let total = allGroups.reduce(Int64(0)) { $0 + $1.knownBytes }
-                if total > 0 {
-                    Text("Kendt plads i listen herunder: \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))")
-                        .font(.caption).foregroundStyle(palette.secondary)
+                DisclosureGroup("Se størrelser") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let storage { FadedDetailText("Modeller og billedfiler · \(ModelDiskStorage.gigabytes(storage.total))") }
+                        let total = visible.reduce(Int64(0)) { $0 + $1.knownBytes }
+                        if total > 0 { FadedDetailText("Kendte pakkestørrelser i listen · \(size(total))") }
+                        FadedDetailText("Mangler du plads? Åbn en gruppe nedenfor, og slet en pakke, du ikke bruger.")
+                    }
                 }
-                FadedDetailText("Er lageret fuldt, så slet en pakke herunder — størrelsen står på hver række — og prøv hentningen igen.")
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -430,7 +592,7 @@ private struct Plan6DownloadGroupView: View {
 
     private var supertonicItem: Plan6DownloadItem {
         var item = Plan6DownloadItem(id: "stemme-supertonic-original", title: "Supertonic 3 · original",
-                                     detail: "10 stemmer · dansk og engelsk · styres af AgentVoiceDownload.",
+                                     detail: "10 stemmer · dansk og engelsk.",
                                      sizeBytes: 401_000_000, approximateSize: true,
                                      statusText: "Ikke hentet")
         // VoicePackFiles.total er privat i AgentVoiceDownload.swift;
@@ -544,7 +706,7 @@ private struct Plan6DownloadGroupView: View {
 
     private var whisperGroup: Plan6DownloadGroupData {
         Plan6DownloadGroupData(id: "tale-til-tekst", title: "Tale til tekst",
-                               detail: "Whisper-modeller til diktering uden net. Genoptagelse sker via lagets gemte genoptagelsesdata ved næste hentning.",
+                               detail: "Diktér uden net. Ved næste hentning bruges gemte dele, hvis de er tilgængelige.",
                                items: AgentWhisper.Model.allCases.map(whisperItem))
     }
 
@@ -633,7 +795,7 @@ extension Plan6DownloadCenterView {
         var items = PhoneModels.catalog.filter { $0.model != nil }.map(coreModelItem)
         items.append(dolphinItem)
         return Plan6DownloadGroupData(id: "tekstmodeller", title: "Tekstmodeller",
-                                      detail: "Core ML-modeller til chat på iPhone. Genoptagelse er ægte her: ModelDownloader kan fortsætte en sat-på-pause hentning.",
+                                      detail: "Lokale chatmodeller. Du kan sætte hentningen på pause og fortsætte senere.",
                                       notice: phoneDownloads.restorationNotice, items: items)
     }
 
@@ -806,7 +968,8 @@ extension Plan6DownloadCenterView {
     // MARK: GGUF-modeller
 
     private var ggufGroup: Plan6DownloadGroupData {
-        let catalogFiles: [GGUFHub.File] = [GGUFHub.miniCPM, GGUFHub.qwenHauhau, GGUFHub.dolphin8B, OfflineAgentModels.chat]
+        let catalogFiles: [GGUFHub.File] = [GGUFHub.miniCPM, GGUFHub.qwenHauhau,
+            GGUFHub.liquid8, GGUFHub.gemma4E4, GGUFHub.dolphin8B, OfflineAgentModels.chat]
         var files = catalogFiles
         if let pending = ggufDownloads.pending, !files.contains(pending.file) { files.append(pending.file) }
         var items = files.map(ggufFileItem)
@@ -1041,7 +1204,7 @@ extension Plan6DownloadCenterView {
 
     private var videoGroup: Plan6DownloadGroupData {
         Plan6DownloadGroupData(id: "video", title: "Videomodeller",
-                               detail: "Fælles filer mellem video- og billedmodeller bevares altid — laget afgør, hvad der må slettes.",
+                               detail: "Når du sletter en model, bevares fælles filer til video og billeder.",
                                notice: videoStudio.notice,
                                items: [wanItem, fastWanItem, referenceItem])
     }

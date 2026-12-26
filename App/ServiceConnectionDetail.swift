@@ -11,6 +11,8 @@ struct ServiceConnectionDetail<Destination: View>: View {
     let destination: (FadedCatalogRoute) -> Destination
 
     @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @ObservedObject private var direct = PhoneDirectStore.shared
     @ObservedObject private var cloud = ComposioCloudAccount.shared
 
@@ -43,7 +45,7 @@ struct ServiceConnectionDetail<Destination: View>: View {
                     }
                 }
                 if let id = entry.directID {
-                    FadedCard(accent: palette.green) {
+                    connectionGroup(accent: palette.green) {
                         VStack(alignment: .leading, spacing: 8) {
                             link(id == "mcp" ? "Tilføj eller test server" : "Forbind direkte på iPhone", icon: "iphone") {
                                 PhoneDirectConnectionsView(serviceID: id)
@@ -62,13 +64,13 @@ struct ServiceConnectionDetail<Destination: View>: View {
                         .id(toolkit)
                 }
                 if let server = entry.server {
-                    FadedCard {
+                    connectionGroup {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Udbyderens MCP-server").font(.headline)
+                            MuseControlLabel(title: "Udbyderens MCP-server", icon: "network")
                             Text(server.url).font(.footnote.monospaced()).textSelection(.enabled)
                             FadedDetailText(server.note)
                             FadedDetailText("Direkte MCP kræver offentlig adgang eller et personligt Bearer-token til denne server. Browserlogin til MCP understøttes ikke her. Hvert værktøjskald kræver dit ja.")
-                            link("Åbn serveropsætning", icon: "server.rack") {
+                            link("Åbn serveropsætning", icon: "network") {
                                 PhoneDirectConnectionsView(serviceID: "mcp", suggestedURL: server.url)
                             }
                         }
@@ -81,19 +83,19 @@ struct ServiceConnectionDetail<Destination: View>: View {
                     link("Åbn Gmail via Composio", icon: "envelope") { GmailReadView(api: nil, onUse: nil) }
                 }
                 if !entry.hasPhoneRoute && entry.server == nil && !entry.usesPC {
-                    FadedCard {
+                    connectionGroup {
                         VStack(alignment: .leading, spacing: 8) {
                             Label("Ingen indbygget forbindelse", systemImage: "info.circle").font(.headline)
                             FadedDetailText("FadedAI har ingen bekræftet integration til \(entry.name). Hvis udbyderen tilbyder en ekstern MCP-server, kan du selv angive dens adresse.")
-                            link("Tilføj en anden server", icon: "plus.circle") { PhoneDirectConnectionsView(serviceID: "mcp") }
+                            link("Tilføj en anden server", icon: "network") { PhoneDirectConnectionsView(serviceID: "mcp") }
                         }
                     }
                 }
                 if permissionID != nil || entry.id == "gmail" {
-                    FadedCard {
+                    connectionGroup {
                         VStack(alignment: .leading, spacing: 8) {
                             if let permissionID {
-                                link("Vælg konto og AI-adgang", icon: "person.badge.key") {
+                                link("Vælg konto og AI-adgang", icon: "lock.shield") {
                                     AgentConnectionPermissionsView(serviceID: permissionID)
                                 }
                                 FadedDetailText("Vælg, hvilke AI’er der må læse fra kontoen. Du kan trække en tilladelse tilbage samme sted.")
@@ -114,13 +116,27 @@ struct ServiceConnectionDetail<Destination: View>: View {
             if !phoneOnly {
                 Button { favorite.toggle() } label: {
                     Label(favorite ? "Fjern fra favoritter" : "Gem som favorit", systemImage: favorite ? "star.fill" : "star")
+                        .contentTransition(reduceMotion || calmMotion ? .identity : .opacity)
+                        .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.16), value: favorite)
                 }
             }
         }
     }
 
+    @ViewBuilder private func connectionGroup<Content: View>(accent: Color? = nil, @ViewBuilder content: () -> Content) -> some View {
+        if palette.isDark {
+            VStack(alignment: .leading, spacing: 12) {
+                Divider().overlay(palette.border)
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            FadedCard(accent: accent) { content() }
+        }
+    }
+
     private func builtIn(_ route: FadedCatalogRoute) -> some View {
-        FadedCard {
+        connectionGroup {
             VStack(alignment: .leading, spacing: 8) {
                 if entry.id == "gmail", cloud.enabled {
                     link("Åbn Gmail via Composio", icon: "envelope") { GmailReadView(api: nil, onUse: nil) }
@@ -143,11 +159,11 @@ struct ServiceConnectionDetail<Destination: View>: View {
     private func link<Content: View>(_ title: String, icon: String, @ViewBuilder next: @escaping () -> Content) -> some View {
         NavigationLink(destination: next) {
             HStack {
-                Label(title, systemImage: icon).font(.headline)
+                MuseControlLabel(title: title, icon: icon)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.footnote).accessibilityHidden(true)
             }.frame(minHeight: 44).contentShape(Rectangle())
-        }.tint(palette.cyan)
+        }.buttonStyle(MusePress()).tint(palette.cyan)
     }
 }
 
@@ -215,7 +231,7 @@ struct CatalogAccounts: View {
     var body: some View {
         FadedCard(accent: palette.cyan) {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                Label("Composio på iPhone", systemImage: "link").font(.headline)
+                MuseControlLabel(title: "Composio på iPhone", icon: "link")
                 FadedDetailText("Composio modtager tjenestens navn ved kontrol. Login foregår i browseren. Se tilladelserne dér. Udbyderen kan kræve betaling.")
                 if !canRead && toolkit != "gmail" {
                     FadedDetailText("Her kan du tjekke og administrere konti. FadedAI har endnu ingen læsefunktion via Composio til \(title).")
@@ -245,8 +261,8 @@ struct CatalogAccounts: View {
                     ScrollView { ComposioCloudSetup(api: api).padding() }
                         .navigationTitle("Composio på iPhone").background { FadedBackground() }
                 } label: {
-                    Label(cloud.enabled ? "Administrer eller fjern Composio-nøglen" : "Tilføj Composio-nøgle",
-                          systemImage: "key").frame(minHeight: 44)
+                    MuseControlLabel(title: cloud.enabled ? "Administrer eller fjern Composio-nøglen" : "Tilføj Composio-nøgle",
+                                     icon: "key")
                 }.disabled(operation != nil)
             }
         }
@@ -288,9 +304,13 @@ struct CatalogAccounts: View {
                 FadedPrimaryButton("Jeg har logget ind", icon: "checkmark") { begin(.wait) }
                 Button("Stop med at vente") { awaitingLogin = false }.frame(minHeight: 44)
             } else {
-                FadedPrimaryButton(accounts.isEmpty ? "Forbind konto" : "Tilføj en konto", icon: "plus") { begin(.add) }
+                Button { begin(.add) } label: {
+                    MuseChoice(title: accounts.isEmpty ? "Forbind konto" : "Tilføj en konto", icon: "person.2", height: 75)
+                }.buttonStyle(MusePress())
             }
-            FadedSecondaryButton("Tjek konti hos Composio", icon: "arrow.clockwise") { begin(.refresh) }
+            Button { begin(.refresh) } label: {
+                MuseControlLabel(title: "Tjek konti hos Composio", icon: "network")
+            }.buttonStyle(MusePress())
         }
     }
 
@@ -301,8 +321,9 @@ struct CatalogAccounts: View {
                 .font(.footnote).foregroundStyle(palette.secondary)
             if account.active && canRead {
                 FadedDetailText("En prøve henter oplysninger fra denne konto gennem Composio. Resultatet vises kun her.")
-                Button("Test læsning", systemImage: "doc.text.magnifyingglass") { begin(.preview(account)) }
-                    .frame(minHeight: 44)
+                Button { begin(.preview(account)) } label: {
+                    MuseControlLabel(title: "Test læsning", icon: "doc")
+                }.buttonStyle(MusePress())
             }
             Button("Fjern fra Composio", systemImage: "link.badge.minus", role: .destructive) { removal = account }
                 .frame(minHeight: 44)

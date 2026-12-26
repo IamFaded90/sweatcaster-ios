@@ -350,7 +350,7 @@ struct VaultJobAccessView: View {
                     }
                 } else if options.isEmpty && status == nil {
                     Text("Tilføj et agentopslag eller GitHub i Fælles Vault.")
-                    NavigationLink("Åbn Fælles Vault") { PersonalVaultView() }
+                    MuseRoute("Åbn Fælles Vault", icon: "lock") { PersonalVaultView() }
                 } else {
                     Section("Hent med en gemt adgang") {
                         ForEach(options) { option in

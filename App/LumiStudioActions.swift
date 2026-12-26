@@ -49,25 +49,22 @@ extension LumiStudio {
                 if let sceneCard {
                     FadedDetailText(sceneCard.mood.title)
                 }
-                Picker("Initiativ", selection: $initiative) {
-                    ForEach(LumiInitiative.allCases) { kind in Text(kind.title).tag(kind) }
+                if lumiTextSize.isAccessibilitySize {
+                    initiativePicker.pickerStyle(.menu)
+                } else {
+                    initiativePicker.pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
                 Toggle("Lumi må selv sende et portræt", isOn: Binding(get: { portraits.enabled }, set: portraits.setEnabled))
                     .font(.subheadline)
                 if portraits.enabled {
                     FadedDetailText(portraits.isPreparing ? "Din PC laver Lumis portræt. Slå valget fra for at stoppe."
                                     : "Højst ét portræt i denne samtale. Lumi bruger sit eget billede på din PC.")
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack {
-                        leadButton
-                        libraryButton
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        leadButton
-                        libraryButton
-                    }
+                let layout = lumiTextSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    leadButton
+                    libraryButton
                 }
                 HStack {
                     Button("Gem scenen", systemImage: "bookmark") {
@@ -90,16 +87,30 @@ extension LumiStudio {
         .disabled(busy || dictation.active)
     }
 
+    private var initiativePicker: some View {
+        Picker("Initiativ", selection: $initiative) {
+            ForEach(LumiInitiative.allCases) { kind in Text(kind.title).tag(kind) }
+        }
+    }
+
     var leadButton: some View {
-        FadedSecondaryButton("Tag føringen", icon: "sparkles") { send(opening: true) }
-            .disabled(api == nil)
+        Button { send(opening: true) } label: {
+            LumiStudioTile(title: "Tag føringen", symbol: "sparkles",
+                           picture: (sceneCard?.mood.illustration ?? MuseTool.dawn).artwork, height: 104)
+        }
+        .buttonStyle(MusePress())
+        .accessibilityHint("Bed Lumi om at starte scenen på din PC")
+        .disabled(api == nil)
     }
 
     var libraryButton: some View {
-        FadedSecondaryButton("Scenebibliotek", icon: "books.vertical") {
+        Button {
             loadScenes()
             sceneSheet = .library
-        }
+        } label: {
+            LumiStudioTile(title: "Scener", symbol: "books.vertical",
+                           picture: MuseTool.feather.artwork, height: 104)
+        }.buttonStyle(MusePress()).accessibilityLabel("Scenebibliotek")
     }
 
     @ViewBuilder func sceneSheetContent(_ sheet: SceneSheet) -> some View {

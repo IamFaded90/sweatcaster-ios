@@ -63,6 +63,118 @@ struct PrivateChatTurn: Codable, Identifiable {
     var phoneTaskID: UUID? = nil
 }
 
+/// One local continuation, separate from ordinary chats, exports, PC jobs and models.
+/// Only the authenticated private chat may open this store.
+struct PrivateStudioArchive {
+    nonisolated static let directoryName = "PrivateStudioResume"
+    nonisolated static let autoClearKey = "fadedai.privateStudio.autoClear.v1"
+
+    struct Snapshot: Codable {
+        var turns: [PrivateChatTurn]
+        var issues: [UUID: String]
+        var draft: String
+        var note: String
+        var scene: LumiSceneCard?
+        var imageDraft: String
+        var negative: String
+        var model: String
+        var imageModel: String
+        var idleMinutes: Double
+        var images: [String: UUID] = [:]
+        var details: [String: StudioImageDetails] = [:]
+        var photos: [UUID: UUID] = [:]
+
+        var assets: Set<UUID> { Set(images.values).union(photos.values) }
+    }
+
+    private let store: LocalFileStore
+    private var index: URL { store.root.appendingPathComponent("session.json") }
+    private func blob(_ id: UUID) -> URL { store.root.appendingPathComponent(id.uuidString) }
+    init(root: URL = URL.applicationSupportDirectory.appending(path: PrivateStudioArchive.directoryName, directoryHint: .isDirectory)) {
+        store = LocalFileStore(root: root)
+    }
+
+    func clear() throws {
+        // Only this archive is owned here, never the gallery, scene library or models.
+        do { try FileManager.default.removeItem(at: store.root) }
+        catch where LocalFileStore.isMissing(error) { return }
+    }
+
+    private func validate(_ snapshot: Snapshot) throws {
+        let ids = Set(snapshot.turns.map(\.id))
+        guard ids.count == snapshot.turns.count, snapshot.images.count <= 16,
+              snapshot.photos.keys.allSatisfy({ ids.contains($0) }),
+              snapshot.images.keys.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") && !$0.contains("\\") })
+        else { throw LocalFileStore.Failure.invalidFile }
+    }
+
+    func load() throws -> (Snapshot, [UUID: Data])? {
+        let snapshot: Snapshot
+        do { snapshot = try store.read(Snapshot.self, from: index) }
+        catch where LocalFileStore.isMissing(error) { return nil }
+        try validate(snapshot)
+        var bytes = [UUID: Data]()
+        var remaining = 128_000_000
+        for id in snapshot.assets {
+            let data = try LocalFileStore.readBytes(from: blob(id), maximumBytes: min(remaining, 48_000_000))
+            guard !data.isEmpty else { throw LocalFileStore.Failure.invalidFile }
+            bytes[id] = data
+            remaining -= data.count
+        }
+        return (snapshot, bytes)
+    }
+
+    /// Store each immutable image once. Typing in the draft updates just the index.
+    func save(_ snapshot: Snapshot, bytes: [UUID: Data]) throws {
+        try validate(snapshot)
+        let ids = snapshot.assets
+        guard ids == Set(bytes.keys), bytes.values.allSatisfy({ !$0.isEmpty && $0.count <= 48_000_000 }),
+              bytes.values.reduce(0, { $0 + $1.count }) <= 128_000_000
+        else { throw LocalFileStore.Failure.tooLarge }
+        var directory = store.root
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let existing = Set(files.compactMap { UUID(uuidString: $0.lastPathComponent) })
+        do {
+            for (id, data) in bytes where !existing.contains(id) {
+                try LocalFileStore.writeBytes(data, to: blob(id), within: directory)
+            }
+            try store.write(snapshot, to: index)
+        } catch {
+            for id in ids.subtracting(existing) { try? store.delete(blob(id)) }
+            throw error
+        }
+        for id in existing.subtracting(ids) { try store.delete(blob(id)) }
+    }
+}
+
+/// The style chips share the editor's draft. A style by itself isn't a subject.
+struct StudioImageDraft {
+    let style: String?
+    let subject: String
+
+    init(_ text: String) {
+        let selected = ["Foto", "Akvarel", "Tegning"].first { text == $0 + ":" || text.hasPrefix($0 + ": ") }
+        style = selected
+        subject = selected.map { String(text.dropFirst($0.count + 2)) } ?? text
+    }
+
+    var hasSubject: Bool { !subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    func toggling(_ title: String) -> String {
+        style == title ? subject : title + ": " + subject
+    }
+
+    func adding(_ suggestion: String) -> String {
+        let prefix = style.map { $0 + ": " } ?? ""
+        return prefix + (hasSubject ? subject.trimmingCharacters(in: .whitespacesAndNewlines) + ", " : "") + suggestion
+    }
+}
+
 enum StudioImagePhase: String {
     case ready, queued, preparing, creating, saving, completed, failed, stopped
     var title: String {

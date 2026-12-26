@@ -23,6 +23,13 @@ import CastBrowserFeature
     @State private var search: Task<Void, Never>?
     @State private var notice: String?
     @State private var section = Section.home
+    @State private var previousSections: [Section] = []
+    private func openSection(_ destination: Section) {
+        guard destination != section else { return }
+        if previousSections.count >= 30 { previousSections.removeFirst() }
+        previousSections.append(section)
+        section = destination
+    }
     @FocusState private var searchFocused: Bool
     @ScaledMetric(relativeTo: .body) private var coverWidth: CGFloat = 144
     @State private var shelfViewport: CGFloat = 390
@@ -31,6 +38,8 @@ import CastBrowserFeature
     @State private var showPlayer = false
     @State private var showMix = false
     @State private var showSongs = false
+    @State private var showStems = false
+    @ScaledMetric(relativeTo: .caption) private var shortcutMinimum: CGFloat = 112
     @State private var showPlaylistName = false
     @State private var playlistName = ""
     @State private var deletingPlaylist: MusicLibrary.Playlist?
@@ -42,15 +51,20 @@ import CastBrowserFeature
                 .foregroundStyle(palette.text)
                 .background { MusicBackdrop() }
                 .navigationTitle("Musik")
-                .navigationBarTitleDisplayMode(.inline)
+                .navigationBarTitleDisplayMode(palette.theme == .faded ? .large : .inline)
                 .navigationBarBackButtonHidden(true)
                 .toolbarBackground(.hidden, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Tilbage", systemImage: "chevron.left", action: onBack)
+                        Button("Tilbage", systemImage: "chevron.left") {
+                            searchFocused = false
+                            if let previous = previousSections.popLast() { section = previous }
+                            else if section != .home { section = .home }
+                            else { onBack() }
+                        }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Menu("Musikvalg", systemImage: "ellipsis") {
+                        Menu("Musikvalg", systemImage: palette.theme == .faded ? "gearshape" : "ellipsis") {
                             Button("Skab en sang", systemImage: "waveform") { showSongs = true }
                             Button("Dit mix · lokal AI", systemImage: "music.note.list") { showMix = true }
                             MusicDismissAction()
@@ -70,7 +84,7 @@ import CastBrowserFeature
                 }
                 .alert("Ny playliste", isPresented: $showPlaylistName) {
                     TextField("Navn", text: $playlistName)
-                    Button("Opret") { library.createPlaylist(playlistName); playlistName = ""; section = .library }
+                    Button("Opret") { library.createPlaylist(playlistName); playlistName = ""; openSection(.library) }
                         .disabled(!(1...100).contains(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).count))
                     Button("Annuller", role: .cancel) {}
                 } message: { Text("Giv listen et navn på højst 100 tegn.") }
@@ -93,6 +107,7 @@ import CastBrowserFeature
                 .sheet(isPresented: $showPlayer) { MusicPlayingView() }
                 .sheet(isPresented: $showMix) { MusicMixView() }
                 .sheet(isPresented: $showSongs) { SongStudioView(api: api) }
+                .sheet(isPresented: $showStems) { MusicWorkbenchView(onPhone: SongStudioSession.shared.onPhone) }
                 .onDisappear { search?.cancel(); searching = false }
         }.tint(MusicEdition.accent(palette))
             .navigationBarBackButtonHidden(true)
@@ -100,8 +115,17 @@ import CastBrowserFeature
 
     private var musicPages: some View {
         VStack(spacing: 0) {
-            FadedMediaPicker("Vis i Musik", selection: $section, values: Section.allCases) { $0.rawValue }
-                .frame(maxWidth: 720)
+            if palette.theme == .faded && section == .home {
+                HStack {
+                    Text("Bibliotek og din egen radio").font(.subheadline).foregroundStyle(palette.secondary)
+                    Spacer()
+                    Button("Søg", systemImage: "magnifyingglass") { openSection(.search) }
+                        .font(.subheadline.bold()).frame(minHeight: 44)
+                }.padding(.horizontal, FadedSpacing.edge).frame(maxWidth: 720)
+            } else {
+                FadedMediaPicker("Vis i Musik", selection: Binding(get: { section }, set: openSection), values: Section.allCases) { $0.rawValue }
+                    .frame(maxWidth: 720)
+            }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -114,7 +138,8 @@ import CastBrowserFeature
                     if let notice = library.notice { Text(notice).foregroundStyle(palette.secondary) }
                     MusicPlaybackNotice()
                 }
-                .padding(.horizontal, FadedSpacing.edge).padding(.top, 14).padding(.bottom, 20)
+                .padding(.horizontal, FadedSpacing.edge)
+                .padding(.top, palette.theme == .faded && section == .home ? 2 : 14).padding(.bottom, 20)
                 .frame(maxWidth: 720)
                 .onGeometryChange(for: CGFloat.self) { geometry in
                     geometry.size.width
@@ -129,13 +154,13 @@ import CastBrowserFeature
     }
 
     private var overview: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: palette.theme == .faded ? 10 : 18) {
             MusicOverviewPlayer(width: shelfViewport - 2 * FadedSpacing.edge,
-                                controlsVisible: $overviewControlsVisible, search: { section = .search }) { showPlayer = true }
-            MusicMixShelf(width: shelfWidth) { showMix = true }
+                                controlsVisible: $overviewControlsVisible, search: { openSection(.search) }) { showPlayer = true }
+            musicShortcuts
             if !library.recent.isEmpty { recentTracks }
-            musicAction("Sangstudie", icon: "music.note") { showSongs = true }
-                .accessibilityHint("Skab en sang eller et remix")
+            if palette.theme == .faded { stemsShortcut }
+            MusicMixShelf(width: shelfWidth) { showMix = true }
             if !library.saved.favorites.isEmpty { trackShelf("Favoritter", tracks: library.saved.favorites) }
             if !library.saved.downloads.isEmpty { trackShelf("Hentet til offline", tracks: library.saved.downloads) }
             exploreShelf
@@ -145,12 +170,15 @@ import CastBrowserFeature
     private var recentTracks: some View {
         let tracks = library.recent
         return VStack(alignment: .leading, spacing: 0) {
-            shelfTitle("Spillet for nylig").padding(.bottom, 4)
-            ForEach(Array(tracks.prefix(showAllRecent ? tracks.count : 3).enumerated()), id: \.element.id) { index, track in
-                if index > 0 { Divider() }
-                trackRow(track, compact: true) { player.play(tracks, at: index) }
+            shelfTitle(palette.theme == .faded ? "Senest spillet" : "Spillet for nylig").padding(.bottom, 4)
+            let illustrated = palette.theme == .faded && !typeSize.isAccessibilitySize
+            let limit = illustrated ? 2 : 3
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: illustrated ? 2 : 1), spacing: 8) {
+                ForEach(Array(tracks.prefix(showAllRecent ? tracks.count : limit).enumerated()), id: \.element.id) { index, track in
+                    trackRow(track, compact: true) { player.play(tracks, at: index) }
+                }
             }
-            if tracks.count > 3 {
+            if tracks.count > limit {
                 Button(showAllRecent ? "Vis færre" : "Vis alle \(tracks.count) sange") {
                     showAllRecent.toggle()
                 }
@@ -161,22 +189,67 @@ import CastBrowserFeature
         }
     }
 
-    private func musicAction(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                if !typeSize.isAccessibilitySize {
-                    Image(systemName: icon).font(.body).accessibilityHidden(true)
+    private var stemsShortcut: some View {
+        Button { showStems = true } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "waveform").font(.title2).foregroundStyle(MusicEdition.accent(palette))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Adskil lyd").font(.headline)
+                    Text("Del en sang i vokal og instrumenter").font(.caption).foregroundStyle(palette.secondary)
                 }
-                Text(title).font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
-                    .foregroundStyle(palette.secondary).accessibilityHidden(true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").foregroundStyle(MusicEdition.accent(palette))
             }
-            .padding(.horizontal, 14).padding(.vertical, 8).frame(minHeight: 46)
-            .fadedGlassSurface(radius: 23, interactive: true)
+            .multilineTextAlignment(.leading).padding(.horizontal, 14).padding(.vertical, 9)
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityElement(children: .combine)
+            .fadedGlassSurface(radius: 13, tint: palette.card, interactive: true)
+        }.buttonStyle(MusePress()).accessibilityHint("Åbner lydværkstedet")
+    }
+
+    private func shortcut(_ title: String, art: MuseTool, symbol: String, action: @escaping () -> Void) -> some View {
+        let available = shelfViewport - 2 * FadedSpacing.edge
+        let cardWidth = typeSize.isAccessibilitySize || available < 2 * shortcutMinimum + 10 ? available : (available - 10) / 2
+        let height = min(170, max(106, cardWidth * 0.72))
+        return MusicPictureButton(title: title, art: art, symbol: symbol,
+                                  height: palette.theme == .faded ? height : 110, action: action)
+    }
+
+    private var musicShortcuts: some View {
+        let dark = palette.theme == .faded
+        let single = typeSize.isAccessibilitySize || (shelfViewport > 0 && shelfViewport - 2 * FadedSpacing.edge < 2 * shortcutMinimum + 10)
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10),
+                                        count: single ? 1 : 2), spacing: 10) {
+            shortcut("Bibliotek", art: .vinyl, symbol: "music.note.list") {
+                openSection(.library)
+            }
+            shortcut(dark ? "Min radio" : "Radio og mix", art: .radio, symbol: "antenna.radiowaves.left.and.right") {
+                showMix = true
+            }.accessibilityHint("Lav et mix med din egen musik")
+            shortcut("Lav sang", art: .mic, symbol: "sparkles") {
+                showSongs = true
+            }
+            .overlay {
+                if dark {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.cyan, lineWidth: 2)
+                        .shadow(color: palette.cyan.opacity(0.35), radius: 5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityHint("Åbn din kladde i Sangstudiet")
+            shortcut("Remix", art: .turntable, symbol: "slider.horizontal.3") {
+                let session = SongStudioSession.shared
+                let phone = PhoneSongStudio.shared
+                // Keep the existing lyrics, input files and draft identity.
+                if !session.busy, !phone.busy, !phone.referenceBusy, session.pendingPCSubmission == nil {
+                    if session.draft.mode != .remix && !session.draft.lyrics.isEmpty {
+                        session.draft.lyricsChoice = .new
+                    }
+                    session.draft.mode = .remix
+                }
+                showSongs = true
+            }
+        }
     }
 
     private var searchField: some View {
@@ -326,24 +399,52 @@ import CastBrowserFeature
     }
 }
 
-/// Keep artwork tied to its source. A failed link collapses to the label.
-struct MusicLinkedCover: View {
-    let url: URL?
-    let side: CGFloat
-    @State private var failed: URL?
+struct MusicPictureButton: View {
+    let title: String
+    let art: MuseTool
+    let symbol: String
+    var height: CGFloat = 110
+    let action: () -> Void
     @Environment(\.fadedPalette) private var palette
 
     var body: some View {
-        if let url, url != failed {
-            KFImage(url)
-                .onFailure { _ in Task { @MainActor in failed = url } }
-                .resizable().scaledToFill()
-                .frame(width: side, height: side)
-                .background(palette.card)
-                .clipShape(.rect(cornerRadius: 7))
-                .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(palette.border) }
-                .accessibilityHidden(true)
-        }
+        Button(action: action) {
+            Text(title).font(.headline).foregroundStyle(.white)
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                .padding(11).frame(maxWidth: .infinity, minHeight: height, alignment: .bottomLeading)
+                .background {
+                    palette.card.overlay {
+                        if let image = art.artwork {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Image(systemName: symbol).font(.largeTitle).padding(.bottom, 22)
+                        }
+                    }.overlay {
+                        LinearGradient(colors: [.black.opacity(0.06), .black.opacity(0.34), .black.opacity(0.88)],
+                                       startPoint: .top, endPoint: .bottom)
+                    }.accessibilityHidden(true)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.border) }
+                .contentShape(Rectangle())
+        }.buttonStyle(MusePress())
+    }
+}
+
+/// A missing cover keeps its place with a neutral record instead of another song's artwork.
+struct MusicLinkedCover: View {
+    let url: URL?
+    let side: CGFloat
+    @Environment(\.fadedPalette) private var palette
+
+    var body: some View {
+        MusicCover(url: url, vinylPlaceholder: true)
+            .id(url)
+            .frame(width: side, height: side)
+            .background(palette.card)
+            .clipShape(.rect(cornerRadius: 7))
+            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(palette.border) }
+            .accessibilityHidden(true)
     }
 }
 
@@ -478,13 +579,16 @@ struct MusicVinylArt: View {
 
     var body: some View {
         if player.showsMiniPlayer, let track = player.current {
-            let stacked = typeSize > .xLarge || width < 310
-            let layout = stacked ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 18))
-            let side = max(80, min(220, width * (stacked ? 0.55 : 0.36)))
+            let dark = palette.theme == .faded
+            let stacked = typeSize > .xLarge || width < (dark ? 320 : 310)
+            let layout = stacked ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: dark ? 12 : 18))
+            // Reserve five 44 pt hit areas, the 12 pt gap and 20 pt of card padding.
+            let side = dark && !stacked ? min(width * 0.39, max(82, width - 252), 184) : max(80, min(220, width * (stacked ? 0.55 : 0.36)))
             layout {
                 if let artwork = track.artwork, artwork != missingCover {
                     Button(action: open) {
                         KFImage(artwork)
+                            .placeholder { MusicVinylArt() }
                             .onFailure { _ in
                                 Task { @MainActor in
                                     if player.current?.artwork == artwork { missingCover = artwork }
@@ -493,8 +597,8 @@ struct MusicVinylArt: View {
                             .resizable().scaledToFill()
                             .frame(width: side, height: side)
                             .background(palette.card)
-                            .clipShape(.rect(cornerRadius: 8))
-                            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border) }
+                            .clipShape(RoundedRectangle(cornerRadius: dark ? 15 : 8, style: .continuous))
+                            .overlay { RoundedRectangle(cornerRadius: dark ? 15 : 8, style: .continuous).strokeBorder(palette.border) }
                             .shadow(color: MusicEdition.coverShadow(palette), radius: 12, y: 7)
                     }
                     .accessibilityLabel("Åbn afspiller og kø for " + track.title)
@@ -506,10 +610,10 @@ struct MusicVinylArt: View {
                     .accessibilityLabel("Åbn afspiller og kø for " + track.title)
                     .contextMenu { MusicDismissAction() }
                 }
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: dark ? 6 : 12) {
                     Button(action: open) {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(track.title).font(.title2.bold())
+                            Text(track.title).font(dark ? .title3.weight(.semibold) : .title2.bold())
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                             Text(track.artist).font(.subheadline)
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
@@ -526,15 +630,25 @@ struct MusicVinylArt: View {
                     .accessibilityValue(playbackStatus)
                     .accessibilityHint("Åbner afspilleren og køen")
                     if player.duration.isFinite, player.duration > 0, player.position.isFinite {
-                        ProgressView(value: max(0, min(1, player.position / player.duration)))
-                            .tint(palette.isNormal ? palette.sunset : palette.iris)
-                            .accessibilityLabel("Afspilning")
+                        MusicPositionControl(trackID: track.id).id(track.id)
+                        if dark {
+                            HStack {
+                                Text(MusicEdition.time(player.position))
+                                Spacer()
+                                Text(MusicEdition.time(player.duration))
+                            }.font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                        }
                     }
-                    controls
+                    if dark {
+                        MusicDarkTransport(track: track)
+                            .onScrollVisibilityChange(threshold: 0.01) { visible in controlsVisible = visible }
+                    } else {
+                        controls(track)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
-            .padding(14)
+            .padding(dark ? 10 : 14)
             .foregroundStyle(palette.isNormal ? palette.card : palette.text)
             .background {
                 if let url = track.artwork, url != missingCover, !reduceTransparency,
@@ -547,8 +661,8 @@ struct MusicVinylArt: View {
                 }
             }
             .background(palette.isNormal ? palette.text : palette.card)
-            .clipShape(.rect(cornerRadius: FadedRadius.hero))
-            .overlay { RoundedRectangle(cornerRadius: FadedRadius.hero).strokeBorder(palette.border) }
+            .clipShape(RoundedRectangle(cornerRadius: FadedRadius.hero, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: FadedRadius.hero, style: .continuous).strokeBorder(palette.border) }
             .onChange(of: track.artwork) { _, _ in missingCover = nil }
         } else {
             Button(action: search) {
@@ -558,11 +672,11 @@ struct MusicVinylArt: View {
                             .font(.system(.title2, design: .rounded, weight: .heavy))
                             .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                         Label("Søg i musik", systemImage: "magnifyingglass")
-                            .font(.subheadline.bold()).foregroundStyle(palette.isNormal ? palette.sunset : palette.iris)
+                            .font(.subheadline.bold()).foregroundStyle(palette.isNormal ? palette.sunset : MusicEdition.accent(palette))
                     }
                     .layoutPriority(1)
                     Spacer(minLength: 0)
-                    if palette.isNormal && MusePlace.music.artwork != nil && !typeSize.isAccessibilitySize {
+                    if (palette.isNormal || palette.isDark) && MusePlace.music.artwork != nil && !typeSize.isAccessibilitySize {
                         Color.clear.frame(width: min(154, width * 0.37), height: 128)
                     } else if !typeSize.isAccessibilitySize && width > 275 {
                         MusicVinylArt()
@@ -588,6 +702,13 @@ struct MusicVinylArt: View {
                         } else {
                             MuseScene(pose: .music)
                         }
+                    } else if palette.isDark, !typeSize.isAccessibilitySize,
+                              contrast != .increased, !reduceTransparency, let art = MusePlace.music.darkArtwork {
+                        palette.card.overlay { art.resizable().scaledToFill() }.clipped()
+                            .overlay {
+                                LinearGradient(colors: [.black.opacity(0.82), .black.opacity(0.58), .clear],
+                                               startPoint: .leading, endPoint: .trailing)
+                            }
                     } else {
                         palette.card
                         RadialGradient(colors: [palette.iris.opacity(0.19), .clear],
@@ -606,8 +727,8 @@ struct MusicVinylArt: View {
         return state + ", " + MusicEdition.time(player.position) + " af " + MusicEdition.time(player.duration)
     }
 
-    private var controls: some View {
-        HStack(spacing: 10) {
+    private func controls(_ track: MusicTrack) -> some View {
+        HStack(spacing: 5) {
             Button { player.toggle() } label: {
                 Image(systemName: player.canPause ? "pause.fill" : "play.fill")
                     .font(.system(size: 18, weight: .bold))
@@ -617,10 +738,14 @@ struct MusicVinylArt: View {
             }
             .accessibilityLabel(player.canPause ? "Pause" : "Afspil")
             .disabled(player.loading && !player.canPause)
+            MusicFavoriteButton(track: track)
             Menu {
                 Button("Åbn afspiller og kø", systemImage: "music.note.list", action: open)
                 Button("Forrige sang", systemImage: "backward.end.fill") { player.previous() }
                 Button("Næste sang", systemImage: "forward.end.fill") { player.next() }
+                    .disabled(player.index + 1 >= player.queue.count && !player.repeatAll)
+                Button("Bland køen", systemImage: "shuffle") { player.shuffle() }
+                    .disabled(player.queue.count < 3)
                 MusicDismissAction()
             } label: {
                 Image(systemName: "ellipsis").font(.body.bold())
@@ -630,6 +755,129 @@ struct MusicVinylArt: View {
             }.accessibilityLabel("Afspilningsvalg")
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible in controlsVisible = visible }
+    }
+}
+
+/// The same transport is used on the dark overview and in the full player.
+@MainActor struct MusicPositionControl: View {
+    let trackID: String
+    @ObservedObject private var player = MusicPlayer.shared
+    @Environment(\.fadedPalette) private var palette
+    @State private var draft: Double?
+
+    var body: some View {
+        let duration = player.duration.isFinite && player.duration > 0 ? player.duration : 1
+        let position = min(max(draft ?? player.position, 0), duration)
+        if palette.theme == .faded {
+            GeometryReader { geo in
+                let width = max(1, geo.size.width - 12)
+                let x = width * CGFloat(min(1, max(0, position / duration)))
+                ZStack(alignment: .leading) {
+                    Capsule().fill(palette.text.opacity(0.23)).frame(height: 5)
+                    Capsule().fill(palette.cyan).frame(width: x, height: 5)
+                    Circle().fill(palette.cyan).frame(width: 12, height: 12).offset(x: x - 6)
+                }
+                .padding(.horizontal, 6).frame(height: 44).contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        draft = Double(min(1, max(0, (value.location.x - 6) / width))) * duration
+                    }.onEnded { value in
+                        draft = nil
+                        guard player.current?.id == trackID else { return }
+                        player.seek(Double(min(1, max(0, (value.location.x - 6) / width))) * duration)
+                    })
+            }
+            .frame(height: 44)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Spol i sangen")
+            .accessibilityValue(MusicEdition.time(position) + " af " + MusicEdition.time(duration))
+            .accessibilityAdjustableAction { direction in
+                guard player.current?.id == trackID else { return }
+                player.seek(min(duration, max(0, position + (direction == .increment ? 10 : -10))))
+            }
+        } else {
+        Slider(value: Binding(get: { position }, set: { seconds in
+            guard player.current?.id == trackID else { return }
+            if draft != nil { draft = seconds } else { player.seek(seconds) }
+        }), in: 0...duration) { editing in
+            if editing {
+                draft = position
+            } else {
+                if player.current?.id == trackID, let draft { player.seek(draft) }
+                draft = nil
+            }
+        }
+        .tint(MusicEdition.accent(palette))
+        .accessibilityLabel("Spol i sangen")
+        .accessibilityValue(MusicEdition.time(position) + " af " + MusicEdition.time(duration))
+        }
+    }
+}
+
+@MainActor struct MusicFavoriteButton: View {
+    let track: MusicTrack
+    @ObservedObject private var library = MusicLibrary.shared
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+
+    var body: some View {
+        let favorite = library.saved.favorites.contains { $0.id == track.id }
+        Button { library.toggleFavorite(track) } label: {
+            Image(systemName: favorite ? "heart.fill" : "heart")
+                .foregroundStyle(favorite ? MusicEdition.accent(palette) : palette.text)
+                .symbolEffect(.bounce, value: !reduced && !calm && favorite)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(MusePress())
+        .accessibilityLabel(favorite ? "Fjern fra favoritter" : "Gem som favorit")
+        .accessibilityValue(track.title)
+        .accessibilityAddTraits(favorite ? .isSelected : [])
+    }
+}
+
+@MainActor struct MusicDarkTransport: View {
+    let track: MusicTrack
+    @ObservedObject private var player = MusicPlayer.shared
+    @Environment(\.fadedPalette) private var palette
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) { playback; options }.fixedSize()
+            VStack(spacing: 4) {
+                HStack(spacing: 0) { playback }
+                HStack(spacing: 0) { options }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .font(.system(size: 20, weight: .medium, design: .rounded))
+        .buttonStyle(.plain)
+        .labelStyle(.iconOnly)
+        .foregroundStyle(MusicEdition.accent(palette))
+    }
+
+    @ViewBuilder private var playback: some View {
+        Button { player.previous() } label: {
+            Label("Forrige sang eller fra start", systemImage: "backward.end.fill")
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        Button { player.toggle() } label: {
+            Label(player.canPause ? "Pause" : "Afspil", systemImage: player.canPause ? "pause.fill" : "play.fill")
+                .font(.system(size: 17, weight: .bold)).foregroundStyle(Color.black)
+                .frame(width: 40, height: 40).background(palette.cyan, in: Circle())
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }.disabled(player.loading && !player.canPause)
+        Button { player.next() } label: {
+            Label("Næste sang", systemImage: "forward.end.fill")
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }.disabled(player.index + 1 >= player.queue.count && !player.repeatAll)
+    }
+
+    @ViewBuilder private var options: some View {
+        Button { player.shuffle() } label: {
+            Label("Bland køen", systemImage: "shuffle").frame(width: 44, height: 44).contentShape(Rectangle())
+        }.foregroundStyle(palette.text).disabled(player.queue.count < 3)
+        MusicFavoriteButton(track: track)
     }
 }
 
@@ -650,6 +898,8 @@ struct MusicVinylArt: View {
 
     var body: some View {
         if player.showsMiniPlayer, let track = player.current {
+            let dark = palette.theme == .faded
+            let spacious = dark && typeSize.isAccessibilitySize
             HStack(spacing: 4) {
                 Button(action: open) {
                     HStack {
@@ -657,22 +907,27 @@ struct MusicVinylArt: View {
                             MusicLinkedCover(url: track.artwork, side: 42)
                         }
                         VStack(alignment: .leading) {
-                            Text(track.title).lineLimit(1).font(.subheadline.bold())
-                            Text(player.loading ? player.loadingStatus : track.artist)
-                                .lineLimit(1).font(.caption).foregroundStyle(palette.secondary)
+                            Text(track.title).lineLimit(spacious ? 2 : 1).font(.subheadline.bold())
+                            if !spacious || player.loading {
+                                Text(player.loading ? player.loadingStatus : track.artist)
+                                    .lineLimit(spacious ? 2 : 1).font(.caption).foregroundStyle(palette.secondary)
+                            }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(minHeight: 44)
-                }.buttonStyle(.plain).accessibilityLabel("Åbn musikafspilleren · " + track.title)
+                }.buttonStyle(.plain).accessibilityLabel("Åbn musikafspilleren · " + track.title + " · " + track.artist)
                 Button { player.toggle() } label: {
                     Image(systemName: player.canPause ? "pause.fill" : "play.fill")
+                        .foregroundStyle(dark ? MusicEdition.accent(palette) : palette.text)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel(player.canPause ? "Pause" : "Afspil")
                 .disabled(player.loading && !player.canPause)
                 Button { player.next() } label: {
                     Image(systemName: "forward.end.fill")
+                        .foregroundStyle(dark ? MusicEdition.accent(palette) : palette.text)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.accessibilityLabel("Næste sang")
+                    .disabled(dark && player.index + 1 >= player.queue.count && !player.repeatAll)
             }.buttonStyle(.plain)
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .foregroundStyle(palette.text)
@@ -700,13 +955,13 @@ extension MusicView {
                     Text("Dit bibliotek er tomt endnu").font(.headline)
                     Text("Find musik under Søg, eller opret din første playliste. Sange, du gemmer som favorit eller henter til offline, vises her.")
                         .font(.footnote).foregroundStyle(palette.secondary)
-                    Button("Søg i musik", systemImage: "magnifyingglass") { section = .search }
+                    Button("Søg i musik", systemImage: "magnifyingglass") { openSection(.search) }
                         .frame(minHeight: 44)
                     Button("Opret playliste", systemImage: "text.badge.plus") { showPlaylistName = true }
                         .frame(minHeight: 44)
                 }.padding(14).fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
             }
-            DisclosureGroup("Favoritter · \(library.saved.favorites.count)") {
+            MusePanel("Favoritter · \(library.saved.favorites.count)", icon: "heart") {
                 ForEach(library.saved.favorites) { track in
                     trackRow(track) { player.play(library.saved.favorites, at: library.saved.favorites.firstIndex(of: track) ?? 0) }
                 }
@@ -714,7 +969,7 @@ extension MusicView {
                     Text("Vælg Gem favorit i en sangs menu for at finde den her.").font(.footnote)
                 }
             }.padding(14).fadedGlassSurface(radius: 16, tint: MusicEdition.surface(palette))
-            DisclosureGroup("Hentet · \(library.saved.downloads.count)") {
+            MusePanel("Hentet · \(library.saved.downloads.count)", icon: "headphones") {
                 ForEach(library.saved.downloads) { track in
                     trackRow(track) { player.play(library.saved.downloads, at: library.saved.downloads.firstIndex(of: track) ?? 0) }
                 }
@@ -739,8 +994,27 @@ extension MusicView {
     }
 
     private func trackRow(_ track: MusicTrack, compact: Bool = false, play: @escaping () -> Void) -> some View {
-        HStack(spacing: 10) {
+        let illustrated = compact && palette.theme == .faded && !typeSize.isAccessibilitySize
+        let layout = illustrated ? AnyLayout(ZStackLayout(alignment: .topTrailing)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
             Button(action: play) {
+                if illustrated {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Spacer(minLength: 46)
+                        Text(track.title).font(.subheadline.bold()).lineLimit(2)
+                        Text(track.artist).font(.caption).lineLimit(1)
+                        if !track.durationLabel.isEmpty { Text(track.durationLabel).font(.caption2.monospacedDigit()) }
+                    }
+                    .foregroundStyle(.white).multilineTextAlignment(.leading)
+                    .padding(10).frame(maxWidth: .infinity, minHeight: 128, alignment: .bottomLeading)
+                    .background {
+                        MusicCover(url: track.artwork, vinylPlaceholder: true).id(track.artwork)
+                            .overlay(LinearGradient(colors: [.clear, .black.opacity(0.82), .black.opacity(0.96)],
+                                                    startPoint: .top, endPoint: .bottom))
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(palette.border) }
+                } else {
                 HStack(spacing: 10) {
                     artwork(track, size: compact ? 40 : 44)
                     VStack(alignment: .leading, spacing: 3) {
@@ -748,13 +1022,20 @@ extension MusicView {
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         Text(track.artist).font(.caption).foregroundStyle(palette.secondary)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                        if !compact && !track.durationLabel.isEmpty { Text(track.durationLabel).font(.caption.monospacedDigit()) }
+                        if (!compact || (palette.theme == .faded && typeSize.isAccessibilitySize)), !track.durationLabel.isEmpty {
+                            Text(track.durationLabel).font(.caption.monospacedDigit())
+                        }
                     }.frame(maxWidth: .infinity, alignment: .leading)
+                    if compact, palette.theme == .faded, !typeSize.isAccessibilitySize, !track.durationLabel.isEmpty {
+                        Text(track.durationLabel).font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+                            .fixedSize()
+                    }
                 }
                 .multilineTextAlignment(.leading)
                 .frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityHint("Afspiller sangen")
-            if library.downloading.contains(track.id) { ProgressView() }
+                }
+            }.buttonStyle(MusePress()).accessibilityHint("Afspiller sangen")
+            if library.downloading.contains(track.id) { ProgressView().padding(.trailing, illustrated ? 46 : 0) }
             Menu {
                 Button("Afspil", systemImage: "play.fill", action: play)
                 Button("Føj til kø", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue(track) }
@@ -774,7 +1055,8 @@ extension MusicView {
                 }
             } label: {
                 Image(systemName: "ellipsis").font(.body.bold())
-                    .foregroundStyle(palette.text).frame(width: 44, height: 44)
+                    .foregroundStyle(illustrated ? Color.white : palette.text).frame(width: 44, height: 44)
+                    .background(illustrated ? Color.black.opacity(0.7) : .clear, in: Circle())
                     .contentShape(Rectangle())
             }.accessibilityLabel("Sangvalg for " + track.title)
         }
@@ -813,7 +1095,7 @@ extension MusicView {
         searched = true
         results = []
         notice = nil
-        section = .search
+        openSection(.search)
         search = Task {
             defer { if !Task.isCancelled { searching = false } }
             do {

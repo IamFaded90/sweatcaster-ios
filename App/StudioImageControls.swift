@@ -141,18 +141,31 @@ struct StudioPCImageModelPicker: View {
     @Binding var selection: StudioPCImageModel
     let catalog: StudioPCImageCatalog
     let refresh: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private func image(_ model: StudioPCImageModel) -> Image? {
+        switch model {
+        case .realvis: MuseTool.camera.artwork
+        case .pony: MuseTool.dawn.artwork
+        case .flux2: MuseTool.sketch.artwork
+        case .flux2Adult: MuseTool.pop.artwork
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Picker("Billedmodel på PC", selection: $selection) {
+            Label("Billedmodel på PC", systemImage: "desktopcomputer").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 220 : 128), spacing: 10)], spacing: 10) {
                 ForEach(StudioPCImageModel.allCases) { model in
-                    Text(model.title + (catalog.allows(model) ? "" : " · ikke klar"))
-                        .tag(model)
-                        .disabled(!catalog.allows(model))
+                    let allowed = catalog.allows(model)
+                    Button { selection = model } label: {
+                        LumiStudioTile(title: model.title, symbol: model.isFlux ? "paintbrush" : "camera",
+                                       picture: image(model), subtitle: allowed ? nil : "Ikke klar",
+                                       height: 118, selected: selection == model)
+                    }
+                    .buttonStyle(MusePress()).disabled(!allowed)
                 }
             }
-            .pickerStyle(.menu)
-            .frame(minHeight: 44)
             if catalog.showsRetry {
                 Button("Kontrollér PC igen", systemImage: "arrow.clockwise", action: refresh)
                     .frame(minHeight: 44)
@@ -427,7 +440,9 @@ extension OfflineStudio {
                 FadedDetailText(baseImage == nil ? "Beskrivelsen sendes til din parrede PC."
                                 : "Dine valgte fotos sendes til din parrede PC, når du laver billedet.")
             }
-            if imagePromptFocused && baseImage == nil { imagePromptSuggestions }
+            if imagePromptFocused && baseImage == nil && StudioImageDraft(imagePrompt).hasSubject && studioHeightClass != .compact {
+                imagePromptSuggestions
+            }
             imageReferencePicker
             if baseImage != nil {
                 if secondBaseImage != nil || (request.supportsReferencePair && referenceMask == nil
@@ -444,12 +459,11 @@ extension OfflineStudio {
             if let blocker = imageBlocker(for: request) {
                 FadedDetailText(blocker).accessibilityAddTraits(.updatesFrequently)
             }
-            if task != nil {
-                FadedSecondaryButton("Stop billedkø", icon: "stop.fill") { stopStudioImageQueue() }
-            }
             if privateImagePC != nil {
-                FadedSecondaryButton("Åbn Video på PC", icon: "film") { openPrivateVideo() }
-                    .disabled(task != nil)
+                Button { openPrivateVideo() } label: {
+                    LumiStudioTile(title: "Åbn Video på PC", symbol: "film", picture: MusePlace.video.darkArtwork,
+                                   height: 96)
+                }.buttonStyle(MusePress()).disabled(task != nil)
             }
         }
     }
@@ -526,13 +540,12 @@ extension OfflineStudio {
     var imagePromptSuggestions: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                ForEach(["masterpiece", "cinematic", "blødt lys", "detaljeret"], id: \.self) { suggestion in
+                ForEach(["Blødt lys", "Filmisk", "Mange detaljer", "Varme farver"], id: \.self) { suggestion in
                     Button(suggestion) {
-                        let current = imagePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let combined = current.isEmpty ? suggestion : current + ", " + suggestion
+                        let combined = StudioImageDraft(imagePrompt).adding(suggestion)
                         if combined.count <= 2_000 { imagePrompt = combined }
                     }.buttonStyle(.bordered).frame(minHeight: 44)
-                        .accessibilityLabel("Tilføj \(suggestion) til prompt")
+                        .accessibilityLabel("Tilføj \(suggestion) til billedbeskrivelsen")
                 }
             }
         }.scrollIndicators(.hidden)

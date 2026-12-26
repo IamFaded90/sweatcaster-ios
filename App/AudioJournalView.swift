@@ -29,10 +29,16 @@ import UniformTypeIdentifiers
         NavigationStack {
             List {
                 Section {
-                    Text("Danske optagelser med tidskoder, rettelser og opfølgning. Lyden behandles lokalt med din hentede Whisper-model. Bliv i appen, mens den arbejder.").font(.subheadline).foregroundStyle(.secondary)
-                    Button("Importér lydfil", systemImage: "waveform.badge.plus") { player.stop(); picker = true }.frame(minHeight: 44).disabled(busy || recorder.active)
-                    Button(recorder.active ? "Stop og gem optagelsen" : "Optag en samtale", systemImage: recorder.active ? "stop.fill" : "mic") { record() }.frame(minHeight: 44).disabled(busy)
-                    Text("Højst 30 minutter pr. fil. Baggrundsskift stopper mikrofonen og gemmer det optagne stykke.").font(.caption)
+                    Text("Bliv i appen. Din hentede model laver dansk tekst på iPhone.").font(.subheadline).foregroundStyle(.secondary)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10, alignment: .top)], spacing: 10) {
+                        Button { record() } label: {
+                            MuseChoice(title: recorder.active ? "Stop og gem" : "Optag", icon: "mic")
+                        }.buttonStyle(MusePress()).disabled(busy)
+                        Button { player.stop(); picker = true } label: {
+                            MuseChoice(title: "Vælg lydfil", icon: "headphones")
+                        }.buttonStyle(MusePress()).disabled(busy || recorder.active)
+                    }
+                    Text("Maks. 30 min. Når du forlader appen, stopper og gemmes optagelsen.").font(.caption)
                     if busy { ProgressView("Arbejder…"); Button("Stop behandlingen") { operation?.cancel() }.frame(minHeight: 44) }
                     if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently) }
                 }.museRowSurface()
@@ -54,7 +60,7 @@ import UniformTypeIdentifiers
                         } else {
                             Button("Hent modeller til taleropdeling", systemImage: "arrow.down.circle") { installSpeakers() }.frame(minHeight: 44).disabled(busy || recorder.active)
                         }
-                        Text("Danskmodellen giver tidskoder pr. lydstykke på op til 25 sekunder. Flere stemmer i samme stykke markeres som ‘Flere talere’. Talermærker er forslag, som du kan rette.").font(.caption).foregroundStyle(.secondary)
+                        Text("Du kan rette talerne. Hvert uddrag er op til 25 sekunder.").font(.caption).foregroundStyle(.secondary)
                         if !selected.segments.isEmpty { ShareLink(item: selected.exportedText) { Label("Del transskription", systemImage: "square.and.arrow.up") } }
                         if hasEdits { Button("Gem rettelser", systemImage: "checkmark") { _ = saveEdits() }.frame(minHeight: 44).disabled(busy) }
                         ForEach(selected.segments) { segment in
@@ -81,7 +87,7 @@ import UniformTypeIdentifiers
                 }.museRowSurface()
                 if !pending.isEmpty {
                     Section("Optagelser der kan gendannes") {
-                        Text("Den oprindelige lyd er bevaret. Prøv at gemme den igen. Hvis optagelsen blev afbrudt brat, kan filen være ufuldstændig.").font(.caption)
+                        Text("Lyden er bevaret. Prøv at gemme igen. Filen kan være ufuldstændig.").font(.caption)
                         ForEach(pending) { recording in
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(recording.title).font(.headline)

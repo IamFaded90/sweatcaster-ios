@@ -10,18 +10,63 @@ import CryptoKit
         public let page: URL
         public let seconds: Double
         public let isSource: Bool
+        var posterURL: URL? = nil
+        /// Read only bytes already cached for a verified poster. No remote fetch or redirect.
+        @MainActor public var cachedPosterData: Data? {
+            let selected = CastLibraryBridge.selectedPosters.object(forKey: pageKey as NSString)
+            guard let url = posterURL ?? (selected as URL?),
+                  let cached = URLCache.shared.cachedResponse(for: URLRequest(url: url)),
+                  let response = cached.response as? HTTPURLResponse,
+                  response.statusCode == 200, response.url == url,
+                  response.mimeType?.lowercased().hasPrefix("image/") == true,
+                  (1...4_000_000).contains(cached.data.count) else { return nil }
+            return cached.data
+        }
+        /// A local reference, never a copy of the page's query parameters.
+        public var pageKey: String {
+            let identity = String(title.utf8.count) + ":" + title + page.absoluteString
+            return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        public var canLinkPage: Bool {
+            !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && title.count <= 270
+                && !title.contains("://") && !title.contains("\n") && FilmSiteSearch.canLinkPage(page, on: page)
+        }
+        public var shelfTitle: String {
+            let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, !clean.contains("://") else { return "Gemt filmside" }
+            guard let label = FilmSiteSearch.episodeLabel(for: page),
+                  !clean.localizedCaseInsensitiveContains(label) else { return clean }
+            return clean + " · " + label
+        }
     }
+    // Keep only an in-memory lookup for the artwork the user actually chose.
+    // No new poster request and no image URL written to the bookmark or shelf.
+    private static let selectedPosters: NSCache<NSString, NSURL> = {
+        let cache = NSCache<NSString, NSURL>()
+        cache.countLimit = 120
+        return cache
+    }()
+    static func rememberPoster(_ raw: String?, for item: Item) {
+        guard let raw, let url = URL(string: raw), url.scheme?.lowercased() == "https",
+              item.page.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              url.host?.lowercased() == item.page.host?.lowercased(),
+              (url.port ?? 443) == (item.page.port ?? 443), item.canLinkPage else { return }
+        selectedPosters.setObject(url as NSURL, forKey: item.pageKey as NSString)
+    }
+
     public static let openRequested = Notification.Name("FadedAICastOpenPage")
     public static let controlsRequested = Notification.Name("FadedAICastControls")
     public static let playbackChanged = Notification.Name("FadedAICastPlayback")
     public static let playRequested = Notification.Name("FadedAICastPlayFilm")
-    private static var pendingPlay: FilmPlaybackRequest?
-    public static func play(_ request: FilmPlaybackRequest) {
+    typealias PlayIntent = (request: FilmPlaybackRequest, onSavePage: (@MainActor (String) -> Void)?)
+    private static var pendingPlay: PlayIntent?
+    public static func play(_ request: FilmPlaybackRequest, onSavePage: (@MainActor (String) -> Void)? = nil) {
         guard !request.title.isEmpty else { return }
-        pendingPlay = request
+        pending = nil; pendingPageKey = nil; wantsControls = false
+        pendingPlay = (request, onSavePage)
         NotificationCenter.default.post(name: playRequested, object: nil)
     }
-    static func takePlay() -> FilmPlaybackRequest? { defer { pendingPlay = nil }; return pendingPlay }
+    static func takePlay() -> PlayIntent? { defer { pendingPlay = nil }; return pendingPlay }
     public struct Track: Identifiable {
         public let id: Int64
         public let subtitle: Bool
@@ -85,32 +130,85 @@ import CryptoKit
         return result.2.map { $0.text }.joined(separator: "\n")
     }
     private static var pending: URL?
-    public static func items(defaults: UserDefaults = .standard) -> [Item] {
-        let recent = defaults.data(forKey: "castbrowser.recentCasts")
+    private static var pendingPageKey: String?
+    private static func recentCasts(_ defaults: UserDefaults) -> [RecentCast] {
+        defaults.data(forKey: "castbrowser.recentCasts")
             .flatMap { try? JSONDecoder().decode([RecentCast].self, from: $0) } ?? []
+    }
+    public static func items(defaults: UserDefaults = .standard) -> [Item] {
+        var seen = Set<String>()
+        return allPages(defaults).filter { seen.insert($0.id).inserted }
+    }
+    public static func linkableItems(defaults: UserDefaults = .standard) -> [Item] {
+        var keys = Set<String>()
+        return allPages(defaults).filter { $0.canLinkPage && keys.insert($0.pageKey).inserted }
+    }
+    public static func recentItems(defaults: UserDefaults = .standard) -> [Item] {
+        var keys = Set<String>()
+        return allPages(defaults).filter { !$0.isSource && keys.insert($0.pageKey).inserted }
+    }
+    private static func allPages(_ defaults: UserDefaults) -> [Item] {
+        let recent = recentCasts(defaults)
         let bookmarks = defaults.data(forKey: "castbrowser.bookmarks")
             .flatMap { try? JSONDecoder().decode([BrowserLink].self, from: $0) } ?? []
-        var seen = Set<String>()
         var values: [Item] = []
         for item in recent {
-            if let url = checked(item.video.pageURL), seen.insert(url.absoluteString).inserted {
+            if let url = checked(item.video.pageURL) {
                 values.append(.init(id: url.absoluteString, title: item.video.title, page: url,
-                                    seconds: item.video.duration.isFinite ? max(0, item.video.duration) : 0, isSource: false))
+                                    seconds: item.video.duration.isFinite ? max(0, item.video.duration) : 0,
+                                    isSource: false, posterURL: item.video.verifiedPosterURL))
             }
         }
         for item in bookmarks {
-            if let url = checked(item.url), seen.insert(url.absoluteString).inserted {
+            if let url = checked(item.url) {
                 values.append(.init(id: url.absoluteString, title: item.title, page: url, seconds: 0, isSource: true))
             }
         }
         return values
     }
+    public static func savedItem(key: String, defaults: UserDefaults = .standard) -> Item? {
+        guard key.utf8.count == 64 else { return nil }
+        return allPages(defaults).first { $0.canLinkPage && $0.pageKey == key }
+    }
+    static func hasSavedBookmark(_ item: Item, defaults: UserDefaults = .standard) -> Bool {
+        guard item.canLinkPage, let data = defaults.data(forKey: "castbrowser.bookmarks"),
+              let bookmarks = try? JSONDecoder().decode([BrowserLink].self, from: data) else { return false }
+        return bookmarks.contains { $0.url == item.page.absoluteString && $0.title == item.title }
+    }
+    /// Only a still-present, user-selected page can be reopened. Never search by its title.
+    @discardableResult public static func openSavedPage(key: String) -> Bool {
+        guard savedItem(key: key) != nil else { return false }
+        pending = nil; pendingPlay = nil; wantsControls = false
+        pendingPageKey = key
+        NotificationCenter.default.post(name: openRequested, object: nil)
+        return true
+    }
+
+    public static func savedPageKey(forResumeID id: String) -> String? {
+        savedPageKey(forResumeID: id, defaults: .standard)
+    }
+    static func savedPageKey(forResumeID id: String, defaults: UserDefaults) -> String? {
+        guard id.hasPrefix("media-"), id.utf8.count == 70 else { return nil }
+        let matches = recentCasts(defaults).map(\.video).filter {
+            resumeKey(episode: nil, content: $0.url, title: $0.title, fallback: "") == id
+        }
+        guard matches.count == 1, let video = matches.first else { return nil }
+        return allPages(defaults).first {
+            !$0.isSource && $0.canLinkPage && $0.title == video.title && $0.page.absoluteString == video.pageURL
+        }?.pageKey
+    }
+
     public static func open(_ page: URL) {
         guard let valid = checked(page.absoluteString) else { return }
+        pendingPageKey = nil; pendingPlay = nil; wantsControls = false
         pending = valid
         NotificationCenter.default.post(name: openRequested, object: nil)
     }
-    static func takePending() -> URL? { defer { pending = nil }; return pending }
+    static func takePending() -> URL? {
+        defer { pending = nil; pendingPageKey = nil }
+        if let key = pendingPageKey { return savedItem(key: key)?.page }
+        return pending
+    }
     public static func refreshVisibility() {
         activity = nil
         if let model = activeModel { update(model) }

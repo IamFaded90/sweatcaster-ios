@@ -77,10 +77,10 @@ struct VillageSurprise: Decodable, Identifiable {
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Lad " + bot.name + " skabe noget").font(.title3.bold())
-                            Text("Agenten laver en lille aktivitet med værktøjer, når PC’en har ledig tid.")
+                            Text("Ved ledig tid kan PC’en lave en aktivitet med værktøjer.")
                             TextField("Hvad må agenten finde på?", text: $brief, axis: .vertical)
                                 .lineLimit(3...6)
-                            DisclosureGroup("Vælg de figurer, agenten må bruge") {
+                            MusePanel("Vælg de figurer, agenten må bruge", icon: "person.3.fill") {
                                 ForEach(profiles) { profile in
                                     Toggle(isOn: Binding(get: { selectedAgents.contains(profile.id) }, set: { yes in
                                         if yes { selectedAgents.insert(profile.id) } else { selectedAgents.remove(profile.id) }
@@ -218,7 +218,7 @@ struct VillageSurprise: Decodable, Identifiable {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if let checks = job.checks {
-                        DisclosureGroup("PC-kontrol") {
+                        MusePanel("PC-kontrol", icon: "desktopcomputer") {
                             ForEach(checks, id: \.self) { Label($0, systemImage: "checkmark") }
                                 .font(.caption)
                         }
@@ -627,7 +627,7 @@ struct VillageSurprise: Decodable, Identifiable {
         }
         let generations = Set(people.map(\.generation)).sorted()
         if generations.isEmpty {
-            Text("Opret en spilperson under Beboere for at starte den første generation.")
+            Text("Opret den første spilperson under Beboere.")
                 .foregroundStyle(palette.secondary)
         }
         ForEach(generations, id: \.self) { generation in
@@ -774,7 +774,7 @@ struct VillageSurprise: Decodable, Identifiable {
                         }
                     }
                     if trait == .bully {
-                        Text("En bølle kan skabe uenighed, men bliver til en spøgefugl efter to forsoninger.")
+                        Text("To forsoninger gør en bølle til en spøgefugl.")
                             .font(.footnote).foregroundStyle(palette.secondary)
                     }
                     Text("Udseende").font(.headline).accessibilityAddTraits(.isHeader)

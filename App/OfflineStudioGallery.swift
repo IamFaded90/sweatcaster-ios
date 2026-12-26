@@ -55,7 +55,7 @@ struct StudioGalleryIndex: Sendable {
     var details: [URL: StudioImageDetails] = [:]
 }
 
-private struct StudioGalleryThumbnail: View {
+struct StudioGalleryThumbnail: View {
     let file: URL
     let modified: Date?
     let fallback: Color
@@ -94,6 +94,102 @@ extension OfflineStudio {
         if privateSession { gallery } else { gallery.refreshable { await refreshPublicGallery() } }
     }
 
+    private var retentionSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: Binding(get: { privateAutoClear }, set: { enabled in
+                if enabled { confirmAutoClear = true } else { confirmKeepPrivate = true }
+            })) {
+                Label("Ryd automatisk ved lukning", systemImage: privateAutoClear ? "eraser" : "lock.shield")
+                    .font(.headline)
+            }
+            .frame(minHeight: 44)
+            Text(privateRetentionHint).font(.subheadline).foregroundStyle(palette.secondary)
+            if let privateArchiveIssue {
+                Label(privateArchiveIssue, systemImage: "exclamationmark.triangle").font(.callout)
+            }
+        }
+        .confirmationDialog("Behold indhold på denne iPhone?", isPresented: $confirmKeepPrivate, titleVisibility: .visible) {
+            Button("Behold og lås") {
+                guard canShowStudio, loaded else { return }
+                if savePrivateContinuation(enabling: true) { privateAutoClear = false }
+                resetIdleTimer()
+            }
+            Button("Annuller", role: .cancel) {}
+        } message: {
+            Text("Chat, kladder, scene, note, sendte fotos og private billeder gemmes lokalt, indtil du rydder dem. Du skal låse op igen. Midlertidige PC-job gemmes ikke.")
+        }
+        .confirmationDialog("Slå automatisk rydning til?", isPresented: $confirmAutoClear, titleVisibility: .visible) {
+            Button("Slet gemt kopi og slå til", role: .destructive) {
+                guard canShowStudio, loaded else { return }
+                if discardPrivateContinuation() { privateAutoClear = true }
+                resetIdleTimer()
+            }
+            Button("Annuller", role: .cancel) {}
+        } message: {
+            Text("Kopien på iPhone slettes nu. Den åbne samtale ryddes, når du lukker studiet eller tiden løber ud. Modeller og kopier i Fotos bevares.")
+        }
+    }
+
+    private func studioPanelTile(_ panel: StudioPanel, _ title: String, _ symbol: String, _ picture: Image?) -> some View {
+        let opened = panel == studioPanel
+        return Button {
+            if isStudioReading(.preview) { stopStudioSpeech() }
+            withAnimation(calmPanelMotion || reducePanelMotion ? nil : .easeInOut(duration: 0.18)) {
+                studioPanel = opened ? nil : panel
+            }
+        } label: {
+            LumiStudioTile(title: title, symbol: symbol, picture: picture, height: 106, selected: opened)
+        }.buttonStyle(MusePress()).accessibilityValue(opened ? "Åben" : "Lukket")
+    }
+
+    private var studioSettingsTiles: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: studioTypeSize.isAccessibilitySize ? 1 : 2)
+        return VStack(alignment: .leading, spacing: 12) {
+            if !imageOnly {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    studioPanelTile(.conversation, "Samtale", "bubble.left.and.bubble.right",
+                                    palette.isDark ? MusePlace.models.darkArtwork : MusePlace.models.artwork)
+                    studioPanelTile(.voice, "Stemme", "mic", MuseTool.mic.artwork)
+                }
+                if studioPanel == .conversation {
+                    FadedCard {
+                        if privateSession { sessionChatSettings } else { privateSettings }
+                    }
+                } else if studioPanel == .voice {
+                    FadedCard { studioVoiceSettings }
+                }
+            }
+            LazyVGrid(columns: columns, spacing: 10) {
+                studioPanelTile(.pictures, "Billeder", "photo",
+                                palette.isDark ? MusePlace.studio.darkArtwork : MusePlace.studio.artwork)
+                studioPanelTile(.storage, "Oprydning", "internaldrive", MuseTool.office.artwork)
+            }
+            if studioPanel == .pictures {
+                FadedCard { VStack(alignment: .leading, spacing: 14) { privateImageSettings } }
+            } else if studioPanel == .storage {
+                FadedCard { studioStorageSettings }
+            }
+        }
+    }
+
+    private var studioStorageSettings: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            StudioRAMStatus()
+            if privateSession {
+                FadedSecondaryButton("Ryd kun denne session", icon: "lock", role: .destructive) {
+                    panicDeletesDownloads = false
+                    confirmStudioPanic = true
+                }.disabled(task != nil)
+                FadedDetailText("Dine hentede modeller bliver på telefonen.")
+            } else if !imageOnly {
+                FadedSecondaryButton("Slet studiets indhold og modeller", icon: "trash", role: .destructive) {
+                    panicDeletesDownloads = true
+                    confirmStudioPanic = true
+                }.disabled(task != nil)
+            }
+        }
+    }
+
     var studioSettingsPage: some View {
         Group {
             if canShowStudio {
@@ -101,33 +197,17 @@ extension OfflineStudio {
                     VStack(alignment: .leading, spacing: 20) {
                         FadedCard {
                             VStack(alignment: .leading, spacing: 8) {
-                                Label(privateSession ? "Kun denne session" : "Dit studio", systemImage: "lock.shield").font(.title2.bold())
-                                Text(privateSession
-                                    ? "Samtale og noter ryddes, når sessionen slutter. Filer, du selv eksporterer, bliver på deres nye placering."
-                                    : "Tilpas din lokale samtale, stemme og baggrund ét sted.")
-                                    .font(.subheadline).foregroundStyle(palette.secondary)
-                            }
-                        }
-                        if !imageOnly {
-                            Text("Samtale og stemme").font(.headline)
-                            FadedCard {
-                                if privateSession { sessionChatSettings }
-                                else { privateSettings }
-                            }
-                        }
-                        DisclosureGroup("Billedmodel og LoRA") { privateImageSettings.padding(.top, 12) }
-                            .padding(16).fadedGlassSurface(radius: 20)
-                        DisclosureGroup("Hukommelse og oprydning") {
-                            VStack(alignment: .leading, spacing: 14) {
-                                StudioRAMStatus()
-                                if !imageOnly {
-                                    FadedSecondaryButton("Slet studiets indhold og modeller", icon: "trash", role: .destructive) {
-                                        panicDeletesDownloads = true
-                                        confirmStudioPanic = true
-                                    }.disabled(task != nil)
+                                if privateSession && !imageOnly {
+                                    retentionSettings
+                                } else {
+                                    Label(privateSession ? "Kun denne session" : "Dit studio", systemImage: "lock.shield").font(.title2.bold())
+                                    Text(privateSession ? "Midlertidige billeder ryddes ved lukning. Kopier i Fotos bevares."
+                                        : "Tilpas din lokale samtale, stemme og baggrund ét sted.")
+                                        .font(.subheadline).foregroundStyle(palette.secondary)
                                 }
-                            }.padding(.top, 12)
-                        }.padding(16).fadedGlassSurface(radius: 20)
+                            }
+                        }
+                        studioSettingsTiles
                     }.padding(16)
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -241,7 +321,7 @@ extension OfflineStudio {
                 if let first = batchImageURLs.first { selectBatchImage(first) }
             }
             pendingImageDeletion = nil
-            status = "Billedet er slettet."
+            if !keepsPrivateSession || savePrivateContinuation() { status = "Billedet er slettet." }
         } catch { AppDiagnostics.record(error); status = "Billedet kunne ikke slettes." }
     }
 
@@ -254,6 +334,7 @@ extension OfflineStudio {
     func storeImageDetails(_ details: StudioImageDetails, for file: URL) {
         if privateImages[file] != nil {
             transientDetails[file] = details
+            schedulePrivateSave()
             normalizeGalleryTag()
             rebuildGalleryCache()
             return
@@ -304,9 +385,28 @@ extension OfflineStudio {
         let files = filteredImageHistory
         let tags = cachedGalleryTags
         return LazyVStack(alignment: .leading, spacing: FadedSpacing.section) {
-            FadedSectionHeader("Billedgalleri")
+            if palette.theme == .faded {
+                HStack(spacing: 10) {
+                    Image(systemName: privateSession ? "lock.shield" : "photo.stack")
+                        .foregroundStyle(palette.cyan)
+                        .frame(width: 40, height: 40)
+                        .background(FadedBoardTheme.reflection, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityHidden(true)
+                    Text(keepsPrivateSession ? "Private billeder" : privateSession ? "Denne session" : "Dine billeder")
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    if privateSession || (galleryHasLoaded && galleryError == nil) {
+                        Text("\(files.count)").font(.subheadline.bold().monospacedDigit())
+                            .foregroundStyle(palette.cyan).padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(palette.cyan.opacity(0.13), in: Capsule())
+                            .accessibilityLabel("Antal viste billeder: \(files.count)")
+                    }
+                }
+            } else {
+                FadedSectionHeader("Billedgalleri")
+            }
             if privateSession {
-                Text("Op til 16 billeder i hukommelsen. De ældste ryddes ved pladsmangel.")
+                Text("Op til 16 billeder. De ældste ryddes ved pladsmangel.")
                     .font(.caption).foregroundStyle(palette.secondary)
             }
             if studioTypeSize.isAccessibilitySize { galleryFilterPicker.pickerStyle(.menu).frame(minHeight: 44) }
@@ -340,12 +440,17 @@ extension OfflineStudio {
                         galleryFilter = .all
                         galleryTag = ""
                     }
+                } else if palette.theme == .faded {
+                    Button { studioPage = .images } label: {
+                        LumiStudioTile(title: "Lav dit første billede", symbol: "paintpalette",
+                                       picture: MuseTool.watercolor.artwork, subtitle: "Galleriet er tomt", height: 165)
+                    }.buttonStyle(MusePress())
                 } else {
                     FadedEmptyState(icon: "photo.on.rectangle", title: "Ingen billeder endnu",
-                                    detail: "Skriv en prompt, og tryk Lav billede.", actionTitle: "Åbn Billeder") { studioPage = .images }
+                                    detail: "Beskriv motivet, og tryk Lav billede.", actionTitle: "Åbn Billeder") { studioPage = .images }
                 }
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: studioTypeSize.isAccessibilitySize ? 1 : 2),
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: studioTypeSize.isAccessibilitySize || (palette.theme == .faded && files.count == 1) ? 1 : 2),
                       alignment: .leading, spacing: 12) {
                 ForEach(files, id: \.self) { file in galleryImageCard(file).id(file) }
             }
@@ -385,6 +490,14 @@ extension OfflineStudio {
                         }
                     }
                     .clipShape(shape)
+                    .overlay(alignment: .topLeading) {
+                        if palette.theme == .faded && details.favorite {
+                            Image(systemName: "star.fill").font(.caption.bold())
+                                .foregroundStyle(.white).padding(8)
+                                .background(.black.opacity(0.65), in: Circle()).padding(6)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .overlay(alignment: .topTrailing) {
                         if selectingGalleryImages {
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
@@ -397,6 +510,7 @@ extension OfflineStudio {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(details.prompt.map { String($0.prefix(100)) } ?? "Gemt billede")
+            .accessibilityValue(details.favorite ? "Favorit" : "")
             .accessibilityAddTraits(selected ? .isSelected : [])
             Text(details.prompt.map { String($0.prefix(72)) } ?? "Gemt billede")
                 .font(.caption).foregroundStyle(palette.text).lineLimit(2)
@@ -404,6 +518,18 @@ extension OfflineStudio {
                 Text(details.tags.joined(separator: " · ")).font(.caption).foregroundStyle(palette.secondary).lineLimit(1)
             }
             if !selectingGalleryImages {
+                if palette.theme == .faded {
+                    Button { continueStudioImage(file) } label: {
+                        Label("Redigér", systemImage: "wand.and.stars")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.cyan)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(FadedBoardTheme.reflection, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(MusePress())
+                    .accessibilityHint("Brug som udgangspunkt for et nyt billede. Originalen bevares.")
+                    .disabled(task != nil || (privateSession && privateImages[file] == nil))
+                }
                 if privateSession {
                     privatePhotoButton(file)
                 } else {
@@ -416,7 +542,11 @@ extension OfflineStudio {
             }
         }
         .padding(8).background(palette.card, in: shape)
-        .overlay { shape.strokeBorder(selected ? palette.lime : palette.border).allowsHitTesting(false) }
+        .overlay {
+            shape.strokeBorder(selected ? (palette.theme == .faded ? palette.cyan : palette.lime) : palette.border,
+                               lineWidth: selected && palette.theme == .faded ? 2 : 1)
+                .allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder func publicImageActions(_ file: URL) -> some View {
@@ -480,7 +610,12 @@ extension OfflineStudio {
     }
 
     private func continueStudioImage(_ file: URL) {
-        guard let data = studioThumbnail(file, maxPixelSize: 768)?.jpegData(compressionQuality: 0.9) else { return }
+        guard sessionUnlocked, studioPhase == .active, task == nil,
+              privateSession ? privateImages[file] != nil : file.deletingLastPathComponent() == historyFolder else { return }
+        guard let data = studioThumbnail(file, maxPixelSize: 768)?.jpegData(compressionQuality: 0.9) else {
+            status = "Billedet kunne ikke åbnes til redigering."
+            return
+        }
         let photo = privateImages[file].map { StudioEditingPhoto(bytes: $0, preview: data) }
         guard acceptStudioImageDrop(data, editingPhoto: photo) else { return }
         if !privateSession { studioImageRoute = .phone }
@@ -543,6 +678,7 @@ extension OfflineStudio {
     func removeTemporaryStudioImages() {
         imageRevision = nil
         activeImageRequest = nil
+        currentImageResults.removeAll()
         imageActualRoute = ""
         imagePhase = .ready
         let identifiers = Set(privateImages.keys)

@@ -13,7 +13,7 @@ enum AgentScreenIntent {
 
     static func matches(_ text: String) -> Bool {
         let lower = text.lowercased()
-        if lower.range(of: #"\b(?:pc|computer|windows|vindue)\b"#, options: .regularExpression) != nil { return false }
+        if AgentWindowIntent.mentionsComputer(lower) { return false }
         return AgentWindowIntent.matches(text) ||
             lower.range(of: #"^(?:del|vis|åbn|start) (?:min |din |en )?(?:iphone|telefon)(?:skærm| skærm| skærmdeling)$"#,
                         options: .regularExpression) != nil
@@ -116,7 +116,7 @@ enum PhoneScreenVoiceInput: Equatable {
                     FadedCard {
                         VStack(alignment: .leading, spacing: 12) {
                             Label("Del din iPhone med " + bot.name, systemImage: "iphone").font(.title2.bold())
-                            Text("Start skærmdeling nedenfor, og gå over i den app, du vil have hjælp til. Vend tilbage for at spørge, eller slå samtale til.")
+                            Text("Start deling og åbn din app. Tal med botten, eller vend tilbage og skriv.")
                             if configuration != nil {
                                 PhoneBroadcastPicker().frame(width: 64, height: 64)
                                     .accessibilityLabel("Start iPhone-skærmdeling med FadedAI")
@@ -138,7 +138,9 @@ enum PhoneScreenVoiceInput: Equatable {
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if configuration != nil {
-                        Toggle("Tal med " + bot.name + ", mens du deler", isOn: $voice)
+                        Toggle(isOn: $voice) {
+                            MuseControlLabel(title: "Tal med " + bot.name + ", mens du deler", icon: "mic")
+                        }
                         if voice {
                             Text(asking ? "Læser skærmen…" : speakingTurn ? "Agenten svarer…" : "Mikrofonen lytter efter dit spørgsmål.")
                                 .font(.footnote)
@@ -237,9 +239,11 @@ enum PhoneScreenVoiceInput: Equatable {
                             dismiss()
                         }.disabled(loadingScreenshot)
                     }
-                    FadedSecondaryButton("Læs skærmbilledet", icon: "text.viewfinder") {
+                    Button {
                         readingScreenshot = true
-                    }.disabled(loadingScreenshot)
+                    } label: {
+                        MuseControlLabel(title: "Læs skærmbilledet", icon: "viewfinder")
+                    }.buttonStyle(MusePress()).disabled(loadingScreenshot)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }

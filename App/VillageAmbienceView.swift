@@ -127,7 +127,7 @@ import UIKit
                         }
                     }
                     if !record.history.isEmpty {
-                        DisclosureGroup("Gendan en tidligere udgave") {
+                        MusePanel("Gendan en tidligere udgave", icon: "house.lodge") {
                             ForEach(record.history.reversed()) { snapshot in
                                 Button { restore(snapshot.id) } label: {
                                     VStack(alignment: .leading) {

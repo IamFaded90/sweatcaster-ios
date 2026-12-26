@@ -72,8 +72,8 @@ struct AgentAvailabilityQuery: Sendable {
                     Text("Hvilken aftale mener du?").font(.headline)
                     ForEach(candidates.prefix(6)) { candidate in
                         Button { selectedID = candidate.id } label: {
-                            Label("\(candidate.title) · \(candidate.start.formatted(date: .abbreviated, time: candidate.allDay ? .omitted : .shortened))",
-                                  systemImage: "calendar")
+                            MuseControlLabel(title: "\(candidate.title) · \(candidate.start.formatted(date: .abbreviated, time: candidate.allDay ? .omitted : .shortened))",
+                                             icon: "calendar")
                         }
                         .frame(minHeight: 44)
                     }
@@ -186,7 +186,7 @@ struct AgentAvailabilityQuery: Sendable {
             if recent.isEmpty { Text("Du har endnu ingen sendte mails fra agentchatten at følge op på.") }
             else if api == nil { Text("Forbind PC’en for at tjekke dine Gmail-tråde.") }
             else {
-                Text("Dine seneste sendte tråde fra agentchatten").font(.headline)
+                MuseControlLabel(title: "Senest sendt fra agentchatten", icon: "envelope")
                 ForEach(recent) { turn in
                     if let link = turn.agentAction?.receiptLink {
                         Link(turn.prompt, destination: link).frame(minHeight: 44)
@@ -286,9 +286,11 @@ struct AgentAvailabilityQuery: Sendable {
         FadedCard {
             VStack(alignment: .leading, spacing: 8) {
                 if let preferred = bots.first(where: { $0.name.caseInsensitiveCompare("Adam") == .orderedSame }) ?? bots.first {
-                    FadedPrimaryButton("Giv en opgave", icon: "bubble.left.and.bubble.right") {
+                    Button {
                         route = ChatRoute(bot: preferred, taskID: nil)
-                    }
+                    } label: {
+                        MuseChoice(title: "Giv \(preferred.name) en opgave", icon: "bubble.left.and.bubble.right", height: 98)
+                    }.buttonStyle(MusePress())
                     if bots.count > 1 {
                         Menu("Vælg en agent", systemImage: "person.2") {
                             ForEach(bots) { bot in
@@ -312,7 +314,9 @@ struct AgentAvailabilityQuery: Sendable {
     @ViewBuilder private func phoneReadiness(for bot: VillageBot) -> some View {
         if PhoneModels.readyTextModel(for: bot.id).isEmpty {
             FadedDetailText("PC’en er ikke tilgængelig. Hent en lokal tekstmodel for at få chatsvar på iPhone.")
-            FadedSecondaryButton("Åbn iPhone AI", icon: "iphone") { showPhoneModels = true }
+            Button { showPhoneModels = true } label: {
+                MuseControlLabel(title: "Vælg model på iPhone", icon: "iphone")
+            }.buttonStyle(MusePress())
         } else {
             FadedDetailText("PC’en er ikke tilgængelig. Vælg iPhone i agentchatten for at bruge en lokal model.")
         }

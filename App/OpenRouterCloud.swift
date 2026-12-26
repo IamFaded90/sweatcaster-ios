@@ -169,9 +169,9 @@ enum OpenRouterCloud {
         FadedCard(accent: .green) {
             VStack(alignment: .leading, spacing: 12) {
                 Label("OpenRouter · Gratis modeller", systemImage: "cloud").font(.headline)
-                FadedDetailText("Gemma 4, North Mini Code, Nemotron Ultra, Lightning og automatisk gratisvalg. Virker med internet, også med PC’en slukket. Gratis adgang har en brugsgrænse.")
+                FadedDetailText("Gratis modeller med brugsgrænse. Kræver kun internet.")
                 if let api {
-                    Button("Forbind via denne PC") {
+                    Button {
                         busy = true
                         Task {
                             defer { busy = false }
@@ -185,12 +185,17 @@ enum OpenRouterCloud {
                                 notice = "OpenRouter er forbundet på telefonen."
                             } catch { notice = error.localizedDescription }
                         }
-                    }.disabled(busy).frame(minHeight: 44)
+                    } label: {
+                        MuseChoice(title: "Forbind via denne PC", icon: "desktopcomputer", height: 75)
+                    }.buttonStyle(MusePress()).disabled(busy)
                 }
-                Link("Åbn OpenRouter og hent nøgle", destination: URL(string: "https://openrouter.ai/settings/keys")!)
+                Link(destination: URL(string: "https://openrouter.ai/settings/keys")!) {
+                    MuseControlLabel(title: "Hent nøgle hos OpenRouter", icon: "key")
+                }
                 SecureField("OpenRouter API-nøgle", text: $key)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button(account.enabled ? "Opdatér forbindelse" : "Forbind OpenRouter") {
+                    .textFieldStyle(.fadedTask).privacySensitive()
+                FadedPrimaryButton(account.enabled ? "Opdatér forbindelse" : "Forbind OpenRouter", icon: "icloud") {
                     busy = true
                     Task {
                         defer { busy = false }

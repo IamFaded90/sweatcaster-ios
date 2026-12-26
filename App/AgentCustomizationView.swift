@@ -54,13 +54,15 @@ import PhoneAgentCore
                 FadedCard {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("Personlighed og svar").font(.headline)
-                        FadedSecondaryButton("Foreslå profil på iPhone", icon: "sparkles") {
+                        Button {
                             showProfileDraft = true
-                        }
+                        } label: {
+                            MuseChoice(title: "Foreslå profil på iPhone", icon: "pencil.line", height: 75)
+                        }.buttonStyle(MusePress())
                         TextField("Agentens rolle eller speciale", text: $specialty).textFieldStyle(.fadedTask)
                         TextField("Hvem er agenten?", text: $personality, axis: .vertical).lineLimit(4...8)
                             .textFieldStyle(.fadedTask)
-                        FadedDetailText("Personligheden bruges med op til 600 tegn i agentens instruktioner. \(personality.count)/600")
+                        FadedDetailText("\(personality.count)/600 tegn · Agenten bruger de første 600.")
                         TextField("Ansvar og grænser", text: $responsibility, axis: .vertical).lineLimit(2...5).textFieldStyle(.fadedTask)
                         Picker("Sprog", selection: $language) {
                             Text("Dansk").tag("da-DK"); Text("Engelsk").tag("en-US")
@@ -98,7 +100,9 @@ import PhoneAgentCore
                                 Text(option.name + (PhoneModels.isReady(option.id) ? "" : " · ikke hentet")).tag(option.id)
                             }
                         }
-                        Button("Modeller og hentning", systemImage: "arrow.down.circle") { showModels = true }
+                        Button { showModels = true } label: {
+                            MuseControlLabel(title: "Modeller og hentning", icon: "cpu.fill")
+                        }.buttonStyle(MusePress())
                         if source == "Auto" || source == "PC" {
                             if loading { ProgressView("Henter modeller fra PC’en…") }
                             Picker("Model på PC", selection: $pcModel) {
@@ -117,14 +121,14 @@ import PhoneAgentCore
                         Text("Stemme, viden og værktøjer").font(.headline)
                         AgentVoiceProfileCard(bot: bot, api: api)
                         NavigationLink { PhoneToolPermissionsView(owner: bot.id) } label: {
-                            Label("Værktøjer og adgang", systemImage: "slider.horizontal.3")
-                        }
+                            MuseControlLabel(title: "Værktøjer og adgang", icon: "slider.horizontal.3")
+                        }.buttonStyle(MusePress())
                         NavigationLink { TeamBotNotebook(botID: bot.id) } label: {
-                            Label("Hukommelse og skills", systemImage: "books.vertical")
-                        }
+                            MuseControlLabel(title: "Hukommelse og færdigheder", icon: "books.vertical")
+                        }.buttonStyle(MusePress())
                         NavigationLink { AgentWorkspaceView(bot: bot, api: api, model: phoneModel) } label: {
-                            Label("Arbejdsrum på iPhone", systemImage: "iphone")
-                        }
+                            MuseControlLabel(title: "Arbejdsrum på iPhone", icon: "iphone")
+                        }.buttonStyle(MusePress())
                     }
                 }
                 if let notice { FadedToast(notice, tone: .info) }
@@ -238,7 +242,7 @@ import PhoneAgentCore
                             LabeledContent("Før", value: previous)
                         }
                         if let next = changes[field] { LabeledContent("Forslag", value: next) }
-                    }
+                    }.museRowSurface()
                 }
                 if !changes.isEmpty {
                     Section {
@@ -248,7 +252,7 @@ import PhoneAgentCore
                         }
                         Text("Du kan rette teksten bagefter. Profilen ændres først, når du trykker Gem ændringer.")
                             .foregroundStyle(.secondary)
-                    }
+                    }.museRowSurface()
                 }
             }.musePageSurface()
             .navigationTitle("Profilforslag på iPhone")

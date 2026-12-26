@@ -145,7 +145,7 @@ extension AgentBuiltTool: Hashable {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(tool.description)
-                DisclosureGroup("Sådan er værktøjet afprøvet") {
+                MusePanel("Sådan er værktøjet afprøvet", icon: "terminal") {
                     ForEach(Array(tool.checks.enumerated()), id: \.offset) { _, check in
                         Label(check, systemImage: "checkmark")
                     }

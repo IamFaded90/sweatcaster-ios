@@ -143,7 +143,7 @@ struct ClaudeMemoryProvenanceView: View {
                 }
             } else {
                 Section("Hvor ved jeg det fra?") {
-                    Text("Der er endnu ikke gemt oplysninger om, hvor dette punkt kommer fra. Det gemmes automatisk, når hukommelsen udvides — den tilkobling er ikke aktiv endnu. Punktet mangler ikke data; det er bare ikke registreret her endnu.")
+                    Text("Kilden er ikke registreret her. Automatisk registrering er endnu ikke aktiv.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -202,6 +202,7 @@ enum ClaudeVerificationStore {
 /// en færdigmeldt opgave som kontrolleret eller sende den tilbage.
 /// Kræver mindst én kvittering/kilde at tjekke mod — ellers kan der ikke stemples.
 struct ClaudeVerificationView: View {
+    @Environment(\.dynamicTypeSize) private var verificationTypeSize
     @State private var book = ClaudeVerificationStore.load()
     @State private var taskKey = ""
     @State private var taskTitle = ""
@@ -213,8 +214,10 @@ struct ClaudeVerificationView: View {
     var body: some View {
         List {
             Section("Sådan virker kontrollen") {
-                Text("En opgave vises først som endeligt færdig, når den er kontrolleret mod sine kvitteringer eller kilder — af en anden bot end den, der udførte den, eller af dig. Uden kontrol står den som ”Udført — afventer kontrol”.")
-                    .font(.callout).foregroundStyle(.secondary)
+                MusePanel("Hvem kan kontrollere?", icon: "list.bullet.clipboard") {
+                    Text("Du eller en anden bot end den, der udførte opgaven, skal kontrollere kvitteringer eller kilder. Indtil da afventer opgaven kontrol.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }.museRowSurface()
             Section("Registrér kontrol") {
                 TextField("Opgavens nøgle (fx job- eller kvitterings-id)", text: $taskKey)
@@ -222,13 +225,13 @@ struct ClaudeVerificationView: View {
                 TextField("Dit navn eller bottens navn", text: $checkerName)
                 TextField("Kvitterings-id at tjekke mod", text: $receiptText)
                 TextField("Note (valgfri)", text: $note)
-                HStack {
+                let layout = verificationTypeSize >= .xxLarge ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+                layout {
                     Button { stamp(.approved) } label: {
                         Label("Godkend kontrol", systemImage: "checkmark.seal").frame(minHeight: 44)
                     }
                     .buttonStyle(.bordered)
                     .disabled(!canStamp)
-                    Spacer()
                     Button { stamp(.rejected) } label: {
                         Label("Send tilbage", systemImage: "arrow.uturn.backward").frame(minHeight: 44)
                     }
@@ -236,7 +239,7 @@ struct ClaudeVerificationView: View {
                     .disabled(!canStamp)
                 }
                 if !canStamp {
-                    Text("Udfyld opgavens navn eller nummer, titel, hvem der kontrollerer, og mindst ét bevis (fx et kvitteringsnummer). Uden noget at tjekke mod kan der ikke stemples.")
+                    Text("Udfyld opgavenøgle, titel, kontrollør og mindst ét kvitteringsnummer.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let message { Text(message).font(.caption).foregroundStyle(.secondary) }

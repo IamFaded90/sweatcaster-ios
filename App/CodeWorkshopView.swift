@@ -26,12 +26,18 @@ import WebKit
 
     var body: some View {
         VStack(alignment: .leading, spacing: FadedSpacing.m) {
-            FadedDetailText("Lokale projekter på iPhone. Filer åbnes uden at køre kode.")
+            Label("iPhone · åbner filer uden at køre kode", systemImage: "lock.shield")
+                .font(.caption).foregroundStyle(.secondary)
             if let error { FadedDetailText(error) }
             if loaded {
                 controls
                 if let project { files(in: project) }
-                else { FadedDetailText("Opret et projekt for at komme i gang."); Spacer() }
+                else {
+                    MusicPictureButton(title: "Nyt projekt", art: .office, symbol: "folder.badge.plus", height: 164) {
+                        if saveEditor() { name = ""; newProject = true }
+                    }
+                    Spacer()
+                }
             } else {
                 FadedSecondaryButton("Indlæs igen", icon: "arrow.clockwise") { openStore() }
                 Spacer()
@@ -107,10 +113,12 @@ import WebKit
             } label: { Label(project?.name ?? "Vælg projekt", systemImage: "folder") }
             .disabled(state.projects.isEmpty)
             Spacer()
-            Button {
-                guard saveEditor() else { return }
-                name = ""; newProject = true
-            } label: { Label("Nyt projekt", systemImage: "plus") }
+            if project != nil {
+                Button {
+                    guard saveEditor() else { return }
+                    name = ""; newProject = true
+                } label: { Label("Nyt projekt", systemImage: "plus").frame(minHeight: 44) }
+            }
         }
     }
 
@@ -140,8 +148,14 @@ import WebKit
                     HStack {
                         ForEach(project.tabs, id: \.self) { id in
                             if let file = project.files.first(where: { $0.id == id }) {
-                                Button(file.name) { select(id, in: project.id) }
-                                    .buttonStyle(.bordered)
+                                Button {
+                                    select(id, in: project.id)
+                                } label: {
+                                    Label(file.name, systemImage: id == project.active ? "checkmark.circle.fill" : "doc")
+                                        .font(.subheadline.weight(id == project.active ? .bold : .regular))
+                                        .padding(.horizontal, 12).frame(minHeight: 44)
+                                        .fadedGlassSurface(radius: 12, interactive: true)
+                                }.buttonStyle(MusePress())
                                     .accessibilityAddTraits(id == project.active ? .isSelected : [])
                             }
                         }
@@ -180,7 +194,18 @@ import WebKit
                 .disabled(selection == nil)
                 if !draft.utf8.elementsEqual(file.text.utf8) { FadedDetailText("Ikke gemt endnu") }
             } else {
-                FadedDetailText("Åbn en fil, eller tilføj en i menuen Filer.")
+                if project.files.isEmpty {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 10) {
+                        MusicPictureButton(title: "Ny fil", art: .feather, symbol: "doc.badge.plus", height: 110) {
+                            if saveEditor() { name = ""; newFile = true }
+                        }
+                        MusicPictureButton(title: "Importér tekstfil", art: .office, symbol: "folder", height: 110) {
+                            if saveEditor() { importProject = project.id; importing = true }
+                        }
+                    }
+                } else {
+                    FadedDetailText("Åbn en fil i menuen Filer.")
+                }
                 Spacer()
             }
         }

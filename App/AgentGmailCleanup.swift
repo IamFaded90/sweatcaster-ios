@@ -58,13 +58,13 @@ import SwiftUI
                                     VStack(alignment: .leading, spacing: 8) {
                                         Label("Her er allerede ryddeligt", systemImage: "checkmark.circle")
                                             .font(.headline)
-                                        Text("Ingen mails matchede denne søgning. Prøv en anden alder eller søgning.")
+                                        Text("Ingen resultater. Prøv en anden alder eller søgning.")
                                     }
                                 }
                             }
                             ForEach(job.messages) { mail in message(mail, in: job) }
                             if job.hasMore {
-                                Text("Gmail har flere resultater. Her vises højst 12 ad gangen, så du kan overskue dem.")
+                                Text("Flere fund i Gmail. Du ser højst 12 ad gangen.")
                                     .font(.footnote).foregroundStyle(.secondary)
                             }
                             actions(job)
@@ -127,7 +127,7 @@ import SwiftUI
             VStack(alignment: .leading, spacing: 12) {
                 Label("Find ældre reklamer og nyhedsbreve", systemImage: "tray.and.arrow.down")
                     .font(.title3.bold())
-                FadedDetailText("Søger blandt læste mails i Gmails kategori Kampagner via Wi-Fi eller mobildata. Vigtige og stjernemarkerede mails er udeladt. Vælg de mails, du vil arkivere.")
+                FadedDetailText("Kun læste kampagnemails uden stjerne eller vigtig-markering. Vælg selv, hvad du vil arkivere.")
                 Picker("Ældre end", selection: $age) {
                     ForEach(AgentPhoneGmailCleanup.Age.allCases) { value in Text(value.title).tag(value) }
                 }.disabled(phoneTask != nil)
@@ -179,7 +179,7 @@ import SwiftUI
                 FadedPrimaryButton(phoneApprovalTitle, icon: "archivebox") { phoneApprovalOpen = true }
                     .disabled(phoneSelection.isEmpty || phoneTask != nil || !phoneConnection.enabled)
             }
-            DisclosureGroup("Vis den præcise søgning") {
+            MusePanel("Vis den præcise søgning", icon: "envelope") {
                 Text(age.query).font(.footnote).textSelection(.enabled).padding(.top, 6)
             }
         }
@@ -253,7 +253,7 @@ import SwiftUI
             VStack(alignment: .leading, spacing: 12) {
                 Label("Lad \(bot.name) rydde op", systemImage: "tray.and.arrow.down")
                     .font(.title3.bold())
-                Text("Se først, hvad der bliver ryddet op. Ulæste, personlige og vigtige mails bevares.")
+                Text("Tjek listen først. Ulæste, personlige og vigtige mails bevares.")
                     .foregroundStyle(.secondary)
                 TextField("Fx nyhedsbreve ældre end 3 måneder", text: $brief, axis: .vertical)
                     .lineLimit(2...4).disabled(busy)
@@ -262,14 +262,14 @@ import SwiftUI
                     Text("Papirkurv").tag("trash")
                 }.pickerStyle(.segmented).disabled(busy)
                 if mode == "trash" {
-                    Text("Papirkurven tømmes normalt af Gmail efter 30 dage. Arkivering gemmer mailene.")
+                    Text("Arkivér for at beholde mails. Gmail tømmer normalt papirkurven efter 30 dage.")
                         .font(.footnote).foregroundStyle(.orange)
                 }
-                DisclosureGroup("Tilpas Gmail-søgningen") {
+                MusePanel("Tilpas Gmail-søgningen", icon: "slider.horizontal.3") {
                     VStack(alignment: .leading, spacing: 8) {
                         TextField("Fx category:promotions older_than:3m", text: $customQuery, axis: .vertical)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().lineLimit(2...4)
-                        Text("Tomt felt bruger din beskrivelse til at finde ældre reklamer. Agenten viser kun mails fra indbakken.")
+                        Text("Tomt felt bruger din beskrivelse. Kun indbakken gennemsøges.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }.padding(.top, 8)
                 }.disabled(busy)
@@ -286,7 +286,7 @@ import SwiftUI
                 Text(job.receipt)
                 Text("\(job.messages.count) fundet · \(job.counts["protected", default: 0]) beskyttet")
                     .font(.subheadline).foregroundStyle(.secondary)
-                DisclosureGroup("Vis den præcise søgning") {
+                MusePanel("Vis den præcise søgning", icon: "envelope") {
                     Text(job.query).font(.footnote).textSelection(.enabled).padding(.top, 6)
                 }
                 if job.state == "preview" {
@@ -349,7 +349,7 @@ import SwiftUI
 
     private var historyCard: some View {
         FadedCard {
-            DisclosureGroup("Tidligere oprydninger") {
+            MusePanel("Tidligere oprydninger", icon: "archivebox") {
                 ForEach(history) { previous in
                     Button {
                         job = previous

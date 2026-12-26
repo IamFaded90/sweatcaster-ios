@@ -265,7 +265,9 @@ extension View {
                 }
                 if chatDocument != nil {
                     Section {
-                        Button("Fang noter og opfølgning", systemImage: "square.and.pencil") { showingCapture = true }
+                        Button { showingCapture = true } label: {
+                            MuseControlLabel(title: "Noter og opfølgning", icon: "pencil")
+                        }.buttonStyle(MusePress())
                     }
                 }
                 if item.kind == .pdf {

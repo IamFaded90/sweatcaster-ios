@@ -46,6 +46,7 @@ import UIKit
     }
     @Environment(\.dismiss) var dismiss
     @Environment(\.fadedPalette) var palette
+    @Environment(\.dynamicTypeSize) private var greetingSize
     @Environment(\.scenePhase) var phase
     @AppStorage(AppStorageKeys.phoneModel) var preferredModel = "apple"
     @AppStorage var rememberedModel: String
@@ -233,6 +234,30 @@ import UIKit
         }
     }
 
+    private var agentWelcomeActions: some View {
+        let layout = greetingSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            Button { interactiveTool = .dayPlan } label: {
+                agentShortcutCover("Min dag", artwork: MuseTool.dawn.artwork)
+            }
+            Button { interactiveTool = .songStudio(SongDraft()) } label: {
+                agentShortcutCover("Lav sang", artwork: MuseTool.mic.artwork)
+            }
+        }
+        .buttonStyle(MusePress()).disabled(running != nil)
+    }
+
+    private func agentShortcutCover(_ title: String, artwork: Image?) -> some View {
+        VStack(spacing: 0) {
+            if let artwork { MuseThumbnail(image: artwork, height: 96, radius: 0) }
+            Text(title).font(.headline).foregroundStyle(palette.text)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .background(palette.card)
+        .clipShape(.rect(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.border) }
+    }
+
     private var conversationScroll: some View {
         ScrollViewReader { scroll in
             ScrollView {
@@ -247,12 +272,14 @@ import UIKit
                     }
                     if turns.isEmpty && gmailCheck == nil && !composerFocused {
                         VStack(spacing: 12) {
-                            FadedArtwork(.mark).frame(width: 26, height: 28)
+                            VillageBotAvatar(bot: bot, size: 62, radius: 31).accessibilityHidden(true)
                             Text("Tal med " + bot.name).font(.title2.bold())
-                            FadedDetailText("Din agent · din samtale. Skriv nedenfor for at begynde.")
-                            if keepHistory { agentActionShortcuts }
+                            if keepHistory {
+                                agentWelcomeActions
+                                agentActionShortcuts
+                            }
                         }
-                        .frame(maxWidth: .infinity).padding(.vertical, 32)
+                        .frame(maxWidth: .infinity).padding(.vertical, 16)
                     }
                     if let gmailCheck, gmailCheck.afterTurn == nil { gmailCard(gmailCheck) }
                     journalTurns

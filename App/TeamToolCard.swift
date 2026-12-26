@@ -141,7 +141,17 @@ enum TeamActionPanel: String, Identifiable {
                     AgentMailReminderCard(api: api, prompt: prompt, requestID: id, botName: bot.name) { finish(.init($0)) }
                 case .followups: AgentFollowupList(api: api)
                 case .panel(let item):
-                    Button(item.rawValue) { panel = item }.buttonStyle(.borderedProminent)
+                    let icon: String = switch item {
+                    case .appointmentChange: "clock"
+                    case .gmailCleanup: "envelope.fill"
+                    case .pcRepair: "display"
+                    case .projectRepair: "curlybraces"
+                    case .room: "house"
+                    case .casework: "list.bullet.clipboard"
+                    }
+                    Button { panel = item } label: {
+                        MuseChoice(title: item.rawValue, icon: icon, height: 82)
+                    }.buttonStyle(MusePress())
                 case .unavailable:
                     Text("Holdchat har endnu intet værktøj til den handling.").foregroundStyle(.secondary)
                 }

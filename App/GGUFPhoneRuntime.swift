@@ -16,6 +16,8 @@ struct GGUFPhoneModel: Identifiable, Sendable {
     var format: Format = .gguf
     var id: String { format == .swiftletHeretic35 ? "swiftlet:heretic35" : Self.prefix + uuid.uuidString.lowercased() }
     var name: String {
+        if uuid == GGUFHub.liquidFolder { return "LFM2.5 8B-A1B" }
+        if uuid == GGUFHub.gemmaFolder { return "Gemma 4 E4B · tekst" }
         if format == .swiftletHeretic35 { return "Qwen3.6 35B A3B · Heretic (MoE)" }
         if isQwenHauhau { return Qwen35HauhauCS.name }
         if isDolphin8B { return Dolphin8B.name }
@@ -38,9 +40,12 @@ struct GGUFPhoneModel: Identifiable, Sendable {
         return PhoneMemoryBudget.ggufRequiredMiB(bytes: bytes, filename: url.lastPathComponent, taskMode: taskMode)
     }
     var contextWindow: UInt32 {
+        if isTrialModel { return 4_096 }
         if isQwenHauhau { return Qwen35HauhauCS.contextTokens }
         return OfflineAgentModels.matches(self) ? 4_096 : 2_048
     }
+
+    var isTrialModel: Bool { uuid == GGUFHub.liquidFolder || uuid == GGUFHub.gemmaFolder }
 
     func chatPrompt(from formatted: String) -> String {
         if isQwenHauhau || usesCompactQwenProfile { return Qwen35HauhauCS.nonThinkingPrompt(formatted) }
@@ -503,6 +508,7 @@ enum GGUFPhoneRuntime {
         let q8Requested: Bool
         let retried: Bool
         let reusedWeights: Bool
+        var usedTokens: Int? = nil
     }
 
     private static func profileKey(_ id: String) -> String { "GGUF.Runtime.v1." + id }
@@ -742,8 +748,7 @@ enum GGUFPhoneRuntime {
             contextParameters.n_batch = Profile.batchTokens
             contextParameters.n_ubatch = Profile.batchTokens
         }
-        let system = ProcessInfo.processInfo
-        let conserve = hauhau && (system.isLowPowerModeEnabled || system.thermalState == .serious)
+        let conserve = LocalCompute.economical
         contextParameters.n_threads = conserve ? 2 : 4
         contextParameters.n_threads_batch = contextParameters.n_threads
         var fittedMessages = messages
@@ -753,9 +758,18 @@ enum GGUFPhoneRuntime {
         var pressure = PhoneModels.ChatExchange.ContextPressure()
         while true {
             try Task.checkCancellation()
-            let slots = compact ? fittedMessages.enumerated().map { Message($0.element.role, PhoneObjectFormat.marker($0.offset)) } : fittedMessages
-            formatted = file.chatPrompt(from: try format(slots, model: model))
-            guard let parts = PhoneObjectFormat.parts(formatted, contents: compact ? fittedMessages.map(\.text) : [])
+            let isolate = compact || file.isTrialModel
+            let slots = isolate ? fittedMessages.enumerated().map { Message($0.element.role, PhoneObjectFormat.marker($0.offset)) } : fittedMessages
+            if file.uuid == GGUFHub.gemmaFolder {
+                // b8668 only formats the older Gemma protocol. Tokenization adds BOS.
+                formatted = slots.map { message in
+                    let role = message.role == "assistant" ? "model" : message.role
+                    return "<|turn>\(role)\n\(message.text)<turn|>\n"
+                }.joined() + "<|turn>model\n"
+            } else {
+                formatted = file.chatPrompt(from: try format(slots, model: model))
+            }
+            guard let parts = PhoneObjectFormat.parts(formatted, contents: isolate ? fittedMessages.map(\.text) : [])
             else { throw Failure.unsupportedModel }
             tokenCount = tokens.withUnsafeMutableBufferPointer { buffer -> Int32 in
                 var used = 0
@@ -867,8 +881,8 @@ enum GGUFPhoneRuntime {
         let planGrammar = PhonePlanGrammar.select(xxs: adaptive, task: taskContext, structured: objectReply,
             instructions: messages.first?.role == "system" ? messages.first?.text : nil,
             prompt: messages.last?.text ?? "")
-        let sampler = try makeSampler(conversation: compact || OfflineAgentModels.matches(file) || file.isQwenHauhau || file.isDolphin8B,
-                                      objectVocabulary: compact && objectReply ? vocabulary : nil,
+        let sampler = try makeSampler(conversation: compact || file.isTrialModel || OfflineAgentModels.matches(file) || file.isQwenHauhau || file.isDolphin8B,
+                                      objectVocabulary: (compact || file.isTrialModel) && objectReply ? vocabulary : nil,
                                       objectGrammar: planGrammar ?? PhoneObjectFormat.grammar,
                                       temperature: Profile.temperature(structured: adaptive && objectReply))
         defer { llama_sampler_free(sampler) }
@@ -934,7 +948,8 @@ enum GGUFPhoneRuntime {
             firstToken: delay, tokensPerSecond: speed,
             sampledPeakMiB: samples.peak.map { $0 / 1_048_576 }, minimumHeadroomMiB: samples.minimumRoom / 1_048_576,
             contextTokens: contextParameters.n_ctx, batchTokens: contextParameters.n_batch,
-            gpuLayerRequest: gpuLayers, q8Requested: useQ8, retried: retried, reusedWeights: reusedWeights)
+            gpuLayerRequest: gpuLayers, q8Requested: useQ8, retried: retried, reusedWeights: reusedWeights,
+            usedTokens: Int(tokenCount) + generated)
         return Report(firstToken: delay, tokensPerSecond: speed,
                       footprint: samples.peak, reply: reply,
                       tokenUsage: PhoneInferenceTokenUsage(totalInput: Int(tokenCount), cachedRead: prefix.cachedRead,

@@ -84,7 +84,7 @@ struct ClaudeGuidedErrorView: View {
                     .buttonStyle(.bordered)
             }
             if let technical = error.technicalDetail, !technical.isEmpty {
-                DisclosureGroup("Tekniske detaljer") {
+                MusePanel("Tekniske detaljer", icon: "terminal") {
                     Text(technical)
                         .font(.caption)
                         .foregroundStyle(.secondary)

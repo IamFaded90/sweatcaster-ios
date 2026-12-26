@@ -178,12 +178,13 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
             if let api {
                 NavigationLink {
                     AgentBuiltTools(api: api, initialBrief: brief)
-                } label: { Label("Byg et værktøj til dine filer", systemImage: "hammer") }
+                } label: { MuseControlLabel(title: "Byg et filværktøj", icon: "hammer") }
             }
-            FadedDetailText("Bed fx om en pakkeliste med en tjeklisteknap. Du kan gennemgå forslaget før installation.")
+            FadedDetailText("Fx en pakkeliste med afkrydsning. Du godkender før installation.")
             TextField("Hvad skal din tilføjelse gøre?", text: $brief, axis: .vertical)
                 .lineLimit(2...5).textFieldStyle(.fadedTask)
-            Button("Lav forslag", systemImage: "sparkles", action: generate)
+            Button(action: generate) { MuseControlLabel(title: "Lav forslag", icon: "sparkles") }
+                .buttonStyle(MusePress())
                 .frame(minHeight: 44)
                 .disabled(working != nil || !(1...800).contains(brief.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count))
         }.museRowSurface()
@@ -197,7 +198,8 @@ struct CodeAddOn: Codable, Identifiable, Sendable {
                 .accessibilityLabel("Link til et GitHub-projekt")
             Toggle("Hent en lokal webpakke", isOn: $localGitHubPackage)
                 .disabled(working != nil)
-            Button("Hent fra GitHub", systemImage: "square.and.arrow.down", action: findGitHubAddOn)
+            Button(action: findGitHubAddOn) { MuseControlLabel(title: "Hent fra GitHub", icon: "terminal") }
+                .buttonStyle(MusePress())
                 .frame(minHeight: 44)
                 .disabled(working != nil || !gitHubLink.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("https://"))
         }.museRowSurface()
@@ -331,7 +333,7 @@ struct CodeAddOnDetail: View {
                         Label(source.repo, systemImage: "arrow.up.right.square").frame(minHeight: 44)
                     }
                     if source.kind == .staticFiles {
-                        FadedDetailText("FadedAI åbner pakken fra en lokal kopi. Webværktøjer, der kræver netadgang, skal åbnes som udgivne websider.")
+                        FadedDetailText("Kopien er lokal. Netværktøjer skal åbnes på en udgivet webside.")
                     }
                 }.museRowSurface()
             }

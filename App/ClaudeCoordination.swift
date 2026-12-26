@@ -55,8 +55,10 @@ struct ClaudeHandoffInboxView: View {
     var body: some View {
         List {
             Section("Sådan virker det") {
-                Text("Når en bot afleverer et delresultat til en anden, sker det som en overdragelse med opgave, resultat, beviser og åbne spørgsmål. Modtageren tjekker overdragelsen mod den aktuelle samtale, før den bruges — dine nyeste beslutninger vinder altid over en ældre overdragelse.")
-                    .font(.callout).foregroundStyle(.secondary)
+                MusePanel("Hvad er en overdragelse?", icon: "person.2") {
+                    Text("En bot giver en anden bot en opgave med resultat, beviser og åbne spørgsmål. Tjek, at det stadig passer med dine seneste valg.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if saveFailed {
                     Text("Den sidste beslutning kunne ikke gemmes på enheden. Overdragelsen kan derfor stå som ventende igen, næste gang du åbner listen.")
                         .font(.caption).foregroundStyle(.orange)
@@ -195,7 +197,9 @@ struct ClaudeGoalListView: View {
             Section("Nyt mål") {
                 TextField("Hvad vil du nå?", text: $newTitle)
                 TextField("Hvem ejer det? (dig eller en bot)", text: $newOwner)
-                Button("Opret mål", systemImage: "target") { create() }
+                Button { create() } label: {
+                    MuseChoice(title: "Opret mål", icon: "pencil.line", height: 75)
+                }.buttonStyle(MusePress())
                     .disabled(newTitle.trimmingCharacters(in: .whitespaces).isEmpty)
                 if saveFailed {
                     Text("Den sidste ændring kunne ikke gemmes på enheden. Den gælder kun, til appen lukkes.")
@@ -204,7 +208,7 @@ struct ClaudeGoalListView: View {
             }.museRowSurface()
             Section("Aktive mål") {
                 if book.active.isEmpty {
-                    Text("Ingen aktive mål. Mål bor her — ikke kun i chatten — så de kan følges over tid.")
+                    Text("Ingen aktive mål endnu.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(book.active) { goal in
@@ -221,7 +225,7 @@ struct ClaudeGoalListView: View {
                         }
                         HStack {
                             TextField("Ny fremdrift…", text: binding(for: goal.id, kind: "progress", in: $progressText))
-                            Button("Log") {
+                            Button("Gem trin") {
                                 let text = (progressText[goal.id] ?? "").trimmingCharacters(in: .whitespaces)
                                 guard !text.isEmpty else { return }
                                 // Ryd feltet (og kladden) først: Et dobbelttryk
@@ -231,6 +235,7 @@ struct ClaudeGoalListView: View {
                                 book.addProgress(goalID: goal.id, text: text, evidenceRef: nil)
                                 saveFailed = !ClaudeGoalStore.save(book)
                             }
+                            .buttonStyle(.borderless).frame(minHeight: 44)
                             .disabled((progressText[goal.id] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
                         }
                         .font(.callout)
@@ -245,6 +250,7 @@ struct ClaudeGoalListView: View {
                                     saveFailed = !ClaudeGoalStore.save(book)
                                 }
                             }
+                            .buttonStyle(.borderless).frame(minHeight: 44)
                             .disabled((evidenceText[goal.id] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
                         }
                         .font(.callout)
@@ -252,7 +258,7 @@ struct ClaudeGoalListView: View {
                             book.abandon(goalID: goal.id)
                             saveFailed = !ClaudeGoalStore.save(book)
                         }
-                        .font(.caption)
+                        .buttonStyle(.borderless).font(.callout).frame(minHeight: 44)
                     }
                     .padding(.vertical, 2)
                 }

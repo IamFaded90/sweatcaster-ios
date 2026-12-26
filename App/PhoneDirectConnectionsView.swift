@@ -37,18 +37,18 @@ import SwiftUI
                                 PhoneDirectConnectionsView(serviceID:item.id)
                             } label: {
                                 VStack(alignment:.leading,spacing:4) {
-                                    Text(item.title).font(.headline)
+                                    MuseControlLabel(title: item.title, icon: illustration(item))
                                     if let time = store.checkedAt(item.id) {
                                         Text("Senest læst " + time.formatted()).font(.caption).foregroundStyle(.secondary)
                                     } else { Text(item.purpose).font(.caption).foregroundStyle(.secondary) }
                                 }
                             }
                         }
-                    }
+                    }.museRowSurface()
                 }
                 Section("Egne forbindelser") {
-                    NavigationLink("MCP-server via HTTPS") { PhoneDirectConnectionsView(serviceID:"mcp") }
-                }
+                    MuseRoute("MCP-server via HTTPS", icon: "network") { PhoneDirectConnectionsView(serviceID:"mcp") }
+                }.museRowSurface()
             } else {
                 if let service { setup(service) } else { serverForm }
                 if operation != nil {
@@ -56,13 +56,13 @@ import SwiftUI
                 }
                 if !output.isEmpty {
                     Section(failure ? "Kræver hjælp" : "Resultat") {
-                        Text(verbatim:output).font(.callout).textSelection(.enabled)
+                        Text(verbatim:output).font(.callout).textSelection(.enabled).privacySensitive()
                         Button("Luk resultat") { output = "" }
                     }
                 }
                 ForEach(visible) { row in account(row) }
                 if let service, service != .gmail, !visible.isEmpty {
-                    NavigationLink("Adgang pr. AI") { AgentConnectionPermissionsView(serviceID:service.id) }
+                    MuseRoute("Adgang pr. AI", icon: "lock.shield") { AgentConnectionPermissionsView(serviceID:service.id) }
                 }
             }
         }
@@ -84,17 +84,34 @@ import SwiftUI
         }
     }
 
+    private func illustration(_ item: DirectRead) -> String {
+        switch item {
+        case .gmail, .outlook: "envelope.fill"
+        case .googlecontacts: "person.2"
+        case .googlecalendar, .microsoftcalendar: "calendar"
+        case .googledrive, .onedrive: "icloud"
+        case .googledocs: "doc"
+        case .googlesheets: "square.grid.2x2"
+        case .googleslides: "photo.stack"
+        case .googletasks: "list.bullet.clipboard"
+        case .googlechat: "bubble.left"
+        }
+    }
+
     private func setup(_ item: DirectRead) -> some View {
         Section {
             Text(item.purpose)
             TextField("Offentligt klient-id til iOS",text:$client)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button(visible.isEmpty ? "Forbind og kontrollér" : "Tilføj konto eller log ind igen",systemImage:"person.badge.key") {
+            FadedDetailText("Kræver et registreret klient-id og den relevante API hos udbyderen. Indtast aldrig en klienthemmelighed her. Nyt login på samme konto erstatter forbindelsen og nulstiller AI-adgangen.")
+            Button {
                 run {
                     try await store.signIn(item, client:client.trimmingCharacters(in:.whitespacesAndNewlines))
                     return "Læseadgangen er kontrolleret. Du vælger adgangen for hver AI separat."
                 }
-            }.disabled(operation != nil || client.isEmpty)
+            } label: {
+                MuseControlLabel(title: visible.isEmpty ? "Forbind og kontrollér" : "Tilføj konto eller log ind igen", icon: illustration(item))
+            }.buttonStyle(MusePress()).disabled(operation != nil || client.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             if item.microsoft {
                 Link("Registrér mobilapp hos Microsoft",destination:URL(string:"https://entra.microsoft.com/")!)
                 Text("Returadresse  fadedai://oauth/microsoft").font(.caption).textSelection(.enabled)
@@ -102,9 +119,7 @@ import SwiftUI
                 Link("Opsæt iOS-klient hos Google",destination:URL(string:"https://console.cloud.google.com/auth/clients")!)
                 Text("App-id  " + (Bundle.main.bundleIdentifier ?? "")).font(.caption).textSelection(.enabled)
             }
-        } header: { Text("Direkte uden PC") } footer: {
-            Text("Kræver et registreret klient-id og den relevante API hos udbyderen. Indtast aldrig en klienthemmelighed her. Nyt login på samme konto erstatter forbindelsen og nulstiller AI-adgangen.")
-        }
+        } header: { Text("Direkte uden PC") }.museRowSurface()
         .onAppear {
             if client.isEmpty { client = store.accounts.first(where: {DirectRead(rawValue:$0.service)?.microsoft == item.microsoft})?.client ?? "" }
         }
@@ -116,22 +131,23 @@ import SwiftUI
                 .autocorrectionDisabled().disabled(!suggestedURL.isEmpty)
             SecureField("Personligt Bearer-token, hvis krævet",text:$secret)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button("Kontrollér og gem server",systemImage:"network") {
+            FadedDetailText("Brug kun en betroet HTTPS-server uden nøgler i URL’en. Kræver offentlig adgang eller et Bearer-token udstedt til netop denne server. Samme adresse erstatter den tidligere adgang.")
+            Button {
                 let key = secret
                 secret = ""
                 run {
                     try await store.addServer(endpoint, secret:key)
                     return "Værktøjslisten blev hentet. Hvert kald kræver dit ja."
                 }
-            }.disabled(operation != nil || PhoneConnectionRules.server(endpoint) == nil)
-        } footer: {
-            Text("Brug kun en betroet HTTPS-server uden nøgler i URL’en. Kræver offentlig adgang eller et Bearer-token udstedt til netop denne server. Samme adresse erstatter den tidligere adgang.")
-        }
+            } label: {
+                MuseControlLabel(title: "Kontrollér og gem server", icon: "network")
+            }.buttonStyle(MusePress()).disabled(operation != nil || PhoneConnectionRules.server(endpoint) == nil)
+        }.museRowSurface()
     }
 
     private func account(_ row: PhoneDirectAccount) -> some View {
         Section {
-            Label(row.label, systemImage:"person.crop.circle")
+            Label(row.label, systemImage:"person.crop.circle").privacySensitive()
             if let endpoint = row.endpoint { Text(verbatim:endpoint).font(.caption).textSelection(.enabled) }
             if let checked = row.checked { Text("Senest kontrolleret " + checked.formatted()).font(.footnote) }
             else { Label("Kræver ny kontrol",systemImage:"exclamationmark.triangle") }
@@ -139,14 +155,14 @@ import SwiftUI
                 run { try await store.read(row) }
             }
             if !row.tools.isEmpty {
-                DisclosureGroup("Værktøjer · \(row.tools.count)") {
+                MusePanel("Værktøjer · \(row.tools.count)", icon: "dial.medium") {
                     ForEach(row.tools,id:\.self) { name in
                         Button(name) { invocation = Invocation(row:row,name:name) }
                     }
                 }
             }
             Button("Fjern fra iPhone",role:.destructive) { removing = row }
-        }.disabled(operation != nil)
+        }.museRowSurface().disabled(operation != nil)
     }
 
     private func run(_ action: @escaping @MainActor () async throws -> String) {

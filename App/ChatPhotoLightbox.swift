@@ -11,6 +11,20 @@ struct ChatZoomPhoto: View {
     var body: some View {
         Button { expanded = true } label: {
             Image(uiImage: image).resizable().scaledToFit().clipShape(.rect(cornerRadius: 12))
+                .overlay(alignment: .bottomTrailing) {
+                    if palette.isDark {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption.bold()).foregroundStyle(.white).frame(width: 32, height: 32)
+                            .background(.black.opacity(0.64), in: Circle()).padding(8)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .overlay {
+                    if palette.isDark {
+                        RoundedRectangle(cornerRadius: 12).strokeBorder(palette.cyan.opacity(0.4))
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
         }.buttonStyle(.plain).accessibilityLabel(title + " · åbn i fuld skærm")
             .fullScreenCover(isPresented: $expanded) {
                 NavigationStack {

@@ -71,7 +71,7 @@ import UniformTypeIdentifiers
                     }
                     .disabled(bots.count >= 10 || testing)
                     .listRowBackground(palette.card)
-                    DisclosureGroup("Gemte bots · \(bots.count) af 10") {
+                    MusePanel("Gemte bots · \(bots.count) af 10", icon: "person.3.fill") {
                         ForEach(bots) { bot in Button(bot.name) { selectDraft(bot) } }
                         Button("Ny bot") { selectDraft(VillageBot()) }.disabled(bots.count >= 10)
                         Button("Importér agentskabelon") { importing = true }.disabled(bots.count >= 10 || testing)

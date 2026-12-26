@@ -104,13 +104,14 @@ extension ChatView {
                     if let value {
                         Label(value, systemImage: "checkmark.circle")
                     } else {
-                        Text("Prøv “Svar kort”, “Svar i punktform”, “Svar på dansk” eller “Svar uden emojis”.")
+                        Text("Fx “Svar kort på dansk”.")
                             .foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text("Kun hos " + ownerLabel)
+                    MuseControlLabel(title: "Kun hos " + ownerLabel, icon: "pencil")
+                        .textCase(nil)
                 } footer: {
-                    Text("Gem ét ønske om sproget eller stilen. Det erstatter et tidligere ønske om samme emne. Andre AI’er påvirkes ikke.")
+                    Text("Erstatter kun denne bots tidligere ønske om samme emne.")
                 }.museRowSurface()
             }.musePageSurface()
             .navigationTitle("Redigér ønske")

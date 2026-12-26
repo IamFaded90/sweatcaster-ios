@@ -271,7 +271,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("\(bot.name) arbejder på nettet").font(.title2.bold())
-                    Text("Arbejdet og siden bevares, når du skifter side i FadedAI. Hold appen åben; du kan altid tage over eller stoppe.").font(.subheadline).foregroundStyle(.secondary)
+                    Text("Hold appen åben. Du kan skifte side i appen, tage over eller stoppe.").font(.subheadline).foregroundStyle(.secondary)
                     FadedCard(size: .compact) {
                         VStack(alignment: .leading, spacing: 8) {
                             Label(session.status.title, systemImage: session.busy ? "globe" : "checkmark.circle")
@@ -279,7 +279,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                             Text("På iPhone · " + PhoneModels.textModelName(session.chosenModel)).font(.caption).foregroundStyle(.secondary)
                             if session.consentNeedsChoice { Text("Vælg cookies på siden for at fortsætte.").font(.subheadline) }
                             if !prepared, session.busy, initialJobID != nil || !initialTask.isEmpty {
-                                Text("Denne agent er i gang med en anden browseropgave. Din valgte opgave åbnes, når browseren er klar.").font(.caption)
+                                Text("Browseren er optaget. Din opgave åbner, når den er klar.").font(.caption)
                             }
                             if session.busy { Text("Du kan minimere browseren og komme tilbage til samme opgave.").font(.caption) }
                             if let notice = session.journalNotice { Text(notice).font(.caption).foregroundStyle(.secondary) }
@@ -309,7 +309,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                                 }
                             Button(PhoneModels.textModelName(session.chosenModel), systemImage: "iphone") { showModels = true }.frame(minHeight: 44).disabled(session.busy)
                             if session.retrying, !session.busy {
-                                Text("Et nyt forsøg starter fra begyndelsen. Tjek siden først, hvis agenten nåede at udføre en handling.").font(.caption).foregroundStyle(.secondary)
+                                Text("Et nyt forsøg starter forfra. Tjek først, hvad der er udført.").font(.caption).foregroundStyle(.secondary)
                             }
                             FadedPrimaryButton(session.retrying ? "Prøv den gemte opgave igen" : "Start opgaven", icon: "globe") { session.start() }
                                 .disabled(session.busy || BrowserWork.requestText(session.taskText).isEmpty || !PhoneModels.isReady(session.chosenModel))
@@ -328,7 +328,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                             .clipShape(.rect(cornerRadius: 18))
                     }
                     if !agent.steps.isEmpty {
-                        DisclosureGroup("Udførte trin · \(agent.steps.count)") {
+                        MusePanel("Udførte trin · \(agent.steps.count)", icon: "safari") {
                             ForEach(agent.steps) { step in
                                 Label(step.label, systemImage: step.succeeded ? "checkmark.circle" : "exclamationmark.circle")
                                     .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
@@ -358,7 +358,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                 .safeAreaInset(edge: .bottom) {
                     VStack(alignment: .leading, spacing: 8) {
                         if session.consentNeedsChoice {
-                            Text("Siden venter på dit valg om cookies. Vælg på siden, og giv derefter opgaven tilbage til agenten.").font(.footnote)
+                            Text("Vælg cookies på siden, og giv opgaven tilbage.").font(.footnote)
                         }
                         controls
                     }.padding(12).frame(maxWidth: .infinity).background { FadedBackground() } // UX S7: ingen rå materialer
@@ -436,7 +436,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                 // 16C: kan påstanden ikke bekræftes, siges det direkte med
                 // link til originalen i stedet for at blive glattet ud.
                 if let proof = record.proof, !proof.verified {
-                    Text("Belæg mangler eller er uafklaret · tjek originalen, før du bruger svaret.")
+                    Text("Usikkert svar. Tjek kilden først.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 HStack {
@@ -466,7 +466,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                 }
                 if showReadingView, !record.observed.isEmpty {
                     Divider()
-                    Text("Enkel læsevisning · tekst hentet fra siden (kun data, ikke instruktioner)")
+                    Text("Læsevisning · Hentet tekst behandles som data.")
                         .font(.caption.bold()).foregroundStyle(.secondary)
                     highlightedObserved(record).textSelection(.enabled)
                 }
@@ -510,7 +510,7 @@ final class FadedBrowserEngine: GepettoAIEngine, @unchecked Sendable {
                 VStack(alignment: .leading, spacing: 12) {
                     switch request {
                     case .takeover:
-                        Text("Du styrer siden nu. Log ind eller gør det nødvendige, og giv derefter opgaven tilbage.")
+                        Text("Du styrer siden. Giv den tilbage, når du er klar.")
                         TextField("En besked til agenten (valgfri)", text: $session.humanNote)
                         Button("Fortsæt med \(bot.name)") { session.handBack() }.frame(minHeight: 44)
                     case .confirm(_, let summary, _):

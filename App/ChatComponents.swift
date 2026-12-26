@@ -504,24 +504,28 @@ extension ChatView {
 
     var chatWelcome: some View {
         VStack(spacing: FadedSpacing.m) {
+            if palette.isNormal {
+                MusePose.phone.image.resizable().scaledToFit()
+                    .frame(height: chatTypeSize.isAccessibilitySize ? 94 : 150)
+                    .accessibilityHidden(true)
+            }
             Text("Hvad skal vi finde på?")
-                .font(FadedTypography.title)
+                .font(palette.theme == .day ? .system(.title2, design: .serif, weight: .bold) : FadedTypography.title)
                 .foregroundStyle(palette.text)
+                .frame(maxWidth: .infinity, alignment: palette.theme == .faded ? .leading : .center)
                 .accessibilityAddTraits(.isHeader)
-            Text("Stil et spørgsmål, skriv en kladde, eller få hjælp til noget i hverdagen.")
-                .font(.subheadline)
-                .foregroundStyle(palette.secondary)
             if let openDestination {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        Button("Lav en sang", systemImage: "music.note") { showSongStudio = true }
-                        Button("Find en film", systemImage: "play.rectangle") { openDestination(.film) }
+                let layout = chatTypeSize.isAccessibilitySize || palette.theme == .faded
+                    ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    welcomeShortcut("Lav en sang", symbol: "music.note", artwork: MuseTool.mic.artwork) {
+                        showSongStudio = true
                     }
-                    VStack(spacing: 12) {
-                        Button("Lav en sang", systemImage: "music.note") { showSongStudio = true }
-                        Button("Find en film", systemImage: "play.rectangle") { openDestination(.film) }
+                    welcomeShortcut("Find en film", symbol: "play.rectangle",
+                                    artwork: palette.isDark ? MusePlace.cinema.darkArtwork : MusePlace.cinema.artwork) {
+                        openDestination(.film)
                     }
-                }.buttonStyle(FadedButtonStyle(kind: .secondary)).controlSize(.large)
+                }
             }
             if draft.isEmpty && stagedPhoto == nil && attachedNote == nil && attachedQuote == nil {
                 chatSuggestions
@@ -529,7 +533,43 @@ extension ChatView {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, FadedSpacing.xl)
+        .padding(.vertical, FadedSpacing.m)
+    }
+
+    private func welcomeShortcut(_ title: String, symbol: String, artwork: Image?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if palette.theme == .faded, let artwork {
+                HStack(spacing: 5) {
+                    Label(title, systemImage: symbol)
+                        .font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
+                }
+                .foregroundStyle(.white).padding(14)
+                .frame(maxWidth: .infinity, minHeight: chatTypeSize.isAccessibilitySize ? 112 : 154, alignment: .bottomLeading)
+                .background {
+                    artwork.resizable().scaledToFill().accessibilityHidden(true)
+                    LinearGradient(colors: [.clear, .black.opacity(0.20), .black.opacity(0.92)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+                .clipShape(.rect(cornerRadius: 16)).contentShape(Rectangle())
+                .accessibilityHint("Åbner \(title)")
+            } else {
+            VStack(spacing: 0) {
+                if let artwork {
+                    MuseThumbnail(image: artwork, height: palette.isNormal ? 74 : 108, radius: 0)
+                }
+                Label(title, systemImage: symbol)
+                    .font(.subheadline.bold()).foregroundStyle(palette.text)
+                    .padding(.horizontal, 6).padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .background(palette.card)
+            .clipShape(.rect(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.border) }
+            }
+        }
+        .buttonStyle(MusePress())
     }
 
     var chatBrandFooter: some View {

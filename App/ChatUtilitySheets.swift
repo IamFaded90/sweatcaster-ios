@@ -60,7 +60,7 @@ struct ChatInstagramHandoff: Identifiable {
                             Image(uiImage: photo.preview).resizable().scaledToFit()
                                 .frame(maxHeight: 180).accessibilityLabel("Foto til opslaget")
                         }
-                        FadedDetailText("Kun det viste indhold kopieres til den valgte AI på iPhone. Din samtale bliver her. Udgivelse og planlægning kræver en separat godkendelse.")
+                        FadedDetailText("Kun det viste kopieres til botten på iPhone. Udgivelse og planlægning kræver ny godkendelse.")
                     }
                     Section("Vælg en AI") {
                         if choices.isEmpty, problem == nil {
@@ -211,7 +211,7 @@ extension ChatView {
                     if input.text.unicodeScalars.count > 2_000 {
                         FadedDetailText("De første 2.000 tegn følger med. Hele svaret er stadig i Chat.")
                     }
-                    FadedDetailText("Kun denne tekst følger med. Ingen filer, tilladelser, tidligere beskeder eller opgaver deles.")
+                    FadedDetailText("Kun teksten deles. Ingen filer, tilladelser, historik eller opgaver.")
                 }
                 Section("Vælg modtager") {
                     if bots.isEmpty { FadedDetailText("Opret en agent under fanen Agenter først.") }
@@ -284,13 +284,13 @@ extension ChatView {
                     LabeledContent("Besked og citater", value: usage.message.formatted())
                     LabeledContent("Historik med adskillelser", value: usage.history.formatted())
                     LabeledContent("Ledig plads", value: max(0, usage.capacity - usage.history - usage.message).formatted())
-                    Text("Estimat i tegn før afsendelse. Rammen på 3.000 tegn gælder tidligere chat og din besked. Filer, opgaver og modelinstruktioner behandles særskilt.")
+                    Text("Ca. 3.000 tegn til chat og besked. Filer, opgaver og instruktioner tælles for sig.")
                         .font(.footnote).foregroundStyle(palette.secondary)
                 }
                 Section("Historik · \(history.count) tidligere svar med") {
                     Toggle("Kun de to seneste svar", isOn: $compactLocalHistory)
                         .disabled(task != nil)
-                    Text("Telefonen forkorter lange svar automatisk. Dit valg gælder her, til du skifter samtale eller AI. Beskeder og gemte opgaver bevares.")
+                    Text("Lange svar forkortes. Valget nulstilles ved skift af chat eller bot. Beskeder og opgaver bevares.")
                         .font(.footnote).foregroundStyle(palette.secondary)
                 }
             }

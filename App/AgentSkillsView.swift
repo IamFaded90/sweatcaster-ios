@@ -129,11 +129,17 @@ private struct AgentSkillDocument: FileDocument {
                 Section("Værktøjer på telefonen") {
                     if bot.id != VillageBot.lumiID {
                         NavigationLink { PhoneToolPermissionsView(owner: bot.id) } label: {
-                            Label("Værktøjer og adgang", systemImage: "slider.horizontal.3")
+                            LumiStudioTile(title: "Værktøjer og adgang", symbol: "slider.horizontal.3",
+                                           picture: MuseTool.office.artwork, height: 100)
                         }
                     }
-                    Button("Find en kontakt", systemImage: "person.crop.circle") { showContacts = true }.frame(minHeight: 44)
-                    Text("Kalender, Påmindelser og alarmer bruges fra chatten. Browser, kamera og filer ligger også i agentens værktøjsmenu. En Skill tilføjer en arbejdsmetode til de værktøjer, appen allerede har.").font(.footnote).foregroundStyle(.secondary)
+                    Button { showContacts = true } label: {
+                        LumiStudioTile(title: "Find en kontakt", symbol: "person.crop.circle",
+                                       picture: MuseTool.garden.artwork, height: 100)
+                    }.buttonStyle(MusePress())
+                    DisclosureGroup("Sådan bruger du værktøjerne") {
+                        Text("Brug kalender og alarmer fra chatten. Find kamera, browser og filer under Værktøjer.").font(.footnote).foregroundStyle(.secondary)
+                    }
                 }.museRowSurface()
                 if bot.id != VillageBot.lumiID {
                     AgentSkillStyleChoices(owner: bot.id)
@@ -144,7 +150,8 @@ private struct AgentSkillDocument: FileDocument {
                                 dismiss()
                             }
                         } label: {
-                            Label("Vælg iPhone-metode", systemImage: "list.bullet.rectangle")
+                            LumiStudioTile(title: "Vælg iPhone-metode", symbol: "list.bullet.rectangle",
+                                           picture: MuseTool.feather.artwork, subtitle: "Åbn i kladden")
                         }
                     } footer: {
                         Text("Prøv en arbejdsmetode i kladden. Du kan se, hvilke kilder den læser, og hvad du skal godkende.")
@@ -187,7 +194,10 @@ private struct AgentSkillDocument: FileDocument {
                     }
                 }.museRowSurface()
                 Section {
-                    Button("Importér SKILL.md", systemImage: "square.and.arrow.down") { importing = true }.frame(minHeight: 44)
+                    Button { importing = true } label: {
+                        LumiStudioTile(title: "Importér SKILL.md", symbol: "square.and.arrow.down",
+                                       picture: MuseTool.sketch.artwork, height: 92)
+                    }.buttonStyle(MusePress())
                     PasteButton(payloadType: String.self) { values in if let text = values.first { importSkill(Data(text.utf8)) } }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                 }.museRowSurface()
@@ -241,13 +251,15 @@ private struct AgentSkillDocument: FileDocument {
             }
             if skill.requiresExplicitUse == true {
                 if let rule = skill.rule { Text(rule.condition.title).font(.subheadline) }
-                Button("Redigér regel · v\(skill.revision)", systemImage: "slider.horizontal.3") {
+                Button {
                     editing = skill
-                }.frame(minHeight: 44)
+                } label: {
+                    MuseControlLabel(title: "Redigér regel · v\(skill.revision)", icon: "slider.horizontal.3")
+                }.buttonStyle(MusePress())
                 DisclosureGroup("Afprøv og eksportér SKILL.md") {
-                    Text("Kopien indeholder navn, trin og den aktuelle regel. Ved import vælger du selv, om den skal slås til. Slet kopien separat i Filer.")
+                    Text("Kopien har navn, trin og regel. Du aktiverer selv ved import og sletter kopien i Filer.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Button("Afprøv uden at sende", systemImage: "checkmark.circle") {
+                    Button {
                         do {
                             let data = try store.exportFile(skill, owner: bot.id)
                             let copy = try AgentSkillLibrary.parse(data, owner: bot.id)
@@ -256,18 +268,24 @@ private struct AgentSkillDocument: FileDocument {
                                 ? "SKILL.md kunne genindlæses med de samme trin. Ingen værktøjer blev brugt."
                                 : "SKILL.md kunne genindlæses. Mangler adgang til " + missing.joined(separator: ", ")
                         } catch { notice = error.localizedDescription }
-                    }.frame(minHeight: 44)
-                    Button("Gem SKILL.md i Filer", systemImage: "square.and.arrow.up") {
+                    } label: {
+                        MuseControlLabel(title: "Afprøv uden at sende", icon: "list.bullet.clipboard")
+                    }.buttonStyle(MusePress())
+                    Button {
                         do {
                             exportDocument = AgentSkillDocument(data: try store.exportFile(skill, owner: bot.id))
                             exporting = true
                         } catch { notice = error.localizedDescription }
-                    }.frame(minHeight: 44)
+                    } label: {
+                        MuseControlLabel(title: "Gem SKILL.md i Filer", icon: "archivebox")
+                    }.buttonStyle(MusePress())
                 }
-                Button("Føj til kladden", systemImage: "square.and.pencil") {
+                Button {
                     onDraft(skill.invocation)
                     dismiss()
-                }
+                } label: {
+                    MuseControlLabel(title: "Føj til kladden", icon: "pencil.line")
+                }.buttonStyle(MusePress())
                 .disabled(!skill.enabledFor.contains(bot.id) || !missing.isEmpty || !skill.unsupported.isEmpty)
                 .frame(minHeight: 44)
             }
@@ -308,7 +326,7 @@ private struct AgentSkillDocument: FileDocument {
                         }
                     }
                 }
-                Text("Dit valg erstatter tidligere ønsker om samme emne hos denne AI. Vælg Intet personligt valg for at slette det. Fælles ønsker bevares, og beskeden i chatten har forrang.")
+                Text("Vælg Intet personligt valg for at fjerne denne bots ønske. Fælles ønsker bevares. Din besked går først.")
                     .font(.footnote).foregroundStyle(.secondary)
                 if !PhoneAgentToolAccess.allowed("memory_search", owner: owner) {
                     Text("Gemte ønsker er slået fra i lokale agentopgaver, mens hukommelse er deaktiveret.")
@@ -390,7 +408,7 @@ private struct AgentSkillDocument: FileDocument {
                             apply(.automaticCheck(!skill.appliesCheckAutomatically))
                         }
                         .disabled(rule != skill.rule || proposalID != nil)
-                        Text("Denne AI kan bruge reglen på iPhone, når din besked passer, og hukommelse er tilladt. Ingen filer eller tidligere godkendelser følger med. Ændrer du reglen, skal den aktiveres igen.")
+                        Text("Kræver hukommelse og en relevant besked. Ingen filer eller godkendelser overføres. Aktivér igen efter ændring.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }.museRowSurface()
@@ -425,7 +443,7 @@ private struct AgentSkillDocument: FileDocument {
                             }
                     }.museRowSurface()
                 }
-                Text("Op til otte tidligere regler gemmes. Gendan en regel i kladden, gennemgå den og tryk Gem. Hver ændring slår automatisk kontrol fra. Adgang og værktøjer er uændrede.")
+                Text("Op til 8 versioner. Gendan, tjek og gem. Ændringer slår automatisk kontrol fra og bevarer adgangen.")
                     .font(.footnote).foregroundStyle(.secondary).museRowSurface()
                 if let notice { Text(notice).museRowSurface() }
             }
@@ -451,10 +469,12 @@ private struct AgentSkillDocument: FileDocument {
                 ProgressView("Forbereder forslag på iPhone")
                 Button("Stop forslag") { proposalID = nil }
             } else {
-                Button("Lav forslag", systemImage: "wand.and.stars") {
+                Button {
                     notice = nil
                     proposalID = UUID()
-                }
+                } label: {
+                    MuseChoice(title: "Foreslå en regel på iPhone", icon: "pencil.line", height: 75)
+                }.buttonStyle(MusePress())
                 .disabled(lesson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || lesson.unicodeScalars.count > 500)
             }
             Text("Kun din beskrivelse og reglens to valg bruges. Gennemgå forslaget, før du gemmer.").font(.caption)
@@ -502,6 +522,17 @@ private struct AgentSkillDocument: FileDocument {
     let choose: (String) -> Void
     @Environment(\.fadedPalette) private var palette
     @State private var selected: AgentSkillLibrary.Recipe?
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var quietMotion = false
+    private func pictureIcon(_ method: AgentSkillLibrary.Recipe) -> String {
+        switch method {
+        case .publicPage: "safari"
+        case .filePage: "doc.richtext"
+        case .invoice: "pencil.line"
+        case .conflicts: "envelope.fill"
+        case .day: "sun.max"
+        }
+    }
     @State private var saved: [AgentSkillLibrary.Skill] = []
     @State private var unavailable = false
     private var available: Set<String> { PhoneAgentToolAccess.skillCapabilities(owner: owner) }
@@ -509,7 +540,7 @@ private struct AgentSkillDocument: FileDocument {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                Text("Vælg en metode, og tilføj din opgave i kladden. Du sender selv beskeden.")
+                Text("Vælg en metode. Du retter og sender selv kladden.")
                     .foregroundStyle(palette.secondary)
                 if unavailable { Text("Kunne ikke åbne dine gemte metoder.").foregroundStyle(palette.secondary) }
                 if !saved.isEmpty {
@@ -522,9 +553,11 @@ private struct AgentSkillDocument: FileDocument {
                                 if let rule = skill.rule { Text(rule.instruction).font(.footnote).foregroundStyle(palette.secondary) }
                                 let missing = Set(skill.requestedTools).subtracting(available).sorted()
                                 if missing.isEmpty {
-                                    FadedPrimaryButton("Føj til kladden", icon: "square.and.pencil") {
+                                    Button {
                                         choose(skill.invocation)
-                                    }
+                                    } label: {
+                                        MuseControlLabel(title: "Føj til kladden", icon: "pencil.line")
+                                    }.buttonStyle(MusePress())
                                 } else {
                                     Text("Mangler adgang til " + missing.map(AgentSkillLibrary.Recipe.capabilityTitle).joined(separator: " og "))
                                         .font(.footnote)
@@ -538,11 +571,17 @@ private struct AgentSkillDocument: FileDocument {
                     FadedCard {
                         VStack(alignment: .leading, spacing: FadedSpacing.s) {
                             Button {
-                                selected = selected == method ? nil : method
+                                withAnimation(reducedMotion || quietMotion ? nil : .easeInOut(duration: 0.19)) {
+                                    selected = selected == method ? nil : method
+                                }
                             } label: {
                                 HStack(spacing: FadedSpacing.m) {
-                                    Image(systemName: method.icon).foregroundStyle(palette.cyan)
-                                        .frame(width: 28).accessibilityHidden(true)
+                                    if let image = MusePlace.buttonImage(pictureIcon(method), palette: palette) {
+                                        MuseThumbnail(image: image, height: 66, radius: 13).frame(width: 78)
+                                    } else {
+                                        Image(systemName: method.icon).foregroundStyle(palette.cyan)
+                                            .frame(width: 28).accessibilityHidden(true)
+                                    }
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(method.rawValue).font(.headline)
                                         Text(method.accessLabels.joined(separator: " · ")).font(.caption).foregroundStyle(palette.secondary)
@@ -551,7 +590,8 @@ private struct AgentSkillDocument: FileDocument {
                                     Image(systemName: selected == method ? "chevron.up" : "chevron.down")
                                         .font(.caption.weight(.semibold))
                                 }.frame(minHeight: 44).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(MusePress())
+                            .accessibilityValue(selected == method ? "Åben" : "Lukket")
                             if selected == method {
                                 Text(method.request)
                                 Text(method.hint).font(.subheadline).foregroundStyle(palette.secondary)
@@ -618,10 +658,12 @@ private struct AgentSkillDocument: FileDocument {
                 Section("Få et forslag på iPhone") {
                     TextField("Hvad skal kunne bruges igen?", text: $lesson, axis: .vertical)
                         .lineLimit(1...4).disabled(suggestionID != nil)
-                    Button("Foreslå metode", systemImage: "sparkles") {
+                    Button {
                         notice = nil
                         suggestionID = UUID()
-                    }
+                    } label: {
+                        MuseChoice(title: "Foreslå metode", icon: "pencil.line", height: 74)
+                    }.buttonStyle(MusePress())
                     .disabled(suggestionID != nil || lesson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if suggestionID != nil { ProgressView("Skriver metodeforslag…") }
                 }.museRowSurface()
@@ -644,14 +686,14 @@ private struct AgentSkillDocument: FileDocument {
                 if rule == nil,
                    let proposed = AgentSkillLibrary.MethodSuggestion.proposedRule(for: recovery, selected: selected) {
                     Section("Lær af det tidligere opslag") {
-                        Text("Et opslag lykkedes efter en fejl. Metoden kan tjekke kilden næste gang og markere oplysninger, der stadig mangler.")
+                        Text("Opslaget lykkedes ved næste forsøg. Metoden kan tjekke kilden igen.")
                         Button("Tilføj kildekontrol", systemImage: "checkmark.shield") {
                             rule = proposed
                         }.disabled(suggestionID != nil)
                     }.museRowSurface()
                 }
                 AgentRuleFields(rule: $rule).disabled(suggestionID != nil)
-                Text("Kun dit navn på metoden, de valgte trin og din eventuelle regel gemmes. Undgå personoplysninger i navnet. Du vælger selv metoden i en ny opgave. Ingen adgang eller godkendelser følger med.")
+                Text("Gemmer navn, trin og regel uden adgang eller godkendelser. Undgå personoplysninger i navnet. Vælg metoden i næste opgave.")
                     .font(.footnote).foregroundStyle(.secondary).museRowSurface()
                 if let notice { Text(notice).foregroundStyle(.secondary).museRowSurface() }
             }

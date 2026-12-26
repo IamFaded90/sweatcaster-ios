@@ -246,7 +246,7 @@ enum NvidiaCloud {
         FadedCard(accent: .green) {
             VStack(alignment: .leading, spacing: 12) {
                 Label("NVIDIA · Gratis prøveadgang", systemImage: "cloud").font(.headline)
-                FadedDetailText("Chat over internet med NVIDIA, også med PC’en slukket. NVIDIA bestemmer brugsgrænsen.")
+                FadedDetailText("Kræver internet. NVIDIA bestemmer grænsen. PC kan være slukket.")
                 if account.enabled {
                     ForEach(account.models, id: \.self) { model in
                         VStack(alignment: .leading, spacing: 4) {
@@ -280,7 +280,7 @@ enum NvidiaCloud {
                     }.disabled(busy).frame(minHeight: 44)
                 }
                 if let api {
-                    Button("Forbind via denne PC") {
+                    Button {
                         busy = true
                         Task {
                             defer { busy = false }
@@ -294,12 +294,17 @@ enum NvidiaCloud {
                                 notice = "NVIDIA er forbundet på telefonen."
                             } catch { notice = error.localizedDescription }
                         }
-                    }.disabled(busy).frame(minHeight: 44)
+                    } label: {
+                        MuseChoice(title: "Forbind via denne PC", icon: "desktopcomputer", height: 75)
+                    }.buttonStyle(MusePress()).disabled(busy)
                 }
-                Link("Åbn NVIDIA og hent nøgle", destination: URL(string: "https://build.nvidia.com/")!)
+                Link(destination: URL(string: "https://build.nvidia.com/")!) {
+                    MuseControlLabel(title: "Hent nøgle hos NVIDIA", icon: "key")
+                }
                 SecureField("NVIDIA API-nøgle", text: $key)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button(account.enabled ? "Opdatér forbindelse" : "Forbind NVIDIA") {
+                    .textFieldStyle(.fadedTask).privacySensitive()
+                FadedPrimaryButton(account.enabled ? "Opdatér forbindelse" : "Forbind NVIDIA", icon: "icloud") {
                     busy = true
                     Task {
                         defer { busy = false }

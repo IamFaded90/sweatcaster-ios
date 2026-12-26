@@ -22,15 +22,15 @@ struct AppleConnectionsView: View {
             Section("Planlægning") {
                 NavigationLink {
                     AppleScheduleView(kind: .calendar, onChooseNote: onChooseNote)
-                } label: { Label("Kalender", systemImage: "calendar") }
+                } label: { MuseControlLabel(title: "Kalender", icon: "calendar") }
                 NavigationLink {
                     AppleScheduleView(kind: .reminders, onChooseNote: onChooseNote)
-                } label: { Label("Påmindelser", systemImage: "checklist") }
+                } label: { MuseControlLabel(title: "Påmindelser", icon: "list.bullet.clipboard") }
                 #if canImport(AlarmKit)
                 if #available(iOS 26.0, *) {
                     NavigationLink {
                         FadedAlarmView()
-                    } label: { Label("Alarmer", systemImage: "alarm") }
+                    } label: { MuseControlLabel(title: "Alarmer", icon: "clock") }
                 } else {
                     Label("Alarmer kræver iOS 26", systemImage: "alarm")
                         .foregroundStyle(.secondary)
@@ -43,10 +43,10 @@ struct AppleConnectionsView: View {
             Section {
                 NavigationLink {
                     AppleContactView(onChooseNote: onChooseNote)
-                } label: { Label("Kontakter", systemImage: "person.crop.circle") }
-                Button("Skriv besked", systemImage: "message") { composer = .message }
+                } label: { MuseControlLabel(title: "Kontakter", icon: "person.3.fill") }
+                Button { composer = .message } label: { MuseControlLabel(title: "Skriv besked", icon: "bubble.left") }
                     .disabled(!MFMessageComposeViewController.canSendText())
-                Button("Skriv mail", systemImage: "envelope") { composer = .mail }
+                Button { composer = .mail } label: { MuseControlLabel(title: "Skriv mail", icon: "envelope") }
                     .disabled(!MFMailComposeViewController.canSendMail())
             } header: {
                 Text("Kontakter og kladder")

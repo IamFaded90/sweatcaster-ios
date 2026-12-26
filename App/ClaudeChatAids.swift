@@ -51,7 +51,7 @@ struct ClaudeChoicePromptView: View {
                     Text("Du valgte: \(picked ?? "")").font(.caption).foregroundStyle(.secondary)
                 }
             } else {
-                Text("Valget kunne ikke vises (der skal være 2–4 muligheder). Svar i stedet med almindelig tekst.")
+                Text("Valgene kunne ikke vises. Skriv dit svar i chatten.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

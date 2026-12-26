@@ -372,42 +372,189 @@ extension LumiStudio {
     }
 }
 
+extension LumiSceneMood {
+    var illustration: MuseTool {
+        switch self {
+        case .playful: .lofi
+        case .romantic: .garden
+        case .bold: .pop
+        }
+    }
+}
+
+extension LumiSceneCard {
+    /// Ephemeral instructions for a text turn. This never goes to the scene
+    /// library or the automatic image / video routes.
+    var localDirection: String {
+        let value = cleaned
+        guard !value.title.isEmpty else { return "" }
+        let fields = [("Scene", value.title), ("Stemning", value.mood.title),
+                      ("Din rolle", value.lumiRole), ("Brugerens rolle", value.userRole),
+                      ("Ramme", value.setting)]
+        let context = fields.compactMap { name, text in
+            text.isEmpty ? nil : name + ": " + text
+        }.joined(separator: "\n")
+        return "Kreativt rollespil mellem voksne. Spil din egen rolle, og lad brugeren styre sin. Respekter grænser og ønsker om at stoppe.\n" + context
+    }
+}
+
+/// Reusable controls, with illustrations only on actual actions.
+struct LumiStudioTile: View {
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    let title: String
+    let symbol: String
+    let picture: Image?
+    var subtitle: String? = nil
+    var height: CGFloat = 104
+    var selected = false
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isEnabled) private var enabled
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+
+    var body: some View {
+        let board = palette.theme == .faded
+        let separated = board && (textSize.isAccessibilitySize || contrast == .increased || solid)
+        VStack(alignment: .leading, spacing: 5) {
+            if separated, let picture {
+                MuseThumbnail(image: picture, height: height, radius: 10)
+            }
+            HStack {
+                Image(systemName: symbol).font(.body.weight(.medium))
+                    .frame(width: board ? 28 : nil, height: board ? 28 : nil)
+                    .background(.black.opacity(board ? 0.56 : 0), in: Circle())
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .symbolRenderingMode(.palette).foregroundStyle(Color.black, palette.cyan)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }.accessibilityHidden(true)
+            Spacer(minLength: separated ? 0 : 8)
+            Text(title).font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
+                .shadow(color: board && !separated ? .black.opacity(0.9) : .clear, radius: 2, y: 1)
+            if let subtitle {
+                Text(subtitle).font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
+        .foregroundStyle(.white)
+        .background {
+            Color(red: 0.045, green: 0.11, blue: 0.23).overlay {
+                if let picture, !separated {
+                    picture.resizable().scaledToFill()
+                        .scaleEffect(board && selected && !reduced && !calm ? 1.035 : 1)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay {
+                if board && !separated {
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black.opacity(0.06), location: subtitle == nil ? 0.38 : 0.12),
+                        .init(color: .black.opacity(0.72), location: subtitle == nil ? 0.78 : 0.58),
+                        .init(color: .black.opacity(0.9), location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                } else if !separated {
+                    LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.12), .black.opacity(0.86)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+            }
+            .overlay(Color.black.opacity(contrast == .increased ? 0.38 : 0))
+        }
+        .clipShape(.rect(cornerRadius: board ? 12 : 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: board ? 12 : 16, style: .continuous)
+                .strokeBorder(selected ? palette.cyan : .white.opacity(0.35), lineWidth: selected ? 2.5 : 1)
+        }
+        .shadow(color: palette.cyan.opacity(selected && palette.isDark ? 0.25 : 0), radius: 7)
+        .opacity(enabled ? 1 : 0.62)
+        .animation(reduced || calm ? nil : .easeInOut(duration: 0.2), value: selected)
+        .contentShape(.rect(cornerRadius: board ? 12 : 16))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 struct LumiSceneCardEditor: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var phase
     @State private var card: LumiSceneCard
+    private enum Field: Hashable { case lumi, me, place }
+    @FocusState private var focused: Field?
+    @AppStorage(PrivateStudioArchive.autoClearKey) private var autoClear = true
     let actionTitle: String
+    let localOnly: Bool
+    let onActivity: () -> Void
     let onSave: (LumiSceneCard) -> Void
 
-    init(card: LumiSceneCard, actionTitle: String, onSave: @escaping (LumiSceneCard) -> Void) {
+    init(card: LumiSceneCard, actionTitle: String, localOnly: Bool = false,
+         onActivity: @escaping () -> Void = {}, onSave: @escaping (LumiSceneCard) -> Void) {
         _card = State(initialValue: card)
         self.actionTitle = actionTitle
+        self.localOnly = localOnly
+        self.onActivity = onActivity
         self.onSave = onSave
+    }
+
+    private var moodChoices: some View {
+        let layout = typeSize > .large ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 7))
+        return layout {
+            ForEach(LumiSceneMood.allCases) { mood in
+                Button { card.mood = mood } label: {
+                    LumiStudioTile(title: mood.title, symbol: "theatermasks", picture: mood.illustration.artwork,
+                                   height: 108, selected: mood == card.mood)
+                }.buttonStyle(MusePress())
+            }
+        }
+    }
+
+    private func roleField(_ field: Field, _ label: String, _ symbol: String, _ art: MuseTool,
+                           _ value: Binding<String>, lines: ClosedRange<Int> = 1...3) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { focused = field } label: {
+                LumiStudioTile(title: label, symbol: symbol, picture: art.artwork,
+                               height: 84, selected: focused == field)
+            }
+            .buttonStyle(MusePress()).accessibilityHint("Skriv eller ret feltet")
+            TextField(label, text: value, axis: .vertical)
+                .lineLimit(lines)
+                .focused($focused, equals: field)
+                .frame(minHeight: 44)
+                .textFieldStyle(.fadedTask)
+        }
     }
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("Stemning") {
+                    moodChoices.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                }
                 Section {
                     TextField("Navn på scenen", text: $card.title)
-                    Picker("Stemning", selection: $card.mood) {
-                        ForEach(LumiSceneMood.allCases) { mood in
-                            Text(mood.title).tag(mood)
-                        }
+                    if localOnly {
+                        Label(autoClear ? "Kun på iPhone · ryddes med samtalen" : "Kun på iPhone · gemmes med den låste samtale", systemImage: "lock")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }.museRowSurface()
                 Section("Roller og ramme") {
-                    TextField("Lumis rolle", text: $card.lumiRole, axis: .vertical)
-                        .lineLimit(1...3)
-                    TextField("Din rolle", text: $card.userRole, axis: .vertical)
-                        .lineLimit(1...3)
-                    TextField("Sted og oplæg", text: $card.setting, axis: .vertical)
-                        .lineLimit(2...5)
+                    roleField(.lumi, "Lumis rolle", "theatermasks", .lofi, $card.lumiRole)
+                    roleField(.me, "Din rolle", "person", .feather, $card.userRole)
+                    roleField(.place, "Sted og oplæg", "map", .dawn, $card.setting, lines: 2...5)
                 }.museRowSurface()
             }
             .musePageSurface()
-            .navigationTitle("Scenekort")
+            .navigationTitle("Rollespil · 18+")
             .navigationBarTitleDisplayMode(.inline)
             .privacySensitive()
+            .onChange(of: card) { _, _ in onActivity() }
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -415,15 +562,17 @@ struct LumiSceneCardEditor: View {
                         onSave(card.cleaned)
                         dismiss()
                     }
-                    .disabled(card.cleaned.title.isEmpty)
+                    .disabled(card.cleaned.title.isEmpty || phase != .active)
                 }
             }
-        }
+        }.opacity(phase == .active ? 1 : 0).accessibilityHidden(phase != .active)
     }
 }
 
 struct LumiSceneLibraryView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     let scenes: [LumiSavedScene]
     let notice: String?
     let onOpen: (LumiSavedScene) -> Void
@@ -456,10 +605,12 @@ struct LumiSceneLibraryView: View {
         NavigationStack {
             List {
                 Section {
-                    Button("Ny scene", systemImage: "plus") {
+                    Button {
                         onNew()
                         dismiss()
-                    }
+                    } label: {
+                        LumiStudioTile(title: "Ny scene", symbol: "plus", picture: MuseTool.feather.artwork, height: 98)
+                    }.buttonStyle(MusePress())
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                 }.museRowSurface()
                 Section("Gemte scener") {
@@ -475,18 +626,25 @@ struct LumiSceneLibraryView: View {
                             onOpen(scene)
                             dismiss()
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(scene.card.title).font(.headline)
-                                Text(scene.card.mood.title + " · " + scene.updatedAt.formatted(date: .abbreviated, time: .shortened))
-                                    .font(.footnote).foregroundStyle(.secondary)
-                                if let expiry = scene.expiresAt {
-                                    Text("Slettes \(expiry.formatted(date: .omitted, time: .shortened))")
-                                        .font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 12) {
+                                if !typeSize.isAccessibilitySize, let art = scene.card.mood.illustration.artwork {
+                                    MuseThumbnail(image: art, height: 76, radius: 12).frame(width: 76)
                                 }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(scene.card.title).font(.headline)
+                                    Text(scene.card.mood.title + " · " + scene.updatedAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                    if let expiry = scene.expiresAt {
+                                        Text("Slettes \(expiry.formatted(date: .omitted, time: .shortened))")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: "chevron.right").font(.footnote).accessibilityHidden(true)
                             }
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        }
-                        .swipeActions {
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(MusePress())
+                        .swipeActions(allowsFullSwipe: false) {
                             Button("Slet", systemImage: "trash", role: .destructive) { removing = scene }
                         }
                     }
@@ -510,7 +668,7 @@ struct LumiSceneLibraryView: View {
                 }
                 Button("Annullér", role: .cancel) { removing = nil }
             }
-        }
+        }.opacity(phase == .active ? 1 : 0).accessibilityHidden(phase != .active)
     }
 
     @MainActor private func search(_ request: SearchRequest) async {

@@ -228,16 +228,16 @@ import UIKit
 
     private var saleForm: some View {
         Form {
-            itemSection
-            priceSection
-            traderaSection
-            saveSection
+            itemSection.museRowSurface()
+            priceSection.museRowSurface()
+            traderaSection.museRowSurface()
+            saveSection.museRowSurface()
         }
     }
 
     private var presentedForm: some View {
         saleForm
-            .scrollContentBackground(.hidden).background { FadedBackground() }
+            .musePageSurface()
             .navigationTitle("Nyt salg").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
             .sheet(isPresented: $selectingCategory) {
@@ -447,7 +447,7 @@ private struct AgentSaleCategoryPicker: View {
                 ForEach(categories.flatMap { $0.leaves() }.filter {
                     search.isEmpty || $0.1.localizedCaseInsensitiveContains(search)
                 }, id: \.0) { id, name in
-                    Button(name) { selection = id; dismiss() }
+                    Button(name) { selection = id; dismiss() }.museRowSurface()
                 }
             }.musePageSurface().searchable(text: $search, prompt: "Find kategori")
                 .navigationTitle("Kategori")

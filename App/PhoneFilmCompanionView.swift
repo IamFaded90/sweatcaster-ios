@@ -114,7 +114,7 @@ import SwiftUI
                         .foregroundStyle(.secondary)
                     if let current = CastLibraryBridge.nowPlaying {
                         Label(current.title, systemImage: "tv").font(.headline)
-                        DisclosureGroup("Lyd og undertekster") {
+                        MusePanel("Lyd og undertekster", icon: "headphones") {
                             if let tracks = current.tracks, !tracks.isEmpty {
                                 ForEach(tracks) { track in
                                     Label((track.subtitle ? "Undertekst · " : "Lyd · ") + track.label,
@@ -179,7 +179,7 @@ import SwiftUI
                                         }
                                     }
                                 }
-                                if !castSources.isEmpty { DisclosureGroup("Kilde til rollelisten") { ForEach(castSources, id: \.url) { source in Link(source.title, destination: source.url).font(.caption) } } }
+                                if !castSources.isEmpty { MusePanel("Kilde til rollelisten", icon: "film") { ForEach(castSources, id: \.url) { source in Link(source.title, destination: source.url).font(.caption) } } }
                                 if initialPrompt != .actor { actorNameField }
                                 Text("Vælg fra listen eller skriv et navn. Jeg finder, hvem det er, og andre film og serier vedkommende har medvirket i.").font(.caption).foregroundStyle(.secondary)
                                 Text("Skuespilleropslag bruger internettet og virker også uden PC.").font(.caption).foregroundStyle(.secondary)
@@ -190,7 +190,7 @@ import SwiftUI
                                 .accessibilityHint("Gælder kun et entydigt titelmatch og den lokale model.")
                             Button("Brug tilgængeligt filmforløb", systemImage: "film.stack") { loadDialogue() }
                                 .disabled(busy || whisper.active || whisper.starting || whisper.processing)
-                            DisclosureGroup("Tilføj et lyduddrag fra TV’et, hvis der mangler kontekst") {
+                            MusePanel("Tilføj et lyduddrag fra TV’et, hvis der mangler kontekst", icon: "mic") {
                             if AgentWhisper.availableModels(for: "en-US").isEmpty {
                                 Button("Hent engelsk lytning · 60 MB", systemImage: "arrow.down.circle") { install() }.disabled(busy)
                             } else if whisper.active {

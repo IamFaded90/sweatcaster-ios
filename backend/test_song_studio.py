@@ -138,6 +138,64 @@ class Engine:
         Path(destination).write_bytes(audio(self.seconds))
 
 
+@pytest.mark.parametrize("changes", [
+    {"lyrics": "  "}, {"mode": "new"}, {"instrumental": True},
+    {"source": ""}, {"preserveRecordedVocal": True},
+])
+def test_backing_requires_instrumental_source_with_new_lyrics(tmp_path, changes):
+    store = SongStudio(tmp_path, engine=Engine())
+    store.remix.available = lambda: True
+    body = draft(mode="remix", lyricsChoice="backing", instrumental=False, lyrics="test",
+                 source=base64.b64encode(audio(20)).decode())
+    with pytest.raises(SongStudioError):
+        store.submit(str(uuid4()), {**body, **changes})
+    assert store.list()["jobs"] == []
+
+
+@pytest.mark.parametrize("silent", [True, False])
+def test_backing_mixes_only_new_vocal_with_original_without_storing_stems(tmp_path, silent):
+    engine = Engine()
+    store = SongStudio(tmp_path, engine=engine)
+    key = str(uuid4())
+    folder = store.folder(key)
+    original = audio(22)
+    body = draft(mode="remix", lyricsChoice="backing", instrumental=False, lyrics="test",
+                 source=base64.b64encode(original).decode())
+    store.remix.available = lambda: False
+    with pytest.raises(SongStudioError):
+        store.submit(key, body)
+
+    def prepare(source, seconds, *, scratch):
+        assert source == folder / "song.tmp" and seconds == 20
+        vocal = scratch / "vocals.wav"
+        stub = audio(20)
+        vocal.write_bytes(stub[:44] + bytes(len(stub) - 44) if silent else stub)
+        return {"vocals": vocal}
+
+    calls = []
+
+    def finish(vocal, backing, destination, seconds):
+        assert vocal.name == "vocals.wav" and backing.read_bytes() == original
+        assert backing == folder / "source.wav"
+        calls.append(seconds)
+        destination.write_bytes(audio(seconds))
+
+    store.remix.available = lambda: True
+    store.remix.prepare = prepare
+    store.remix.finish = finish
+    store.submit(key, body)
+    assert store.work_once()
+    assert store.load(key)["state"] == ("failed" if silent else "completed")
+    assert calls == ([] if silent else [20])
+    assert not list(folder.glob("new-vocal-*"))
+    assert (folder / "source.wav").read_bytes() == original
+    residue = folder / "new-vocal-interrupted"
+    residue.mkdir()
+    (residue / "vocals.wav").write_bytes(b"partial")
+    store.remove(key)
+    assert not residue.exists() and not (folder / "source.wav").exists()
+
+
 def test_song_is_real_wave_and_repeated_request_is_not_generated_again(tmp_path):
     engine = Engine()
     store = SongStudio(tmp_path, engine=engine)

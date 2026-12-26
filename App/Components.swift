@@ -29,8 +29,44 @@ enum MusePose: Int, CaseIterable {
     }
 }
 
+// Button illustrations only. Results always come from the media library.
+enum MuseTool: Int, CaseIterable {
+    case vinyl, radio, mic, turntable, photo, watercolor, sketch, camera
+    case pop, rock, lofi, headphones, dawn, office, garden, feather
+    static func sheet(_ name: String, columns: Int, rows: Int) -> [Int: UIImage] {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Mascots"),
+              let source = UIImage(contentsOfFile: url.path)?.cgImage else { return [:] }
+        let w = CGFloat(source.width) / CGFloat(columns)
+        let h = CGFloat(source.height) / CGFloat(rows)
+        var pictures = [Int: UIImage]()
+        for i in 0..<(columns * rows) {
+            let rect = CGRect(x: CGFloat(i % columns) * w, y: CGFloat(i / columns) * h, width: w, height: h)
+            if let part = source.cropping(to: rect.insetBy(dx: 5, dy: 5).integral) {
+                pictures[i] = UIImage(cgImage: part, scale: 2, orientation: .up)
+            }
+        }
+        return pictures
+    }
+    private static let tiles = sheet("muse-tools", columns: 4, rows: 4)
+    var artwork: Image? { Self.tiles[rawValue].map { Image(uiImage: $0) } }
+}
+
+struct MusePress: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.isEnabled) private var enabled
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.68)
+            .saturation(enabled ? 1 : 0.32)
+            .scaleEffect(enabled && configuration.isPressed && !reduced && !calm ? 0.985 : 1)
+            .animation(reduced || calm ? nil : .smooth(duration: configuration.isPressed ? 0.11 : 0.22), value: configuration.isPressed)
+    }
+}
+
 /// Artwork is independent of the status avatar. Locations in the 3 × 4 scene sheet.
 enum MusePlace: Int, CaseIterable {
+    private static let darkTiles = MuseTool.sheet("muse-dark", columns: 3, rows: 4)
+    var darkArtwork: Image? { Self.darkTiles[rawValue].map { Image(uiImage: $0) } ?? artwork }
     case terrace, music, cinema, arcade, pc, code, models, studio, video, shop, mail, network
 
     private static let tiles: [Int: UIImage] = {
@@ -48,40 +84,290 @@ enum MusePlace: Int, CaseIterable {
         return result
     }()
 
+    // Map by function, independent of language. Keep warning and permission symbols intact.
+    static func illustration(for icon: String) -> MusePlace? {
+        switch icon {
+        case "film", "tv", "play.tv", "popcorn": return .cinema
+        case "music.note", "music.note.list", "music.mic", "headphones", "waveform", "speaker.wave.2", "mic": return .music
+        case "film.stack", "video", "video.fill", "scissors", "video.badge.plus", "play.rectangle.fill", "timeline.selection": return .video
+        case "gamecontroller", "gamecontroller.fill", "arcade.stick": return .arcade
+        case "house.lodge", "house", "house.fill", "person.2", "person.2.fill", "person.3", "person.crop.circle.badge.plus": return .terrace
+        case "cpu", "arrow.down.circle", "internaldrive", "externaldrive", "shippingbox", "brain.head.profile": return .models
+        case "desktopcomputer", "laptopcomputer", "display", "stethoscope", "computermouse": return .pc
+        case "terminal", "chevron.left.forwardslash.chevron.right", "hammer", "curlybraces", "chart.xyaxis.line", "rectangle.3.group": return .code
+        case "cart", "bag", "storefront", "tag", "basket", "creditcard": return .shop
+        case "photo", "photo.on.rectangle", "camera", "viewfinder", "sparkles", "paintpalette", "wand.and.stars": return .studio
+        case "tray", "envelope", "envelope.open", "calendar", "note.text", "doc.text", "folder": return .mail
+        case "link", "network", "wifi", "globe", "key", "antenna.radiowaves.left.and.right", "bubble.left", "bubble.left.fill", "bubble.left.and.bubble.right": return .network
+        case "rectangle.on.rectangle": return .pc
+        default: return nil
+        }
+    }
+
     var artwork: Image? { Self.tiles[rawValue].map { Image(uiImage: $0) } }
+
+    static func buttonImage(_ symbol: String, palette: FadedPalette) -> Image? {
+        switch symbol {
+        case "alarm", "calendar.badge.clock", "sun.haze": return MuseTool.dawn.artwork
+        case "at", "checklist", "checkmark.bubble", "doc.viewfinder", "person.text.rectangle": return MuseTool.office.artwork
+        case "person.crop.circle.badge.sparkles", "person.crop.square": return MuseTool.garden.artwork
+        case "paintbrush.pointed", "sparkles.rectangle.stack": return MuseTool.watercolor.artwork
+        case "square.and.pencil": return MuseTool.sketch.artwork
+        case "cart.badge.plus", "shippingbox.and.arrow.backward": return palette.theme == .faded ? shop.darkArtwork : shop.artwork
+        case "laptopcomputer.and.iphone", "macwindow", "wrench.and.screwdriver": return palette.theme == .faded ? pc.darkArtwork : pc.artwork
+        case "brain": return palette.theme == .faded ? models.darkArtwork : models.artwork
+        case "magnifyingglass": return palette.theme == .faded ? network.darkArtwork : network.artwork
+        case "icloud", "network.badge.shield.half.filled", "globe.europe.africa", "safari", "personalhotspot": return palette.theme == .faded ? network.darkArtwork : network.artwork
+        case "point.3.connected.trianglepath.dotted", "cpu.fill", "memorychip", "iphone", "externaldrive.fill": return palette.theme == .faded ? models.darkArtwork : models.artwork
+        case "bell", "sun.max", "cloud.sun.rain", "clock", "moon.stars": return MuseTool.dawn.artwork
+        case "pencil", "pencil.and.outline", "textformat", "scribble", "pencil.line": return MuseTool.sketch.artwork
+        case "paintbrush", "paintpalette.fill", "swatchpalette": return MuseTool.watercolor.artwork
+        case "photo.fill", "photo.stack", "camera.fill", "photo.badge.plus": return MuseTool.photo.artwork
+        case "envelope.fill", "envelope.badge", "mail", "mail.stack": return palette.theme == .faded ? mail.darkArtwork : mail.artwork
+        case "lock.shield", "lock", "person", "person.crop.circle", "books.vertical", "doc", "list.bullet.clipboard", "doc.richtext", "archivebox": return MuseTool.office.artwork
+        case "leaf", "heart", "person.3.fill": return MuseTool.garden.artwork
+        case "dial.medium", "waveform.path", "slider.vertical.3": return MuseTool.turntable.artwork
+        case "music.quarternote.3", "hifispeaker": return MuseTool.radio.artwork
+        case "headphones", "waveform", "speaker.wave.2": return MuseTool.headphones.artwork
+        case "music.note", "music.note.list": return MuseTool.vinyl.artwork
+        case "music.mic", "mic": return MuseTool.mic.artwork
+        case "video", "video.fill", "video.badge.plus": return MuseTool.camera.artwork
+        case "paintpalette", "slider.horizontal.3", "rectangle.bottomthird.inset.filled": return MuseTool.feather.artwork
+        case "tray.full", "doc.on.doc", "person.2", "person.2.fill", "square.grid.2x2": return MuseTool.office.artwork
+        case "house.lodge": return MuseTool.garden.artwork
+        default:
+            guard let place = illustration(for: symbol) else { return nil }
+            return palette.theme == .faded ? place.darkArtwork : place.artwork
+        }
+    }
+}
+
+/// A quiet, non-interactive illustration. Never used as a saved result.
+/// Only picture zones. Excludes controls, account badges, progress and play glyphs.
+@MainActor enum MuseBoardPhoto {
+    private static func crops(_ sheet: String, _ boxes: [CGRect]) -> [Image?] {
+        guard let url = Bundle.main.url(forResource: sheet, withExtension: "png", subdirectory: "Mascots"),
+              let source = UIImage(contentsOfFile: url.path)?.cgImage,
+              source.width == 1536, source.height == 1024 else { return boxes.map { _ in nil } }
+        return boxes.map { box in
+            source.cropping(to: box).map { Image(uiImage: UIImage(cgImage: $0, scale: 2, orientation: .up)) }
+        }
+    }
+    private static let create = crops("muse-create-original", [
+        CGRect(x: 62, y: 185, width: 424, height: 360),
+        CGRect(x: 219, y: 572, width: 119, height: 116),
+        CGRect(x: 370, y: 572, width: 115, height: 116),
+        CGRect(x: 552, y: 185, width: 431, height: 122),
+        CGRect(x: 1048, y: 400, width: 422, height: 119)
+    ])
+    private static let system = crops("muse-options", [
+        CGRect(x: 551, y: 172, width: 427, height: 208),
+        CGRect(x: 1057, y: 173, width: 424, height: 229)
+    ])
+    static var device: Image? { system[0] }
+    static var connections: Image? { system[1] }
+    static var coast: Image? { create[3] }
+    static var racing: Image? { create[4] }
+    static func style(_ tool: MuseTool) -> Image? {
+        switch tool {
+        case .photo: create[0] ?? tool.artwork
+        case .watercolor: create[1] ?? tool.artwork
+        case .sketch: create[2] ?? tool.artwork
+        default: tool.artwork
+        }
+    }
+}
+
+struct MuseThumbnail: View {
+    let image: Image
+    let height: CGFloat
+    var radius: CGFloat = 14
+    var body: some View {
+        Color.clear.frame(height: height)
+            .overlay { image.resizable().scaledToFill() }
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
+/// Keep large type and high contrast labels off the artwork.
+/// Only used for controls, never for a user's media or live status.
+struct MuseChoice: View {
+    let title: String
+    let icon: String
+    var height: CGFloat = 88
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        if palette.theme == .faded, let picture = MusePlace.buttonImage(icon, palette: palette) {
+            LumiStudioTile(title: title, symbol: icon, picture: picture, height: max(96, height + 24))
+        } else {
+            captionedChoice
+        }
+    }
+
+    private var captionedChoice: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let picture = MusePlace.buttonImage(icon, palette: palette) {
+                MuseThumbnail(image: picture, height: height, radius: 0)
+            }
+            HStack(spacing: 7) {
+                Image(systemName: icon).foregroundStyle(palette.cyan)
+                    .accessibilityHidden(true)
+                Text(title).foregroundStyle(palette.text).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 10).padding(.vertical, type.isAccessibilitySize ? 9 : 2)
+        }
+        .background(palette.card)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(palette.border) }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Compact alternative to the large cards for lists, sheets and nested choices.
+struct MuseControlLabel: View {
+    let title: String
+    let icon: String
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var type
+    var body: some View {
+        HStack(spacing: 12) {
+            if !type.isAccessibilitySize, let picture = MusePlace.buttonImage(icon, palette: palette) {
+                MuseThumbnail(image: picture, height: 46, radius: 11)
+                    .frame(width: palette.theme == .faded ? 82 : 68)
+                    .mask {
+                        if palette.theme == .faded {
+                            LinearGradient(stops: [.init(color: .black, location: 0.6),
+                                .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)
+                        } else { Color.black }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: icon).font(.caption2.weight(.bold)).foregroundStyle(.white)
+                            .frame(width: 22, height: 22).background(.black.opacity(0.76), in: Circle())
+                            .padding(3).accessibilityHidden(true)
+                    }
+            } else {
+                Image(systemName: icon).foregroundStyle(palette.cyan).accessibilityHidden(true)
+            }
+            Text(title).font(.body.weight(.medium)).multilineTextAlignment(.leading)
+                .foregroundStyle(palette.text).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .padding(.vertical, 3).contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Uses the caller's expansion state when supplied. No copy of form state or actions.
+struct MusePanel<Content: View>: View {
+    let title: String
+    let icon: String
+    private let external: Binding<Bool>?
+    private let content: () -> Content
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+
+    init(_ title: String, icon: String, isExpanded: Binding<Bool>? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.icon = icon
+        self.external = isExpanded
+        self.content = content
+    }
+
+    var body: some View {
+        let open = external ?? $expanded
+        DisclosureGroup(isExpanded: open) {
+            content()
+        } label: {
+            MuseControlLabel(title: title, icon: icon)
+        }
+        .animation(reduced || calm ? nil : .easeInOut(duration: 0.18), value: open.wrappedValue)
+        .transaction { if reduced || calm { $0.disablesAnimations = true } }
+    }
+}
+
+/// Preserves native push/pop and lazy destination construction.
+struct MuseRoute<Destination: View>: View {
+    let title: String
+    let icon: String
+    private let destination: () -> Destination
+    init(_ title: String, icon: String, @ViewBuilder destination: @escaping () -> Destination) {
+        self.title = title
+        self.icon = icon
+        self.destination = destination
+    }
+
+    var body: some View {
+        NavigationLink { destination() } label: { MuseControlLabel(title: title, icon: icon) }
+            .environment(\.insideMuseCard, false)
+    }
 }
 
 struct MuseScene: View {
     let pose: MusePlace
+    @AppStorage("fadedai.mascot.status.v1") private var figure = "youngYN"
     @Environment(\.fadedPalette) private var palette
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var opaque
     private var shade: Color { palette.isDark ? Color(red: 0.045, green: 0.09, blue: 0.24) : FadedBrand.canvas }
 
+    // The illustrated foreground belongs to the Normal boards. Never put a
+    // second character from that sheet next to a different selected mascot.
+    private var foreground: MusePose? {
+        guard palette.isNormal, figure == "youngYN" else { return nil }
+        switch pose {
+        case .arcade: return .arcade
+        case .music: return .music
+        case .cinema: return .cinema
+        case .code: return .code
+        case .models: return .models
+        default: return nil
+        }
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 shade
-                if let picture = pose.artwork {
+                if let picture = palette.theme == .faded ? pose.darkArtwork : pose.artwork {
                     picture.resizable().scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .trailing)
-                        .saturation(palette.isDark ? 0.8 : 1)
+                        .saturation(palette.theme == .oled ? 0.8 : 1)
                 }
                 if opaque || contrast == .increased {
                     HStack(spacing: 0) { shade.frame(width: geo.size.width * 0.67); Spacer() }
                 } else {
                     LinearGradient(stops: [
-                        .init(color: shade.opacity(0.94), location: 0),
-                        .init(color: shade.opacity(0.72), location: 0.44),
-                        .init(color: shade.opacity(0.06), location: 0.83)
+                        .init(color: shade.opacity(0.91), location: 0),
+                        .init(color: shade.opacity(0.74), location: 0.46),
+                        .init(color: shade.opacity(0.54), location: 0.62),
+                        .init(color: .clear, location: 0.88)
                     ], startPoint: .leading, endPoint: .trailing)
                 }
-            }.frame(width: geo.size.width, height: geo.size.height).clipped()
+            }.frame(width: geo.size.width, height: geo.size.height)
+                .overlay(alignment: .bottomTrailing) {
+                    if let foreground {
+                        let side = min(geo.size.width * 0.42, geo.size.height * 0.98)
+                        foreground.image.resizable().scaledToFit()
+                            .frame(width: side, height: side)
+                            .shadow(color: .black.opacity(0.18), radius: 5, y: 3)
+                            .offset(y: side * 0.055)
+                    }
+                }
+                .clipped()
         }.accessibilityHidden(true).allowsHitTesting(false)
     }
 }
 
 struct MuseIllustratedHeader: View {
+    @Environment(\.accessibilityReduceTransparency) private var solid
     private let title: String
     private let pose: MusePlace
     private let night: Bool
@@ -115,25 +401,27 @@ struct MuseIllustratedHeader: View {
 
     var body: some View {
         let notebook = palette.theme == .day
-        let separate = type.isAccessibilitySize || contrast == .increased
+        let board = palette.theme == .faded
+        let separate = type.isAccessibilitySize || contrast == .increased || (board && solid)
         let full = pose == .terrace
-        let height: CGFloat = full ? 174 : palette.isNormal ? 146 : 110
-        let shape = RoundedRectangle(cornerRadius: full ? 20 : 16, style: .continuous)
+        let height: CGFloat = board ? (full ? 240 : 182) : full ? 192 : palette.isNormal ? 164 : 110
+        let seamless = board && !separate
+        let shape = RoundedRectangle(cornerRadius: seamless ? 0 : board ? 13 : full ? 20 : 16, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             if separate || (notebook && full) {
                 Color.clear.frame(height: height)
-                    .overlay { pose.artwork?.resizable().scaledToFill() }
+                    .overlay { (palette.theme == .faded ? pose.darkArtwork : pose.artwork)?.resizable().scaledToFill() }
                     .overlay { sky }
                     .clipped().accessibilityHidden(true)
             }
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 7) {
-                    if !separate && !notebook {
+                    if !separate && !notebook && !board {
                         Capsule().fill(palette.isNormal ? palette.sunset : palette.cyan)
                             .frame(width: 33, height: 3)
                             .accessibilityHidden(true)
                     }
-                    Text(title)
+                    Text(board ? title.replacingOccurrences(of: "\n", with: " ") : title)
                         .font(.system(palette.isNormal ? .title : .title2,
                                       design: notebook ? .serif : .default, weight: .bold))
                         .fixedSize(horizontal: false, vertical: true)
@@ -142,25 +430,53 @@ struct MuseIllustratedHeader: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if !separate && notebook && !full {
-                    pose.artwork?.resizable().scaledToFill().frame(width: 104, height: 80)
-                        .clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
-                } else if !separate && !notebook {
-                    Color.clear.frame(width: 95, height: 1)
+                if !separate && notebook && !full, let image = pose.artwork {
+                    MuseThumbnail(image: image, height: 86, radius: 10)
+                        .frame(maxWidth: 122)
+                        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.border) }
+                } else if !separate && !notebook && !board {
+                    Color.clear.frame(width: palette.isNormal ? 114 : 96, height: 1)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, notebook || separate ? 10 : 15)
-            .frame(minHeight: separate || notebook ? 58 : height, alignment: full ? .bottomLeading : .leading)
+            .frame(minHeight: separate || notebook ? 58 : height, alignment: full || board ? .bottomLeading : .leading)
+            .background {
+                if board && !separate {
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0.24),
+                        .init(color: .black.opacity(0.27), location: 0.57),
+                        .init(color: .black.opacity(0.62), location: 0.84),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+            }
         }
         .background {
             if separate || notebook { palette.card }
+            else if board, let art = pose.darkArtwork {
+                Color.clear.overlay {
+                    art.resizable().scaledToFill()
+                        .scaleEffect(reduced || calm || appeared ? 1 : 1.035)
+                        .animation(reduced || calm ? nil : .easeOut(duration: 0.38), value: appeared)
+                }.clipped().overlay { sky }
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black, location: 0.12),
+                            .init(color: .black, location: 0.72),
+                            .init(color: .clear, location: 1)
+                        ], startPoint: .top, endPoint: .bottom)
+                    }.accessibilityHidden(true)
+            }
             else { MuseScene(pose: pose).overlay { sky } }
         }
         .clipShape(shape)
-        .overlay { shape.strokeBorder(palette.border).allowsHitTesting(false) }
+        .overlay { if !seamless { shape.strokeBorder(palette.border).allowsHitTesting(false) } }
+        .shadow(color: palette.text.opacity(notebook && !separate ? 0.065 : 0), radius: 5, y: 3)
         .animation(reduced || calm ? nil : .easeInOut(duration: 0.36), value: night)
         .offset(y: reduced || calm || appeared ? 0 : 5)
-        .onAppear { withAnimation(reduced || calm ? nil : .easeOut(duration: 0.23)) { appeared = true } }
+        .animation(reduced || calm ? nil : .easeOut(duration: 0.23), value: appeared)
+        .onAppear { appeared = true }
     }
 }
 
@@ -273,13 +589,8 @@ struct FadedContentMaterial: View {
                 shape.fill(palette.card)
                     .overlay { shape.fill(tint) }
             } else {
-                shape.fill(.thinMaterial)
-                    .overlay { shape.fill(tint.opacity(palette.isDark ? 0.60 : 0.65)) }
-                    .overlay {
-                        if palette.isDark {
-                            shape.fill(LinearGradient(colors: [Color.white.opacity(0.025), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        }
-                    }
+                shape.fill(tint.opacity(0.22))
+                    .overlay { shape.fill(FadedBoardTheme.reflection) }
             }
         }
         .allowsHitTesting(false)
@@ -367,7 +678,9 @@ struct FadedNavigationRow: View {
         let color = accent ?? palette.cyan
         let secondary = palette.supportingText(increasedContrast: contrast == .increased)
         HStack(spacing: FadedSpacing.m) {
-            if !size.isAccessibilitySize {
+            if let picture = MusePlace.buttonImage(icon, palette: palette), !size.isAccessibilitySize {
+                MuseThumbnail(image: picture, height: 50, radius: 11).frame(width: 72)
+            } else if !size.isAccessibilitySize {
                 Image(systemName: icon)
                     .foregroundStyle(contrast == .increased ? palette.text : color)
                     .frame(width: 36, height: 36)
@@ -428,7 +741,9 @@ struct FadedSectionLabel: View {
     init(_ title: String) { self.title = title }
 
     var body: some View {
-        Text(title).font(palette.isNormal ? .system(.title3, design: .rounded, weight: .bold) : FadedTypography.section)
+        Text(title).font(palette.theme == .faded ? FadedTypography.darkSection :
+            (palette.isNormal ? .system(.title3, design: .rounded, weight: .bold) : FadedTypography.section))
+            .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(palette.text).accessibilityAddTraits(.isHeader)
     }
 }
@@ -540,7 +855,8 @@ struct FadedButtonStyle: ButtonStyle {
     private var destructive: Bool { kind == .destructive }
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: primary ? 25 : FadedRadius.small, style: .continuous)
+        let primaryRadius: CGFloat = palette.theme == .faded ? FadedRadius.primary : 25
+        let shape = RoundedRectangle(cornerRadius: primary ? primaryRadius : FadedRadius.small, style: .continuous)
         let fill = enabled && primary ? (palette.theme == .day ? palette.notebookAction : palette.actionFill) : palette.raised
         let text = !enabled ? palette.secondary : primary ? (palette.theme == .day ? Color.white : FadedBrand.actionText) : destructive ? palette.coralText : palette.text
         let label = configuration.label
@@ -570,7 +886,7 @@ struct FadedButtonStyle: ButtonStyle {
         if enabled && kind == .secondary {
             label.fadedGlassSurface(interactive: true)
         } else if enabled && primary && palette.theme == .faded && contrast != .increased {
-            label.background(FadedBrand.gradient, in: shape)
+            label.background(FadedBoardTheme.action, in: shape)
                 .overlay { shape.strokeBorder(FadedBrand.glint).allowsHitTesting(false) }
         } else {
             label.background(fill, in: shape)
@@ -584,6 +900,7 @@ private struct MusePageSurface: ViewModifier {
     @Environment(\.fadedPalette) private var palette
     func body(content: Content) -> some View {
         content
+            .environment(\.insideMuseCard, false)
             .scrollContentBackground(.hidden)
             .background { FadedBackground(variant: .pages) }
             .tint(palette.cyan)
@@ -597,9 +914,15 @@ private struct MuseRowSurface: View {
     var body: some View {
         if opaque || contrast == .increased || palette.theme == .oled {
             palette.card
+        } else if palette.theme == .faded {
+            palette.raised.opacity(0.24)
+                .overlay {
+                    LinearGradient(colors: [palette.cyan.opacity(0.055), palette.purple.opacity(0.045)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
         } else if palette.isDark {
-            palette.raised.opacity(0.65)
-                .overlay { Color.white.opacity(0.035) }
+            palette.raised.opacity(0.30)
+                .overlay { FadedBoardTheme.reflection }
         } else {
             palette.card.opacity(palette.isNormal ? 0.94 : 0.86)
         }
@@ -673,13 +996,26 @@ enum FadedCardSize {
     }
 }
 
+private struct InsideMuseCardKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var insideMuseCard: Bool {
+        get { self[InsideMuseCardKey.self] }
+        set { self[InsideMuseCardKey.self] = newValue }
+    }
+}
+
 struct FadedCard<Content: View>: View {
+    @Environment(\.insideMuseCard) private var nested
     let size: FadedCardSize
     let accent: Color?
     let content: Content
     @Environment(\.fadedPalette) private var palette
     @Environment(\.fadedLookPreset) private var lookPreset
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var opaque
 
     init(size: FadedCardSize = .standard, accent: Color? = nil, @ViewBuilder content: () -> Content) {
         self.size = size
@@ -688,15 +1024,21 @@ struct FadedCard<Content: View>: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size.radius, style: .continuous)
+        let radius = palette.theme == .faded ? min(size.radius, size == .hero ? 20 : 16) : size.radius
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let increased = contrast == .increased
         let preset = palette.theme == .faded ? lookPreset : nil
         let tint = increased ? palette.card : (preset?.cardColor(in: palette) ?? palette.card)
         let border = increased ? palette.secondary : (preset?.borderColor(in: palette) ?? palette.border)
+        let flat = nested && palette.theme == .faded && preset == nil && !increased && !opaque && accent == nil
         content
-            .padding(size.inset)
+            .environment(\.insideMuseCard, true)
+            .padding(flat ? 0 : size.inset)
+            .padding(.vertical, flat ? 6 : 0)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background { FadedContentMaterial(radius: size.radius, tint: tint) }
+            .background {
+                if !flat { FadedContentMaterial(radius: radius, tint: tint) }
+            }
             .overlay(alignment: .leading) {
                 if let accent {
                     Capsule().fill(accent).frame(width: 3)
@@ -704,8 +1046,16 @@ struct FadedCard<Content: View>: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .clipShape(shape)
-            .overlay { shape.strokeBorder(border, lineWidth: increased ? 2 : 1).allowsHitTesting(false) }
+            .clipShape(RoundedRectangle(cornerRadius: flat ? 0 : radius, style: .continuous))
+            .overlay {
+                if flat {
+                    EmptyView()
+                } else if palette.theme == .faded && preset == nil && !increased && !opaque {
+                    shape.strokeBorder(FadedBoardTheme.rim, lineWidth: 0.85).allowsHitTesting(false)
+                } else {
+                    shape.strokeBorder(border, lineWidth: increased ? 2 : 1).allowsHitTesting(false)
+                }
+            }
     }
 }
 
@@ -780,13 +1130,13 @@ struct FadedChip: View {
                 else { Text(title) }
             }
             .font(.system(.subheadline, design: .rounded).weight(.semibold))
-            .foregroundStyle(selected && palette.isDark ? FadedColors.deep : palette.text)
+            .foregroundStyle(selected ? (palette.isDark ? FadedColors.deep : palette.onIris) : palette.text)
             .padding(.horizontal, 12).frame(minHeight: 32)
-            .background(selected ? accent.opacity(palette.isDark ? 1 : 0.13) : palette.card, in: Capsule())
-            .overlay { Capsule().strokeBorder(selected ? (palette.isDark ? accent : palette.lime) : palette.border, lineWidth: 1) }
+            .background(selected ? (palette.isDark ? accent : palette.iris) : palette.card, in: Capsule())
+            .overlay { Capsule().strokeBorder(selected ? (palette.isDark ? accent : palette.iris) : palette.border, lineWidth: 1) }
             .frame(minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MusePress())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -795,17 +1145,29 @@ struct FadedProgress: View {
     let value: Double
     var failed = false
     @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
 
     private var progress: Double { value.isFinite ? min(1, max(0, value)) : 0 }
+
+    private var colors: [Color] {
+        if failed { return [palette.coral, palette.coral] }
+        switch palette.theme {
+        case .normal: return [palette.lime, palette.sunset]
+        case .day: return [palette.iris, palette.green]
+        case .faded, .oled: return [palette.cyan, palette.purple]
+        }
+    }
 
     var body: some View {
         GeometryReader { geometry in
             Capsule().fill(palette.border)
                 .overlay(alignment: .leading) {
-                    Capsule().fill(LinearGradient(colors: failed ? [palette.coral, palette.coral] : [palette.lime, palette.cyan],
-                                                  startPoint: .leading, endPoint: .trailing))
-                        .frame(width: geometry.size.width * (failed ? 1 : progress))
+                    Capsule().fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
+                        .frame(width: geometry.size.width * progress)
+                        .animation(reduceMotion || calm || failed || progress == 0 ? nil : .easeOut(duration: 0.18), value: progress)
                 }
+                .overlay { if failed { Capsule().strokeBorder(palette.coral, lineWidth: 1) } }
         }
         .frame(height: 8)
         .accessibilityLabel("Fremdrift")
@@ -879,6 +1241,13 @@ struct VideoJobStatusLine: View {
 }
 
 struct FadedEmptyState: View {
+    @Environment(\.dynamicTypeSize) private var emptyType
+    @Environment(\.verticalSizeClass) private var emptyHeight
+    @Environment(\.colorSchemeContrast) private var emptyContrast
+    @Environment(\.accessibilityReduceTransparency) private var solidEmpty
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    @State private var entered = false
     let icon: String
     let title: String
     let detail: String
@@ -895,18 +1264,74 @@ struct FadedEmptyState: View {
         self.action = action
     }
 
-    var body: some View {
+    private var illustration: Image? {
+        if let image = MusePlace.buttonImage(icon, palette: palette) { return image }
+        guard palette.theme == .faded else { return nil }
+        switch icon {
+        case "person.crop.circle.badge.questionmark": return MuseTool.garden.artwork
+        case "tray", "folder", "note.text", "app.badge.checkmark": return MuseTool.office.artwork
+        case "link.badge.plus": return MuseBoardPhoto.connections
+        case "film", "film.stack": return MusePlace.cinema.darkArtwork
+        case "photo.on.rectangle", "viewfinder": return MuseTool.camera.artwork
+        default: return nil
+        }
+    }
+
+    @ViewBuilder var body: some View {
+        if palette.theme == .faded && emptyContrast != .increased && !solidEmpty,
+           let picture = illustration {
+            let compact = emptyType.isAccessibilitySize || emptyHeight == .compact
+            VStack(alignment: .leading, spacing: 10) {
+                Color.clear.aspectRatio(compact ? 4 : 2.25, contentMode: .fit)
+                    .frame(maxHeight: compact ? 90 : 196)
+                    .overlay { picture.resizable().scaledToFill() }
+                    .clipped()
+                    .mask(LinearGradient(stops: [
+                        .init(color: .clear, location: 0), .init(color: .black, location: 0.13),
+                        .init(color: .black, location: 0.7), .init(color: .clear, location: 1)
+                    ], startPoint: .top, endPoint: .bottom))
+                    .accessibilityHidden(true).allowsHitTesting(false)
+                    .opacity(entered || reduced || calm ? 1 : 0.7)
+                    .animation(reduced || calm ? nil : .easeOut(duration: 0.22), value: entered)
+                    .onAppear { entered = true }
+                Label(title, systemImage: icon).font(FadedTypography.title)
+                    .accessibilityAddTraits(.isHeader)
+                Text(detail).font(FadedTypography.body).foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let actionTitle, let action {
+                    FadedSecondaryButton(actionTitle, action: action)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            framedEmpty
+        }
+    }
+
+    private var framedEmpty: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: min(iconSize * 0.60, 42), weight: .medium))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(palette.iris)
-                    .padding(12)
-                    .background(palette.actionFill.opacity(palette.isDark ? 0.14 : 0.18),
-                                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .rotationEffect(.degrees(palette.isNormal ? -5 : 0))
-                    .accessibilityHidden(true)
+                if let picture = MusePlace.buttonImage(icon, palette: palette) {
+                    MuseThumbnail(image: picture, height: action == nil ? 84 : 122)
+                        .overlay(alignment: .bottomLeading) {
+                            Image(systemName: icon).foregroundStyle(.white)
+                                .frame(width: 32, height: 32)
+                                .background(.black.opacity(0.72), in: Circle())
+                                .padding(8).accessibilityHidden(true)
+                        }
+                        .opacity(entered || reduced || calm ? 1 : 0.78)
+                        .animation(reduced || calm ? nil : .easeOut(duration: 0.20), value: entered)
+                        .onAppear { entered = true }
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: min(iconSize * 0.60, 42), weight: .medium))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(palette.iris)
+                        .padding(12)
+                        .background(palette.actionFill.opacity(palette.isDark ? 0.14 : 0.18),
+                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .rotationEffect(.degrees(palette.isNormal ? -5 : 0))
+                        .accessibilityHidden(true)
+                }
                 Text(title).font(FadedTypography.title).tracking(-0.5).accessibilityAddTraits(.isHeader)
                 Text(detail).font(FadedTypography.body).foregroundStyle(palette.secondary)
                 if let actionTitle, let action {

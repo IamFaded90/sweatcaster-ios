@@ -40,7 +40,9 @@ import SwiftUI
                 }
             } else {
                 TextField("Afsender eller emne", text: $query).textFieldStyle(.fadedTask)
-                Button("Find mailen", systemImage: "magnifyingglass") { Task { await search() } }.disabled(busy || query.count > 500)
+                Button { Task { await search() } } label: {
+                    MuseControlLabel(title: "Find mailen", icon: "envelope.fill")
+                }.buttonStyle(MusePress()).disabled(busy || query.count > 500)
                 ForEach(messages, id: \.id) { mail in
                     Button { Task { await select(mail) } } label: {
                         VStack(alignment: .leading) { Text(mail.subject.isEmpty ? "Uden emne" : mail.subject); Text(mail.sender).font(.caption).foregroundStyle(.secondary) }

@@ -213,11 +213,10 @@ extension AgentPhoneChat {
             selectedAgentShortcut = action
             showAgentShortcuts = false
         } label: {
-            Label(title, systemImage: icon)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            MuseControlLabel(title: title, icon: icon)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MusePress())
         .listRowBackground(palette.card.opacity(0.65))
     }
 
@@ -758,7 +757,11 @@ private struct AgentPreferenceList: View {
                 }
             }
             if let editNotice { Text(editNotice).font(.footnote).foregroundStyle(.secondary) }
-            FadedDetailText("Skriv fx “Svar mig fremover kort”. Skriv “Til alle agenter: Husk, at jeg foretrækker aftaler efter kl. 10” for at dele et ønske. Relevante ønsker følger med til den model, du vælger.")
+            MusePanel("Sådan gemmer du et ønske", icon: "pencil") {
+                Text("Til én bot skriver du “Svar kort”.")
+                Text("Til alle skriver du “Til alle agenter: Svar kort”.")
+            }
+            FadedDetailText("Relevante ønsker deles med den valgte model.")
         }
         .alert("Redigér ønske", isPresented: $showEditor) {
             TextField("Dit ønske", text: $draft)

@@ -1,6 +1,30 @@
 import CastBrowserFeature
 import PhoneAgentCore
 import SwiftUI
+import UIKit
+
+/// Reuse the studio cache. A missing file never gets another project's picture.
+private struct DeskCover: View {
+    let file: URL
+    var height: CGFloat = 100
+    @State private var bitmap: UIImage?
+    var body: some View {
+        Group {
+            if let bitmap {
+                MuseThumbnail(image: Image(uiImage: bitmap), height: height, radius: 11)
+            } else {
+                Image(systemName: "folder").frame(maxWidth: .infinity, minHeight: height)
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: file) {
+            bitmap = nil
+            let cached = await StudioGalleryThumbnailCache.shared.image(for: file, in: StudioImageFiles.library)
+            guard !Task.isCancelled else { return }
+            bitmap = cached.map { UIImage(cgImage: $0) }
+        }
+    }
+}
 
 private struct WorkSticker: Shape {
     func path(in rect: CGRect) -> Path {
@@ -20,6 +44,7 @@ private struct WorkSticker: Shape {
 @MainActor struct FadedContinueView: View {
     let api: LiveAPI?
     let open: (EveningPlan.Kind) -> Void
+    let onBack: () -> Void
     @Environment(\.fadedPalette) private var palette
     private let player = MusicPlayer.shared
     @ObservedObject private var library = MusicLibrary.shared
@@ -40,6 +65,12 @@ private struct WorkSticker: Shape {
     @State private var journeys: [UUID: AgentTaskJourney] = [:]
     @State private var journeyBot: VillageBot?
     @State private var creativeProjects: [CreativeProject] = []
+    private struct ProjectCover: Identifiable {
+        let project: CreativeProject
+        let file: URL
+        var id: UUID { project.id }
+    }
+    @State private var projectCovers: [ProjectCover] = []
     @State private var creative: CreativeProject?
     @State private var trackedCases: [UUID: [CaseTracker]] = [:]
     @State private var caseBot: VillageBot?
@@ -74,6 +105,8 @@ private struct WorkSticker: Shape {
     @AppStorage(PhoneResultPin.key) private var pinnedResults = "{}"
     @State private var plannerBot: VillageBot?
     @State private var section = DeskSection.tasks
+    @Environment(\.colorSchemeContrast) private var deskContrast
+    @State private var deskHistory: [DeskSection] = []
     @State private var selectedWork: DeskWorkItem?
     @State private var selectedFile: DeskFileInfo?
     @State private var index = DeskWorkspaceIndex()
@@ -92,6 +125,7 @@ private struct WorkSticker: Shape {
     // Plan 5 (05A/05B/05F): film-genoptagelse, Fortsæt-kø og lokalt skjulte
     // Fortsæt-poster på denne skærm.
     @State private var filmResumePoint: PhoneFilmResume.Point?
+    @State private var resumePageKey: String?
     @State private var filmQueue: [String] = []
     @State private var hiddenContinue: Set<String> = []
     @State private var lastHiddenContinue: (id: String, title: String)?
@@ -175,7 +209,8 @@ private struct WorkSticker: Shape {
                         PhoneFilmResume.remember(.init(filmID: playing.resumeID, title: playing.title,
                             episodeID: playing.episodeID, playerID: playing.route, position: playing.position,
                             confirmed: true, updated: .now))
-                        filmResumePoint = PhoneFilmResume.latest(filmID: playing.resumeID, episodeID: playing.episodeID)
+                    } else {
+                        refreshFilms()
                     }
                 }
                 .sheet(item: $plannerBot, onDismiss: refresh) { bot in DayPlanView(bot: bot) }
@@ -223,12 +258,37 @@ private struct WorkSticker: Shape {
         } catch { outboxUnreadable = true }
     }
 
+    private func selectDesk(_ next: DeskSection) {
+        guard section != next else { return }
+        if deskHistory.count >= 50 { deskHistory.removeFirst() }
+        deskHistory.append(section)
+        section = next
+        query = ""
+        showSearch = false
+    }
+
+    private func backFromDesk() {
+        if showSearch {
+            showSearch = false
+            query = ""
+        } else if let previous = deskHistory.popLast() {
+            section = previous
+        } else {
+            onBack()
+        }
+    }
+
     private var deskContent: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Button(action: backFromDesk) {
+                    Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(showSearch ? "Luk søgning" : "Tilbage")
+                .fadedGlassSurface(radius: 22, border: palette.border)
                 Menu {
                     ForEach(DeskSection.allCases, id: \.self) { tab in
-                        Button { section = tab; query = "" } label: {
+                        Button { selectDesk(tab) } label: {
                             Label(tab.rawValue, systemImage: tab == section ? "checkmark" : "tray")
                         }
                     }
@@ -254,7 +314,7 @@ private struct WorkSticker: Shape {
                 .accessibilityLabel(showSearch ? "Luk søgning" : "Søg i Arbejde")
                 .fadedGlassSurface(radius: 22, border: palette.border)
                 Menu {
-                    Button("Ny opgave hos en AI", systemImage: "person.2") { query = ""; section = .people }
+                    Button("Ny opgave hos en AI", systemImage: "person.2") { selectDesk(.people) }
                     Menu("Lav en dagsplan", systemImage: "calendar.badge.clock") {
                         Button("FadedAI") { plannerBot = VillageBot(id: ChatView.mainPreferenceOwnerID, name: "FadedAI") }
                         ForEach(bots) { bot in Button(bot.name) { plannerBot = bot } }
@@ -268,10 +328,6 @@ private struct WorkSticker: Shape {
                 .accessibilityLabel("Ny opgave eller dagsplan")
             }
             .font(.title3).padding(.horizontal, FadedSpacing.edge)
-            if section == .files || section == .people {
-                Button("Tilbage til overblik", systemImage: "chevron.left") { section = .tasks; query = "" }
-                    .frame(minHeight: 44)
-            }
             if showSearch {
                 TextField("Søg i " + section.rawValue, text: $query)
                     .focused($searchFocused).textFieldStyle(.plain).autocorrectionDisabled()
@@ -292,8 +348,10 @@ private struct WorkSticker: Shape {
                 .padding(.horizontal, FadedSpacing.edge).padding(.bottom, 20)
             }
             .id(section)
+            .transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion))
             .scrollDismissesKeyboard(.interactively)
         }
+        .animation(progressAnimation, value: section)
         .foregroundStyle(palette.text).frame(maxWidth: 720)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { FadedBackground(variant: .standard) }
@@ -314,7 +372,7 @@ private struct WorkSticker: Shape {
             ForEach(tabs, id: \.self) { tab in
                 let selected = section == tab
                 let title = filterTitle(tab)
-                Button { section = tab } label: {
+                Button { selectDesk(tab) } label: {
                     Text(title).font(.subheadline.weight(selected ? .bold : .medium))
                         .minimumScaleFactor(0.84).multilineTextAlignment(.center)
                         .padding(.horizontal, 3).frame(maxWidth: .infinity, minHeight: 36)
@@ -352,7 +410,7 @@ private struct WorkSticker: Shape {
         let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 12))
         return layout {
             VStack(alignment: .leading, spacing: 6) {
-                Text("I dag").font(.subheadline.weight(.medium))
+                Text("I dag").font(palette.isDark ? .title2.bold() : .subheadline.weight(.medium))
                 Text(today.total == 1 ? "1 opgave" : "\(today.total) opgaver")
                     .font(.title3.bold()).monospacedDigit()
                 Text("\(today.done) færdige · \(today.running) i gang · \(today.waiting) venter")
@@ -361,15 +419,16 @@ private struct WorkSticker: Shape {
             .frame(maxWidth: .infinity, alignment: .leading)
             if palette.isDark && today.total > 0 {
                 ZStack {
-                    Circle().stroke(palette.text.opacity(0.19), lineWidth: 8)
+                    Circle().stroke(palette.text.opacity(0.19), lineWidth: 10)
                     Circle().trim(from: 0, to: CGFloat(today.fraction))
-                        .stroke(palette.iris, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                        .stroke(AngularGradient(colors: [palette.cyan, palette.iris, palette.cyan], center: .center),
+                                style: StrokeStyle(lineWidth: 10, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .animation(progressAnimation, value: today.fraction)
                     Text(today.fraction, format: .percent.precision(.fractionLength(0)))
                         .font(.title3.weight(.semibold)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
                 }
-                .frame(width: 76, height: 76).padding(4)
+                .frame(width: 92, height: 92).padding(5)
             }
         }
         .padding(14)
@@ -384,7 +443,7 @@ private struct WorkSticker: Shape {
     }
 
     private func outbox(_ count: Int) -> some View {
-        Button { section = .outbox } label: {
+        Button { selectDesk(.outbox) } label: {
             HStack(spacing: 10) {
                 Image(systemName: "tray.and.arrow.up").foregroundStyle(palette.iris)
                 VStack(alignment: .leading, spacing: 3) {
@@ -394,7 +453,9 @@ private struct WorkSticker: Shape {
                 }
                 Spacer(minLength: 0)
                 Label("Gennemgå", systemImage: "arrow.right")
-                    .font(.subheadline.weight(.medium)).foregroundStyle(palette.iris)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(palette.isDark ? Color.black : palette.iris)
+                    .padding(.horizontal, palette.isDark ? 10 : 0).frame(minHeight: 44)
+                    .background(palette.isDark ? palette.cyan : Color.clear, in: RoundedRectangle(cornerRadius: 13))
             }
             .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 52)
             .fadedGlassSurface(radius: FadedRadius.medium, tint: palette.raised, border: palette.border)
@@ -426,33 +487,15 @@ private struct WorkSticker: Shape {
             : AnyLayout(HStackLayout(spacing: 10))
     }
 
-    // The paper shows the actual date on this row, including a plan's start date.
     private func taskPaper(_ item: DeskWorkItem) -> some View {
         let working = item.group == .working
-        let paper = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        return ZStack {
-            paper.fill(palette.raised)
-                .overlay { paper.strokeBorder(palette.border) }
-                .rotationEffect(.degrees(-8))
-            VStack(spacing: 7) {
-                HStack(spacing: 8) {
-                    ForEach(0..<4, id: \.self) { _ in
-                        Capsule().fill(palette.text).frame(width: 4, height: 12)
-                    }
-                }
-                Image(systemName: statusIcon(item.group))
-                    .font(.system(size: 24, weight: .semibold)).foregroundStyle(palette.lime)
-                Text(item.updated.formatted(.dateTime.locale(Locale(identifier: "da_DK")).day().month(.abbreviated)))
-                    .font(.headline.weight(.bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                Rectangle().fill(palette.border).frame(width: 52, height: 1)
-            }
-            .frame(width: 88, height: 100)
-            .background(palette.card, in: paper)
-            .overlay { paper.strokeBorder(palette.text, lineWidth: 1.5) }
-            .rotationEffect(.degrees(6))
+        return MusePose.checklist.image.resizable().scaledToFit()
+        .frame(width: 114, height: 136, alignment: .bottom)
+        .overlay(alignment: .bottom) {
+            Text(item.updated.formatted(.dateTime.locale(Locale(identifier: "da_DK")).day().month(.abbreviated)))
+                .font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 3)
+                .background(palette.card, in: Capsule())
         }
-        .frame(width: 88, height: 100)
-        .padding(12)
         .overlay(alignment: .topLeading) {
             if working {
                 Text("I\nGANG!").multilineTextAlignment(.center).font(.system(size: 11, weight: .heavy))
@@ -496,18 +539,8 @@ private struct WorkSticker: Shape {
     }
 
     private var completionSeal: some View {
-        ZStack {
-            ForEach(0..<16, id: \.self) { index in
-                Capsule().fill(index.isMultiple(of: 3) ? palette.lime : palette.actionFill)
-                    .frame(width: 3, height: index.isMultiple(of: 2) ? 13 : 7)
-                    .offset(y: -46).rotationEffect(.degrees(Double(index) * 22.5))
-            }
-            Circle().fill(palette.text).frame(width: 68, height: 68)
-                .overlay { Circle().strokeBorder(palette.card, lineWidth: 3) }
-            Image(systemName: "checkmark").font(.system(size: 32, weight: .heavy, design: .rounded))
-                .foregroundStyle(palette.card)
-        }
-        .frame(width: 108, height: 108)
+        MusePose.celebrate.image.resizable().scaledToFit()
+            .frame(width: 122, height: 122, alignment: .bottom)
         .accessibilityHidden(true)
     }
 
@@ -622,10 +655,56 @@ private struct WorkSticker: Shape {
                 .fadedGlassSurface(radius: FadedRadius.medium, tint: palette.card, border: palette.border)
         }
         if !others.isEmpty {
-            DisclosureGroup("Andre dage (\(others.count))") {
+            MusePanel("Andre dage (\(others.count))", icon: "clock") {
                 VStack(spacing: 0) { checklist(others, limit: others.count) }
             }.padding(.horizontal, 12).padding(.vertical, 10)
                 .fadedGlassSurface(radius: FadedRadius.medium)
+        }
+    }
+
+    @ViewBuilder private var projectShelf: some View {
+        if !projectCovers.isEmpty {
+            Text("Seneste projekter").font(.headline).accessibilityAddTraits(.isHeader)
+            let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                ForEach(projectCovers) { cover in
+                    Button { creative = cover.project } label: {
+                        if palette.theme == .faded && !textSize.isAccessibilitySize && deskContrast != .increased {
+                            let name = cover.project.title.isEmpty ? cover.project.kind.rawValue : cover.project.title
+                            Color.clear.aspectRatio(1, contentMode: .fit)
+                                .frame(maxWidth: 310)
+                                .overlay {
+                                    GeometryReader { geo in
+                                        DeskCover(file: cover.file, height: geo.size.height).id(cover.file)
+                                            .frame(width: geo.size.width, height: geo.size.height)
+                                    }
+                                }
+                                .overlay(alignment: .bottomLeading) {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "folder").accessibilityHidden(true)
+                                        Text(name).lineLimit(2)
+                                        Spacer(minLength: 0)
+                                        Image(systemName: "chevron.right").accessibilityHidden(true)
+                                    }
+                                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                                    .padding(10).padding(.top, 24)
+                                    .background(LinearGradient(colors: [.clear, .black.opacity(0.75), .black.opacity(0.92)], startPoint: .top, endPoint: .bottom))
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(FadedBoardTheme.rim, lineWidth: 0.85).allowsHitTesting(false) }
+                                .accessibilityLabel(name)
+                        } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            DeskCover(file: cover.file).id(cover.file)
+                            Text(cover.project.title.isEmpty ? cover.project.kind.rawValue : cover.project.title)
+                                .font(.subheadline.bold()).lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(8).fadedGlassSurface(radius: 16)
+                        }
+                    }.buttonStyle(MusePress())
+                }
+            }.privacySensitive()
         }
     }
 
@@ -643,7 +722,7 @@ private struct WorkSticker: Shape {
         }
         return Group {
             if palette.isDark && term.isEmpty { daySummary(DeskWorkItem.Today(visible)) }
-            if !palette.isNormal || !overview || !term.isEmpty { statusFilters }
+            if (!palette.isNormal && palette.theme != .faded) || !overview || !term.isEmpty { statusFilters }
             if section == .active || (section == .waiting && palette.isDark) || section == .outbox {
                 FadedSectionLabel(section == .active ? "Alle aktive opgaver" : section.rawValue)
             }
@@ -668,7 +747,7 @@ private struct WorkSticker: Shape {
                     }
                     .clipShape(.rect(cornerRadius: FadedRadius.medium))
                     .overlay { RoundedRectangle(cornerRadius: FadedRadius.medium).strokeBorder(palette.border).allowsHitTesting(false) }
-                    Button { section = .people } label: {
+                    Button { selectDesk(.people) } label: {
                         continuationLabel("Giv din AI en opgave", detail: "Vælg en AI og åbn dens chat eller arbejdsrum.", icon: "bubble.left")
                     }.buttonStyle(.plain)
                 } else if !term.isEmpty { ContentUnavailableView.search(text: term) }
@@ -684,20 +763,25 @@ private struct WorkSticker: Shape {
                 }
             }
             if overview && term.isEmpty {
-                if !queued.isEmpty { outbox(queued.count) }
+                if palette.theme != .faded && !queued.isEmpty { outbox(queued.count) }
+                projectShelf
+                if palette.theme == .faded {
+                    if !queued.isEmpty { outbox(queued.count) }
+                    statusFilters
+                }
                 if outboxUnreadable { FadedDetailText("Udbakken kunne ikke læses. Prøv at opdatere.") }
                 if palette.isNormal { statusFilters }
                 PinnedPhoneResult(owner: owner)
                 HStack {
-                    Button("Mine AI’er", systemImage: "person.2") { section = .people }
+                    Button("Mine AI’er", systemImage: "person.2") { selectDesk(.people) }
                     Spacer()
-                    Button("Filer", systemImage: "folder") { section = .files }
+                    Button("Filer", systemImage: "folder") { selectDesk(.files) }
                 }.buttonStyle(.bordered).frame(minHeight: 44)
                 NavigationLink { UnifiedTasksView(api: api).toolbar(.visible, for: .navigationBar) } label: {
                     Label("Arbejdsrum, browser og musik", systemImage: "list.bullet.rectangle")
                         .frame(minHeight: 44)
                 }
-                DisclosureGroup("Fortsæt") {
+                MusePanel("Fortsæt", icon: "archivebox") {
                     VStack(alignment: .leading, spacing: 12) { continuations }
                 }
                 .font(.headline).frame(minHeight: 44)
@@ -939,16 +1023,69 @@ private struct WorkSticker: Shape {
         } catch { actionIssue = "Sagen er bevaret, men resultatet kunne ikke gemmes i chatten." }
     }
 
-    @ViewBuilder private var continuations: some View {
-        SongActivityLink(api: api, includeFinished: true)
-        GamingContinuations()
+    // History and queue have different lifetimes. A saved page key incorporates
+    // the title as well as the URL. Older entries used the exact page URL.
+    private func refreshFilms() {
+        hiddenContinue = PhoneFilmResume.hiddenContinueIDs()
+        pages = CastLibraryBridge.recentItems()
+        filmQueue = PhoneFilmResume.queue()
+        filmResumePoint = PhoneFilmResume.latestOverall()
+        resumePageKey = filmResumePoint.flatMap { CastLibraryBridge.savedPageKey(forResumeID: $0.filmID) }
+    }
+
+    private func hiddenFilm(_ page: CastLibraryBridge.Item) -> Bool {
+        hiddenContinue.contains(page.pageKey) || hiddenContinue.contains(page.id)
+    }
+
+    private func queuePage(_ key: String) -> CastLibraryBridge.Item? {
+        if let page = pages.first(where: { $0.pageKey == key }) { return page.canLinkPage ? page : nil }
+        // A legacy URL can refer to several episodes. Only accept an unambiguous match.
+        let legacy = pages.filter { $0.id == key }
+        return legacy.count == 1 && legacy.first?.canLinkPage == true ? legacy.first : nil
+    }
+
+    private func filmTitle(_ title: String) -> String {
+        let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty || value.contains("://") ? "Gemt filmside" : value
+    }
+
+    private func openFilmPage(_ page: CastLibraryBridge.Item, resumeID: String? = nil) {
+        guard page.canLinkPage,
+              resumeID.map({ CastLibraryBridge.savedPageKey(forResumeID: $0) == page.pageKey }) ?? true,
+              CastLibraryBridge.openSavedPage(key: page.pageKey) else {
+            refreshFilms()
+            actionIssue = "Filmsiden er ændret eller ikke længere gemt. Vælg en anden side."
+            return
+        }
+        open(.film)
+    }
+
+    private func filmPageCard(_ page: CastLibraryBridge.Item, title: String, position: String? = nil,
+                              resumeID: String? = nil) -> some View {
+        Button { openFilmPage(page, resumeID: resumeID) } label: {
+            FadedCard(size: .compact) {
+                HStack(spacing: 12) {
+                    FilmShelfPoster(page: page, title: title).frame(width: 66, height: 84)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(title).font(FadedTypography.action).foregroundStyle(palette.text)
+                            .lineLimit(textSize.isAccessibilitySize ? nil : 3)
+                        if let position { FadedDetailText(position) }
+                        Label("Åbn filmsiden", systemImage: "arrow.up.right.square")
+                            .font(.caption.bold()).foregroundStyle(palette.cyan)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.multilineTextAlignment(.leading).contentShape(Rectangle())
+            }
+        }.buttonStyle(FadedPressStyle())
+    }
+
+    @ViewBuilder private var playbackContinuation: some View {
         if let cast {
             Button {
                 CastLibraryBridge.showControls(); open(.film)
             } label: {
                 FadedCard(size: .compact) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Label(cast.title, systemImage: "film")
+                        Label(filmTitle(cast.title), systemImage: "film")
                             .font(FadedTypography.action).foregroundStyle(palette.text)
                         FadedDetailText(cast.route + " · " + AudioTranscript.clock(cast.position))
                     }
@@ -959,33 +1096,52 @@ private struct WorkSticker: Shape {
         }
         // Plan 5 (05A): genoptagelseskortet øverst i Fortsæt-listen, når
         // intet spiller lige nu, men et bekræftet punkt findes.
-        if cast == nil, let point = filmResumePoint {
-            row(point.title, detail: "Fortsæt ved " + AudioTranscript.clock(point.position) + " · på " + point.playerID, icon: "play.tv") {
-                open(.film)
+        if cast == nil, let point = filmResumePoint, point.confirmed, point.position > 0 {
+            let detail = "Sidst set ved " + AudioTranscript.clock(point.position)
+            if let key = resumePageKey, let page = queuePage(key) {
+                if !hiddenFilm(page) {
+                    filmPageCard(page, title: filmTitle(point.title), position: detail, resumeID: point.filmID)
+                }
+            } else if hiddenContinue.isEmpty {
+                // Without a verified page relation, do not claim a seek or infer
+                // the film from its title. Hidden history must stay hidden.
+                row(filmTitle(point.title), detail: detail + " · Åbn Film og TV", icon: "tv") {
+                    open(.film)
+                }
             }
         }
-        DeskMusicContinuation(open: open)
-        if !pages.isEmpty {
+    }
+
+    @ViewBuilder private var filmHistoryShelf: some View {
+        let history = pages.filter { !hiddenFilm($0) }
+        if !history.isEmpty {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 FadedSectionLabel("Film og serier")
-                ForEach(pages.prefix(6)) { page in
+                ForEach(history.prefix(6), id: \.pageKey) { page in
                     VStack(alignment: .leading, spacing: 4) {
-                        row(page.title, detail: "Åbn filmsiden", icon: "play.tv") {
-                            CastLibraryBridge.open(page.page); open(.film)
+                        if page.canLinkPage {
+                            filmPageCard(page, title: page.shelfTitle)
+                        } else {
+                            Label(page.shelfTitle, systemImage: "tv")
+                            Text("Filmsiden er ikke tilgængelig.").font(.caption).foregroundStyle(palette.secondary)
                         }
-                        HStack(spacing: 12) {
-                            // Plan 5 (05B): læg titlen i Fortsæt-køen.
-                            Button("Læg i kø", systemImage: "text.badge.plus") {
-                                PhoneFilmResume.enqueue(page.id)
-                                filmQueue = PhoneFilmResume.queue()
-                            }.frame(minHeight: 44)
+                        let actions = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 12))
+                        actions {
+                            if page.canLinkPage {
+                                let queued = filmQueue.contains(page.pageKey) || filmQueue.contains(page.id)
+                                Button(queued ? "I kø" : "Læg i kø", systemImage: queued ? "checkmark" : "text.badge.plus") {
+                                    if !PhoneFilmResume.queue().contains(page.id) {
+                                        PhoneFilmResume.enqueue(page.pageKey)
+                                    }
+                                    filmQueue = PhoneFilmResume.queue()
+                                }.frame(minHeight: 44).disabled(queued)
+                            }
                             // Plan 5 (05F): skjul kun lokalt — pakkens liste
                             // hos tjenesten ændres ikke.
-                            Button("Fjern fra Fortsæt", systemImage: "eye.slash") {
-                                PhoneFilmResume.hideContinue(page.id)
-                                hiddenContinue = PhoneFilmResume.hiddenContinueIDs()
-                                lastHiddenContinue = (page.id, page.title)
-                                refresh()
+                            Button("Skjul i historik", systemImage: "eye.slash") {
+                                PhoneFilmResume.hideContinue(page.pageKey)
+                                lastHiddenContinue = (page.pageKey, filmTitle(page.title))
+                                refreshFilms()
                             }.frame(minHeight: 44)
                         }.font(.subheadline)
                     }
@@ -996,33 +1152,49 @@ private struct WorkSticker: Shape {
         // når den skjulte titel var den eneste på listen.
         if let hidden = lastHiddenContinue {
             HStack(spacing: 8) {
-                Text("«\(hidden.title)» er skjult på denne iPhone.")
+                Text("«\(hidden.title)» er skjult i historikken.")
                     .font(.caption).foregroundStyle(palette.secondary)
                 Button("Fortryd") {
                     PhoneFilmResume.unhideContinue(hidden.id)
-                    hiddenContinue = PhoneFilmResume.hiddenContinueIDs()
                     lastHiddenContinue = nil
-                    refresh()
+                    refreshFilms()
                 }.frame(minHeight: 44)
             }
         }
-        // Plan 5 (05B): Fortsæt-køen. Rækker slås op i pages; titler, der
-        // ikke længere findes i biblioteket, kan stadig fjernes fra køen.
+    }
+
+    @ViewBuilder private var filmQueueShelf: some View {
+        // A queue is explicit. Hiding a history card never changes that queue.
+        // Never show raw identifiers. Unknown entries remain removable.
         // ContinueView er en ScrollView (ikke List), så flytning sker med
         // op/ned-knapper, der kalder samme PhoneFilmResume.move(from:to:).
         if !filmQueue.isEmpty {
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
                 FadedSectionLabel("I kø til Fortsæt")
                 ForEach(Array(filmQueue.enumerated()), id: \.element) { offset, filmID in
-                    let page = pages.first { $0.id == filmID }
-                    HStack(spacing: 8) {
-                        Text(page?.title ?? filmID).font(.subheadline).lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    let page = queuePage(filmID)
+                    let title = page?.shelfTitle ?? "Filmsiden mangler"
+                    let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        if let page {
+                            Button { openFilmPage(page) } label: {
+                                HStack(spacing: 8) {
+                                    FilmShelfPoster(page: page, title: title).frame(width: 48, height: 60)
+                                    Text(title).font(.subheadline).lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .multilineTextAlignment(.leading)
+                            }.accessibilityLabel("Åbn filmsiden for " + title)
+                        } else {
+                            Text(title).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        HStack(spacing: 4) {
                         Button("Flyt op", systemImage: "chevron.up") {
+                            guard filmQueue == PhoneFilmResume.queue() else { refreshFilms(); return }
                             PhoneFilmResume.move(from: offset, to: offset - 1)
                             filmQueue = PhoneFilmResume.queue()
                         }.labelStyle(.iconOnly).frame(width: 44, height: 44).disabled(offset == 0)
                         Button("Flyt ned", systemImage: "chevron.down") {
+                            guard filmQueue == PhoneFilmResume.queue() else { refreshFilms(); return }
                             // move fjerner først og indsætter derefter, så
                             // offset + 1 bytter med næste række.
                             PhoneFilmResume.move(from: offset, to: offset + 1)
@@ -1032,17 +1204,21 @@ private struct WorkSticker: Shape {
                             PhoneFilmResume.dequeue(filmID)
                             filmQueue = PhoneFilmResume.queue()
                         }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        .accessibilityLabel("Fjern \(title) fra køen")
+                        }
                     }
-                }
-                if let nextID = filmQueue.first, let next = pages.first(where: { $0.id == nextID }) {
-                    Button("Afspil næste", systemImage: "play.fill") {
-                        PhoneFilmResume.dequeue(nextID)
-                        filmQueue = PhoneFilmResume.queue()
-                        CastLibraryBridge.open(next.page); open(.film)
-                    }.frame(minHeight: 44)
                 }
             }
         }
+    }
+
+    @ViewBuilder private var continuations: some View {
+        SongActivityLink(api: api, includeFinished: true)
+        GamingContinuations()
+        playbackContinuation
+        DeskMusicContinuation(open: open)
+        filmHistoryShelf
+        filmQueueShelf
         if !bots.isEmpty {
             FadedSectionLabel("Samtaler og opgaver")
             ForEach(bots) { bot in
@@ -1123,10 +1299,7 @@ private struct WorkSticker: Shape {
         let visible = Set(bots.map(\.id))
         turns = MigratedAppData.shared.regularStudioTurns().filter { $0.botID.map(visible.contains) ?? false }
         // Plan 5 (05F): lokalt skjulte Fortsæt-poster filtreres fra her.
-        hiddenContinue = PhoneFilmResume.hiddenContinueIDs()
-        pages = CastLibraryBridge.items().filter { !$0.isSource && !hiddenContinue.contains($0.id) }
-        filmResumePoint = PhoneFilmResume.latestOverall()
-        filmQueue = PhoneFilmResume.queue()
+        refreshFilms()
         indexRevision = UUID(); journeys = [:]; trackedCases = [:]; notice = nil
         for bot in bots {
             do { trackedCases[bot.id] = try CaseTracker.Store(botID: bot.id).list().filter { $0.botID == bot.id } }
@@ -1136,7 +1309,15 @@ private struct WorkSticker: Shape {
         }
         do { projects = try FadedProjectStore.load().sorted { $0.updatedAt > $1.updatedAt } }
         catch { notice = "Projekterne kunne ikke læses. De er ikke ændret." }
-        do { creativeProjects = try CreativeProject.Store().list().filter { $0.botID != VillageBot.lumiID } }
+        projectCovers = []
+        do {
+            creativeProjects = try CreativeProject.Store().list().filter { $0.botID != VillageBot.lumiID }
+            projectCovers = Array(creativeProjects.lazy.compactMap { project -> ProjectCover? in
+                guard visible.contains(project.botID), let name = project.imageName,
+                      let url = StudioImageFiles.savedImage(name), StudioImageFiles.hasSavedPNG(name) else { return nil }
+                return ProjectCover(project: project, file: url)
+            }.prefix(2))
+        }
         catch { notice = "De kreative forløb kunne ikke læses." }
     }
 }

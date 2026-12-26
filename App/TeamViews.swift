@@ -184,11 +184,11 @@ struct TeamRoster: View {
         approvalSection(showAll: false)
         chiefSection
         if visibleBots.contains(where: { pinned.contains($0.id) }) {
-            DisclosureGroup("Favoritter", isExpanded: $favoritesOpen) {
+            MusePanel("Favoritter", icon: "heart", isExpanded: $favoritesOpen) {
                 ForEach(visibleBots.filter { pinned.contains($0.id) }, content: botRow)
             }
         }
-        DisclosureGroup("På telefonen", isExpanded: $activeOpen) {
+        MusePanel("På telefonen", icon: "iphone", isExpanded: $activeOpen) {
             ForEach(visibleBots.filter { !pinned.contains($0.id) }, content: botRow)
             if visibleBots.isEmpty { Text(query.isEmpty ? "Ingen bots endnu." : "Ingen bots matcher.").font(.caption) }
         }
@@ -293,7 +293,7 @@ struct TeamRoster: View {
             FadedSectionHeader("Agenter på din PC", detail: "De arbejder på den samme tilsluttede PC.")
             if active.isEmpty { FadedDetailText("Ingen aktive PC-agenter i listen.") }
             ForEach(active) { agent in agentRow(agent) }
-            DisclosureGroup("Sovende", isExpanded: $sleepingOpen) {
+            MusePanel("Sovende", icon: "moon.stars", isExpanded: $sleepingOpen) {
                 if sleeping.isEmpty { FadedDetailText("Ingen sovende PC-agenter i listen.") }
                 ForEach(sleeping) { agent in agentRow(agent) }
             }
@@ -433,7 +433,7 @@ private struct TeamApprovalCard: View {
                 FadedBadge("Venter på godkendelse", tone: .warning)
                 Text(verbatim: job.goal).lineLimit(3)
                 Text(verbatim: job.repo).font(.caption.monospaced()).foregroundStyle(palette.secondary)
-                DisclosureGroup("Vis filer og diff", isExpanded: $showPreview) {
+                MusePanel("Vis filer og diff", icon: "terminal", isExpanded: $showPreview) {
                     previewContent.padding(.top, FadedSpacing.s)
                 }.frame(minHeight: 44)
                 FadedSecondaryButton("Gennemgå diff", icon: "arrow.up.right", action: review)

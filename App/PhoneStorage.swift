@@ -10,6 +10,14 @@ enum PhoneStorage {
         case knowledge = "Hukommelse, dokumenter og arbejdsrum"
         case other = "Andre lokale appfiler"
     }
+    struct Segment: Identifiable, Sendable {
+        let kind: Kind
+        let bytes: Int64
+        let start: Double
+        let end: Double
+        var id: Kind { kind }
+    }
+
     struct Snapshot: Sendable {
         var bytes: [Kind: Int64] = [:]
         /// Antal filer pr. kategori, talt med samme inode-fradrag som bytes,
@@ -22,6 +30,28 @@ enum PhoneStorage {
         var partial = false
         var measured = Date()
         var total: Int64 { bytes.values.reduce(0, +) }
+
+        // Phone capacity includes other apps. Only this scan contributes to the ring.
+        var segments: [Segment] {
+            let sum = total
+            var cursor: Int64 = 0
+            return Kind.allCases.sorted {
+                let lhs = bytes[$0, default: 0], rhs = bytes[$1, default: 0]
+                return lhs == rhs ? $0.rawValue < $1.rawValue : lhs > rhs
+            }.map { kind in
+                let count = bytes[kind, default: 0]
+                let start = cursor
+                cursor += count
+                return Segment(kind: kind, bytes: count,
+                               start: sum > 0 ? Double(start) / Double(sum) : 0,
+                               end: sum > 0 ? Double(cursor) / Double(sum) : 0)
+            }
+        }
+
+        var diskUsage: (used: Int64, free: Int64, fraction: Double)? {
+            guard let capacity, capacity > 0, let available, (0...capacity).contains(available) else { return nil }
+            return (capacity - available, available, Double(capacity - available) / Double(capacity))
+        }
     }
     private struct FileIdentity: Hashable {
         let volume: UInt64

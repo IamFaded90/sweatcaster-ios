@@ -22,7 +22,7 @@ import SwiftUI
                             }
                         }
                         Text("Hvad vil du ændre?").font(.title2.bold())
-                        Text("Skriv fx “behold omkvædet og giv den mere bas”. Den ændring justerer lyden på iPhone. Andre ændringer laver en ny remix-version med originalens lyd og sangtekst som reference; melodien kan ændre sig.")
+                        Text("Mere bas laves på iPhone. Andre remix kan ændre melodien.")
                             .font(.subheadline).foregroundStyle(.secondary)
                         if let result {
                             FadedCard {
@@ -52,12 +52,12 @@ import SwiftUI
                             TextField("Beskriv ændringen…", text: $session.revisionInstruction, axis: .vertical)
                                 .lineLimit(2...6).textFieldStyle(.plain).padding(12)
                                 .background(.thinMaterial, in: .rect(cornerRadius: 14)).disabled(working)
-                            Button("Behold omkvædet · mere bas", systemImage: "slider.horizontal.3") {
+                            MusicPictureButton(title: "Behold omkvædet · mere bas", art: .turntable, symbol: "slider.horizontal.3", height: 86) {
                                 session.revisionInstruction = "Behold omkvædet og giv den mere bas"
                             }.font(.subheadline).frame(minHeight: 44).disabled(working)
                             if working {
                                 Button("Stop ventetiden", systemImage: "stop.circle") { session.task?.cancel(); if session.onPhone { phone.cancel() } }
-                                Text("Et modtaget PC-job kan fortsætte. Du kan lukke denne side og komme tilbage.").font(.caption)
+                                Text("Modtagne job kan fortsætte på PC’en, når du lukker siden.").font(.caption)
                             } else {
                                 FadedPrimaryButton("Send ændring", icon: "arrow.up") { session.reviseSong(api: api) }
                                     .disabled(session.revisionInstruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.revisionInstruction.count > 800)

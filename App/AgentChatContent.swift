@@ -125,16 +125,20 @@ extension AgentPhoneChat {
                         }.disabled(running != nil)
                     }
                 }
-                FadedSecondaryButton("Lokale modeller", icon: "arrow.down.circle") {
+                Button {
                     modelBeforeSettings = preferredModel
                     showModels = true
-                }
+                } label: {
+                    MuseControlLabel(title: "Lokale modeller", icon: "cpu")
+                }.buttonStyle(MusePress())
                     .disabled(running != nil)
-                FadedSecondaryButton("Klar uden PC · chat, billeder og stemmer", icon: "iphone") {
+                Button {
                     stopVoice()
                     showOfflineSetupAfterRouteSettings = true
                     showRouteSettings = false
-                }.disabled(running != nil)
+                } label: {
+                    MuseControlLabel(title: "Klargør chat, billeder og lyd uden PC", icon: "headphones")
+                }.buttonStyle(MusePress()).disabled(running != nil)
                 if keepHistory {
                     ComposioCloudSetup(api: api).disabled(running != nil)
                     NvidiaCloudSetup(api: api).disabled(running != nil)
@@ -419,7 +423,7 @@ extension AgentPhoneChat {
             .font(.caption)
         }
         if web {
-            FadedDetailText("Bruger Wi-Fi eller mobildata. Uden PC bruges Composio og tjenestens eventuelle saldo.")
+            FadedDetailText("Uden PC bruges Composio, evt. med betaling. Kræver Wi-Fi eller mobildata.")
         }
     }
 

@@ -192,7 +192,7 @@ struct SongResultSelection: Identifiable {
                 }
                 if let job, job.state == "completed" { completed(job) }
                 if job?.state == "failed" {
-                    FadedSecondaryButton("Åbn Sangstudiet", icon: "waveform") { showStudio = true }
+                    MusicPictureButton(title: "Åbn Sangstudiet", art: .mic, symbol: "waveform", height: 100) { showStudio = true }
                 }
                 if let notice { Text(notice).font(.subheadline).foregroundStyle(.secondary) }
                 if load != nil {
@@ -233,9 +233,12 @@ struct SongResultSelection: Identifiable {
             if let stamp = observedAt ?? session.lastPCUpdate, catalogJob != nil || observedAt != nil {
                 Text("Sidst bekræftet \(stamp.formatted(date: .omitted, time: .shortened))").font(.caption).foregroundStyle(.secondary)
             }
+        } else if phone.generatingSongID == selection.id && phone.busy {
+            ProgressView(phone.progress.isEmpty ? "Skaber din sang…" : phone.progress)
+                .accessibilityLabel("Sang på iPhone")
         } else {
-            Text("Lyden er ikke klar endnu. Se sangens status i Sangstudiet.").font(.subheadline)
-            FadedSecondaryButton("Åbn Sangstudiet", icon: "waveform") { showStudio = true }
+            Text("Der er ingen lyd klar til denne sang. Se status i Sangstudiet.").font(.subheadline)
+            MusicPictureButton(title: "Åbn Sangstudiet", art: .mic, symbol: "waveform", height: 100) { showStudio = true }
         }
     }
 

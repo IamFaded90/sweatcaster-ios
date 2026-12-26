@@ -15,27 +15,27 @@ import PhotosUI
                         VillageBotAvatar(bot: bot, size: 68, radius: 20)
                         VStack(alignment: .leading, spacing: 6) { Text(bot.name).font(.title2.bold()); Text(bot.personality ?? bot.traits.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }
                     }.padding(.vertical, 6)
-                }
+                }.museRowSurface()
                 Section("Samtalens stil") {
                     Picker("Tone", selection: $settings.style) { ForEach(AgentPersonality.Style.allCases) { Text($0.rawValue).tag($0) } }
                     TextField("Dine ønsker til måden at tale på", text: $settings.detail, axis: .vertical).lineLimit(3...7)
-                    Text("Eksempel: ‘Vær mere afslappet, stil færre spørgsmål, og sig din mening.’").font(.caption).foregroundStyle(.secondary)
+                    Text("Fx ‘Svar kort og sig din mening.’").font(.caption).foregroundStyle(.secondary)
                     Toggle("Vis en genvej til sidste samtaleemne", isOn: $settings.followUp)
-                }
+                }.museRowSurface()
                 Section("Hukommelse") {
-                    NavigationLink("Viden til denne agent") { AgentPrivateKnowledgeView(bot: bot) }
-                    NavigationLink("Privat samtale på iPhone") { AgentKnowledgeConversationView(bot: bot) }
+                    MuseRoute("Viden til denne agent", icon: "books.vertical") { AgentPrivateKnowledgeView(bot: bot) }
+                    MuseRoute("Privat samtale på iPhone", icon: "lock.shield") { AgentKnowledgeConversationView(bot: bot) }
                     if FadedMoreScreenData.bots.count >= 2 {
-                        NavigationLink("Åbn en separat Holdchat") {
+                        MuseRoute("Åbn en separat Holdchat", icon: "person.3.fill") {
                             TeamWorkflowView(mode: .group, bots: FadedMoreScreenData.bots, api: nil)
                         }
                     }
-                    Text("Relevante tidligere beskeder fra denne agent kan bruges, også når de ligger længere tilbage. Dine rettelser og gemte ønsker gælder fortsat.")
+                    Text("Botten kan bruge ældre beskeder. Dine rettelser og ønsker gælder stadig.")
                     ForEach(AgentChatPreferences.entries(for: bot.id), id: \.self) { entry in Text(entry.value).font(.subheadline) }
-                    Text("Skriv ‘husk at …’ eller ‘vis mine ønsker’ i chatten for at styre de gemte ønsker.").font(.caption).foregroundStyle(.secondary)
-                }
-                if let notice { Section { Text(notice) } }
-            }.scrollContentBackground(.hidden).background { FadedBackground() }
+                    Text("Skriv ‘husk at …’ eller ‘vis mine ønsker’ i chatten.").font(.caption).foregroundStyle(.secondary)
+                }.museRowSurface()
+                if let notice { Section { Text(notice) }.museRowSurface() }
+            }.musePageSurface()
                 .navigationTitle(bot.name + "s personlighed")
                 .toolbar { Button("Færdig") { dismiss() } }
                 .onAppear { if !loaded { settings = AgentPersonality.load(bot.id); loaded = true } }
@@ -103,8 +103,8 @@ private struct AgentPrivateKnowledgeStore {
     var body: some View {
         Form {
             Section {
-                Text("Noterne bruges kun under Privat samtale på iPhone med en lokal model. Andre AI’er, Holdchat og cloud får dem ikke.")
-                Text("Skriv nøgleord eller hele udtryk adskilt med komma. En note kommer kun med, når et af dem står i din besked.")
+                Text("Noter bruges kun i privat chat på iPhone. De deles ikke.")
+                Text("Adskil nøgleord med komma. Et match aktiverer noten.")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let error { FadedDetailText(error) }
             }.museRowSurface()
@@ -123,9 +123,9 @@ private struct AgentPrivateKnowledgeStore {
                     }
                     Button("Tilføj note", systemImage: "plus") { draft = .init(entry: .init()) }
                         .disabled(book.entries.count >= 24)
-                }
+                }.museRowSurface()
             } else {
-                Button("Indlæs igen") { load() }
+                Button("Indlæs igen") { load() }.museRowSurface()
             }
         }.musePageSurface()
         .navigationTitle("\(bot.name)s viden")
@@ -173,12 +173,12 @@ private struct AgentPrivateKnowledgeStore {
     var body: some View {
         NavigationStack {
             Form {
-                TextField("Titel", text: $entry.title)
-                TextField("Fx kortsamling, japanske kort", text: $entry.keywords)
-                TextField("Det skal agenten vide", text: $entry.detail, axis: .vertical).lineLimit(4...8)
-                Toggle("Brug noten i chat", isOn: $entry.enabled)
-                if !entry.valid { FadedDetailText("Skriv titel, 1–8 nøgleord og en kort note.") }
-                if let error { FadedDetailText(error) }
+                TextField("Titel", text: $entry.title).museRowSurface()
+                TextField("Fx kortsamling, japanske kort", text: $entry.keywords).museRowSurface()
+                TextField("Det skal agenten vide", text: $entry.detail, axis: .vertical).lineLimit(4...8).museRowSurface()
+                Toggle("Brug noten i chat", isOn: $entry.enabled).museRowSurface()
+                if !entry.valid { FadedDetailText("Skriv titel, 1–8 nøgleord og en kort note.").museRowSurface() }
+                if let error { FadedDetailText(error).museRowSurface() }
             }.musePageSurface()
             .navigationTitle("Privat note til agenten")
             .toolbar {
@@ -218,7 +218,7 @@ private struct AgentPrivateKnowledgeStore {
 
     var body: some View {
         VStack {
-            FadedDetailText("Kun på iPhone. Samtalen bruger ikke værktøjer og gemmes ikke efter lukning.")
+            FadedDetailText("Kun på iPhone. Ingen værktøjer. Samtalen slettes ved lukning.")
                 .padding(.horizontal)
             ScrollViewReader { reader in
                 ScrollView {

@@ -86,17 +86,21 @@ import AVKit
     @ObservedObject private var audio = MusicWorkbench.shared
     @State private var workspaceItems: [UnifiedTaskItem] = []
     @State private var notice: String?
-    @State private var onlyActive = false
+    @State private var scope = UnifiedTaskItem.Scope.all
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var phase
     private var bots: [VillageBot] {
         let profiles = (try? MigratedAppData.shared.loadBots().get()) ?? []
         return profiles.filter { owner == nil ? $0.id != VillageBot.lumiID : $0.id == owner }
     }
-    private var items: [UnifiedTaskItem] {
-        let allowed = Set(bots.map(\.id)).union([ChatView.mainPreferenceOwnerID])
+    private func items(for profiles: [VillageBot]) -> [UnifiedTaskItem] {
+        let allowed = Set(profiles.map(\.id)).union([ChatView.mainPreferenceOwnerID])
         var values = workspaceItems
         for job in chat.records where allowed.contains(job.owner) {
             let state: UnifiedTaskItem.State = switch job.state {
-            case .queued, .running: .working
+            case .queued: .queued
+            case .running: .working
             case .waiting: .waiting
             case .completed: .completed
             case .failed: .failed
@@ -106,14 +110,14 @@ import AVKit
                 title: job.title, detail: job.message, phone: job.phone, state: state, created: job.created))
         }
         if owner == nil {
-            for job in phone.songs + (studio.catalog?.jobs ?? []) where job.state != "removed" {
-                let local = phone.songs.contains { $0.id == job.id }
+            let sources = phone.songs.map { ($0, true) } + (studio.catalog?.jobs ?? []).map { ($0, false) }
+            for (job, local) in sources where job.state != "removed" {
                 let waiting = !local && (api?.queueTargetID != studio.connectionID || api == nil || studio.pcStatusUnavailable)
-                let state: UnifiedTaskItem.State = job.state == "completed" ? .completed : job.state == "failed" ? .failed : waiting ? .waiting : .working
-                let chatOwner = chat.records.first { $0.id == job.id && $0.phone == local }?.owner
+                let state = UnifiedTaskItem.State.song(job.state, hasStatus: !waiting)
+                let chatOwner = chat.records.first { $0.id == job.id && $0.phone == local && !$0.isVideo }?.owner
                 if let chatOwner, !allowed.contains(chatOwner) { continue }
                 values.append(.init(id: "song:" + job.id.uuidString, source: .song, key: job.id, owner: chatOwner,
-                    title: job.title, detail: state == .waiting ? "Afventer status fra PC’en" : job.notice, phone: local, state: state,
+                    title: job.title, detail: state == .waiting && waiting ? "Afventer status fra PC’en" : job.notice, phone: local, state: state,
                     created: Date(timeIntervalSince1970: job.created)))
             }
             if audio.busy || audio.result != nil {
@@ -123,35 +127,38 @@ import AVKit
             }
         }
         return UnifiedTaskItem.merged(values, owner: owner).filter {
-            ($0.owner.map(allowed.contains) ?? true) && (!onlyActive || $0.state.priority < 2)
+            $0.owner.map(allowed.contains) ?? true
         }
     }
     var body: some View {
-        let visibleItems = items
+        let profiles = bots
+        let allItems = items(for: profiles)
+        let visibleItems = allItems.filter(scope.includes)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                FadedSectionHeader("Alt dit arbejde", detail: "Arbejdsrum, browser, chat og musik samlet. Åbn en opgave for at se eller fortsætte arbejdet.")
-                Toggle("Kun igangværende og ventende", isOn: $onlyActive)
+                if !allItems.isEmpty { filters(allItems) }
                 if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion)) }
-                if visibleItems.isEmpty { FadedCard { FadedDetailText("Her kommer opgaver og færdige resultater frem. At åbne oversigten starter ingen ny opgave.") }.transition(FadedMotion.appear(reduceMotion: reduceMotion || calmMotion)) }
+                if visibleItems.isEmpty && notice == nil {
+                    if allItems.isEmpty {
+                        FadedEmptyState(icon: "tray", title: "Ingen opgaver endnu", detail: "Her finder du dine opgaver, sange og videoer.")
+                    } else {
+                        FadedEmptyState(icon: "line.3.horizontal.decrease", title: "Ingen opgaver i dette udvalg",
+                                        detail: "Vælg en anden status for at se resten.", actionTitle: "Vis alle") { scope = .all }
+                    }
+                }
                 ForEach(visibleItems) { item in
-                    FadedCard {
+                    FadedCard(size: .compact) {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(item.title).font(.headline).lineLimit(2)
-                            Label(item.state.title, systemImage: item.state == .working ? "circle.dotted" : item.state == .completed ? "checkmark.circle" : "clock")
-                                .font(.subheadline).accessibilityAddTraits(.updatesFrequently)
-                            Text((item.phone ? "På iPhone" : "På PC") + ownerName(item)).font(.caption).foregroundStyle(.secondary)
-                            Text(item.detail).font(.subheadline).lineLimit(5)
-                            NavigationLink { destination(item) } label: { Text("Åbn opgaven").frame(minHeight: 44) }
-                            if item.source == .song || item.source == .video, let record = chat.records.first(where: {
-                                $0.id == item.key && $0.owner == item.owner && $0.phone == item.phone
-                            }) {
-                                if record.active { Button(record.phone ? "Stop" : "Stop statusvisning") { chat.stop(record) }.frame(minHeight: 44) }
-                                if record.state == .waiting { Button("Hent PC-status") { chat.resume(record, api: api) }.disabled(api?.queueTargetID != record.pcTarget).frame(minHeight: 44) }
-                                if let track = record.trackID, chat.mediaFile(record) != nil {
-                                    Button("Afspil resultat", systemImage: "play.fill") { MusicPlayer.shared.play(.init(id: track, title: record.title, artist: "Skabt i FadedAI")) }.frame(minHeight: 44)
-                                }
+                            NavigationLink { destination(item) } label: {
+                                taskLabel(item, botName: profiles.first(where: { $0.id == item.owner })?.name)
                             }
+                            .buttonStyle(MusePress())
+                            .accessibilityHint("Åbn opgaven og se detaljer")
+                            if !item.detail.isEmpty && item.detail != item.title && item.detail != item.state.title {
+                                Text(item.detail).font(.subheadline).foregroundStyle(palette.secondary)
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+                            }
+                            mediaControls(for: item)
                         }
                     }
                 }
@@ -159,20 +166,91 @@ import AVKit
             .padding(20).frame(maxWidth: 680).frame(maxWidth: .infinity)
         }.background { FadedBackground() }.navigationTitle("Opgaver og resultater").navigationBarTitleDisplayMode(.inline)
             .refreshable { await refresh() }
-            .task {
-                while !Task.isCancelled {
+            .task(id: phase) {
+                guard phase == .active else { return }
+                while !Task.isCancelled && phase == .active {
                     await refresh()
                     do { try await Task.sleep(for: .seconds(5)) } catch { return }
                 }
             }
     }
-    private func ownerName(_ item: UnifiedTaskItem) -> String {
-        bots.first(where: { $0.id == item.owner }).map { " · " + $0.name } ?? ""
+
+    @ViewBuilder private func mediaControls(for item: UnifiedTaskItem) -> some View {
+        if item.source == .song || item.source == .video, let record = chat.records.first(where: {
+            $0.id == item.key && $0.owner == item.owner && $0.phone == item.phone && $0.isVideo == (item.source == .video)
+        }) {
+            if record.active && (item.state == .queued || item.state == .working || item.state == .waiting) {
+                Button(record.phone ? "Stop" : "Stop statusvisning") { chat.stop(record) }.frame(minHeight: 44)
+            }
+            if record.state == .waiting && item.state == .waiting {
+                Button("Hent PC-status") { chat.resume(record, api: api) }
+                    .disabled(!chat.canResume(record, api: api)).frame(minHeight: 44)
+            }
+            if !record.isVideo, let track = record.trackID, chat.mediaFile(record) != nil {
+                Button("Afspil resultat", systemImage: "play.fill") {
+                    MusicPlayer.shared.play(.init(id: track, title: record.title, artist: "Skabt i FadedAI"))
+                }.frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func filters(_ all: [UnifiedTaskItem]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(UnifiedTaskItem.Scope.allCases, id: \.self) { choice in
+                    let count = all.filter(choice.includes).count
+                    if count > 0 || choice == scope {
+                        FadedChip("\(choice.rawValue) · \(count)", accent: palette.iris, selected: scope == choice) {
+                            scope = choice
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func taskLabel(_ item: UnifiedTaskItem, botName: String?) -> some View {
+        let icon = switch item.source {
+        case .workspace: "doc.on.doc"
+        case .browser: "globe"
+        case .video: "video"
+        case .song: "music.mic"
+        case .audio: "headphones"
+        }
+        let badge: (String, Color) = switch item.state {
+        case .working: ("bolt.fill", palette.cyan)
+        case .queued: ("list.bullet", palette.secondary)
+        case .waiting: ("clock", palette.warning)
+        case .failed: ("exclamationmark.triangle.fill", palette.coral)
+        case .completed: ("checkmark.circle.fill", palette.green)
+        case .stopped: ("stop.circle", palette.secondary)
+        }
+        let device = item.phone ? "iPhone" : "PC"
+        return HStack(spacing: 12) {
+            if !typeSize.isAccessibilitySize, let artwork = MusePlace.buttonImage(icon, palette: palette) {
+                MuseThumbnail(image: artwork, height: 72, radius: 12).frame(width: 76)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Label(item.state.title, systemImage: badge.0)
+                    .font(.caption.bold()).foregroundStyle(badge.1).accessibilityAddTraits(.updatesFrequently)
+                    .contentTransition(reduceMotion || calmMotion ? .identity : .opacity)
+                    .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.18), value: item.state)
+                Text(item.title).font(.headline).foregroundStyle(palette.text).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                Text(device + (botName.map { " · " + $0 } ?? "")).font(.caption).foregroundStyle(palette.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(palette.secondary).accessibilityHidden(true)
+        }
+        .multilineTextAlignment(.leading).frame(minHeight: 44).contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
     @ViewBuilder private func destination(_ item: UnifiedTaskItem) -> some View {
         if let id = item.key, let bot = item.owner, item.source == .video || item.source == .song,
-           let job = chat.records.first(where: { $0.id == id && $0.owner == bot }), let thread = job.threadID {
-            ChatMediaResult(id: id, owner: bot, thread: thread, api: api).padding()
+           let job = chat.records.first(where: { $0.id == id && $0.owner == bot && $0.phone == item.phone && $0.isVideo == (item.source == .video) }),
+           let thread = job.threadID {
+            ScrollView {
+                ChatMediaResult(id: id, owner: bot, thread: thread, api: api).padding()
+            }.background { FadedBackground() }.navigationTitle(item.source == .video ? "Video" : "Sang")
         } else if item.source == .song, let id = item.key {
             let record = chat.records.first { $0.id == id && $0.owner == item.owner && $0.phone == item.phone }
             let pcJob = item.phone ? nil : studio.catalog?.jobs.first { $0.id == id }
@@ -207,7 +285,8 @@ import AVKit
                 try ids.flatMap { id -> [UnifiedTaskItem] in
                     try AgentWorkspace(botID: id).load().jobs.map { job in
                         let state: UnifiedTaskItem.State = switch job.state {
-                        case .queued, .running: .working
+                        case .queued: .queued
+                        case .running: .working
                         case .paused, .waitingForPC, .checking: .waiting
                         case .completed: .completed
                         case .failed: .failed

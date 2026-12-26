@@ -33,8 +33,9 @@ def register_song_studio(app, settings, authorize, *, idle=None):
 
     @router.get("")
     def catalog():
+        vocal_ready = service.remix.available()
         return {"ready": service.engine.available(), "voiceReference": True, "remixControls": True,
-                "recordedVocalRemix": service.remix.available(), **service.list()}
+                "recordedVocalRemix": vocal_ready, "backingVocalRemix": vocal_ready, **service.list()}
 
     @router.put("/jobs/{key}")
     async def create(key: str, request: Request):

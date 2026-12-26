@@ -1,5 +1,8 @@
 import CastBrowserFeature
+import ImageIO
+import PhotosUI
 import SwiftUI
+import UIKit
 import UserNotifications
 
 struct EntertainmentBackdrop: View {
@@ -70,7 +73,13 @@ struct CastHomePairing {
                         phoneFilmPrompt: { AnyView(PhoneFilmCompanionView(initialPrompt: $0)) },
                         filmAdvisor: { choose in AnyView(FilmAdvisorView(api: api, choose: choose)) },
                         filmLibrary: { AnyView(FilmViewingShelfView(store: viewingStore).modifier(FilmShelfTheme())) },
-                        filmShelf: { AnyView(FilmViewingStrip(store: viewingStore).modifier(FilmShelfTheme())) }, content: content)
+                        filmShelf: { AnyView(FilmViewingStrip(store: viewingStore).modifier(FilmShelfTheme())) },
+                        filmLibraryDismissed: { viewingStore.finishLibraryDismissal() }, content: content)
+            .alert("Min se-liste", isPresented: Binding(get: { viewingStore.problem != nil }, set: {
+                if !$0 { viewingStore.problem = nil }
+            })) {
+                Button("Luk") { viewingStore.problem = nil }
+            } message: { Text(viewingStore.problem ?? "") }
             .alert("Oplæsning", isPresented: Binding(get: { filmVoice.notice != nil }, set: { if !$0 { filmVoice.notice = nil } })) {
                 Button("Luk") { filmVoice.notice = nil }
             } message: { Text(filmVoice.notice ?? "") }
@@ -144,13 +153,23 @@ private enum PhoneFilmMetadata {
 }
 
 @MainActor final class FilmViewingShelfStore: ObservableObject {
+    enum Action {
+        case open(PhoneFilmLibrary.Target)
+        case search(PhoneFilmLibrary.Target)
+    }
+
     @Published private(set) var shelf = PhoneFilmLibrary.Shelf()
     @Published private(set) var ready = false
+    @Published private(set) var pages: [CastLibraryBridge.Item] = []
+    private var pagesByKey: [String: CastLibraryBridge.Item] = [:]
+    @Published var problem: String?
+    var pendingLibraryAction: Action?
     private let root = URL.applicationSupportDirectory.appending(path: "FadedAI", directoryHint: .isDirectory)
     private var path: URL { root.appending(path: "film-viewing-shelf.json") }
     private var files: LocalFileStore { .init(root: root, maximumBytes: 16_000_000) }
 
     func load() throws {
+        refreshPages()
         do {
             let loaded = try files.read(PhoneFilmLibrary.Shelf.self, from: path)
             guard loaded.valid else { throw PhoneFilmLibrary.Failure.invalid }
@@ -179,6 +198,72 @@ private enum PhoneFilmMetadata {
             guard var item = data.entries.first(where: { $0.id == id }) else { throw PhoneFilmLibrary.Failure.invalid }
             edit(&item)
             try data.replace(item)
+        }
+    }
+
+    func refreshPages() {
+        let available = CastLibraryBridge.linkableItems()
+        pagesByKey = Dictionary(available.map { ($0.pageKey, $0) }, uniquingKeysWith: { first, _ in first })
+        pages = available
+    }
+
+    func page(for target: PhoneFilmLibrary.Target) -> CastLibraryBridge.Item? {
+        guard let key = target.pageKey else { return nil }
+        return pagesByKey[key]
+    }
+
+    // When only a series page is known, name that destination explicitly.
+    // An episode button must never silently open a different episode.
+    func destination(for entry: PhoneFilmLibrary.Entry) -> PhoneFilmLibrary.Target? {
+        let next = entry.cardTarget(asOf: .now)
+        if page(for: next) != nil { return next }
+        return page(for: entry.titleTarget) == nil ? nil : entry.titleTarget
+    }
+
+    func connect(_ key: String?, to target: PhoneFilmLibrary.Target) throws {
+        if let key, CastLibraryBridge.savedItem(key: key) == nil {
+            refreshPages()
+            throw PhoneFilmLibrary.Failure.unavailable
+        }
+        try commit { data in
+            guard var item = data.entries.first(where: { $0.id == target.entryID }) else {
+                throw PhoneFilmLibrary.Failure.invalid
+            }
+            try item.setPageKey(key, for: target)
+            try data.replace(item)
+        }
+        refreshPages()
+    }
+
+    // Both the strip and the full library wait for their own last sheet to
+    // close. Clearing the action first prevents replays on a later dismissal.
+    func finishLibraryDismissal() {
+        guard let pending = pendingLibraryAction else { return }
+        pendingLibraryAction = nil
+        perform(pending)
+    }
+
+    func perform(_ action: Action) {
+        let target: PhoneFilmLibrary.Target
+        switch action {
+        case .open(let value), .search(let value): target = value
+        }
+        guard ready, shelf.entries.contains(where: { $0.contains(target) }) else {
+            problem = "Titlen er ændret. Vælg den igen i se-listen."
+            return
+        }
+        switch action {
+        case .open:
+            guard let key = target.pageKey, CastLibraryBridge.openSavedPage(key: key) else {
+                refreshPages()
+                problem = "Den gemte side mangler. Tryk på titlen, og vælg en ny side."
+                return
+            }
+        case .search:
+            CastLibraryBridge.play(FilmPlaybackRequest(title: target.query), onSavePage: { [weak self] key in
+                do { try self?.connect(key, to: target) }
+                catch { self?.problem = "Siden blev gemt, men kortet kunne ikke opdateres. Vælg siden i se-listen." }
+            })
         }
     }
 
@@ -235,39 +320,329 @@ private struct FilmShelfTheme: ViewModifier {
     }
 }
 
+/// The same artwork is used on the shelf, in history and in the queue.
+/// A user-picked cover belongs to its shelf entry only.
+@MainActor struct FilmShelfPoster: View {
+    private let title: String
+    private let series: Bool
+    private let favorite: Bool
+    private let photo: Data?
+    private let page: CastLibraryBridge.Item?
+    private let showWholeImage: Bool
+    private let cinematic: Bool
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    @State private var cached: (key: String, image: UIImage)?
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    init(entry: PhoneFilmLibrary.Entry, page: CastLibraryBridge.Item?, showWholeImage: Bool = false,
+         cinematic: Bool = false) {
+        title = entry.title
+        series = entry.kind == .series
+        favorite = entry.favorite
+        photo = entry.posterJPEG
+        self.page = page
+        self.showWholeImage = showWholeImage
+        self.cinematic = cinematic
+    }
+
+    init(page: CastLibraryBridge.Item, title: String) {
+        self.title = title
+        self.page = page
+        series = false
+        favorite = false
+        photo = nil
+        showWholeImage = false
+        cinematic = false
+    }
+
+    @ViewBuilder private func artwork(_ poster: UIImage) -> some View {
+        if showWholeImage {
+            if !reduceTransparency {
+                Image(uiImage: poster).resizable().scaledToFill().blur(radius: 24).opacity(0.32)
+            }
+            Image(uiImage: poster).resizable().scaledToFit()
+                .padding(.vertical, cinematic && !reduceTransparency ? 28 : 0)
+        } else {
+            Image(uiImage: poster).resizable().scaledToFill()
+        }
+    }
+
+    var body: some View {
+        palette.raised.overlay {
+            if let data = photo, let poster = UIImage(data: data),
+               poster.size.width <= 480, poster.size.height <= 480 {
+                artwork(poster)
+            } else if let cached, cached.key == page?.pageKey {
+                artwork(cached.image)
+            } else {
+                // A typographic ticket from the real title, never a stand-in film still.
+                let accent = series ? palette.purple : palette.cyan
+                LinearGradient(colors: [accent.opacity(0.25), palette.raised, accent.opacity(0.13)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                VStack(spacing: 6) {
+                    Image(systemName: series ? "tv" : "film").foregroundStyle(accent)
+                    Text(title.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased())
+                        .font(.system(.title, design: .rounded).bold()).foregroundStyle(palette.text)
+                        .minimumScaleFactor(0.5).lineLimit(1)
+                }.padding(6)
+            }
+        }
+        .clipShape(.rect(cornerRadius: cinematic ? 0 : 12))
+        .mask {
+            if cinematic && !reduceTransparency {
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black, location: 0.1),
+                    .init(color: .black, location: showWholeImage ? 0.9 : 0.75),
+                    .init(color: .clear, location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+            } else { Color.black }
+        }
+        .animation(cinematic && !reducedMotion && !calmMotion ? .easeOut(duration: 0.22) : nil, value: cached?.key)
+        .overlay(alignment: .topTrailing) {
+            if favorite {
+                Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow)
+                    .padding(6).background(.black.opacity(0.7), in: Circle()).padding(cinematic ? 18 : 5)
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: photo == nil ? page?.pageKey : nil) {
+            cached = nil
+            guard photo == nil, let page, let bytes = page.cachedPosterData else { return }
+            let thumbnail = await Task.detached(priority: .utility) { try? FilmShelfPoster.jpeg(bytes) }.value
+            if !Task.isCancelled, let thumbnail, let image = UIImage(data: thumbnail) {
+                cached = (page.pageKey, image)
+            }
+        }
+    }
+
+    nonisolated static func jpeg(_ data: Data) throws -> Data {
+        guard data.count <= 24_000_000,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { throw PhoneFilmLibrary.Failure.invalid }
+        for side in [480, 320, 220] {
+            let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                           kCGImageSourceCreateThumbnailWithTransform: true,
+                           kCGImageSourceThumbnailMaxPixelSize: side] as CFDictionary
+            if let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
+               let bytes = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.78),
+               bytes.count <= 64_000 { return bytes }
+        }
+        throw PhoneFilmLibrary.Failure.invalid
+    }
+}
+
+private struct FilmShelfProgress: View {
+    let entry: PhoneFilmLibrary.Entry
+    var body: some View {
+        if entry.kind == .movie, entry.movieWatchedAt != nil {
+            Label("Set", systemImage: "checkmark.circle.fill").font(.caption)
+        } else if entry.kind == .series, !entry.episodes.isEmpty {
+            let seen = entry.episodes.filter { entry.watchedEpisodes[$0.id] != nil }.count
+            ProgressView(value: Double(seen), total: Double(entry.episodes.count)) {
+                Text("\(seen) af \(entry.episodes.count) afsnit set").font(.caption)
+            }
+        }
+    }
+}
+
 @MainActor private struct FilmViewingStrip: View {
     @ObservedObject var store: FilmViewingShelfStore
     @State private var detail: PhoneFilmLibrary.Entry?
+    @State private var showLibrary = false
+    @State private var showGames = false
+    @State private var pendingPlayback: FilmViewingShelfStore.Action?
+    @State private var showClips = false
+    @State private var loadFailed = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.fadedPalette) private var palette
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 12) {
             if store.ready && !store.shelf.entries.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 8) {
-                        ForEach(store.shelf.entries) { entry in
-                            Button { detail = entry } label: {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Image(systemName: entry.favorite ? "star.fill" : (entry.kind == .movie ? "film" : "tv"))
-                                        .foregroundStyle(.tint)
-                                        .accessibilityLabel(entry.favorite ? "Favorit" : entry.kind.title)
-                                    Text(entry.title).font(.headline)
-                                        .lineLimit(typeSize.isAccessibilitySize ? 6 : 3, reservesSpace: true)
-                                    Text(entry.kind.title + (entry.year.map { " · \($0)" } ?? ""))
-                                        .font(.caption).foregroundStyle(.secondary)
+                if palette.theme == .faded,
+                   let first = store.shelf.entries.first(where: { store.destination(for: $0) != nil }),
+                   let target = store.destination(for: first), let page = store.page(for: target) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button { store.perform(.open(target)) } label: {
+                            FilmShelfPoster(entry: first, page: page, cinematic: true)
+                                .frame(height: typeSize.isAccessibilitySize ? 188 : 248)
+                                .padding(.horizontal, -12)
+                                .overlay(alignment: .bottomLeading) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        if !typeSize.isAccessibilitySize {
+                                            Text(first.title).font(.title.bold()).lineLimit(2)
+                                        }
+                                        Text(first.kind.title + (first.year.map { " · \($0)" } ?? ""))
+                                            .font(.subheadline)
+                                    }
+                                    .multilineTextAlignment(.leading).foregroundStyle(.white)
+                                    .padding(.horizontal, 4).padding(.bottom, 10).padding(.top, 24)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .shadow(color: .black, radius: 4, y: 1)
+                                    .background {
+                                        LinearGradient(colors: [.clear, .black.opacity(0.64), .clear],
+                                                       startPoint: .top, endPoint: .bottom)
+                                            .padding(.horizontal, -12)
+                                    }
                                 }
-                                .padding(12)
-                                .frame(width: typeSize.isAccessibilitySize ? 238 : 132, alignment: .leading)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.tint.opacity(0.26)) }
-                            }.buttonStyle(.plain)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(MusePress()).accessibilityLabel("Åbn " + first.title + " · " + target.label)
+                        if typeSize.isAccessibilitySize {
+                            Text(first.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                        }
+                        FilmShelfProgress(entry: first)
+                        let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+                        row {
+                            FadedPrimaryButton("Åbn " + target.label, icon: "arrow.up.right.square") {
+                                store.perform(.open(target))
+                            }
+                            FadedSecondaryButton(first.kind == .series ? "Afsnit" : "Detaljer", icon: "info.circle") {
+                                detail = first
+                            }
                         }
                     }
+                    posterRows(excluding: first.id)
+                } else {
+                    posterRows(excluding: nil)
                 }
-            } else { Color.clear.frame(height: 0) }
+            } else if store.ready {
+                Button { showLibrary = true } label: {
+                    MuseIllustratedHeader("Tilføj film eller serie", pose: .cinema)
+                }.buttonStyle(MusePress()).accessibilityLabel("Åbn se-listen og tilføj en titel")
+            } else if loadFailed {
+                Button("Se-listen kunne ikke læses. Prøv igen", systemImage: "arrow.clockwise") {
+                    loadShelf()
+                }.frame(minHeight: 44)
+            }
+            if palette.theme == .faded {
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    destination("Arkade", place: .arcade, symbol: "gamecontroller") { showGames = true }
+                    destination("Gamingklip", place: .video, symbol: "film") { showClips = true }
+                }
+                FilmGamingClipRow()
+            }
         }
-        .task { if !store.ready { try? store.load() } }
-        .sheet(item: $detail) { item in FilmViewingDetails(id: item.id, store: store) }
+        .task { if !store.ready { loadShelf() } else { store.refreshPages() } }
+        .sheet(item: $detail, onDismiss: {
+            guard let request = pendingPlayback else { return }
+            pendingPlayback = nil
+            store.perform(request)
+        }) { item in
+            FilmViewingDetails(id: item.id, store: store, parentPlay: { action in
+                pendingPlayback = action
+                detail = nil
+            })
+        }
+        .sheet(isPresented: $showLibrary, onDismiss: { store.finishLibraryDismissal() }) {
+            FilmViewingShelfView(store: store)
+        }
+        .fullScreenCover(isPresented: $showGames) { ArcadeView { showGames = false } }
+        .fullScreenCover(isPresented: $showClips) { GamingClipsView { showClips = false } }
+    }
+
+    @ViewBuilder private func posterRows(excluding featuredID: UUID?) -> some View {
+        let remaining = store.shelf.entries.filter { $0.id != featuredID }
+        if palette.theme == .faded {
+            let movies = remaining.filter { $0.kind == .movie }
+            let series = remaining.filter { $0.kind == .series }
+            if !movies.isEmpty {
+                FadedSectionLabel("Film").accessibilityAddTraits(.isHeader)
+                posterRow(movies)
+            }
+            if !series.isEmpty {
+                FadedSectionLabel("Serier").accessibilityAddTraits(.isHeader)
+                posterRow(series)
+            }
+        } else {
+            posterRow(remaining)
+        }
+    }
+
+    private func posterRow(_ entries: [PhoneFilmLibrary.Entry]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 8) {
+                ForEach(entries) { entry in
+                    card(entry)
+                }
+            }
+        }
+    }
+
+    private func card(_ entry: PhoneFilmLibrary.Entry) -> some View {
+        let target = store.destination(for: entry)
+        let page = store.page(for: target ?? entry.titleTarget)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if let target { store.perform(.open(target)) }
+                else { detail = entry }
+            } label: {
+                VStack(alignment: .leading, spacing: 7) {
+                    FilmShelfPoster(entry: entry, page: page)
+                        .aspectRatio(0.76, contentMode: .fit)
+                        .overlay(alignment: .bottomLeading) {
+                            if target != nil {
+                                Image(systemName: "arrow.up.right.square.fill")
+                                    .font(.title3).foregroundStyle(.white)
+                                    .padding(8).background(.black.opacity(0.78), in: Circle())
+                                    .padding(5).accessibilityHidden(true)
+                            }
+                        }
+                    Text(entry.title).font(.headline).foregroundStyle(palette.text)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    Text(entry.kind.title + (entry.year.map { " · \($0)" } ?? ""))
+                        .font(.caption).foregroundStyle(.secondary)
+                    FilmShelfProgress(entry: entry)
+                    Label(target.map { "Åbn " + $0.label } ?? "Vælg side",
+                          systemImage: target == nil ? "link" : "arrow.up.right.square")
+                        .font(.caption.bold()).foregroundStyle(palette.cyan)
+                        .padding(.bottom, target == nil ? 12 : 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }.buttonStyle(MusePress())
+                .accessibilityValue(entry.favorite ? "Favorit" : "")
+                .accessibilityHint(target.map { "Åbn " + $0.label } ?? "Vælg en side til titlen")
+            if target != nil {
+                Button { detail = entry } label: {
+                    Label(entry.kind == .series ? "Afsnit og info" : "Filmoplysninger", systemImage: "info.circle")
+                        .font(.caption.bold()).foregroundStyle(palette.cyan)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(MusePress()).accessibilityLabel("Detaljer og sider for " + entry.title)
+            }
+        }
+        .padding(.horizontal, palette.theme == .faded ? 6 : 10).padding(.top, palette.theme == .faded ? 6 : 10)
+        .frame(width: typeSize.isAccessibilitySize ? 238 : (palette.theme == .faded ? 138 : 166), alignment: .leading)
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: 19))
+        .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(palette.border) }
+    }
+
+    private func loadShelf() {
+        do { try store.load(); loadFailed = false }
+        catch { loadFailed = true }
+    }
+
+    private func destination(_ title: String, place: MusePlace, symbol: String, open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            Label(title, systemImage: symbol)
+                .font(.subheadline.bold()).foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 68, alignment: .bottomLeading)
+                .padding(10)
+                .background {
+                    palette.raised.overlay {
+                        if let art = place.darkArtwork { art.resizable().scaledToFill() }
+                    }.overlay {
+                        LinearGradient(colors: [.clear, .black.opacity(0.88)], startPoint: .top, endPoint: .bottom)
+                    }
+                }
+                .clipShape(.rect(cornerRadius: 14))
+                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(palette.border) }
+                .contentShape(Rectangle())
+        }.buttonStyle(MusePress())
     }
 }
 
@@ -282,6 +657,7 @@ private struct FilmShelfTheme: ViewModifier {
     @ObservedObject var store: FilmViewingShelfStore
     @State private var draft: NewTitle?
     @State private var detail: PhoneFilmLibrary.Entry?
+    @State private var pending: FilmViewingShelfStore.Action?
     @State private var favorites = false
     @State private var collection: String?
     @State private var error: String?
@@ -294,7 +670,7 @@ private struct FilmShelfTheme: ViewModifier {
     var body: some View {
         NavigationStack {
             List {
-                if let error { FadedDetailText(error) }
+                if let error { FadedDetailText(error).museRowSurface() }
                 if store.ready {
                     Section {
                         Toggle("Kun favoritter", isOn: $favorites)
@@ -302,21 +678,25 @@ private struct FilmShelfTheme: ViewModifier {
                             Text("Alle").tag(Optional<String>.none)
                             ForEach(collections, id: \.self) { Text($0).tag(Optional($0)) }
                         }
-                    }
+                    }.museRowSurface()
                     Section("På din se-liste") {
                         let visible = store.shelf.filtered(favorites: favorites, collection: collection)
-                        if visible.isEmpty { Text("Ingen titler i denne visning.").foregroundStyle(.secondary) }
-                        ForEach(visible) { entry in
-                            Button { detail = entry } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Label(entry.title, systemImage: entry.favorite ? "star.fill" : "film")
-                                    Text(summary(entry)).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }.swipeActions { Button("Fjern", role: .destructive) { removing = entry } }
+                        if visible.isEmpty {
+                            if store.shelf.entries.isEmpty {
+                                Button { draft = .init() } label: {
+                                    MuseIllustratedHeader("Tilføj film eller serie", pose: .cinema)
+                                }.buttonStyle(MusePress())
+                            } else {
+                                Button("Vis alle titler") { favorites = false; collection = nil }
+                            }
                         }
-                    }
+                        ForEach(visible) { entry in
+                            row(entry)
+                                .swipeActions { Button("Fjern", role: .destructive) { removing = entry } }
+                        }
+                    }.museRowSurface()
                 } else {
-                    Button("Indlæs igen", action: load)
+                    Button("Indlæs igen", action: load).museRowSurface()
                 }
             }.musePageSurface()
             .navigationTitle("Min se-liste")
@@ -331,12 +711,19 @@ private struct FilmShelfTheme: ViewModifier {
                     }.disabled(!store.ready)
                 }
             }
-            .task { if !store.ready { load() } }
+            .task { if !store.ready { load() } else { store.refreshPages() } }
             .sheet(item: $draft, onDismiss: { draft = nil }) { item in
                 addSheet(item)
             }
-            .sheet(item: $detail) { item in
-                FilmViewingDetails(id: item.id, store: store)
+            .sheet(item: $detail, onDismiss: {
+                guard let action = pending else { return }
+                pending = nil
+                open(action)
+            }) { item in
+                FilmViewingDetails(id: item.id, store: store) { action in
+                    pending = action
+                    detail = nil
+                }
             }
             .confirmationDialog("Fjern fra se-listen?", isPresented: Binding(
                 get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -351,9 +738,43 @@ private struct FilmShelfTheme: ViewModifier {
         }
     }
 
+    private func open(_ action: FilmViewingShelfStore.Action) {
+        store.pendingLibraryAction = action
+        dismiss()
+    }
+
+    private func row(_ entry: PhoneFilmLibrary.Entry) -> some View {
+        let target = store.destination(for: entry)
+        return HStack(spacing: 4) {
+            Button {
+                if let target { open(.open(target)) }
+                else { detail = entry }
+            } label: {
+                HStack(spacing: 12) {
+                    FilmShelfPoster(entry: entry, page: store.page(for: target ?? entry.titleTarget))
+                        .frame(width: 72, height: 92)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(entry.title + (entry.year.map { " (\($0))" } ?? "")).font(.headline)
+                        Text(summary(entry)).font(.caption).foregroundStyle(.secondary)
+                        FilmShelfProgress(entry: entry)
+                        Label(target.map { "Åbn " + $0.label } ?? "Vælg side",
+                              systemImage: target == nil ? "link" : "arrow.up.right.square")
+                            .font(.caption.bold()).foregroundStyle(.tint)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(MusePress()).accessibilityValue(entry.favorite ? "Favorit" : "")
+            if target != nil {
+                Button { detail = entry } label: {
+                    Image(systemName: "info.circle").frame(width: 44, height: 44)
+                }.buttonStyle(.borderless).accessibilityLabel("Detaljer og sider for " + entry.title)
+            }
+        }
+    }
+
     private func addSheet(_ initial: NewTitle) -> some View {
-        FilmViewingAdd(title: initial.title, kind: initial.kind, year: initial.year) { title, kind, year in
-            try store.commit { try $0.add(.init(title: title, kind: kind, year: year)) }
+        FilmViewingAdd(title: initial.title, kind: initial.kind, year: initial.year, pages: store.pages) { title, kind, year, key in
+            if let key, CastLibraryBridge.savedItem(key: key) == nil { throw PhoneFilmLibrary.Failure.unavailable }
+            try store.commit { try $0.add(.init(title: title, kind: kind, year: year, pageKey: key)) }
             collection = nil
             favorites = false
         }
@@ -365,7 +786,6 @@ private struct FilmShelfTheme: ViewModifier {
     }
 
     private func summary(_ entry: PhoneFilmLibrary.Entry) -> String {
-        if entry.kind == .movie, entry.movieWatchedAt != nil { return "Film · set" }
         if let next = entry.nextEpisode(asOf: .now) { return "Næste · S\(next.season) E\(next.number)" }
         return entry.kind.title + (entry.collection.isEmpty ? "" : " · \(entry.collection)")
     }
@@ -375,17 +795,32 @@ private struct FilmShelfTheme: ViewModifier {
     @State var title: String
     @State var kind: PhoneFilmLibrary.Kind
     @State var year: String
+    @State private var selectedPage: String?
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
-    let add: (String, PhoneFilmLibrary.Kind, Int?) throws -> Void
+    let pages: [CastLibraryBridge.Item]
+    let add: (String, PhoneFilmLibrary.Kind, Int?, String?) throws -> Void
 
     var body: some View {
         NavigationStack {
             Form {
-                TextField("Titel", text: $title)
-                Picker("Type", selection: $kind) { ForEach(PhoneFilmLibrary.Kind.allCases) { Text($0.title).tag($0) } }
-                TextField("År (valgfrit)", text: $year).keyboardType(.numberPad)
-                if let error { FadedDetailText(error) }
+                if !pages.isEmpty {
+                    Picker("Gemt side", selection: $selectedPage) {
+                        Text("Vælg senere").tag(Optional<String>.none)
+                        ForEach(pages, id: \.pageKey) { page in
+                            Text(page.shelfTitle + " · " + (page.page.host ?? "")).tag(Optional(page.pageKey))
+                        }
+                    }.onChange(of: selectedPage) { old, key in
+                        let previous = pages.first { $0.pageKey == old }?.title ?? ""
+                        if title.isEmpty || title == previous, let page = pages.first(where: { $0.pageKey == key }) {
+                            title = page.title
+                        }
+                    }.museRowSurface()
+                }
+                TextField("Titel", text: $title).museRowSurface()
+                Picker("Type", selection: $kind) { ForEach(PhoneFilmLibrary.Kind.allCases) { Text($0.title).tag($0) } }.museRowSurface()
+                TextField("År (valgfrit)", text: $year).keyboardType(.numberPad).museRowSurface()
+                if let error { FadedDetailText(error).museRowSurface() }
             }.musePageSurface()
             .navigationTitle("Tilføj titel")
             .toolbar {
@@ -394,7 +829,7 @@ private struct FilmShelfTheme: ViewModifier {
                     Button("Gem") {
                         let entered = year.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard entered.isEmpty || Int(entered) != nil else { error = "Skriv et årstal."; return }
-                        do { try add(title, kind, Int(entered)); dismiss() }
+                        do { try add(title, kind, Int(entered), selectedPage); dismiss() }
                         catch { self.error = error.localizedDescription }
                     }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -405,7 +840,9 @@ private struct FilmShelfTheme: ViewModifier {
 
 @MainActor private struct FilmViewingDetails: View {
     let id: UUID
+    @Environment(\.fadedPalette) private var palette
     @ObservedObject var store: FilmViewingShelfStore
+    let parentPlay: (FilmViewingShelfStore.Action) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var found: [PhoneFilmMetadata.Show] = []
     @State private var working: Task<Void, Never>?
@@ -413,24 +850,72 @@ private struct FilmShelfTheme: ViewModifier {
     @State private var collection = ""
     @State private var season: Int?
     @State private var askReminder = false
+    @State private var pickedPoster: PhotosPickerItem?
     private var item: PhoneFilmLibrary.Entry? { store.shelf.entries.first { $0.id == id } }
 
     var body: some View {
         NavigationStack {
             List {
                 if let item {
+                    if palette.theme == .faded {
+                        FilmShelfPoster(entry: item, page: store.page(for: store.destination(for: item) ?? item.titleTarget),
+                                        showWholeImage: true, cinematic: true)
+                            .frame(height: 248)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    Section {
+                        if palette.theme != .faded {
+                            FilmShelfPoster(entry: item, page: store.page(for: store.destination(for: item) ?? item.titleTarget),
+                                            showWholeImage: true).frame(height: 210)
+                        }
+                        FilmShelfProgress(entry: item)
+                        let target = item.cardTarget(asOf: .now)
+                        playbackRow(target)
+                        if target.episodeID != nil { playbackRow(item.titleTarget) }
+                        PhotosPicker(selection: $pickedPoster, matching: .images) {
+                            MuseControlLabel(title: item.posterJPEG == nil ? "Vælg plakat fra Fotos" : "Skift plakat",
+                                             icon: "photo.fill")
+                        }.buttonStyle(MusePress()).disabled(working != nil)
+                        if item.posterJPEG != nil {
+                            Button("Fjern plakat", role: .destructive) { change { $0.posterJPEG = nil } }
+                                .disabled(working != nil)
+                        }
+                    }.museRowSurface()
                     librarySection(item)
                     if item.kind == .movie { movieSection(item) }
                     else { seriesSection(item) }
                 }
-                if working != nil { ProgressView("Arbejder …") }
-                if let error { FadedDetailText(error) }
+                if working != nil { ProgressView("Arbejder …").museRowSurface() }
+                if let error { FadedDetailText(error).museRowSurface() }
             }.musePageSurface()
             .navigationTitle(item?.title ?? "Titel")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
         }
-        .onAppear { collection = item?.collection ?? "" }
+        .onAppear {
+            store.refreshPages()
+            collection = item?.collection ?? ""
+            if season == nil { season = item?.nextEpisode(asOf: .now)?.season }
+        }
+        .onChange(of: pickedPoster) { _, value in
+            guard let value else { return }
+            pickedPoster = nil
+            perform {
+                do {
+                    guard let photo = try await value.loadTransferable(type: Data.self) else {
+                        throw PhoneFilmLibrary.Failure.invalid
+                    }
+                    try Task.checkCancellation()
+                    let jpeg = try await Task.detached(priority: .utility) { try FilmShelfPoster.jpeg(photo) }.value
+                    try Task.checkCancellation()
+                    try store.update(id) { $0.posterJPEG = jpeg }
+                } catch {
+                    if !Task.isCancelled { self.error = "Plakaten kunne ikke gemmes. Prøv et mindre billede." }
+                }
+            }
+        }
         .onDisappear { working?.cancel() }
         .confirmationDialog("Opret påmindelse om næste udsendelse?", isPresented: $askReminder) {
             if let item, let episode = item.upcoming(asOf: .now) {
@@ -439,6 +924,60 @@ private struct FilmShelfTheme: ViewModifier {
         } message: {
             Text("Telefonen giver besked ved kildens planlagte tidspunkt. Det er ikke en bekræftelse af dansk streaming.")
         }
+    }
+
+    private func playbackRow(_ target: PhoneFilmLibrary.Target) -> some View {
+        let page = store.page(for: target)
+        return HStack(spacing: 8) {
+            Button {
+                parentPlay(page == nil ? .search(target) : .open(target))
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label((page == nil ? "Find " : "Åbn ") + target.label,
+                          systemImage: page == nil ? "magnifyingglass" : "arrow.up.right.square")
+                        .font(.headline)
+                    if let page {
+                        Text(page.page.host ?? page.title).font(.caption).foregroundStyle(.secondary)
+                    } else if target.pageKey != nil {
+                        Text("Siden mangler. Vælg en ny.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.borderless)
+            if target.pageKey != nil || !store.pages.isEmpty {
+                Menu {
+                    pageChoices(target)
+                } label: {
+                    Image(systemName: "link").frame(width: 44, height: 44)
+                }.accessibilityLabel("Vælg side til " + target.label)
+            }
+        }.disabled(working != nil)
+    }
+
+    @ViewBuilder private func pageChoices(_ target: PhoneFilmLibrary.Target) -> some View {
+        if target.pageKey != nil {
+            Button("Find en anden side", systemImage: "magnifyingglass") { parentPlay(.search(target)) }
+            Button("Fjern forbindelsen", systemImage: "minus.circle", role: .destructive) {
+                link(nil, to: target)
+            }
+        }
+        if !store.pages.isEmpty {
+            Section("Dine gemte sider") {
+                ForEach(store.pages, id: \.pageKey) { page in
+                    Button {
+                        link(page.pageKey, to: target)
+                    } label: {
+                        let host = page.page.host ?? ""
+                        Label(page.shelfTitle + " · " + host, systemImage: page.pageKey == target.pageKey ? "checkmark" : "link")
+                    }
+                }
+            }
+        }
+    }
+
+    private func link(_ key: String?, to target: PhoneFilmLibrary.Target) {
+        do { try store.connect(key, to: target); error = nil }
+        catch { self.error = "Siden eller titlen er ændret. Vælg igen." }
     }
 
     private func librarySection(_ item: PhoneFilmLibrary.Entry) -> some View {
@@ -454,7 +993,7 @@ private struct FilmShelfTheme: ViewModifier {
             if let source = item.reference {
                 Link(item.showID == nil ? "Kilde: Wikipedia" : "Kilde: TVmaze", destination: source)
             }
-        }
+        }.museRowSurface()
     }
 
     private func movieSection(_ item: PhoneFilmLibrary.Entry) -> some View {
@@ -471,7 +1010,7 @@ private struct FilmShelfTheme: ViewModifier {
                     try store.update(id) { $0.minutes = result.minutes; $0.reference = result.url }
                 }
             }.disabled(working != nil)
-        }
+        }.museRowSurface()
     }
 
     @ViewBuilder private func seriesSection(_ item: PhoneFilmLibrary.Entry) -> some View {
@@ -512,48 +1051,72 @@ private struct FilmShelfTheme: ViewModifier {
             if !item.episodes.isEmpty {
                 Text("Datoer viser kildens udsendelser, ikke nødvendigvis premiere i Danmark.").font(.caption)
             }
-        }
+        }.museRowSurface()
         if !item.episodes.isEmpty {
             let seasons = Set(item.episodes.map(\.season)).sorted()
-            let chosen = season.flatMap { seasons.contains($0) ? $0 : nil } ?? seasons.first
-            Section("Episodehistorik") {
+            let chosen = season.flatMap { seasons.contains($0) ? $0 : nil }
+                ?? item.nextEpisode(asOf: .now)?.season ?? seasons.first
+            Section("Afsnit") {
                 Picker("Sæson", selection: Binding(get: { chosen }, set: { season = $0 })) {
                     ForEach(seasons, id: \.self) { Text("Sæson \($0)").tag(Optional($0)) }
                 }
                 ForEach(item.episodes.filter { $0.season == chosen }) { episode in
-                    Button {
-                        change { $0.markEpisode(episode.id, at: .now) }
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text("E\(episode.number) · \(episode.title)")
-                                if let seen = item.watchedEpisodes[episode.id] {
-                                    Text("Set \(seen.formatted(date: .abbreviated, time: .omitted))").font(.caption)
-                                } else if let date = episode.airDate, !date.isEmpty { Text(date).font(.caption) }
-                            }
-                            Spacer()
-                            Image(systemName: item.watchedEpisodes[episode.id] == nil ? "circle" : "checkmark.circle.fill")
-                        }
-                    }
-                    .disabled(!episode.canMarkSeen(at: .now))
-                    .accessibilityHint(item.watchedEpisodes[episode.id] == nil ? "Markér som set" : "Fortryd set")
+                    episodeRow(item, episode)
                 }
+            }.museRowSurface()
+        }
+    }
+
+    private func episodeRow(_ item: PhoneFilmLibrary.Entry, _ episode: PhoneFilmLibrary.Episode) -> some View {
+        let target = item.target(for: episode)
+        let seen = item.watchedEpisodes[episode.id]
+        let linked = store.page(for: target) != nil
+        let released = episode.canMarkSeen(at: .now)
+        return HStack(spacing: 4) {
+            Button {
+                parentPlay(linked ? .open(target) : .search(target))
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("E\(episode.number) · \(episode.title)").font(.subheadline.bold()).foregroundStyle(.primary)
+                    if let seen {
+                        Text("Set \(seen.formatted(date: .abbreviated, time: .omitted))").font(.caption).foregroundStyle(.secondary)
+                    } else if let date = episode.airDate, !date.isEmpty {
+                        Text(date).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if released {
+                        Label(linked ? "Åbn afsnit" : "Find afsnit",
+                              systemImage: linked ? "arrow.up.right.square" : "magnifyingglass").font(.caption.bold())
+                    }
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.borderless).disabled(!released || working != nil)
+            if released, target.pageKey != nil || !store.pages.isEmpty {
+                Menu { pageChoices(target) } label: {
+                    Image(systemName: "link").frame(width: 44, height: 44)
+                }.accessibilityLabel("Vælg side til " + target.label).disabled(working != nil)
             }
+            Button {
+                change { $0.markEpisode(episode.id, at: .now) }
+            } label: {
+                Image(systemName: seen == nil ? "circle" : "checkmark.circle.fill")
+                    .frame(width: 44, height: 44)
+            }.buttonStyle(.borderless).disabled(!released)
+                .accessibilityLabel((seen == nil ? "Markér som set, " : "Fortryd set, ") + target.label)
         }
     }
 
     private func loadEpisodes(_ showID: Int, source: URL?) async throws {
         let episodes = try await PhoneFilmMetadata.episodes(for: showID)
         try Task.checkCancellation()
-        guard !episodes.isEmpty, let old = item else { throw PhoneFilmLibrary.Failure.unavailable }
+        guard !episodes.isEmpty, let old = item, old.showID == nil || old.showID == showID else {
+            throw PhoneFilmLibrary.Failure.unavailable
+        }
         let previouslyScheduled = old.reminderEpisode.flatMap { id in old.episodes.first { $0.id == id } }
         let sameDate = previouslyScheduled.map { previous in
             episodes.contains { $0.id == previous.id && $0.airsAt == previous.airsAt }
         } ?? false
         try store.update(id) {
-            $0.showID = showID
+            $0.refreshEpisodes(episodes, show: showID)
             $0.reference = source
-            $0.episodes = episodes
             if !sameDate { $0.reminderEpisode = nil }
         }
         if old.reminderEpisode != nil, !sameDate {

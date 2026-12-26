@@ -164,7 +164,12 @@ struct ComposioItems: Decodable {
                 ForEach(visible.sorted { $0.connected && !$1.connected }) { provider in
                     integrationCard(provider)
                 }
-                if !providers.isEmpty && visible.isEmpty {
+                if !focus.isEmpty && !loading && visible.isEmpty && query.isEmpty {
+                    Label("Tjenesten er ikke tilgængelig via denne PC.", systemImage: "link.badge.plus")
+                    NavigationLink { ComposioLibraryView(api: api, onUse: onUse) } label: {
+                        Label("Se alle forbindelser", systemImage: "square.grid.2x2")
+                    }
+                } else if !providers.isEmpty && visible.isEmpty {
                     FadedEmptyState(icon: "magnifyingglass", title: "Ingen forbindelser fundet",
                                     detail: "Prøv at søge på tjenestens navn.")
                 }

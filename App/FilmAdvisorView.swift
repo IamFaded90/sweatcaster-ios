@@ -148,18 +148,16 @@ struct FilmAdvisorSuggestion: Identifiable, Sendable {
                                     Link("\(runtime.minutes) min. · Wikipedia", destination: runtime.url)
                                         .font(.footnote.weight(.medium)).frame(minHeight: 44)
                                 }
-                                Menu {
-                                    ForEach(FilmPlaybackRequest.Destination.allCases, id: \.rawValue) { target in
-                                        Button(target == .phone ? "Afspil på iPhone" : "Afspil på TV",
-                                               systemImage: target == .phone ? "iphone" : "tv") {
-                                            choose(.init(title: suggestion.searchTitle, destination: target))
-                                        }
-                                    }
+                                // The advisor knows a title, not a confirmed playable video.
+                                // A destination is chosen in Film after selecting a result.
+                                Button {
+                                    choose(.init(title: suggestion.searchTitle))
                                 } label: {
-                                    Label("Find filmen", systemImage: "play.rectangle")
+                                    Label("Søg på din filmside", systemImage: "magnifyingglass")
                                         .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
                                 }
-                                .accessibilityLabel("Find " + suggestion.title)
+                                .accessibilityLabel("Søg efter " + suggestion.searchTitle + " på din filmside")
+                                .accessibilityHint("Du vælger iPhone eller TV, når filmen er fundet.")
                             }
                         }
                     }
@@ -210,10 +208,12 @@ struct FilmAdvisorSuggestion: Identifiable, Sendable {
                         : "Dit ønske sendes til din parrede PC.")
                 }
                 if route == .phone && !PhoneModels.isReady(phoneModel) {
-                    FadedSecondaryButton("Vælg en lokal iPhone-model", icon: "cpu") { showModels = true }
+                    Button { showModels = true } label: {
+                        MuseControlLabel(title: "Vælg model på iPhone", icon: "cpu")
+                    }.buttonStyle(MusePress())
                 }
                 if FilmAdvisorSuggestion.runtimeLimit(in: mood) != nil {
-                    FadedDetailText("Ved en tidsgrænse slår Film-AI de foreslåede filmtitlers spilletid op på Wikipedia.")
+                    FadedDetailText("Med tidsgrænse søger Film-AI efter spilletider på Wikipedia.")
                 }
                 if task != nil {
                     ProgressView(checkingRuntime ? "Kontrollerer spilletider…" :

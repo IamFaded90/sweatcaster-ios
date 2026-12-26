@@ -68,11 +68,10 @@ extension AgentPhoneChat {
                 if let bot = bots.first(where: { UUID(uuidString: $0.id) == id }) { openProfile(bot) }
             }
         } label: {
-            Label("Mine agentrum", systemImage: "square.on.square.dashed")
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            MuseControlLabel(title: "Mine agentrum", icon: "house")
                 .padding(.horizontal, 12)
                 .fadedGlassSurface()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MusePress())
     }
 }

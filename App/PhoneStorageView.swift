@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor struct PhoneStorageView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
     @State private var snapshot: PhoneStorage.Snapshot?
     @State private var refresh = 0
     @State private var measuring = false
@@ -27,59 +28,33 @@ import SwiftUI
             List {
                 Section("Plads på din iPhone") {
                     if let snapshot {
-                        if let capacity = snapshot.capacity, let available = snapshot.available, capacity > 0 {
-                            Text("\(size(available)) ledig af \(size(capacity))").font(.headline)
-                            ProgressView(value: Double(max(0, capacity - available)), total: Double(capacity))
-                                .accessibilityLabel("Brugt lagerplads på telefonen")
+                        if palette.theme == .faded {
+                            PhoneStorageChart(snapshot: snapshot, showModels: $showModels, detail: categoryDetail)
+                        } else {
+                            storageRows(snapshot)
                         }
-                        LabeledContent("FadedAIs målte filer", value: size(snapshot.total))
-                        // Foldbare kategorier, størst først: antal filer og
-                        // reelt pladsforbrug står på overskriften, også når
-                        // kategorien er foldet sammen (14A/14C). En fil tælles
-                        // kun én gang, også når den deles mellem modeller.
-                        ForEach(PhoneStorage.Kind.allCases.sorted {
-                            snapshot.bytes[$0, default: 0] > snapshot.bytes[$1, default: 0]
-                        }, id: \.self) { kind in
-                            DisclosureGroup {
-                                Text(categoryDetail(kind))
-                                    .font(.caption).foregroundStyle(.secondary)
-                                if kind == .models {
-                                    Button("Åbn modeller og downloads", systemImage: "arrow.down.circle") { showModels = true }
-                                        .frame(minHeight: 44)
-                                }
-                            } label: {
-                                HStack {
-                                    Text(kind.rawValue)
-                                    Spacer()
-                                    Text("\(snapshot.counts[kind, default: 0]) filer · \(size(snapshot.bytes[kind, default: 0]))")
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .accessibilityLabel("\(kind.rawValue), \(snapshot.counts[kind, default: 0]) filer, \(size(snapshot.bytes[kind, default: 0]))")
-                        }
-                        Text("Målt \(snapshot.measured.formatted(date: .omitted, time: .shortened)). Appens dokumenter og biblioteker er med; midlertidige filer og andre apps er ikke med.")
-                            .font(.caption).foregroundStyle(.secondary)
+                        Text("Målt kl. \(snapshot.measured.formatted(date: .omitted, time: .shortened)) · FadedAIs dokumenter og biblioteker uden midlertidige filer.")
+                            .font(.caption).foregroundStyle(palette.secondary)
                         if snapshot.partial { Text("Målingen er delvis. Nogle filer kunne ikke tælles. Prøv igen, når igangværende hentninger er færdige.").font(.caption) }
                     }
                     if measuring { ProgressView("Måler lokale filer…") }
                     Button("Mål igen", systemImage: "arrow.clockwise") { refresh += 1 }.disabled(measuring)
                 }.museRowSurface()
-                Section("Gem på telefonen") {
-                    Text("Hentede modeller, musik, sange, spil og gemte klip ligger på din iPhone. Du kan bruge de lokale funktioner, når PC’en er slukket.")
-                    Button("Åbn modeller og downloads", systemImage: "arrow.down.circle") { showModels = true }
-                    Button("Se og slet hentede model- og billedfiler", systemImage: "trash") { showModelStorage = true }
-                    Button("Åbn stemmer på telefonen", systemImage: "waveform") { showVoices = true }
-                    // Slutgennemgang punkt 1/5 (P1-3/P5-1): Plan 6's samlede
-                    // downloadcenter havde ingen indgang (I11) — dette er den
-                    // ene indgang, her fra lagerplads-siden, hvor hentede
-                    // filer i forvejen håndteres.
-                    NavigationLink { Plan6DownloadCenterView() } label: {
-                        Label("Åbn det samlede downloadcenter", systemImage: "arrow.down.circle.dotted")
+                Section("På telefonen") {
+                    Button { showModels = true } label: {
+                        storageAction("Modeller", symbol: "cpu", picture: MusePlace.models.darkArtwork)
                     }
-                    Text("Sletning sker ved den enkelte model eller fil på lagerplads-siden. Filer og modeller, der er i brug, kan ikke slettes, mens de bruges.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Text("Lagerplads giver plads til flere filer. Hvor store modeller der kan køre, afhænger stadig af RAM.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    NavigationLink { Plan6DownloadCenterView() } label: {
+                        storageAction("Downloadcenter", symbol: "arrow.down.circle", picture: MusePlace.network.darkArtwork)
+                    }
+                    Button { showVoices = true } label: {
+                        storageAction("Stemmer", symbol: "waveform", picture: MuseTool.mic.artwork)
+                    }
+                    Button("Se og slet model- og billedfiler", systemImage: "trash") { showModelStorage = true }
+                    MusePanel("Hvad kan bruges uden PC?", icon: "iphone") {
+                        Text("Hentede modeller, musik, sange, spil og klip ligger på din iPhone. Den ledige arbejdshukommelse afgør, hvilke modeller du kan køre.")
+                        Text("Du kan slette filer ved den enkelte model eller fil, når de ikke er i brug.")
+                    }
                 }.museRowSurface()
                 if hasGameSaves {
                     Section("Tidligere spil i Landsbyen") {
@@ -103,8 +78,7 @@ import SwiftUI
                     }.museRowSurface()
                 }
                 Section("Det, agenterne husker") {
-                    Text("Gem dine ønsker og noter hos den enkelte agent. Den slår relevante oplysninger op i senere samtaler, også med en lokal model og uden PC. Det træner ikke selve AI-modellen på ny.")
-                    Text("Skriv fx “Husk at jeg foretrækker korte svar”, eller åbn en agent nedenfor og gem en note.")
+                    Text("Vælg en bot for at se eller gemme noter. Det virker også offline.")
                         .font(.footnote).foregroundStyle(.secondary)
                     ForEach(memories) { row in
                         Button { selectedBot = row.bot } label: {
@@ -140,6 +114,37 @@ import SwiftUI
             .sheet(item: $selectedBot, onDismiss: loadMemories) { AgentMemoryView(bot: $0) }
         }
     }
+    @ViewBuilder private func storageRows(_ snapshot: PhoneStorage.Snapshot) -> some View {
+        if let capacity = snapshot.capacity, let disk = snapshot.diskUsage {
+            Text("\(size(disk.free)) ledig af \(size(capacity))").font(.headline)
+            ProgressView(value: disk.fraction).accessibilityLabel("Brugt lagerplads på telefonen")
+        }
+        LabeledContent("FadedAIs målte filer", value: size(snapshot.total))
+        ForEach(snapshot.segments) { part in
+            let kind = part.kind
+            DisclosureGroup {
+                Text(categoryDetail(kind)).font(.caption).foregroundStyle(.secondary)
+                if kind == .models {
+                    Button("Åbn modeller og downloads", systemImage: "arrow.down.circle") { showModels = true }
+                        .frame(minHeight: 44)
+                }
+            } label: {
+                LabeledContent(kind.rawValue, value: "\(snapshot.counts[kind, default: 0]) filer · \(size(part.bytes))")
+            }
+        }
+    }
+
+    @ViewBuilder private func storageAction(_ title: String, symbol: String, picture: @autoclosure () -> Image?) -> some View {
+        if palette.theme == .faded, let image = picture() {
+            HStack(spacing: 12) {
+                MuseThumbnail(image: image, height: 46, radius: 9).frame(width: 64).accessibilityHidden(true)
+                Text(title).foregroundStyle(palette.text).font(.body.weight(.medium))
+            }
+        } else {
+            Label(title, systemImage: symbol)
+        }
+    }
+
     private func size(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
@@ -174,5 +179,169 @@ import SwiftUI
         let value = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
         guard !Task.isCancelled else { return }
         snapshot = value
+    }
+}
+
+/// The bar is for the whole device. The ring and its controls use only the app's files.
+private struct PhoneStorageChart: View {
+    let snapshot: PhoneStorage.Snapshot
+    @Binding var showModels: Bool
+    let detail: (PhoneStorage.Kind) -> String
+    @State private var selected: PhoneStorage.Kind?
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+
+    var body: some View {
+        let parts = snapshot.segments
+        let layout = textSize >= .xLarge
+            ? AnyLayout(VStackLayout(alignment: .center, spacing: 12))
+            : AnyLayout(HStackLayout(spacing: 18))
+        VStack(alignment: .leading, spacing: 14) {
+            if let disk = snapshot.diskUsage {
+                deviceBar(disk)
+                Divider()
+            }
+            Text(snapshot.partial ? "FadedAI · delvis måling" : "FadedAI · plads fordelt").font(.headline)
+            layout {
+                if snapshot.total > 0 { ring(parts) }
+                VStack(spacing: 0) {
+                    ForEach(parts) { part in
+                        category(part)
+                    }
+                }
+            }.frame(maxWidth: .infinity)
+            if let selected {
+                VStack(alignment: .leading, spacing: 6) {
+                    let count = snapshot.counts[selected, default: 0]
+                    Text(selected.rawValue).font(.subheadline.bold())
+                    Text(count == 1 ? "1 fil" : "\(count) filer")
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(palette.secondary)
+                    Text(detail(selected)).font(.footnote).foregroundStyle(palette.secondary)
+                    if selected == .models {
+                        Button("Åbn modeller og downloads", systemImage: "arrow.down.circle") { showModels = true }
+                            .buttonStyle(.borderless).frame(minHeight: 44)
+                    }
+                }
+            } else {
+                Text((snapshot.files == 1 ? "1 fil" : "\(snapshot.files) filer") + " · " + size(snapshot.total))
+                    .font(.subheadline.monospacedDigit())
+            }
+        }
+        .padding(.vertical, 6)
+        .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.18), value: selected)
+    }
+
+    private func deviceBar(_ disk: (used: Int64, free: Int64, fraction: Double)) -> some View {
+        VStack(spacing: 9) {
+            HStack {
+                Label("iPhone", systemImage: "internaldrive.fill").font(.headline)
+                Spacer()
+                Text(disk.fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+            }
+            Capsule().fill(palette.text.opacity(0.13)).frame(height: 8)
+                .overlay(alignment: .leading) {
+                    GeometryReader { proxy in
+                        Capsule().fill(LinearGradient(colors: [palette.cyan, FadedBrand.blue, palette.purple],
+                                                       startPoint: .leading, endPoint: .trailing))
+                            .frame(width: proxy.size.width * CGFloat(disk.fraction))
+                    }
+                }.accessibilityHidden(true)
+            HStack {
+                Text("\(size(disk.used)) brugt")
+                Spacer()
+                Text("\(size(disk.free)) ledig")
+            }.font(.subheadline.monospacedDigit()).foregroundStyle(palette.secondary)
+        }.accessibilityElement(children: .combine)
+    }
+
+    private func ring(_ parts: [PhoneStorage.Segment]) -> some View {
+        ZStack {
+            ForEach(parts) { part in
+                if part.bytes > 0 {
+                    Circle()
+                        .trim(from: CGFloat(part.start), to: CGFloat(part.end))
+                        .stroke(color(part.kind), lineWidth: selected == part.kind ? 21 : 15)
+                        .rotationEffect(.degrees(-90))
+                        .opacity(selected == nil || selected == part.kind ? 1 : 0.38)
+                }
+            }
+            if !textSize.isAccessibilitySize {
+                let bytes = selected.map { snapshot.bytes[$0, default: 0] } ?? snapshot.total
+                VStack(spacing: 3) {
+                    Image(systemName: selected.map(icon) ?? "internaldrive")
+                        .foregroundStyle(selected.map(color) ?? palette.cyan)
+                    Text(size(bytes)).font(.caption.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.72)
+                }.frame(width: 68)
+            }
+        }
+        .frame(width: 96, height: 96).padding(11)
+        .accessibilityHidden(true)
+    }
+
+    private func category(_ part: PhoneStorage.Segment) -> some View {
+        let kind = part.kind
+        let focused = kind == selected
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+            : AnyLayout(HStackLayout(spacing: 5))
+        return Button {
+            selected = focused ? nil : kind
+        } label: {
+            layout {
+                HStack(spacing: 5) {
+                    Image(systemName: icon(kind)).frame(width: 22).foregroundStyle(color(kind))
+                    Text(shortName(kind))
+                }
+                if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Text(size(part.bytes)).monospacedDigit().foregroundStyle(focused ? palette.text : palette.secondary)
+            }
+            .font(.footnote.weight(focused ? .bold : .medium))
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .foregroundStyle(palette.text)
+            .background(color(kind).opacity(focused ? 0.15 : 0), in: .rect(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(MusePress())
+        .accessibilityLabel(kind.rawValue)
+        .accessibilityValue("\(snapshot.counts[kind, default: 0]) filer, \(size(part.bytes))")
+        .accessibilityHint(focused ? "Luk detaljer" : "Vis detaljer")
+        .accessibilityAddTraits(focused ? .isSelected : [])
+    }
+
+    private func size(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private func shortName(_ kind: PhoneStorage.Kind) -> String {
+        switch kind {
+        case .models: "Modeller"
+        case .music: "Musik"
+        case .games: "Spil"
+        case .clips: "Klip"
+        case .knowledge: "Viden"
+        case .other: "Andet"
+        }
+    }
+    private func color(_ kind: PhoneStorage.Kind) -> Color {
+        switch kind {
+        case .models: palette.cyan
+        case .music: palette.purple
+        case .games: FadedBrand.sky
+        case .clips: palette.green
+        case .knowledge: palette.sunset
+        case .other: palette.secondary
+        }
+    }
+    private func icon(_ kind: PhoneStorage.Kind) -> String {
+        switch kind {
+        case .models: "cpu"
+        case .music: "music.note"
+        case .games: "gamecontroller.fill"
+        case .clips: "film"
+        case .knowledge: "books.vertical.fill"
+        case .other: "folder.fill"
+        }
     }
 }
