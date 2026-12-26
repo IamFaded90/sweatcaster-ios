@@ -152,13 +152,72 @@ struct PrivateStudioArchive {
     }
 }
 
+/// En visuel stil i billedstudiet. Flisen er ærligt ikon/gradient-baseret:
+/// ægte samme-motiv-forhåndsvisninger kræver en asset-pipeline, som ikke
+/// findes i appen endnu. `addition` er den engelske prompt-tilføjelse, som
+/// Beskrivelsesbyggeren føjer synligt til prompten (motorerne arbejder bedst
+/// med engelske stilord). Selve stilvalget skrives som i dag som
+/// "Titel: motiv" i promptteksten via StudioImageDraft.toggling.
+struct StudioImageStyle: Identifiable {
+    let title: String
+    let addition: String
+    let symbol: String
+    let colors: [Color]
+    var id: String { title }
+
+    static let builtIn: [StudioImageStyle] = [
+        .init(title: "Fotorealistisk", addition: "photorealistic, shot on a 35mm camera, natural light, ultra detailed", symbol: "camera.fill", colors: [.orange, .pink]),
+        .init(title: "Filmisk", addition: "cinematic film still, dramatic lighting, shallow depth of field, subtle film grain", symbol: "film.fill", colors: [.indigo, .purple]),
+        .init(title: "Portræt", addition: "portrait photography, soft studio light, sharp focus on the eyes, 85mm lens", symbol: "person.crop.rectangle", colors: [.pink, .purple]),
+        .init(title: "Natur", addition: "nature photography, lush landscape, golden hour light, rich detail", symbol: "leaf.fill", colors: [.green, .teal]),
+        .init(title: "Arkitektur", addition: "architectural photography, clean lines, wide angle, balanced composition", symbol: "building.2.fill", colors: [.gray, .blue]),
+        .init(title: "Produktfoto", addition: "professional product photography, studio lighting, clean background, commercial quality", symbol: "cube.box.fill", colors: [.blue, .cyan]),
+        .init(title: "Fantasy", addition: "epic fantasy art, magical atmosphere, rich colors, highly detailed", symbol: "wand.and.stars", colors: [.purple, .pink]),
+        .init(title: "Science fiction", addition: "science fiction concept art, futuristic technology, neon accents, highly detailed", symbol: "atom", colors: [.cyan, .indigo]),
+        .init(title: "Anime", addition: "anime style, clean line art, vibrant colors, studio quality", symbol: "sparkles", colors: [.pink, .orange]),
+        .init(title: "Tegneserie", addition: "comic book art, bold outlines, halftone shading, dynamic composition", symbol: "bubble.left.and.bubble.right.fill", colors: [.red, .orange]),
+        .init(title: "3D", addition: "3D render, octane render, soft global illumination, high detail", symbol: "cube.transparent.fill", colors: [.teal, .blue]),
+        .init(title: "Akvarel", addition: "watercolor painting, soft washes, visible paper texture, gentle colors", symbol: "drop.fill", colors: [.blue, .teal]),
+        .init(title: "Oliemaleri", addition: "oil painting, visible brushstrokes, rich texture, classical lighting", symbol: "paintpalette.fill", colors: [.brown, .orange]),
+        .init(title: "Pixel art", addition: "pixel art, retro game style, limited color palette, crisp pixels", symbol: "square.grid.3x3.fill", colors: [.green, .yellow]),
+        .init(title: "Logo", addition: "minimal logo design, vector style, clean shapes, flat colors", symbol: "seal.fill", colors: [.yellow, .orange]),
+        .init(title: "Plakat", addition: "poster design, bold typography space, strong composition, print quality", symbol: "megaphone.fill", colors: [.red, .purple]),
+        .init(title: "Albumcover", addition: "album cover art, striking composition, music artwork, square format", symbol: "opticaldisc", colors: [.purple, .blue]),
+        .init(title: "Wallpaper", addition: "wallpaper art, immersive scene, rich atmosphere, high resolution feel", symbol: "photo.on.rectangle.angled", colors: [.indigo, .cyan]),
+        // Bevaret fra den oprindelige tre-stils vælger, så intet eksisterende valg fjernes.
+        .init(title: "Tegning", addition: "pencil drawing, detailed sketch, hand-drawn lines", symbol: "pencil.and.outline", colors: [.gray, .brown])
+    ]
+
+    /// Titler, StudioImageDraft skal genkende som stilpræfiks. "Foto" er det
+    /// oprindelige navn for Fotorealistisk og genkendes stadig, så gamle
+    /// prompter og favoritter bliver ved med at virke.
+    static var knownTitles: [String] { builtIn.map(\.title) + ["Foto"] }
+
+    static func named(_ title: String?) -> StudioImageStyle? {
+        guard let title else { return nil }
+        if title == "Foto" { return builtIn.first { $0.title == "Fotorealistisk" } }
+        return builtIn.first { $0.title == title }
+    }
+}
+
+/// Brugerens egen gemte stil: et navn og en prompt-tilføjelse (tekst).
+/// Gemmes i AppStorage af OfflineStudio og vises i samme vælger som de
+/// indbyggede stile. Kan slettes igen fra vælgeren.
+struct StudioCustomStyle: Codable, Identifiable, Equatable {
+    var name: String
+    var addition: String
+    var id: String { name }
+}
+
 /// The style chips share the editor's draft. A style by itself isn't a subject.
 struct StudioImageDraft {
     let style: String?
     let subject: String
 
-    init(_ text: String) {
-        let selected = ["Foto", "Akvarel", "Tegning"].first { text == $0 + ":" || text.hasPrefix($0 + ": ") }
+    init(_ text: String, knownTitles extraTitles: [String] = []) {
+        let candidates = (StudioImageStyle.knownTitles + extraTitles)
+            .sorted { $0.count > $1.count }
+        let selected = candidates.first { text == $0 + ":" || text.hasPrefix($0 + ": ") }
         style = selected
         subject = selected.map { String(text.dropFirst($0.count + 2)) } ?? text
     }
@@ -674,11 +733,32 @@ struct StudioImageViewer: View {
     let privateImages: [URL: Data]
     @State var selected: URL
     @Environment(\.dismiss) var dismiss
+    @State private var viewerDetails = StudioImageDetails()
+    @State private var showViewerInfo = false
 
     init(files: [URL], selected: URL, privateImages: [URL: Data] = [:]) {
         self.files = files
         self.privateImages = privateImages
         _selected = State(initialValue: selected)
+    }
+
+    /// Kun rigtige filer i StudioImages-biblioteket har sidecar-metadata på
+    /// disk. Private billeder lever kun i hukommelsen og får derfor ingen
+    /// Del/Favorit/Info-række her — de deles og markeres fra studiet selv.
+    private var selectedIsLibraryFile: Bool {
+        privateImages[selected] == nil && selected.isFileURL
+            && selected.deletingLastPathComponent() == StudioImageFiles.library
+    }
+
+    private func loadViewerDetails() {
+        viewerDetails = StudioImageSidecar.read(selected) ?? StudioImageDetails()
+    }
+
+    private func toggleViewerFavorite() {
+        guard selectedIsLibraryFile else { return }
+        var updated = viewerDetails
+        updated.favorite.toggle()
+        if StudioImageSidecar.write(updated, for: selected) { viewerDetails = updated }
     }
 
     var body: some View {
@@ -709,7 +789,92 @@ struct StudioImageViewer: View {
             .musePageSurface()
             .navigationTitle("Billedfremviser").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Luk") { dismiss() } }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if selectedIsLibraryFile { viewerActionBar }
+            }
+            .onAppear { loadViewerDetails() }
+            .onChange(of: selected) { _, _ in loadViewerDetails() }
+            .sheet(isPresented: $showViewerInfo) { viewerInfoSheet }
         }
+    }
+
+    /// Bundrække i fremviseren: Del, Favorit og Info for det viste billede.
+    /// Favorit og Info bruger samme sidecar-metadata som galleriet
+    /// (StudioImageSidecar nedenfor er den fælles læse/skrive-vej til
+    /// <billede>.png.json), så der ikke opstår en parallel sandhed.
+    private var viewerActionBar: some View {
+        HStack(spacing: 8) {
+            ShareLink(item: selected) {
+                Label("Del", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, minHeight: 44)
+            }
+            Button {
+                toggleViewerFavorite()
+            } label: {
+                Label(viewerDetails.favorite ? "Favorit" : "Gem som favorit",
+                      systemImage: viewerDetails.favorite ? "star.fill" : "star")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .accessibilityLabel(viewerDetails.favorite ? "Fjern favorit" : "Gem som favorit")
+            Button {
+                showViewerInfo = true
+            } label: {
+                Label("Info", systemImage: "info.circle").frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.ultraThinMaterial)
+    }
+
+    private var viewerInfoSheet: some View {
+        NavigationStack {
+            Form {
+                LabeledContent("Fil", value: selected.lastPathComponent)
+                LabeledContent("Model", value: viewerDetails.model.map {
+                    StudioImageModel(rawValue: $0)?.title ?? $0
+                } ?? "Ikke registreret")
+                LabeledContent("Seed", value: viewerDetails.seed.map { String($0) } ?? "Ikke registreret")
+                LabeledContent("Trin", value: viewerDetails.steps.map { String($0) } ?? "Ikke registreret")
+                LabeledContent("Favorit", value: viewerDetails.favorite ? "Ja" : "Nej")
+                if let prompt = viewerDetails.prompt {
+                    Section("Prompt") { Text(prompt).textSelection(.enabled) }
+                }
+                if let negative = viewerDetails.negativePrompt, !negative.isEmpty {
+                    Section("Negativ prompt") { Text(negative).textSelection(.enabled) }
+                }
+                if !viewerDetails.tags.isEmpty {
+                    Section("Tags") { Text(viewerDetails.tags.joined(separator: ", ")) }
+                }
+            }
+            .musePageSurface()
+            .navigationTitle("Billedinfo").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Luk") { showViewerInfo = false } }
+        }
+    }
+}
+
+/// Fælles sidecar-adgang for billedfremviseren: metadata ligger som JSON ved
+/// siden af billedfilen (<navn>.png.json) i StudioImages-biblioteket, præcis
+/// som galleriet gemmer dem via OfflineStudio.storeImageDetails.
+enum StudioImageSidecar {
+    static func read(_ file: URL) -> StudioImageDetails? {
+        guard file.isFileURL, file.deletingLastPathComponent() == StudioImageFiles.library,
+              let bytes = try? LocalFileStore.readBytes(from: file.appendingPathExtension("json"),
+                                                        maximumBytes: 32_768)
+        else { return nil }
+        return try? JSONDecoder().decode(StudioImageDetails.self, from: bytes)
+    }
+
+    @discardableResult
+    static func write(_ details: StudioImageDetails, for file: URL) -> Bool {
+        guard file.isFileURL, file.deletingLastPathComponent() == StudioImageFiles.library,
+              FileManager.default.fileExists(atPath: file.path),
+              let bytes = try? JSONEncoder().encode(details), bytes.count <= 32_768
+        else { return false }
+        do {
+            try LocalFileStore.writeBytes(bytes, to: file.appendingPathExtension("json"),
+                                          within: StudioImageFiles.library)
+            return true
+        } catch { return false }
     }
 }
 
