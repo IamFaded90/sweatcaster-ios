@@ -48,6 +48,28 @@ import UniformTypeIdentifiers
     }
 }
 
+/// Plan 11 Runde 04 (B): sorteringsvalg i galleriet. Lagerformatet er
+/// uændret — sorteringen sker kun på den cachede, filtrerede liste.
+enum StudioGallerySort: String, CaseIterable, Identifiable {
+    case newest = "Nyeste"
+    case oldest = "Ældste"
+    case model = "Model (A-Å)"
+    var id: Self { self }
+}
+
+/// Plan 11 Runde 04 (B): søge- og sorteringstilstand for galleriet.
+/// OfflineStudios @State-variabler bor i OfflineStudio.swift (et andet
+/// holds fil), så tilstanden ejes her i Gallery-filen af denne lille boks;
+/// `rebuildGalleryCache()` læser den direkte, og bindings nedenfor kalder
+/// den efter hver ændring. Det er kun UI-tilstand — ingen ny datamodel
+/// for billeder eller metadata.
+final class StudioGalleryQuery {
+    static let shared = StudioGalleryQuery()
+    var searchText = ""
+    var sort: StudioGallerySort = .newest
+    private init() {}
+}
+
 struct StudioGalleryIndex: Sendable {
     var files: [URL] = []
     var dates: [URL: Date] = [:]
@@ -90,6 +112,11 @@ extension OfflineStudio {
                 if current == nil, let opened, filteredImageHistory.contains(opened) { scroll.scrollTo(opened) }
             }
             .onScrollPhaseChange { _, phase in if phase == .interacting { resetIdleTimer() } }
+            // Plan 11 Runde 04 (B): tekstsøgning i prompt, tags og model
+            // fra sidecar-metadata (StudioImageDetails). De eksisterende
+            // filtre (Alle/Favoritter/I dag/Denne uge + tag) gælder stadig
+            // ved siden af søgningen.
+            .searchable(text: gallerySearchBinding, prompt: "Søg i prompt, tags og model")
         }
         if privateSession { gallery } else { gallery.refreshable { await refreshPublicGallery() } }
     }
@@ -263,6 +290,8 @@ extension OfflineStudio {
         galleryIndex = StudioGalleryIndex()
         selectedGalleryImages.removeAll()
         galleryTag = ""
+        StudioGalleryQuery.shared.searchText = ""
+        StudioGalleryQuery.shared.sort = .newest
         rebuildGalleryCache()
     }
 
@@ -359,15 +388,82 @@ extension OfflineStudio {
 
     var filteredImageHistory: [URL] { cachedFilteredHistory }
 
+    /// Plan 11 Runde 04 (B): binding til søgefeltet. Hver ændring bygger
+    /// den filtrerede cache forfra med det samme, så listen følger teksten.
+    var gallerySearchBinding: Binding<String> {
+        Binding(get: { StudioGalleryQuery.shared.searchText },
+                set: { StudioGalleryQuery.shared.searchText = $0
+                       selectedGalleryImages.removeAll()
+                       rebuildGalleryCache() })
+    }
+
+    /// Plan 11 Runde 04 (B): binding til sorteringsvalget.
+    var gallerySortBinding: Binding<StudioGallerySort> {
+        Binding(get: { StudioGalleryQuery.shared.sort },
+                set: { StudioGalleryQuery.shared.sort = $0
+                       selectedGalleryImages.removeAll()
+                       rebuildGalleryCache() })
+    }
+
+    /// Plan 11 Runde 04 (B): de mest brugte tags som hurtigfilter-chips.
+    /// Ægte mapper findes ikke i datamodellen — StudioImageDetails har kun
+    /// `tags: [String]`, så "Samlinger" er bevidst bygget på tags i stedet
+    /// for en parallel datamodel. Ægte mapper er en Codex-opgave, hvis de
+    /// ønskes senere. Kun tags, der faktisk findes, vises.
+    var mostUsedGalleryTags: [String] {
+        let details = privateSession ? transientDetails : galleryIndex.details
+        var counts: [String: Int] = [:]
+        for detail in details.values { for tag in detail.tags { counts[tag, default: 0] += 1 } }
+        return counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+            .prefix(8).map(\.key)
+    }
+
+    /// Plan 11 Runde 04 (B): "Fjern baggrund" i galleriet. Bruger den
+    /// eksisterende LocalBackgroundRemoval (Vision på telefonen) og gemmer
+    /// resultatet som et NYT billede i StudioImages-biblioteket med en kopi
+    /// af kildens metadata plus tagget "baggrund fjernet". Originalen røres
+    /// ikke. I en privat session kaldes funktionen aldrig: menuen deaktiverer
+    /// handlingen der, fordi private billeder kun må leve i hukommelsen og
+    /// intet må skrives til disk — se forklaringsteksten i imageActionMenu.
+    func removeGalleryBackground(_ file: URL) {
+        guard !privateSession, file.deletingLastPathComponent() == historyFolder else { return }
+        let sourceDetails = imageDetails(file)
+        run("Fjerner baggrund…") {
+            do {
+                let data = try LocalFileStore.readBytes(from: file, maximumBytes: 64_000_000)
+                let result = try await LocalBackgroundRemoval.remove(data)
+                guard !privateSession, sessionUnlocked else { return }
+                try StudioImageFiles.prepare(historyFolder)
+                let destination = try LocalFileStore.safeWriteURL(StudioImageFiles.destination(in: historyFolder),
+                                                                  within: historyFolder)
+                try LocalFileStore.writeBytes(result, to: destination, within: historyFolder)
+                var details = sourceDetails
+                if !details.tags.contains("baggrund fjernet") { details.tags.append("baggrund fjernet") }
+                storeImageDetails(details, for: destination)
+                status = "Ny version uden baggrund er gemt i galleriet. Originalen er uændret."
+            } catch {
+                AppDiagnostics.record(error)
+                status = "Baggrunden kunne ikke fjernes fra dette billede. Originalen er uændret."
+            }
+        }
+    }
+
     func rebuildGalleryCache() {
         let calendar = Calendar.current
         let now = Date()
         let startOfWeek = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? calendar.startOfDay(for: now)
         let details = privateSession ? transientDetails : galleryIndex.details
         cachedGalleryTags = Array(Set(details.values.flatMap(\.tags))).sorted()
+        // Plan 11 Runde 04 (B): tekstsøgning mod prompt, tags og modelnavn
+        // fra sidecar-metadata. Tom søgetekst filtrerer intet fra.
+        let query = StudioGalleryQuery.shared.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         cachedFilteredHistory = history.filter { file in
             let metadata = imageDetails(file)
             guard galleryTag.isEmpty || metadata.tags.contains(galleryTag) else { return false }
+            if !query.isEmpty {
+                let fields = [metadata.prompt ?? "", metadata.model ?? ""] + metadata.tags
+                guard fields.contains(where: { $0.localizedCaseInsensitiveContains(query) }) else { return false }
+            }
             switch galleryFilter {
             case .all: return true
             case .favorites: return metadata.favorite
@@ -377,6 +473,24 @@ extension OfflineStudio {
                     ?? galleryIndex.dates[file]
                 guard let date else { return false }
                 return galleryFilter == .today ? calendar.isDate(date, inSameDayAs: now) : date >= startOfWeek && date <= now
+            }
+        }
+        // Plan 11 Runde 04 (B): sortering af den filtrerede liste.
+        // `history` er allerede nyeste først (filnavn faldende).
+        switch StudioGalleryQuery.shared.sort {
+        case .newest:
+            break
+        case .oldest:
+            cachedFilteredHistory.reverse()
+        case .model:
+            cachedFilteredHistory.sort { first, second in
+                let firstModel = imageDetails(first).model ?? ""
+                let secondModel = imageDetails(second).model ?? ""
+                // Billeder uden registreret model lægges sidst.
+                if firstModel.isEmpty != secondModel.isEmpty { return !firstModel.isEmpty }
+                let order = firstModel.localizedCaseInsensitiveCompare(secondModel)
+                if order != .orderedSame { return order == .orderedAscending }
+                return first.lastPathComponent > second.lastPathComponent
             }
         }
     }
@@ -417,6 +531,35 @@ extension OfflineStudio {
                     ForEach(tags, id: \.self) { Text($0).tag($0) }
                 }
             }
+            // Plan 11 Runde 04 (B): sorteringsvalg ved siden af filtrene.
+            Picker("Sortering", selection: gallerySortBinding) {
+                ForEach(StudioGallerySort.allCases) { sort in Text(sort.rawValue).tag(sort) }
+            }
+            .pickerStyle(.menu)
+            .frame(minHeight: 44)
+            // Plan 11 Runde 04 (B): "Samlinger" som hurtigfiltre over de
+            // mest brugte tags. Tags er samlingerne i den nuværende
+            // datamodel; ægte mapper kræver en modelændring (Codex-opgave).
+            if !mostUsedGalleryTags.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Samlinger · dine mest brugte tags").font(.subheadline.bold())
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(mostUsedGalleryTags, id: \.self) { tag in
+                                Button(tag) { galleryTag = galleryTag == tag ? "" : tag }
+                                    .font(.subheadline.weight(galleryTag == tag ? .bold : .regular))
+                                    .padding(.horizontal, 12)
+                                    .frame(minHeight: 44)
+                                    .background(galleryTag == tag ? palette.cyan.opacity(0.25) : palette.card, in: Capsule())
+                                    .accessibilityLabel("Filtrér på tagget \(tag)")
+                                    .accessibilityValue(galleryTag == tag ? "Valgt" : "")
+                            }
+                        }
+                    }
+                    Text("Tags fungerer som samlinger. Ægte mapper findes ikke i billeddataene endnu.")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                }
+            }
             if !files.isEmpty || selectingGalleryImages {
                 Button(selectingGalleryImages ? "Afslut valg" : "Vælg flere billeder", systemImage: "checkmark.circle") {
                     selectingGalleryImages.toggle()
@@ -434,11 +577,13 @@ extension OfflineStudio {
             } else if !privateSession && !galleryHasLoaded {
                 LoadingSkeleton(label: "Åbner billedgalleriet…")
             } else if files.isEmpty {
-                if galleryFilter != .all || !galleryTag.isEmpty {
+                if galleryFilter != .all || !galleryTag.isEmpty || !StudioGalleryQuery.shared.searchText.isEmpty {
                     FadedEmptyState(icon: "photo.on.rectangle", title: "Ingen billeder matcher",
                                     detail: "Vis alle billeder for at se resten af galleriet.", actionTitle: "Ryd filtre") {
                         galleryFilter = .all
                         galleryTag = ""
+                        StudioGalleryQuery.shared.searchText = ""
+                        rebuildGalleryCache()
                     }
                 } else if palette.theme == .faded {
                     Button { studioPage = .images } label: {
@@ -590,8 +735,18 @@ extension OfflineStudio {
             }
             Button("Viderebyg på billede", systemImage: "wand.and.stars") { continueStudioImage(file) }
                 .disabled(task != nil || (privateSession && privateImages[file] == nil))
-            Button("Opgrader til 4K", systemImage: "arrow.up.left.and.arrow.down.right") { upscaleImage(file) }
+            // Plan 11 Runde 04 (B): baggrundsfjernelse direkte i galleriet.
+            // Deaktiveret i privat session — se forklaringen nedenfor.
+            Button("Fjern baggrund", systemImage: "person.crop.rectangle") { removeGalleryBackground(file) }
+                .disabled(task != nil || privateSession)
+            if privateSession {
+                Text("Baggrund kan ikke fjernes i en privat session: den nye version gemmes på disk i galleriet, og private billeder må kun leve i hukommelsen.")
+            }
+            // Plan 11 Runde 04 (B): ærlig tekst — forstørrelsen er
+            // CILanczos-interpolation, ikke AI-opskalering.
+            Button("Forstør til 4K", systemImage: "arrow.up.left.and.arrow.down.right") { upscaleImage(file) }
                 .disabled(task != nil)
+            Text("Forstørrelse til 4K sker med interpolation — ikke AI-opskalering.")
             Button("Slet", systemImage: "trash", role: .destructive) { pendingImageDeletion = file }
                 .disabled(task != nil)
         }.frame(minHeight: 44)
