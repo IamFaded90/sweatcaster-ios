@@ -592,6 +592,10 @@ import UIKit
                     ForEach(["4/4", "3/4", "6/8"], id: \.self) { Text($0).tag($0) }
                 }
                 Stepper("Antal versioner · \(draft.versionCount)", value: $session.draft.versionCount, in: 1...4)
+                if onPhone, draft.versionCount > 1 {
+                    Text("Flere versioner gælder, når sangen laves på PC'en. På iPhone laves én sang ad gangen.")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                }
                 Text("Vokalstil").font(.subheadline.weight(.semibold))
                 TextField("Fx varm stemme med blød vibrato", text: Binding(
                     get: { draft.vocalStylePrompt ?? "" },
