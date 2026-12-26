@@ -6,13 +6,6 @@ enum SongMode: String, CaseIterable, Codable, Identifiable {
     var title: String { switch self { case .new: "Ny sang"; case .inspiration: "Inspiration"; case .remix: "Remix" } }
 }
 
-enum SongComparison {
-    static func position(current: Double, offset: Double, seconds: Double) -> Double {
-        guard current.isFinite, offset.isFinite, seconds.isFinite, seconds > 0 else { return 0 }
-        return min(max(0, current - offset), max(0, seconds - 0.05))
-    }
-}
-
 /// One stereo-linked balance for the whole song. Quiet gaps between vocal
 /// lines do not trick the mixer into turning up room tone or stem leakage.
 struct SongVocalBalance: Sendable {
@@ -104,10 +97,28 @@ enum SongLyricsChoice: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// Unsaved editor state. New songs and inspiration share the free-writing text.
-struct SongLyricDrafts {
+/// Editor state for the alternative lyrics texts. New songs and inspiration share the free-writing text.
+/// The per-choice texts are the editor's history: switching mode or lyrics
+/// choice and switching back restores the earlier text (the undo the editor
+/// relies on). SongStudioSession persists this value in UserDefaults so the
+/// history survives leaving and reopening the studio; it is only cleared by
+/// the session's explicit clearLyricDrafts().
+struct SongLyricDrafts: Codable {
     private var texts: [SongLyricsChoice: String] = [:]
     private var lastImported: String?
+
+    /// Bounded encoded history for small-data storage. Three choices of at
+    /// most 6.000 characters plus one import stay far below this ceiling.
+    func persistedData() -> Data? {
+        guard let data = try? JSONEncoder().encode(self), data.count <= 100_000 else { return nil }
+        return data
+    }
+
+    static func restored(from data: Data?) -> SongLyricDrafts {
+        guard let data, data.count <= 100_000,
+              let value = try? JSONDecoder().decode(SongLyricDrafts.self, from: data) else { return SongLyricDrafts() }
+        return value
+    }
 
     private func selection(_ draft: SongDraft) -> SongLyricsChoice {
         draft.mode == .remix ? (draft.lyricsChoice ?? .original) : .new
@@ -202,11 +213,45 @@ struct SongDraft: Codable, Equatable {
     var coverStrength: Double?
     var lyricsChoice: SongLyricsChoice?
     var preserveRecordedVocal: Bool? = true
+    // Advanced musical wishes. They are honest inputs, not decoration:
+    // promptWithMetadata() folds every set field into the prompt that is
+    // actually sent to the phone engine and the PC API, and versionCount is
+    // honoured by SongStudioSession.submitPCSongVersions. The PC backend
+    // ignores the raw fields (it only reads its known keys), so the metadata
+    // line in the prompt is what carries them to the PC engine.
+    var bpm: Int? = nil
+    var musicalKey: String? = nil
+    var timeSignature: String? = nil
+    var versionCount: Int = 1
+    var vocalStylePrompt: String? = nil
     var keepsRecordedVocal: Bool { keepsOriginalLyrics && preserveRecordedVocal == true }
     var keepsBacking: Bool { mode == .remix && !instrumental && lyricsChoice == .backing }
     var effectiveCoverStrength: Double { coverStrength ?? 0.8 }
     var keepsOriginalLyrics: Bool { mode == .remix && (lyricsChoice ?? .original) == .original && !instrumental }
     var shouldWriteLyrics: Bool { !instrumental && !keepsOriginalLyrics && lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// The prompt exactly as an engine should receive it: the user's own text
+    /// plus one metadata line naming every advanced field that is set, e.g.
+    /// "BPM: 120 · Toneart: G-dur · Taktart: 4/4 · Vokalstil: varm og nær".
+    /// Blank strings count as unset. With nothing set the prompt is returned
+    /// unchanged, so existing songs keep their exact engine input.
+    /// versionCount is deliberately absent: it steers how many jobs are
+    /// created, not what one job sounds like.
+    func promptWithMetadata() -> String {
+        var parts: [String] = []
+        if let bpm { parts.append("BPM: \(bpm)") }
+        if let key = musicalKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            parts.append("Toneart: \(key)")
+        }
+        if let signature = timeSignature?.trimmingCharacters(in: .whitespacesAndNewlines), !signature.isEmpty {
+            parts.append("Taktart: \(signature)")
+        }
+        if let vocal = vocalStylePrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !vocal.isEmpty {
+            parts.append("Vokalstil: \(vocal)")
+        }
+        guard !parts.isEmpty else { return prompt }
+        return prompt + "\n" + parts.joined(separator: " · ")
+    }
 
     func phoneReferenceProblem(sourceSeconds: Double?) -> String? {
         guard mode == .remix, let sourceSeconds else { return nil }
@@ -238,6 +283,11 @@ struct SongDraft: Codable, Equatable {
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || prompt.count > 1_500 { return "Beskriv musikken med højst 1.500 tegn." }
         if lyrics.count > 6_000 || favorite.count > 220 { return "Forkort sangteksten eller referencens navn." }
         if !["da", "en"].contains(language) { return "Vælg dansk eller engelsk til sangteksten." }
+        if let bpm, !(40...240).contains(bpm) { return "Vælg et tempo mellem 40 og 240 BPM." }
+        if let musicalKey, musicalKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || musicalKey.count > 20 { return "Skriv en kort toneart, fx G-dur." }
+        if let timeSignature, timeSignature.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || timeSignature.count > 8 { return "Skriv en kort taktart, fx 4/4." }
+        if let vocalStylePrompt, vocalStylePrompt.count > 300 { return "Forkort beskrivelsen af vokalstilen til højst 300 tegn." }
+        if !(1...4).contains(versionCount) { return "Vælg mellem 1 og 4 versioner." }
         if !seconds.isFinite || !(10...180).contains(seconds) { return "Vælg en længde mellem 10 og 180 sekunder." }
         if mode == .remix && source == nil { return "Vælg selve lydfilen til remix. Favorittens navn er ikke nok." }
         if !effectiveCoverStrength.isFinite || !(0...1).contains(effectiveCoverStrength) { return "Vælg, hvor tæt remixet skal følge originalen." }
@@ -254,6 +304,122 @@ struct SongDraft: Codable, Equatable {
             return "Til en stemmeprøve: brug favoritnavnet og din stilbeskrivelse, eller vælg Remix med en lydfil."
         }
         return nil
+    }
+}
+
+extension SongDraft {
+    private enum CodingKeys: String, CodingKey {
+        case id, title, prompt, lyrics, favorite, mode, seconds, instrumental, language, enhancePrompt
+        case source, voice, styleReference, coverStrength, lyricsChoice, preserveRecordedVocal
+        case bpm, musicalKey, timeSignature, versionCount, vocalStylePrompt
+    }
+
+    /// Hand-written decoding so drafts saved before the advanced fields
+    /// existed still load: the synthesised decoder would reject a missing
+    /// non-optional versionCount even though it has a default value.
+    /// Encoding matches the previous synthesised output key for key
+    /// (optionals are omitted when nil).
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        id = try box.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try box.decodeIfPresent(String.self, forKey: .title) ?? "Min nye sang"
+        prompt = try box.decodeIfPresent(String.self, forKey: .prompt) ?? ""
+        lyrics = try box.decodeIfPresent(String.self, forKey: .lyrics) ?? ""
+        favorite = try box.decodeIfPresent(String.self, forKey: .favorite) ?? ""
+        mode = try box.decodeIfPresent(SongMode.self, forKey: .mode) ?? .new
+        seconds = try box.decodeIfPresent(Double.self, forKey: .seconds) ?? 30
+        instrumental = try box.decodeIfPresent(Bool.self, forKey: .instrumental) ?? false
+        language = try box.decodeIfPresent(String.self, forKey: .language) ?? "da"
+        enhancePrompt = try box.decodeIfPresent(Bool.self, forKey: .enhancePrompt) ?? true
+        source = try box.decodeIfPresent(Data.self, forKey: .source)
+        voice = try box.decodeIfPresent(Data.self, forKey: .voice)
+        styleReference = try box.decodeIfPresent(Data.self, forKey: .styleReference)
+        coverStrength = try box.decodeIfPresent(Double.self, forKey: .coverStrength)
+        lyricsChoice = try box.decodeIfPresent(SongLyricsChoice.self, forKey: .lyricsChoice)
+        // No ?? true here: the previous synthesised decoder also turned a
+        // missing key into nil, and nil vs. true changes keepsRecordedVocal.
+        preserveRecordedVocal = try box.decodeIfPresent(Bool.self, forKey: .preserveRecordedVocal)
+        bpm = try box.decodeIfPresent(Int.self, forKey: .bpm)
+        musicalKey = try box.decodeIfPresent(String.self, forKey: .musicalKey)
+        timeSignature = try box.decodeIfPresent(String.self, forKey: .timeSignature)
+        versionCount = try box.decodeIfPresent(Int.self, forKey: .versionCount) ?? 1
+        vocalStylePrompt = try box.decodeIfPresent(String.self, forKey: .vocalStylePrompt)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var box = encoder.container(keyedBy: CodingKeys.self)
+        try box.encode(id, forKey: .id)
+        try box.encode(title, forKey: .title)
+        try box.encode(prompt, forKey: .prompt)
+        try box.encode(lyrics, forKey: .lyrics)
+        try box.encode(favorite, forKey: .favorite)
+        try box.encode(mode, forKey: .mode)
+        try box.encode(seconds, forKey: .seconds)
+        try box.encode(instrumental, forKey: .instrumental)
+        try box.encode(language, forKey: .language)
+        try box.encode(enhancePrompt, forKey: .enhancePrompt)
+        try box.encodeIfPresent(source, forKey: .source)
+        try box.encodeIfPresent(voice, forKey: .voice)
+        try box.encodeIfPresent(styleReference, forKey: .styleReference)
+        try box.encodeIfPresent(coverStrength, forKey: .coverStrength)
+        try box.encodeIfPresent(lyricsChoice, forKey: .lyricsChoice)
+        try box.encodeIfPresent(preserveRecordedVocal, forKey: .preserveRecordedVocal)
+        try box.encodeIfPresent(bpm, forKey: .bpm)
+        try box.encodeIfPresent(musicalKey, forKey: .musicalKey)
+        try box.encodeIfPresent(timeSignature, forKey: .timeSignature)
+        try box.encode(versionCount, forKey: .versionCount)
+        try box.encodeIfPresent(vocalStylePrompt, forKey: .vocalStylePrompt)
+    }
+}
+
+extension SongDraft {
+    /// Recreate an editable draft from a finished job, e.g. for a
+    /// "Lav en ny version ud fra denne" action. The draft gets a fresh id:
+    /// reusing the job's id would collide with the existing song and break
+    /// the idempotency rule in needsNewPCJob.
+    /// Honest limits: SongJob stores no language, lyricsChoice, cover
+    /// strength or reference audio, and the advanced fields live only inside
+    /// the job's prompt text — so language falls back to "da", the remix
+    /// choices fall back to their defaults, no audio references are restored,
+    /// and bpm/key/time signature/vocal style are not parsed back out of the
+    /// prompt (the prompt, including any metadata line, is carried over
+    /// verbatim, so the wishes still reach the engine on regeneration).
+    /// engineLabel is a fact about the finished job, never a draft input,
+    /// and is not transferred. enhancePrompt is turned off because the job's
+    /// prompt is already the expanded engine prompt.
+    static func fromJob(_ job: SongJob) -> SongDraft {
+        var draft = SongDraft()
+        draft.title = job.title
+        draft.prompt = job.prompt
+        draft.lyrics = job.lyrics
+        draft.favorite = job.favorite
+        draft.mode = job.mode
+        draft.seconds = job.seconds
+        draft.instrumental = job.instrumental
+        draft.enhancePrompt = false
+        return draft
+    }
+}
+
+/// The engine names the code itself uses for its routes and profiles.
+/// A job's engineLabel is stamped once, at creation, from the route that
+/// actually ran — never guessed later from where the job is displayed.
+enum SongEngineLabel {
+    /// PhoneSongStudio's on-device ACE-Step (SongStudioView: "ACE-Step 1.5 · iPhone").
+    static let phone = "ACE-Step 1.5 · iPhone"
+    /// The paired PC's song-studio route; the backend service is "ACE-Step API".
+    static let pc = "PC · ACE-Step"
+    /// The separate PC profile route in PCMediaProfiles (song-studio/pc-models).
+    /// That route returns a temporary file, not a SongJob, so this mapping is
+    /// the integration point for the day it creates jobs: every non-Flash
+    /// profile runs through WanGP (wgp.py), the Flash profile through
+    /// audio.cpp. Display names are PCMediaProfiles' own choice titles.
+    static func pcProfile(model: String) -> String? {
+        switch model {
+        case "ace_step_v1_5_turbo_lm_1_7b": return "WanGP · ACE-Step 1.5 Turbo 2B · 1.7B LM"
+        case "ace_music_v1_flash": return "ACE Music V1 Flash"
+        default: return nil
+        }
     }
 }
 
@@ -308,6 +474,10 @@ struct SongJob: Codable, Identifiable, Equatable {
     let notice: String
     let created: Double
     var progress: SongJobProgress? = nil
+    /// Which engine actually made this job (see SongEngineLabel), stamped at
+    /// creation. Jobs saved before this field existed decode as nil; the
+    /// view shows "Ukendt motor" for them rather than guessing a route.
+    var engineLabel: String? = nil
     var finished: Bool { ["completed", "failed", "removed"].contains(state) }
 }
 

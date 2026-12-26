@@ -9,7 +9,7 @@ import MusicWorkbenchRuntime
         guard draft.shouldWriteLyrics else { return draft.lyrics }
         try Task.checkCancellation()
         progress("Skriver en ny sangtekst på telefonen…")
-        let question = "Skriv en ny kort sangtekst på " + (draft.language == "en" ? "engelsk" : "dansk") + " til: " + draft.prompt
+        let question = "Skriv en ny kort sangtekst på " + (draft.language == "en" ? "engelsk" : "dansk") + " til: " + draft.promptWithMetadata()
         let text = try await respond(question: question,
             rules: "Skriv en original sangtekst med [Verse] og [Chorus]. Kun teksten, højst 2.000 tegn. Ingen kendte sangtekster.",
             progress: progress)
@@ -18,6 +18,116 @@ import MusicWorkbenchRuntime
             throw AssistantJobError.message("Tekstforslaget var tomt. Skriv selv en tekst i Sangstudiet eller vælg Instrumental.")
         }
         return String(text.prefix(6_000))
+    }
+
+    /// Et alternativt omkvæd og en alternativ bro, skrevet af samme lokale
+    /// tekstmodel som `lyrics(for:)`. Begge dele bærer deres sektionsmarkør,
+    /// så de kan sættes direkte ind i en sangtekst med `applyingAlternative`.
+    struct AlternativeSections: Equatable {
+        let chorus: String
+        let bridge: String?
+    }
+
+    /// Ask the same smallest ready phone model for one alternative chorus
+    /// (and one alternative bridge) for an existing text. Nothing is changed
+    /// in the caller's lyrics; the caller decides whether to splice the
+    /// result in with `applyingAlternative(_:to:)`.
+    static func alternativeChorus(for draft: SongDraft, currentLyrics: String,
+                                  progress: (String) -> Void) async throws -> AlternativeSections {
+        let existing = currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !existing.isEmpty else {
+            throw AssistantJobError.message("Der er ingen sangtekst at bygge et alternativ til endnu. Skriv en tekst først.")
+        }
+        guard !draft.instrumental else {
+            throw AssistantJobError.message("Sangen er instrumental og har ingen sangtekst at lave et alternativ til.")
+        }
+        try Task.checkCancellation()
+        progress("Skriver et alternativt omkvæd på telefonen…")
+        let question = "Her er en eksisterende sangtekst:\n" + String(existing.prefix(3_500)) +
+            "\n\nSkriv et alternativt omkvæd og en alternativ bro til den. Sangens emne og stil: " + String(draft.prompt.prefix(600))
+        let text = try await respond(question: question,
+            rules: "Skriv kun to afsnit: først et alternativt omkvæd, der starter med linjen [Chorus], og derefter en alternativ bro, der starter med linjen [Bridge]. Skriv på " + (draft.language == "en" ? "engelsk" : "dansk") + ". Behold sproget og temaet, men skriv nye linjer — gentag ikke den nuværende tekst. Højst 1.200 tegn i alt. Ingen kendte sangtekster.",
+            progress: progress)
+        try Task.checkCancellation()
+        return try parseAlternative(text)
+    }
+
+    /// Split a model answer into its chorus and bridge. The model is asked
+    /// for the markers, but a missing marker is repaired with the label of
+    /// the section that was actually requested — never with invented lines.
+    static func parseAlternative(_ text: String) throws -> AlternativeSections {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw AssistantJobError.message("Forslaget til omkvæd var tomt. Prøv igen, eller skriv selv et omkvæd i Sangstudiet.")
+        }
+        var chorusText = trimmed
+        var bridgeText: String?
+        if let marker = trimmed.range(of: "[Bridge]", options: .caseInsensitive) {
+            chorusText = String(trimmed[..<marker.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rest = String(trimmed[marker.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rest.isEmpty { bridgeText = rest }
+        }
+        guard !chorusText.isEmpty else {
+            throw AssistantJobError.message("Forslaget til omkvæd var tomt. Prøv igen, eller skriv selv et omkvæd i Sangstudiet.")
+        }
+        let chorus = chorusText.hasPrefix("[Chorus]") || chorusText.lowercased().hasPrefix("[chorus]")
+            ? chorusText : "[Chorus]\n" + chorusText
+        var bridge: String?
+        if let bridgeText {
+            bridge = bridgeText.hasPrefix("[Bridge]") || bridgeText.lowercased().hasPrefix("[bridge]")
+                ? bridgeText : "[Bridge]\n" + bridgeText
+        }
+        return AlternativeSections(chorus: String(chorus.prefix(2_000)), bridge: bridge.map { String($0.prefix(2_000)) })
+    }
+
+    /// Splice an alternative chorus/bridge into a full lyric text. An
+    /// existing [Chorus]/[Bridge] section (up to the next [Section] header
+    /// or the end) is replaced; a missing chorus is appended, and a missing
+    /// bridge is placed just before the last chorus, where a bridge belongs.
+    /// All other lines are copied unchanged.
+    static func applyingAlternative(_ alternative: AlternativeSections, to currentLyrics: String) -> String {
+        var result = replacingSection(named: "Chorus", in: currentLyrics, with: alternative.chorus)
+        if let bridge = alternative.bridge {
+            if sectionRange(named: "Bridge", in: result) != nil {
+                result = replacingSection(named: "Bridge", in: result, with: bridge)
+            } else if let lastChorus = allSectionRanges(in: result).last(where: { $0.name.lowercased() == "chorus" }) {
+                result.insert(contentsOf: bridge + "\n\n", at: lastChorus.range.lowerBound)
+            } else {
+                result = result.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + bridge
+            }
+        }
+        return String(result.prefix(6_000))
+    }
+
+    private static func allSectionRanges(in lyrics: String) -> [(name: String, range: Range<String.Index>)] {
+        var headers: [(name: String, start: String.Index)] = []
+        var cursor = lyrics.startIndex
+        while cursor < lyrics.endIndex {
+            let lineEnd = lyrics[cursor...].firstIndex(of: "\n") ?? lyrics.endIndex
+            let line = lyrics[cursor..<lineEnd].trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("["), line.hasSuffix("]"), line.count > 2 {
+                headers.append((String(line.dropFirst().dropLast()), cursor))
+            }
+            cursor = lineEnd == lyrics.endIndex ? lyrics.endIndex : lyrics.index(after: lineEnd)
+        }
+        return headers.enumerated().map { index, header in
+            let end = index + 1 < headers.count ? headers[index + 1].start : lyrics.endIndex
+            return (header.name, header.start..<end)
+        }
+    }
+
+    private static func sectionRange(named name: String, in lyrics: String) -> Range<String.Index>? {
+        allSectionRanges(in: lyrics).first { $0.name.lowercased() == name.lowercased() }?.range
+    }
+
+    private static func replacingSection(named name: String, in lyrics: String, with replacement: String) -> String {
+        let trimmed = lyrics.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = sectionRange(named: name, in: lyrics) else {
+            return trimmed.isEmpty ? replacement : trimmed + "\n\n" + replacement
+        }
+        let before = String(lyrics[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let after = String(lyrics[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return [before, replacement, after].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     static var readyModels: [SongTextPreparation.Model] {
@@ -223,7 +333,7 @@ import MusicWorkbenchRuntime
                 MusicPlayer.shared.pause()
                 await AgentVoiceDownload.releaseSynthesisResources()
                 try Task.checkCancellation()
-                let style = draft.enhancePrompt ? SongPrompt.expanded(draft.prompt, instrumental: draft.instrumental) : draft.prompt
+                let style = draft.enhancePrompt ? SongPrompt.expanded(draft.promptWithMetadata(), instrumental: draft.instrumental) : draft.promptWithMetadata()
                 let remixFolder = FileManager.default.temporaryDirectory.appendingPathComponent("song-remix-" + attempt.uuidString, isDirectory: true)
                 defer { try? FileManager.default.removeItem(at: remixFolder) }
                 var originalVocal: URL?
@@ -292,6 +402,7 @@ import MusicWorkbenchRuntime
                 var job = SongJob(id: draft.id, title: draft.title, prompt: style, lyrics: draft.lyrics, favorite: draft.favorite,
                     mode: draft.mode, seconds: duration, instrumental: draft.instrumental, state: "completed",
                     notice: summary, created: Date.now.timeIntervalSince1970)
+                job.engineLabel = SongEngineLabel.phone
                 if !draft.instrumental, !draft.lyrics.isEmpty,
                    AgentWhisper.availableModels(for: draft.language).contains(where: { $0 != .danish }) {
                     progress = "Finder sangens tidskoder på iPhone…"

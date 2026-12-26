@@ -28,8 +28,12 @@ import UIKit
     init(api: LiveAPI?, initial: SongDraft? = nil) {
         self.api = api
         self.initial = initial
+        // A draft handed in from elsewhere (e.g. chat) goes straight to the
+        // editor; a plain open starts on the studio home page.
+        _showStudioHome = State(initialValue: initial == nil)
     }
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.undoManager) private var undoManager
     @Environment(\.scenePhase) private var phase
     @Environment(\.fadedPalette) private var palette
     @ObservedObject private var library = MusicLibrary.shared
@@ -54,7 +58,12 @@ import UIKit
     @State private var suggestionCategory = SongPrompt.Category.genre
     @State private var showWorkbench = false
     @State private var showingSongs = false
-    private enum Panel: Hashable { case engine, details, source, project }
+    @State private var showStudioHome = true
+    @State private var simpleIdea = ""
+    @State private var suggestedTitle: String?
+    @State private var pendingVoiceRemoval: ClonedVoice.Voice?
+    @ObservedObject private var voiceManager = ClonedVoiceManager.shared
+    private enum Panel: Hashable { case engine, details, source, project, advanced }
     @State private var panel: Panel?
     @State private var showSingingVoice = false
     @State private var confirmClearVoice = false
@@ -67,6 +76,7 @@ import UIKit
     private var hasVoice: Bool { phoneVoiceURL != nil || draft.voice != nil }
     @State private var lyricIdea = ""
     @State private var lyricPreview = ""
+    @State private var confirmClearLyricHistory = false
     @State private var previewDraft: SongDraft?
     @State private var audioLink = ""
     @State private var ownsMusic = false
@@ -80,7 +90,7 @@ import UIKit
     @State private var songPreview: (file: URL, id: UUID)?
     @State private var songPreviewFailure: URL?
     private var isSongPreviewing: Bool { songPreview != nil && songPreview?.id == workbench.playbackID }
-    private enum InputField: Hashable { case title, prompt, lyrics }
+    private enum InputField: Hashable { case title, prompt, lyrics, idea }
     @FocusState private var focusedField: InputField?
     @ObservedObject private var workbench = MusicWorkbench.shared
     private var busy: Bool { get { session.busy } nonmutating set { session.busy = newValue } }
@@ -107,29 +117,27 @@ import UIKit
     private var lastPCUpdate: Date? { session.lastPCUpdate }
     private var pcStatusUnavailable: Bool { get { session.pcStatusUnavailable } nonmutating set { session.pcStatusUnavailable = newValue } }
     private var currentPCJob: SongJob? { catalog?.jobs.first { $0.id == draft.id } }
-    private var createTitle: String {
+    /// Each state of the old overloaded create button is now its own action
+    /// with its own button. Exactly one of them is shown at a time, and only
+    /// `.generate` may start a generation.
+    private enum CreateAction {
+        case checkPending, dismissPending, resubmitPending, refreshJob
+        case writeLyrics, downloadPhoneModel, downloadReferenceModel
+        case connectPC, refreshPCStatus, generate
+    }
+    private var createAction: CreateAction {
         if !onPhone, let pending = session.pendingPCSubmission {
-            if api == nil { return "Forbind PC’en for at tjekke sangen" }
-            if pending.checked && !pcStatusUnavailable {
-                return pending.draft == nil ? "Gå til en ny sang" : "Send samme forsøg igen"
-            }
-            return "Tjek om PC’en modtog sangen"
+            if api == nil || api?.queueTargetID != pending.targetID { return .connectPC }
+            if !pending.checked || pcStatusUnavailable { return .checkPending }
+            return pending.draft == nil ? .dismissPending : .resubmitPending
         }
-        if !onPhone, let job = currentPCJob, !job.finished, previous == draft {
-            return "Opdatér status på sangen"
-        }
-        if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Giv sangen en titel" }
-        if draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Beskriv din sang" }
-        if draft.mode == .remix && phoneMusicURL == nil && draft.source == nil { return "Vælg lydfil til remix" }
-        if draft.shouldWriteLyrics { return "Lav tekstforslag" }
-        if onPhone && !phone.installed { return "Hent ACE-Step på iPhone" }
-        if onPhone && needsPhoneReferences && !phone.referenceReady { return "Hent modeldele til lydreference" }
-        if !onPhone && catalog?.ready != true { return "Opdatér PC-status" }
-        if onPhone {
-            return phoneVoiceURL == nil ? "Skab sang på iPhone" : "Lav 30 sekunders stemmeprøve"
-        }
-        if currentPCJob?.state == "failed" { return "Start et nyt forsøg på PC" }
-        return draft.voice == nil && phoneVoiceURL == nil ? "Skab sang på PC" : "Lav kort stemmeprøve"
+        if !onPhone, let job = currentPCJob, !job.finished, previous == draft { return .refreshJob }
+        if currentProblem == nil && draft.shouldWriteLyrics { return .writeLyrics }
+        if onPhone && !phone.installed { return .downloadPhoneModel }
+        if onPhone && needsPhoneReferences && !phone.referenceReady { return .downloadReferenceModel }
+        if !onPhone && api == nil { return .connectPC }
+        if !onPhone && catalog?.ready != true { return .refreshPCStatus }
+        return .generate
     }
     private var needsPhoneReferences: Bool {
         phoneMusicURL != nil || phoneVoiceURL != nil || session.phoneStyleURL != nil
@@ -193,6 +201,7 @@ import UIKit
                     Button("Tilbage", systemImage: "chevron.left") {
                         if showingSongs { showingSongs = false }
                         else if panel != nil { panel = nil; focusedField = nil }
+                        else if !showStudioHome { showStudioHome = true }
                         else { dismiss() }
                     }
                 }
@@ -279,6 +288,8 @@ import UIKit
                 VStack(alignment: .leading, spacing: palette.theme == .faded ? 10 : 12) {
                     if showingSongs {
                         songHistory
+                    } else if showStudioHome {
+                        studioHome
                     } else {
                         if focusedField == nil { songHero }
                         songEditor
@@ -302,7 +313,7 @@ import UIKit
         .background { MusicBackdrop() }
         .foregroundStyle(palette.text)
         .tint(MusicEdition.accent(palette))
-        .navigationTitle(showingSongs ? "Mine sange" : draft.mode == .new ? "Sangskaber" : draft.mode.title)
+        .navigationTitle(showingSongs ? "Mine sange" : showStudioHome ? "Sangstudie" : draft.mode == .new ? "Sangskaber" : draft.mode.title)
         .navigationBarTitleDisplayMode(.large)
         .safeAreaInset(edge: .top, spacing: 0) { if focusedField == nil { songStatus } }
     }
@@ -413,6 +424,8 @@ import UIKit
         if !onPhone { activePCSongs }
         if !onPhone, let api, draft.mode == .new, !draft.instrumental {
             PCMediaProfiles(kind: .song, api: api, scope: nil, initialPrompt: draft.prompt, initialLyrics: draft.lyrics).disabled(busy)
+            Text("Begge PC-modeller herover laver sange på 30 sekunder.")
+                .font(.caption).foregroundStyle(palette.secondary)
         }
         if onPhone {
             phoneControls
@@ -493,6 +506,8 @@ import UIKit
         }
         panelRow(.details, draft.instrumental ? "Titel og flere valg" : "Sangtekst og flere valg", "slider.horizontal.3")
         if panel == .details { songDetails.disabled(locked) }
+        panelRow(.advanced, "Avanceret", "dial.medium")
+        if panel == .advanced { advancedPanel.disabled(locked) }
         if !onPhone, currentPCJob?.state == "failed", let job = currentPCJob {
             Label(job.progressTitle, systemImage: "exclamationmark.circle").font(.headline)
             Text(job.notice).foregroundStyle(palette.text).textSelection(.enabled)
@@ -502,9 +517,243 @@ import UIKit
         if !draft.prompt.isEmpty, let problem = currentProblem, notice != problem {
             Label(problem, systemImage: "info.circle").font(.subheadline).foregroundStyle(palette.text)
         }
-        Button(createTitle, systemImage: draft.shouldWriteLyrics ? "pencil.and.sparkles" : "music.note") {
-            create()
-        }.buttonStyle(MuseStudioButtonStyle()).disabled(locked)
+        createButtons
+    }
+
+    /// One button per action. Generation has exactly one button: "Generér sang".
+    @ViewBuilder private var createButtons: some View {
+        switch createAction {
+        case .checkPending:
+            Button("Tjek om PC’en modtog sangen", systemImage: "wifi") { checkPending() }
+                .buttonStyle(MuseStudioButtonStyle()).disabled(locked)
+        case .dismissPending:
+            Button("Gå til en ny sang", systemImage: "music.note") { session.dismissUnreceivedSong() }
+                .buttonStyle(MuseStudioButtonStyle()).disabled(locked)
+        case .resubmitPending:
+            Button("Send samme forsøg igen", systemImage: "arrow.clockwise") { resubmitPending() }
+                .buttonStyle(MuseStudioButtonStyle()).disabled(locked)
+        case .refreshJob:
+            Button("Opdatér status på sangen", systemImage: "arrow.clockwise") { refresh() }
+                .buttonStyle(MuseStudioButtonStyle()).disabled(locked)
+        case .writeLyrics:
+            Button("Lav tekstforslag", systemImage: "pencil.and.sparkles") { writeLyrics() }
+                .buttonStyle(MuseStudioButtonStyle()).disabled(locked)
+        case .downloadPhoneModel:
+            Button("Hent ACE-Step på iPhone", systemImage: "arrow.down.circle") {
+                panel = .engine; phone.download()
+            }.buttonStyle(MuseStudioButtonStyle()).disabled(locked)
+        case .downloadReferenceModel:
+            Button("Hent modeldele til lydreference", systemImage: "arrow.down.circle") {
+                panel = .engine; phone.downloadReferenceModel()
+            }.buttonStyle(MuseStudioButtonStyle()).disabled(locked)
+        case .connectPC:
+            Button(session.pendingPCSubmission == nil ? "Forbind PC’en for at skabe sangen" : "Forbind PC’en for at tjekke sangen",
+                   systemImage: "desktopcomputer") {
+                notice = session.pendingPCSubmission == nil
+                    ? "PC’en er ikke forbundet. Forbind den via PC-status i appen, eller vælg iPhone ovenfor."
+                    : "Forbind den PC, der modtog forsøget, for at tjekke sangen. Du kan vælge iPhone for en ny lokal sang."
+            }.buttonStyle(MuseStudioButtonStyle()).disabled(locked)
+        case .refreshPCStatus:
+            Button("Opdatér PC-status", systemImage: "arrow.clockwise") { refresh(showReadiness: true) }
+                .buttonStyle(MuseStudioButtonStyle()).disabled(locked)
+        case .generate:
+            Button("Generér sang", systemImage: "music.note") { generateSong() }
+                .buttonStyle(MuseStudioButtonStyle()).disabled(locked)
+        }
+    }
+
+    /// Honest advanced fields only: the values the model contract carries.
+    /// No seed/steps/quality — the engines do not support them.
+    @ViewBuilder private var advancedPanel: some View {
+        MusePanel("Avancerede valg", icon: "dial.medium") {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("Brug BPM", isOn: Binding(
+                    get: { draft.bpm != nil },
+                    set: { draft.bpm = $0 ? (draft.bpm ?? 120) : nil }))
+                if draft.bpm != nil {
+                    Stepper("BPM · \(draft.bpm ?? 120)", value: Binding(
+                        get: { draft.bpm ?? 120 }, set: { draft.bpm = $0 }), in: 40...240)
+                    Slider(value: Binding(
+                        get: { Double(draft.bpm ?? 120) }, set: { draft.bpm = Int($0) }),
+                           in: 40...240, step: 1)
+                        .accessibilityLabel("BPM")
+                }
+                Picker("Toneart", selection: Binding(
+                    get: { draft.musicalKey ?? "" },
+                    set: { draft.musicalKey = $0.isEmpty ? nil : $0 })) {
+                    Text("Ingen toneart").tag("")
+                    ForEach(["C", "G", "D", "A", "E", "F", "Bb", "Eb",
+                             "Am", "Em", "Bm", "Dm", "Gm", "Cm"], id: \.self) { Text($0).tag($0) }
+                }
+                Picker("Taktart", selection: Binding(
+                    get: { draft.timeSignature ?? "" },
+                    set: { draft.timeSignature = $0.isEmpty ? nil : $0 })) {
+                    Text("Ingen taktart").tag("")
+                    ForEach(["4/4", "3/4", "6/8"], id: \.self) { Text($0).tag($0) }
+                }
+                Stepper("Antal versioner · \(draft.versionCount)", value: $session.draft.versionCount, in: 1...4)
+                if onPhone, draft.versionCount > 1 {
+                    Text("Flere versioner gælder, når sangen laves på PC'en. På iPhone laves én sang ad gangen.")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                }
+                Text("Vokalstil").font(.subheadline.weight(.semibold))
+                TextField("Fx varm stemme med blød vibrato", text: Binding(
+                    get: { draft.vocalStylePrompt ?? "" },
+                    set: { draft.vocalStylePrompt = $0.isEmpty ? nil : $0 }), axis: .vertical)
+                    .lineLimit(1...3).textFieldStyle(.roundedBorder)
+                Text("Styrer prompten — ikke en motorindstilling")
+                    .font(.caption).foregroundStyle(palette.secondary)
+                if draft.bpm != nil || draft.musicalKey != nil || draft.timeSignature != nil
+                    || draft.versionCount > 1 || draft.vocalStylePrompt != nil {
+                    DisclosureGroup("Se prompten med metadata") {
+                        Text(draft.promptWithMetadata()).font(.caption).textSelection(.enabled)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Studio home page
+
+    /// The studio root: one clear front page. Every row reuses an existing
+    /// editor flow or list — no parallel flows are built here.
+    @ViewBuilder private var studioHome: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if focusedField == nil { songHero }
+            homeSection("Lav en sang") {
+                MusicPictureButton(title: "Lav en sang", art: .mic, symbol: "music.mic", height: 150) {
+                    openMode(.new)
+                }.disabled(locked)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 240 : 138), spacing: 10)], spacing: 10) {
+                    MusicPictureButton(title: "Skriv sangtekst med AI", art: .feather, symbol: "pencil.and.sparkles", height: 102) {
+                        showStudioHome = false; panel = .details
+                    }
+                    MusicPictureButton(title: "Remix", art: .turntable, symbol: "music.note", height: 102) {
+                        openMode(.remix)
+                    }
+                    MusicPictureButton(title: "Tilføj instrumental", art: .vinyl, symbol: "waveform", height: 102) {
+                        openBacking()
+                    }
+                }.disabled(locked)
+            }
+            homeSection("Mine stemmer") {
+                if !draft.instrumental || hasVoice {
+                    Button {
+                        stopSongPreview(); showSingingVoice = true
+                    } label: {
+                        MuseControlLabel(title: hasVoice ? "Min stemme · " + voiceReferenceName : "Min stemme — optag eller vælg en prøve", icon: "mic")
+                    }.buttonStyle(MusePress()).disabled(locked)
+                }
+                if voiceManager.voices.isEmpty {
+                    Text("Ingen gemte stemmer endnu. En klonet stemme oprettes under Min stemme i stemmecentret.")
+                        .font(.caption).foregroundStyle(palette.secondary)
+                }
+                ForEach(voiceManager.voices) { voice in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(voice.name).font(.subheadline.weight(.semibold))
+                            Text(voice.created.formatted(date: .abbreviated, time: .omitted))
+                                .font(.caption).foregroundStyle(palette.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Button("Brug som stemmeprøve") { useClonedVoice(voice) }
+                            .font(.subheadline).frame(minHeight: 44).disabled(locked)
+                        Button(role: .destructive) { pendingVoiceRemoval = voice } label: {
+                            Image(systemName: "trash").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Slet " + voice.name).disabled(locked)
+                    }
+                }
+            }
+            homeSection("Mine sange") {
+                MusicPictureButton(title: "Mine sange", art: .radio, symbol: "music.note.list", height: 92) {
+                    showingSongs = true
+                }
+            }
+            homeSection("Seneste") {
+                if finishedSongs.isEmpty {
+                    Text("Ingen færdige sange endnu.").font(.caption).foregroundStyle(palette.secondary)
+                } else {
+                    ForEach(Array(finishedSongs.prefix(3))) { job in
+                        FadedCard { resultHeader(job) }
+                    }
+                }
+            }
+            homeSection("Igangværende") {
+                if phone.busy {
+                    Label(phone.progress.isEmpty ? "iPhone arbejder på en sang…" : phone.progress,
+                          systemImage: "waveform").font(.subheadline)
+                }
+                // PC jobs: the existing active-jobs cards (progress, delete).
+                activePCSongs
+                if !phone.busy && catalog?.hasActiveJobs != true {
+                    Text("Ingen sange er i gang lige nu.").font(.caption).foregroundStyle(palette.secondary)
+                }
+            }
+        }
+        .confirmationDialog("Slet stemmen fra telefonen?", isPresented: Binding(
+            get: { pendingVoiceRemoval != nil }, set: { if !$0 { pendingVoiceRemoval = nil } }),
+            titleVisibility: .visible, presenting: pendingVoiceRemoval) { voice in
+            Button("Slet " + voice.name, role: .destructive) { voiceManager.remove(voice) }
+            Button("Annuller", role: .cancel) {}
+        } message: { voice in
+            Text("»\(voice.name)« og dens lyddata, en gemt sangreference og et stemmebillede slettes fra denne iPhone. Sange, der allerede er lavet, bevares.")
+        }
+    }
+
+    private func homeSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.title3.bold())
+            content()
+        }
+    }
+
+    private func openMode(_ mode: SongMode) {
+        if (mode == .new && (phoneMusicURL != nil || draft.source != nil))
+            || (mode != .remix && (session.phoneStyleURL != nil || draft.styleReference != nil)) {
+            pendingMode = mode
+        } else { switchMode(mode) }
+        showStudioHome = false
+    }
+
+    private func openBacking() {
+        switchMode(.remix)
+        session.chooseLyrics(.backing)
+        panel = .source
+        showStudioHome = false
+    }
+
+    /// Use a saved cloned voice as this draft's singing reference.
+    /// STEMMEPRØVE-KALD (samlet med del D): Den gemte klonede stemmes ægte
+    /// sangreference hentes med `ClonedVoiceManager.songReferenceData(for:)`.
+    /// PC-ruten bruger Data direkte i `SongDraft.voice`; telefonruten bruger
+    /// en fil, så de samme data skrives til en midlertidig fil og importeres
+    /// via den eksisterende `SongReferenceAudio.importPhone`. Stemmer uden
+    /// gemt reference (oprettet, før referencer blev gemt) får en ærlig
+    /// forklaring i stedet for en erstatningslyd.
+    private func useClonedVoice(_ voice: ClonedVoice.Voice) {
+        guard !locked else { return }
+        guard let data = voiceManager.songReferenceData(for: voice) else {
+            notice = voiceManager.songReferenceNote(for: voice) ?? "Stemmen har ingen gemt sangreference."
+            return
+        }
+        busy = true; notice = "Henter sangreferencen til " + voice.name + "…"
+        task = Task {
+            defer { busy = false }
+            do {
+                let temp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("sangstudie-stemme-" + voice.id.uuidString + ".wav")
+                try data.write(to: temp, options: .atomic)
+                let imported = try await SongReferenceAudio.importPhone(temp, voice: true)
+                try Task.checkCancellation()
+                session.clearPhoneVoice()
+                if draft.instrumental { draft.instrumental = false }
+                draft.voice = data; voiceName = voice.name
+                phoneVoiceURL = imported.url; phoneVoiceName = voice.name; draft.seconds = 30
+                notice = voice.name + " er valgt som sangstemme. Varigheden er sat til 30 sekunder, fordi sangen bruger en stemmeprøve."
+            } catch {
+                if !Task.isCancelled { notice = "Sangreferencen kunne ikke hentes. " + error.localizedDescription }
+            }
+        }
     }
 
     private var finishedSongs: [SongJob] {
@@ -541,6 +790,9 @@ import UIKit
                     Text(job.title).font(.headline)
                     Text(job.state == "completed" ? MusicEdition.time(job.seconds) + (job.mode == .remix ? " · Remix" : "") : job.progressTitle)
                         .font(.subheadline).foregroundStyle(palette.secondary)
+                    Text((job.engineLabel ?? "Ukendt motor") + " · " +
+                         Date(timeIntervalSince1970: job.created).formatted(date: .abbreviated, time: .omitted))
+                        .font(.caption).foregroundStyle(palette.secondary)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").foregroundStyle(palette.secondary)
@@ -569,6 +821,16 @@ import UIKit
         FadedCard {
             VStack(alignment: .leading, spacing: 10) {
                 resultHeader(job)
+                HStack(spacing: 8) {
+                    favoriteButton(job)
+                    Button("Duplikér projekt", systemImage: "plus.square.on.square") { duplicateProject(job) }
+                        .frame(minHeight: 44)
+                }
+                if job.state == "completed", !job.lyrics.isEmpty {
+                    DisclosureGroup("Sangtekst") {
+                        Text(job.lyrics).font(.subheadline).textSelection(.enabled)
+                    }
+                }
                 if job.state == "completed" {
                     if let version = SongVersion.Store().read(job.id) {
                         Text("Ny version · " + version.instruction).font(.caption).foregroundStyle(palette.secondary)
@@ -580,6 +842,31 @@ import UIKit
                 } else { songOptions(job) }
             }.disabled(busy || phone.busy || phone.referenceBusy)
         }
+    }
+
+    private func favoriteButton(_ job: SongJob) -> some View {
+        let trackID = SongLibrary.trackID(job.id)
+        let track = library.saved.downloads.first { $0.id == trackID }
+            ?? MusicTrack(id: trackID, title: job.title, artist: "Skabt i FadedAI", duration: job.seconds)
+        let isFavorite = library.saved.favorites.contains { $0.id == trackID }
+        return Button(isFavorite ? "Favorit" : "Gem som favorit",
+                      systemImage: isFavorite ? "heart.fill" : "heart") {
+            library.toggleFavorite(track)
+        }.frame(minHeight: 44)
+        .accessibilityAddTraits(isFavorite ? .isSelected : [])
+    }
+
+    /// Uses the model layer's duplicate helper (SongDraft.fromJob): the job's
+    /// prompt is already the expanded engine prompt, so the copy keeps
+    /// enhancePrompt off, and it gets a fresh id. The original song is
+    /// untouched; audio references are not copied (the helper restores none).
+    private func duplicateProject(_ job: SongJob) {
+        guard !locked else { return }
+        stopSongPreview()
+        let copy = SongDraft.fromJob(job)
+        session.startEditing(copy); previous = nil
+        showingSongs = false; showStudioHome = false; panel = .details
+        notice = "Projektet er kopieret til en ny kladde. Den oprindelige sang er uændret."
     }
 
     @ViewBuilder private func completedSongActions(_ job: SongJob) -> some View {
@@ -768,7 +1055,80 @@ import UIKit
         }
     }
 
+    /// Simple generation: one free-text wish at the top. The existing text AI
+    /// (SongTextAssistant, the same engine behind previewLyrics) proposes a
+    /// title and lyrics; genre/mood/instruments stay visible as choices the
+    /// user can change before pressing "Generér sang".
+    private var simpleCreate: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Beskriv sangen med dine egne ord").font(.headline)
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "sparkles").accessibilityHidden(true)
+                TextField("Lav en sjov dansk julesang til min nevø…", text: $simpleIdea, axis: .vertical)
+                    .textFieldStyle(.plain).lineLimit(2...5).focused($focusedField, equals: .idea)
+                    .accessibilityLabel("Beskriv sangen med dine egne ord")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 50)
+            .fadedInputSurface(focused: focusedField == .idea)
+            FadedSecondaryButton("Foreslå titel og tekst", icon: "pencil.and.sparkles") { suggestFromIdea() }
+                .disabled(locked || simpleIdea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if let suggestedTitle {
+                HStack(spacing: 8) {
+                    Text("Titelforslag: " + suggestedTitle).font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 0)
+                    Button("Brug titlen") {
+                        draft.title = suggestedTitle; self.suggestedTitle = nil
+                    }.frame(minHeight: 44)
+                }
+            }
+            styleSuggestions
+            Text("Ret genre, stemning og instrumenter herover, før du trykker Generér sang.")
+                .font(.caption).foregroundStyle(palette.secondary)
+        }
+    }
+
+    private func suggestFromIdea() {
+        guard !busy, !phone.busy, !phone.referenceBusy else { return }
+        let idea = simpleIdea.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !idea.isEmpty else { notice = "Skriv først, hvad sangen skal handle om."; return }
+        guard !SongTextAssistant.readyModels.isEmpty else {
+            notice = "Vælg en klar telefonmodel for at få forslag. Du kan også skrive titel og tekst selv under Sangtekst og flere valg."
+            return
+        }
+        let original = draft
+        var input = original
+        input.prompt = String(idea.prefix(1_200))
+        input.lyrics = ""
+        busy = true; focusedField = nil
+        task = Task {
+            defer { busy = false }
+            do {
+                let rawTitle = try await SongTextAssistant.respond(
+                    question: "Find på en kort, original sangtitel til: " + idea,
+                    rules: "Svar kun med titlen, højst 60 tegn, uden anførselstegn og uden forklaring.") { notice = $0 }
+                try Task.checkCancellation()
+                let title = String(rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"«»")).prefix(60))
+                if original.instrumental {
+                    guard original == draft else { notice = "Kladden er ændret. Lav et nyt forslag."; return }
+                    draft.prompt = String(idea.prefix(1_500))
+                    if !title.isEmpty { suggestedTitle = title }
+                    notice = "Beskrivelsen er sat ind. Vælg genre og instrumenter, og tryk Generér sang."
+                    return
+                }
+                let text = try await SongTextAssistant.lyrics(for: input) { notice = $0 }
+                try Task.checkCancellation()
+                guard original == draft else { notice = "Kladden er ændret. Lav et nyt forslag."; return }
+                if !title.isEmpty { suggestedTitle = title }
+                notice = nil; lyricPreview = text; previewDraft = original
+            } catch {
+                notice = Task.isCancelled ? "Forslaget blev stoppet." : "Kunne ikke lave forslag. " + error.localizedDescription
+            }
+        }
+    }
+
     @ViewBuilder private var songInputs: some View {
+        if draft.mode == .new { simpleCreate }
         if draft.mode != .new {
             panelRow(.source, musicReferenceName.isEmpty ? "Vælg musik" : musicReferenceName, "waveform")
             if panel == .source {
@@ -840,9 +1200,15 @@ import UIKit
     }
 
     private var songTiming: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) { timingChoices }
-            VStack(alignment: .leading, spacing: 8) { timingChoices }
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { timingChoices }
+                VStack(alignment: .leading, spacing: 8) { timingChoices }
+            }
+            if hasVoice {
+                Text("Varigheden er låst til 30 sekunder, fordi sangen bruger en stemmeprøve. Fjern stemmeprøven for at vælge en længere sang.")
+                    .font(.caption).foregroundStyle(palette.secondary)
+            }
         }
     }
 
@@ -976,6 +1342,7 @@ import UIKit
         songTextField("Sangtekst",
                       placeholder: draft.keepsOriginalLyrics ? "Originalens sangtekst · indsæt og ret her" : "Tomt felt giver en ny sangtekst",
                       text: $session.draft.lyrics, field: .lyrics, lines: 4...12)
+        lyricEditorTools
         if draft.keepsOriginalLyrics {
             if let stored = session.importedLyrics, !stored.isEmpty, stored != draft.lyrics {
                 Button("Se filens gemte tekst", systemImage: "doc.text") {
@@ -992,6 +1359,87 @@ import UIKit
             MusicPictureButton(title: "Lav tekstforslag på " + (draft.language == "en" ? "engelsk" : "dansk"),
                                art: .feather, symbol: "pencil.and.sparkles", height: 92) {
                 previewLyrics()
+            }
+        }
+        if !draft.lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            MusicPictureButton(title: "Alternativt omkvæd", art: .feather, symbol: "music.note", height: 82) {
+                suggestAlternativeChorus()
+            }
+        }
+    }
+
+    /// Editor tools kept deliberately light (user feedback on the editor
+    /// sketch): a character count and ONE discreet menu. Structure markers
+    /// are inserted at the end of the text; Fortryd uses the field's own
+    /// undo manager; Ryd calls the session's only lyric-history deletion.
+    @ViewBuilder private var lyricEditorTools: some View {
+        HStack(spacing: 12) {
+            Text("\(draft.lyrics.count) tegn").font(.caption).foregroundStyle(palette.secondary)
+            Spacer()
+            Menu {
+                Section("Indsæt afsnit") {
+                    Button("Vers") { insertLyricSection("Verse") }
+                    Button("Omkvæd") { insertLyricSection("Chorus") }
+                    Button("Bro") { insertLyricSection("Bridge") }
+                    Button("Intro") { insertLyricSection("Intro") }
+                    Button("Outro") { insertLyricSection("Outro") }
+                }
+                Button("Fortryd") { undoManager?.undo() }
+                    .disabled(undoManager?.canUndo != true)
+                Divider()
+                Button("Ryd gemte sangtekster", role: .destructive) { confirmClearLyricHistory = true }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(palette.secondary)
+            }
+            .accessibilityLabel("Redigér sangtekst")
+        }
+        .confirmationDialog("Ryd gemte sangtekster?", isPresented: $confirmClearLyricHistory, titleVisibility: .visible) {
+            Button("Ryd gemte tekster", role: .destructive) { session.clearLyricDrafts() }
+            Button("Behold", role: .cancel) {}
+        } message: {
+            Text("Tekster, der er gemt til de andre sangvalg, slettes. Din nuværende kladde bevares.")
+        }
+    }
+
+    private func insertLyricSection(_ marker: String) {
+        var text = draft.lyrics
+        if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
+        if !text.isEmpty { text += "\n" }
+        text += "[" + marker + "]\n"
+        draft.lyrics = text
+        focusedField = .lyrics
+    }
+
+    /// Del C dependency, wired here: generate an alternative chorus/bridge
+    /// with the local text model, splice it into the current lyrics with
+    /// `SongTextAssistant.applyingAlternative(_:to:)`, and show the merged
+    /// text in the existing lyric-review sheet. Nothing changes until the
+    /// user presses "Brug teksten" there.
+    private func suggestAlternativeChorus() {
+        guard !busy, !phone.busy, !phone.referenceBusy else { return }
+        let original = draft
+        let current = draft.lyrics
+        guard !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            notice = "Skriv en sangtekst først — alternativet bygger på den tekst, du har."
+            return
+        }
+        guard !SongTextAssistant.readyModels.isEmpty else {
+            notice = "Vælg en klar telefonmodel for at få et alternativt omkvæd. Du kan også rette teksten selv."
+            return
+        }
+        busy = true; focusedField = nil
+        task = Task {
+            defer { busy = false }
+            do {
+                let alternative = try await SongTextAssistant.alternativeChorus(
+                    for: original, currentLyrics: current) { notice = $0 }
+                try Task.checkCancellation()
+                guard original == draft else { notice = "Kladden er ændret. Lav et nyt alternativ."; return }
+                let merged = SongTextAssistant.applyingAlternative(alternative, to: current)
+                notice = nil; lyricPreview = merged; previewDraft = original
+            } catch {
+                notice = Task.isCancelled ? "Alternativet blev stoppet."
+                    : "Kunne ikke lave et alternativt omkvæd. " + error.localizedDescription
             }
         }
     }
@@ -1030,28 +1478,49 @@ import UIKit
         TextField(title, text: text, prompt: Text(placeholder).foregroundStyle(palette.secondary),
                   axis: field == .title ? .horizontal : .vertical)
             .focused($focusedField, equals: field)
-            .textFieldStyle(.plain).lineLimit(lines)
+            .textFieldStyle(.plain).lineLimit(lines).lineSpacing(6)
             .padding(12).frame(minHeight: 48)
             .fadedInputSurface(focused: focusedField == field)
     }
 
+    /// All twelve known genres (SongPrompt.Category.genre) get the same
+    /// picture-button treatment. Pop, Rock and Lo-fi keep their board crops;
+    /// the rest reuse existing MuseTool artwork with a symbol fallback.
     private var genreShortcuts: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 212 : 84), spacing: 8)], spacing: 8) {
-            genreButton("Pop", .pop, "music.note")
-            genreButton("Rock", .rock, "guitars")
-            genreButton("Lo-fi", .lofi, "headphones")
+            ForEach(SongPrompt.Category.genre.examples) { suggestion in
+                genreButton(suggestion)
+            }
         }
     }
 
-    private func genreButton(_ title: String, _ art: MuseTool, _ symbol: String) -> some View {
-        let selected = draft.prompt.lowercased().split { !$0.isLetter && $0 != "-" }.contains { String($0) == title.lowercased() }
+    private func genreArt(_ title: String) -> (art: MuseTool, symbol: String) {
+        switch title {
+        case "Pop": (.pop, "music.note")
+        case "Rock": (.rock, "guitars")
+        case "Lo-fi": (.lofi, "headphones")
+        case "Hip-hop": (.mic, "mic.fill")
+        case "House": (.radio, "waveform")
+        case "R&B": (.feather, "moon.fill")
+        case "Afrobeats": (.dawn, "sun.max.fill")
+        case "Drum & bass": (.turntable, "bolt.fill")
+        case "Country": (.garden, "leaf.fill")
+        case "Reggaeton": (.headphones, "flame.fill")
+        case "Jazz": (.vinyl, "music.note")
+        case "Techno": (.turntable, "waveform.path")
+        default: (.radio, "music.note")
+        }
+    }
+
+    private func genreButton(_ suggestion: SongPrompt.Suggestion) -> some View {
+        let (art, symbol) = genreArt(suggestion.title)
+        let selected = draft.prompt.lowercased().contains(suggestion.text.lowercased())
         return Button {
-            guard let suggestion = SongPrompt.Category.genre.examples.first(where: { $0.title == title }) else { return }
             let updated = SongPrompt.applying(suggestion, to: draft.prompt)
             if updated != draft.prompt { draft.prompt = updated }
             focusedField = nil
         } label: {
-            Text(title).font(.headline).foregroundStyle(.white)
+            Text(suggestion.title).font(.headline).foregroundStyle(.white)
                 .padding(10).frame(maxWidth: .infinity, minHeight: 104, alignment: .bottomLeading)
                 .background {
                     let board = palette.theme == .faded ? SongStudioArtwork.image(art) : nil
@@ -1075,7 +1544,7 @@ import UIKit
         }
         .animation(animation, value: selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHint(selected ? "Står i din beskrivelse" : "Tilføj " + title + " til din beskrivelse")
+        .accessibilityHint(selected ? "Står i din beskrivelse" : "Tilføj " + suggestion.title + " til din beskrivelse")
     }
 
     private var styleSuggestions: some View {
@@ -1398,46 +1867,67 @@ import UIKit
             await session.pollPC(api)
         }
     }
-    private func create() {
+    /// Split out of the old overloaded create(): checks a pending PC
+    /// submission without generating anything.
+    private func checkPending() {
+        guard !busy else { return }
+        guard let pending = session.pendingPCSubmission,
+              let api, api.queueTargetID == pending.targetID else {
+            notice = "Forbind den PC, der modtog forsøget, for at tjekke sangen. Du kan vælge iPhone for en ny lokal sang."
+            return
+        }
+        refresh()
+    }
+
+    /// Split out of the old overloaded create(): resubmits the exact pending
+    /// draft after the PC confirmed it never arrived.
+    private func resubmitPending() {
+        guard !busy else { return }
+        guard let pending = session.pendingPCSubmission,
+              let api, api.queueTargetID == pending.targetID,
+              let input = pending.draft else { return }
+        busy = true
+        catalogRevision &+= 1
+        task = Task {
+            defer { busy = false }
+            await session.submitPCSong(input, to: api)
+        }
+    }
+
+    /// Split out of the old overloaded create(): routes a validation problem
+    /// to the field that must be fixed. Returns true when a problem was shown.
+    private func routeProblem() -> Bool {
+        guard let problem = currentProblem else { return false }
+        notice = problem
+        if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.title.count > 100 {
+            panel = .details; focusedField = .title
+        } else if draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.prompt.count > 1_500 {
+            focusedField = .prompt
+        } else if draft.lyrics.count > 6_000 || draft.keepsOriginalLyrics && !draft.keepsRecordedVocal && draft.lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            panel = .details; focusedField = .lyrics
+        } else if draft.mode == .remix && phoneMusicURL == nil && draft.source == nil {
+            panel = .source
+            pickingVoice = false; pickingStyle = false; picking = true
+        }
+        return true
+    }
+
+    /// The lyrics-proposal step of the old create button, now its own button.
+    private func writeLyrics() {
+        guard !busy, !phone.busy, !phone.referenceBusy else { return }
+        focusedField = nil
+        if routeProblem() { return }
+        previewLyrics()
+    }
+
+    /// The one and only generation action ("Generér sang").
+    private func generateSong() {
         guard !busy else { return }
         guard !phone.busy, !phone.referenceBusy else {
             notice = "Der kører allerede et arbejde med sangmodellen på iPhone. Vent, eller vælg iPhone og stop det først."; return
         }
         focusedField = nil
-        if !onPhone, let pending = session.pendingPCSubmission {
-            guard let api, api.queueTargetID == pending.targetID else {
-                notice = "Forbind den PC, der modtog forsøget, for at tjekke sangen. Du kan vælge iPhone for en ny lokal sang."
-                return
-            }
-            if !pending.checked || pcStatusUnavailable {
-                refresh(); return
-            }
-            guard let input = pending.draft else { session.dismissUnreceivedSong(); return }
-            busy = true
-            catalogRevision &+= 1
-            task = Task {
-                defer { busy = false }
-                await session.submitPCSong(input, to: api)
-            }
-            return
-        }
-        if !onPhone, let job = currentPCJob, !job.finished, previous == draft {
-            refresh(); return
-        }
-        if let problem = currentProblem {
-            notice = problem
-            if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.title.count > 100 {
-                panel = .details; focusedField = .title
-            } else if draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.prompt.count > 1_500 {
-                focusedField = .prompt
-            } else if draft.lyrics.count > 6_000 || draft.keepsOriginalLyrics && !draft.keepsRecordedVocal && draft.lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                panel = .details; focusedField = .lyrics
-            } else if draft.mode == .remix && phoneMusicURL == nil && draft.source == nil {
-                panel = .source
-                pickingVoice = false; pickingStyle = false; picking = true
-            }
-            return
-        }
+        if routeProblem() { return }
         if draft.shouldWriteLyrics { previewLyrics(); return }
         if onPhone {
             guard phone.installed else { panel = .engine; phone.download(); return }
@@ -1493,7 +1983,7 @@ import UIKit
                     catch { if !Task.isCancelled { AppDiagnostics.record(error) } }
                 }
                 try Task.checkCancellation()
-                await session.submitPCSong(input, to: api)
+                await session.submitPCSongVersions(input, to: api)
             } catch {
                 if Task.isCancelled {
                     notice = "Klargøringen blev stoppet. Kladden er bevaret."
@@ -1815,7 +2305,7 @@ import UIKit
 @MainActor enum SongCover {
     static func save(title: String, id: UUID) throws -> URL? {
         let view = ZStack {
-            LinearGradient(colors: [Color(red: 0.04, green: 0.16, blue: 0.22), FadedBrand.blue, FadedBrand.mint],
+            LinearGradient(colors: [FadedBrand.canvas, FadedBrand.blue, FadedBrand.sky],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             Circle().stroke(.white.opacity(0.2), lineWidth: 36).frame(width: 330).offset(x: 100, y: -100)
             VStack(alignment: .leading) {

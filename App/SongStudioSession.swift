@@ -34,13 +34,38 @@ import SwiftUI
     @Published var phoneMusicName = ""
     @Published var phoneVoiceName = ""
     @Published var phoneMusicSeconds: Double?
-    // Keep alternative texts local to the current editor. They are never
-    // encoded in SongDraft or uploaded as part of a different remix.
-    private var lyricDrafts = SongLyricDrafts()
+    // Keep alternative texts local to this device. They are never encoded in
+    // SongDraft or uploaded as part of a different remix, but they ARE
+    // persisted in UserDefaults (same small-data pattern as MusicRadioSession)
+    // so the editor's history — switching choice and switching back restores
+    // the earlier text — survives leaving and reopening the studio.
+    private static let lyricDraftsKey = "fadedai.song-studio.lyric-drafts.v1"
+    private var lyricDrafts: SongLyricDrafts
     @Published private(set) var importedLyrics: String?
 
-    func startEditing(_ initial: SongDraft) {
+    init() {
+        lyricDrafts = SongLyricDrafts.restored(from: UserDefaults.standard.data(forKey: Self.lyricDraftsKey))
+    }
+
+    private func persistLyricDrafts() {
+        if let data = lyricDrafts.persistedData() {
+            UserDefaults.standard.set(data, forKey: Self.lyricDraftsKey)
+        }
+    }
+
+    /// The only way the persisted lyric history is erased: an explicit user
+    /// action (e.g. a future "Ryd tekstkladder" button in the view). Ordinary
+    /// navigation and startEditing must never call this.
+    func clearLyricDrafts() {
         lyricDrafts = SongLyricDrafts()
+        UserDefaults.standard.removeObject(forKey: Self.lyricDraftsKey)
+    }
+
+    func startEditing(_ initial: SongDraft) {
+        // Deliberately no lyricDrafts reset: opening the studio with a new
+        // draft is ordinary navigation, not a request to forget the texts
+        // the user kept per lyrics choice. importedLyrics only describes the
+        // current import, so it still resets.
         importedLyrics = nil
         draft = initial
     }
@@ -49,6 +74,7 @@ import SwiftUI
         var next = draft
         lyricDrafts.change(&next, mode: mode, choice: choice)
         draft = next
+        persistLyricDrafts()
     }
 
     func receiveOriginalLyrics(_ text: String?) {
@@ -56,6 +82,7 @@ import SwiftUI
         var next = draft
         lyricDrafts.receive(text, in: &next)
         draft = next
+        persistLyricDrafts()
     }
     @Published var busy = false
     @Published var notice: String?
@@ -233,6 +260,43 @@ import SwiftUI
                 notice = nil
             }
             if !Task.isCancelled { AppDiagnostics.record(error) }
+        }
+    }
+
+    /// Submit every version the draft asks for (SongDraft.versionCount).
+    /// This is the one helper the view's fresh-create action should call for
+    /// a PC song; the pending-retry path must keep calling submitPCSong, so a
+    /// lost response retries the exact same job id. Versions go one at a
+    /// time: the receipt store and pendingPCSubmissions hold a single
+    /// outstanding submission per PC, so each version must be acknowledged —
+    /// its job visible in the catalog — before the next is sent. Version 1
+    /// keeps the draft's id untouched (the caller has already applied the
+    /// needsNewPCJob rule to it); every later version is a genuinely new job
+    /// and gets a fresh id. Version 1 keeps the user's title; later versions
+    /// get a "· version N" suffix (the pattern SongRevisionChat uses with
+    /// "· ny version"), with the title shortened so the total stays within
+    /// the backend's 100 characters. The loop stops at the first version that
+    /// is not acknowledged and keeps submitPCSong's own notice for that
+    /// failure or uncertain response.
+    func submitPCSongVersions(_ input: SongDraft, to api: LiveAPI) async {
+        let count = min(max(input.versionCount, 1), 4)
+        guard count > 1 else { await submitPCSong(input, to: api); return }
+        var sent = 0
+        for index in 0..<count {
+            var version = input
+            if index > 0 {
+                version.id = UUID()
+                let suffix = " · version \(index + 1)"
+                version.title = String(input.title.prefix(100 - suffix.count)) + suffix
+            }
+            await submitPCSong(version, to: api)
+            guard catalog?.jobs.contains(where: { $0.id == version.id }) == true else { break }
+            sent += 1
+        }
+        if sent == count {
+            notice = "\(count) versioner er sendt til PC’en."
+        } else if sent > 0 {
+            notice = "\(sent) af \(count) versioner blev sendt til PC’en. " + (notice ?? "Resten blev ikke sendt. Prøv igen.")
         }
     }
 
