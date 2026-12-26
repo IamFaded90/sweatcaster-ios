@@ -58,6 +58,28 @@ final class BrowserController: NSObject, ObservableObject, WKNavigationDelegate,
         }
         return false
     }
+
+    @MainActor func setPlaybackRate(_ rate: Double) async -> Bool {
+        let script = """
+        const videos = [...document.querySelectorAll('video')].filter(v => !v.mediaKeys);
+        if (!videos.length) return false;
+        const playing = videos.find(v => !v.paused && !v.ended);
+        const video = playing ?? videos.reduce((best, v) =>
+          (Number.isFinite(v.duration) ? v.duration : 0) > (Number.isFinite(best.duration) ? best.duration : 0) ? v : best);
+        video.playbackRate = rate;
+        return true;
+        """
+        var frames: [WKFrameInfo?] = []
+        if let frame = playingVideoFrame { frames.append(frame) }
+        frames.append(nil)
+        for frame in frames {
+            guard !Task.isCancelled else { return false }
+            let result = try? await webView.callAsyncJavaScript(script,
+                arguments: ["rate": rate], in: frame, contentWorld: .defaultClient)
+            if result as? Bool == true { return true }
+        }
+        return false
+    }
     private static let adBlockingKey = "castbrowser.adBlocking"
     private var adRules: WKContentRuleList?
     private var pendingNavigation: URLRequest?

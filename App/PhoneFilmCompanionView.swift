@@ -289,6 +289,12 @@ import SwiftUI
                         // eksplicit ved overgangen til nil, før snapshot
                         // nulstilles af resten af handleren.
                         if let lastKnownPlaying { PhoneFilmResume.remember(lastKnownPlaying) }
+                        // Frigiv den aktive afspiller, som PhoneFilmResume
+                        // selv har registreret, så active-player-markeringen
+                        // ikke bliver hængende, efter afspilningen er ophørt.
+                        if let active = PhoneFilmResume.activePlayer() {
+                            PhoneFilmResume.release(playerID: active.playerID)
+                        }
                         pendingTakeover = nil
                         resumePoint = PhoneFilmResume.latestOverall()
                     }

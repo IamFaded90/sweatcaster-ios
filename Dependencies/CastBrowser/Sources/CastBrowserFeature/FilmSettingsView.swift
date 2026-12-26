@@ -8,6 +8,8 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showingDirectDiagnostics = false
     @State private var directSourceURL: URL?
+    @State private var confirmClearHistory = false
+    @State private var confirmClearResume = false
 
     init(model: CastAppModel) {
         self.model = model
@@ -60,6 +62,14 @@ struct SettingsSheet: View {
                     Text("Find filmen i Browser, start afspilningen, og vælg den under Videoer.")
                     Text("iPhone og Chromecast skal være på samme Wi-Fi.")
                 }.font(Style.body).listRowBackground(Rectangle().fill(Style.card))
+                Section("Filmdata på denne iPhone") {
+                    Button("Ryd historik", role: .destructive) { confirmClearHistory = true }
+                    Text("Sletter browserhistorikken og listen over senest castede film på denne iPhone. Favoritter, kø og fortsæt-positioner bevares.")
+                        .font(Style.meta).foregroundStyle(Style.muted)
+                    Button("Nulstil fortsæt-positioner", role: .destructive) { confirmClearResume = true }
+                    Text("Sletter alle gemte fortsæt-positioner på denne iPhone, så film starter forfra. Historik, favoritter og kø bevares.")
+                        .font(Style.meta).foregroundStyle(Style.muted)
+                }.listRowBackground(Rectangle().fill(Style.card))
                 Section {
                     DisclosureGroup("Fejlfinding") {
                         Button(model.is404TestRunning ? "Tester videokilden…" : "Test og kopiér videokildens fejllog") {
@@ -84,6 +94,18 @@ struct SettingsSheet: View {
         }
         .sheet(isPresented: $showingDirectDiagnostics) {
             DirectCastDiagnosticsView(sourceURL: directSourceURL).filmPresentation()
+        }
+        .alert("Ryd historik?", isPresented: $confirmClearHistory) {
+            Button("Ryd historik", role: .destructive) { model.clearHistoryAndRecentCasts() }
+            Button("Annuller", role: .cancel) {}
+        } message: {
+            Text("Browserhistorik og senest castede film slettes på denne iPhone. Det kan ikke fortrydes.")
+        }
+        .alert("Nulstil fortsæt-positioner?", isPresented: $confirmClearResume) {
+            Button("Nulstil positioner", role: .destructive) { model.clearResumePositions() }
+            Button("Annuller", role: .cancel) {}
+        } message: {
+            Text("Alle gemte fortsæt-positioner slettes på denne iPhone, så film starter forfra. Det kan ikke fortrydes.")
         }
         .presentationDetents([.large])
     }

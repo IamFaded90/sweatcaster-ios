@@ -416,7 +416,7 @@ private struct FilmPlaybackSpotlight: View {
         VStack(alignment: .leading, spacing: 12) {
             Button(action: openRemote ?? action) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(video.title).font(.system(.largeTitle, design: .serif, weight: .medium))
+                    Text(video.title).font(.system(.largeTitle, design: .default, weight: .medium))
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     Text(metadata).font(.subheadline).monospacedDigit()
                 }
@@ -655,6 +655,30 @@ struct CastLockCard: View {
 struct VideosScreen: View {
     @ObservedObject var model: CastAppModel
 
+    @ViewBuilder private var queueSection: some View {
+        if !model.queue.isEmpty {
+            VStack(alignment: .leading, spacing: Style.small) {
+                Text("Kø").font(Style.title)
+                ForEach(Array(model.queue.enumerated()), id: \.element.id) { index, video in
+                    HStack(spacing: Style.small) {
+                        Text(video.title).font(Style.body).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Button { model.removeFromQueue(at: IndexSet(integer: index)) } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(Style.muted)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.accessibilityLabel("Fjern " + video.title + " fra køen")
+                    }
+                }
+                Button { model.castNextQueued() } label: {
+                    Label("Spil næste fra køen", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity).padding(.vertical, Style.small)
+                }.buttonStyle(.borderedProminent).controlSize(.large)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Style.space).filmSurface(radius: Style.radius)
+        }
+    }
+
     var body: some View {
         Group {
             ScrollView {
@@ -663,6 +687,7 @@ struct VideosScreen: View {
                     CastDeliveryChoice(model: model)
                     Text("Kun videoer med registreret lyd. Dubletter er samlet.")
                         .font(Style.body).foregroundStyle(Style.muted)
+                    queueSection
                     if model.displayVideos.isEmpty {
                         EmptyCard(icon: "play.rectangle", title: "Start videoen i browseren",
                                   message: "Når video og lyd er fundet, vises filmen her.")
@@ -723,12 +748,18 @@ struct VideoCard: View {
         .filmSurface(radius: Style.radius)
         .clipShape(RoundedRectangle(cornerRadius: Style.radius))
         .overlay(RoundedRectangle(cornerRadius: Style.radius).strokeBorder(Style.accent.opacity(active ? 1 : 0.10), lineWidth: active ? 2 : 1))
+        .contextMenu {
+            Button { model.addToQueue(video) } label: {
+                Label("Tilføj til kø", systemImage: "text.badge.plus")
+            }
+        }
     }
 }
 
 struct RemoteScreen: View {
     @ObservedObject var model: CastAppModel
     @State private var filmPrompt: CastFilmCompanionPrompt?
+    @State private var isLocked = false
 
     var body: some View {
         Group {
@@ -737,8 +768,28 @@ struct RemoteScreen: View {
                     if model.hasActiveMedia {
                         RemoteArtworkCard(model: model)
                         RemoteTransport(model: model)
+                            .disabled(isLocked)
+                            .opacity(isLocked ? 0.55 : 1)
                     } else {
                         ConnectionCard(model: model)
+                    }
+                    HStack {
+                        Spacer(minLength: 0)
+                        if isLocked {
+                            Button { } label: {
+                                Label("Låst", systemImage: "lock.fill").frame(minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            .onLongPressGesture { isLocked = false }
+                            .accessibilityLabel("Betjening låst")
+                            .accessibilityHint("Hold knappen nede for at låse op")
+                        } else {
+                            Button { isLocked = true } label: {
+                                Label("Lås betjening", systemImage: "lock.open.fill").frame(minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Lås betjening")
+                        }
                     }
                     if model.castFeedback != nil || model.canRetryCast {
                         VStack(alignment: .leading, spacing: Style.small) {
@@ -782,6 +833,8 @@ struct RemoteScreen: View {
                     CastDeliveryChoice(model: model)
                     filmCompanionActions
                     RemoteVolume(model: model)
+                        .disabled(isLocked)
+                        .opacity(isLocked ? 0.55 : 1)
                     if model.pcSwitchTarget != nil {
                         Button { Task { await model.switchPlaybackToPC() } } label: {
                             Label(model.pcSwitchID == nil ? "Skift til PC ved samme tidspunkt" : "Tjekker filmen på PC…", systemImage: "desktopcomputer")
@@ -791,7 +844,46 @@ struct RemoteScreen: View {
                                 .font(Style.meta).foregroundStyle(Style.muted)
                         }
                     }
-                    if model.hasSubtitleTracks {
+                    if !model.availableTextTracks.isEmpty || !model.availableAudioTracks.isEmpty {
+                        Menu {
+                            if !model.availableTextTracks.isEmpty {
+                                Section("Undertekster") {
+                                    Button { model.selectTextTrack(id: nil) } label: {
+                                        if model.activeTextTrackID == nil {
+                                            Label("Fra", systemImage: "checkmark")
+                                        } else {
+                                            Text("Fra")
+                                        }
+                                    }
+                                    ForEach(model.availableTextTracks, id: \.identifier) { track in
+                                        Button { model.selectTextTrack(id: track.identifier) } label: {
+                                            if model.activeTextTrackID == track.identifier {
+                                                Label(model.trackLabel(track), systemImage: "checkmark")
+                                            } else {
+                                                Text(model.trackLabel(track))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !model.availableAudioTracks.isEmpty {
+                                Section("Lyd") {
+                                    ForEach(model.availableAudioTracks, id: \.identifier) { track in
+                                        Button { model.selectAudioTrack(id: track.identifier) } label: {
+                                            if model.activeAudioTrackID == track.identifier {
+                                                Label(model.trackLabel(track), systemImage: "checkmark")
+                                            } else {
+                                                Text(model.trackLabel(track))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label("Lyd og undertekster", systemImage: "captions.bubble")
+                                .frame(maxWidth: .infinity).padding(.vertical, Style.small)
+                        }.buttonStyle(.bordered).controlSize(.large)
+                    } else if model.hasSubtitleTracks {
                         Button { model.toggleSubtitles() } label: {
                             Label("Slå undertekster til / fra", systemImage: "captions.bubble")
                                 .frame(maxWidth: .infinity).padding(.vertical, Style.small)
@@ -888,6 +980,15 @@ struct RemoteTransport: View {
     @State private var scrubbing = false
     @State private var draftPosition: Double = 0
 
+    private var effectivePosition: Double { scrubbing ? draftPosition : model.playbackPosition }
+    private var remaining: Double { max(0, model.playbackDuration - effectivePosition) }
+    private var endTimeText: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale.current
+        formatter.dateFormat = "HH:mm"
+        return "Slutter kl. " + formatter.string(from: Date().addingTimeInterval(remaining))
+    }
+
     var body: some View {
         VStack(spacing: 4) {
             VStack(spacing: 0) {
@@ -908,6 +1009,13 @@ struct RemoteTransport: View {
                     Spacer()
                     Text(model.playbackDuration.clockString)
                 }.font(Style.meta.monospacedDigit()).foregroundStyle(Style.muted)
+                if model.playbackDuration > 0 {
+                    HStack {
+                        Text("-" + remaining.clockString)
+                        Spacer()
+                        Text(endTimeText)
+                    }.font(Style.meta.monospacedDigit()).foregroundStyle(Style.muted)
+                }
             }
             HStack(spacing: Style.space) {
                 Button { model.seek(to: max(0, model.playbackPosition - 10)) } label: {

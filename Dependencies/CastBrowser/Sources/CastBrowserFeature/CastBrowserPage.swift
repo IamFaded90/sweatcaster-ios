@@ -8,6 +8,7 @@ struct BrowserScreen: View {
     @State private var showVidora = false
     @State private var isOpeningPictureInPicture = false
     @State private var pictureInPictureUnavailable = false
+    @State private var playbackRate: Double = 1
     @FocusState private var addressFocused: Bool
     private let isVisible: Bool
 
@@ -125,6 +126,24 @@ struct BrowserScreen: View {
                         .labelStyle(.iconOnly)
                         .frame(width: 44, height: 44)
                         .disabled(isOpeningPictureInPicture || browser.isLoading)
+                        Menu {
+                            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                                Button {
+                                    playbackRate = rate
+                                    Task { _ = await browser.setPlaybackRate(rate) }
+                                } label: {
+                                    if rate == playbackRate {
+                                        Label(String(format: "%g×", rate), systemImage: "checkmark")
+                                    } else {
+                                        Text(String(format: "%g×", rate))
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text(String(format: "%g×", playbackRate))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("Afspilningshastighed")
                     }
                 } }
             }
