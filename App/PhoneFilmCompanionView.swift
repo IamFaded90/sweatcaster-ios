@@ -279,9 +279,6 @@ import SwiftUI
                         }
                         resumePoint = PhoneFilmResume.latest(filmID: playing.resumeID, episodeID: playing.episodeID)
                     } else {
-                        // Plan 5 (S12): gem den sidst kendte position
-                        // eksplicit ved overgangen til nil, før snapshot
-                        // nulstilles af resten af handleren.
                         pendingTakeover = nil
                         resumePoint = PhoneFilmResume.latestOverall()
                     }

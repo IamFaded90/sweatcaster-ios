@@ -82,7 +82,13 @@ extension Home {
             if value == .active { LocalCompute.resume() }
         }
         .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playbackChanged)) { _ in
-            guard !model.isDemo, !privateStudioPresented, let playing = CastLibraryBridge.nowPlaying else { return }
+            guard !model.isDemo, !privateStudioPresented else { return }
+            guard let playing = CastLibraryBridge.nowPlaying else {
+                if let active = PhoneFilmResume.activePlayer() {
+                    PhoneFilmResume.release(playerID: active.playerID)
+                }
+                return
+            }
             PhoneFilmResume.remember(.init(filmID: playing.resumeID, title: playing.title,
                 episodeID: playing.episodeID, playerID: playing.route, position: playing.position,
                 confirmed: true, updated: .now))

@@ -161,8 +161,13 @@ extension CastAppModel {
             || URL(string: video.url)?.pathExtension.lowercased() == "m3u8"
         builder.contentType = isHLS ? "application/x-mpegurl" : video.mime
         builder.streamType = .buffered
-        builder.customData = ["fadedaiAttempt": attemptID.uuidString,
-                              "fadedaiRoute": mediaRoute.rawValue]
+        var customData: [String: String] = ["fadedaiAttempt": attemptID.uuidString,
+                                            "fadedaiRoute": mediaRoute.rawValue]
+        if let pageURL = URL(string: video.pageURL),
+           let episodeLabel = FilmSiteSearch.episodeLabel(for: pageURL) {
+            customData["episodeID"] = episodeLabel
+        }
+        builder.customData = customData
         if isHLS {
             let rawValue = hlsFormats?.audioSegmentFormat ?? 5 // Test TS_AAC when playlist inspection cannot identify audio.
             if let format = GCKHLSSegmentFormat(rawValue: rawValue) {
@@ -204,7 +209,8 @@ extension CastAppModel {
         let id = attemptID
         loadStarted = Date()
         sentAttempt = id
-        let request = client.loadMedia(mediaInformation, autoplay: castLoadPreferences.autoplay, playPosition: initialPosition)
+        let playPosition = initialPosition > 30 ? max(0, initialPosition - 10) : initialPosition
+        let request = client.loadMedia(mediaInformation, autoplay: castLoadPreferences.autoplay, playPosition: playPosition)
         let delegate = CastRequestStatus()
         loadDelegate = delegate
         delegate.onComplete = { [weak self] in

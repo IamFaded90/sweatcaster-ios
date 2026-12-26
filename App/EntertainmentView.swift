@@ -774,9 +774,13 @@ private struct FilmShelfProgress: View {
     private func addSheet(_ initial: NewTitle) -> some View {
         FilmViewingAdd(title: initial.title, kind: initial.kind, year: initial.year, pages: store.pages) { title, kind, year, key in
             if let key, CastLibraryBridge.savedItem(key: key) == nil { throw PhoneFilmLibrary.Failure.unavailable }
-            try store.commit { try $0.add(.init(title: title, kind: kind, year: year, pageKey: key)) }
+            let entry = PhoneFilmLibrary.Entry(id: UUID(), title: title, kind: kind, year: year, pageKey: key)
+            try store.commit { try $0.add(entry) }
             collection = nil
             favorites = false
+            return entry.id
+        } enrich: { id, edit in
+            try store.update(id, edit)
         }
     }
 
@@ -799,7 +803,8 @@ private struct FilmShelfProgress: View {
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
     let pages: [CastLibraryBridge.Item]
-    let add: (String, PhoneFilmLibrary.Kind, Int?, String?) throws -> Void
+    let add: (String, PhoneFilmLibrary.Kind, Int?, String?) throws -> UUID
+    let enrich: (UUID, (inout PhoneFilmLibrary.Entry) -> Void) throws -> Void
 
     var body: some View {
         NavigationStack {
@@ -829,12 +834,47 @@ private struct FilmShelfProgress: View {
                     Button("Gem") {
                         let entered = year.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard entered.isEmpty || Int(entered) != nil else { error = "Skriv et årstal."; return }
-                        do { try add(title, kind, Int(entered), selectedPage); dismiss() }
+                        let savedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let savedKind = kind
+                        let savedYear = Int(entered)
+                        do {
+                            let entryID = try add(savedTitle, savedKind, savedYear, selectedPage)
+                            dismiss()
+                            // Berigelse kører først efter den almindelige gemning,
+                            // så den aldrig kan blokere eller vælte et gem.
+                            Task { await enrichAfterSave(entryID: entryID, title: savedTitle, kind: savedKind, year: savedYear) }
+                        }
                         catch { self.error = error.localizedDescription }
                     }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
+    }
+
+    /// Samme berigelse, som detaljesheetet ellers først laver manuelt:
+    /// serier får TVmaze-episoder, film får spilletid fra Wikipedia.
+    /// Alle fejl sluges tavst — posten er allerede gemt, som den blev skrevet.
+    private func enrichAfterSave(entryID: UUID, title: String, kind: PhoneFilmLibrary.Kind, year: Int?) async {
+        do {
+            switch kind {
+            case .series:
+                let shows = try await PhoneFilmMetadata.findSeries(title)
+                // Første træf er TVmazes bedste match; et kendt årstal må ikke modsiges.
+                guard let show = shows.first, year == nil || show.year == nil || show.year == year else { return }
+                let episodes = try await PhoneFilmMetadata.episodes(for: show.id)
+                guard !episodes.isEmpty else { return }
+                try enrich(entryID) {
+                    $0.refreshEpisodes(episodes, show: show.id)
+                    $0.reference = show.url
+                }
+            case .movie:
+                let result = try await WikipediaFilmReference.runtime(movie: title, year: year)
+                try enrich(entryID) {
+                    $0.minutes = result.minutes
+                    $0.reference = result.url
+                }
+            }
+        } catch { return }
     }
 }
 
@@ -1015,6 +1055,14 @@ private struct FilmShelfProgress: View {
 
     @ViewBuilder private func seriesSection(_ item: PhoneFilmLibrary.Entry) -> some View {
         Section("Serie") {
+            if let next = item.nextEpisode(asOf: .now) {
+                let target = item.target(for: next)
+                let linked = store.page(for: target) != nil
+                FadedPrimaryButton("Afspil S\(next.season) E\(next.number)"
+                    + (next.title.isEmpty ? "" : " · \(next.title)"), icon: "play.fill") {
+                    parentPlay(linked ? .open(target) : .search(target))
+                }.disabled(working != nil)
+            }
             if let show = item.showID {
                 Button("Opdatér episoder fra TVmaze", systemImage: "arrow.clockwise") {
                     perform { try await loadEpisodes(show, source: item.reference) }
@@ -1032,9 +1080,6 @@ private struct FilmShelfProgress: View {
                     }.disabled(working != nil)
                 }
                 if !found.isEmpty { Text("Vælg præcis den serie, du vil følge.").font(.caption) }
-            }
-            if let next = item.nextEpisode(asOf: .now) {
-                LabeledContent("Næste usete", value: "S\(next.season) E\(next.number) · \(next.title)")
             }
             if let next = item.upcoming(asOf: .now), let date = next.airsAt {
                 LabeledContent("Næste udsendelse", value: date.formatted(date: .abbreviated, time: .shortened))

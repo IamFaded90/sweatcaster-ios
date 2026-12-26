@@ -95,6 +95,77 @@ extension CastAppModel {
         status = selection.isOn ? "Undertekster slået til." : "Undertekster slået fra."
     }
 
+    private var receiverMediaStatus: GCKMediaStatus? {
+        GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus
+    }
+
+    var availableTextTracks: [GCKMediaTrack] {
+        (receiverMediaStatus?.mediaInformation?.mediaTracks ?? []).filter { $0.type == .text }
+    }
+
+    var availableAudioTracks: [GCKMediaTrack] {
+        (receiverMediaStatus?.mediaInformation?.mediaTracks ?? []).filter { $0.type == .audio }
+    }
+
+    var activeTextTrackID: Int? {
+        guard let media = receiverMediaStatus,
+              let tracks = media.mediaInformation?.mediaTracks else { return nil }
+        let textIDs = Set(tracks.filter { $0.type == .text }.map(\.identifier))
+        return (media.activeTrackIDs ?? []).map(\.intValue).first { textIDs.contains($0) }
+    }
+
+    var activeAudioTrackID: Int? {
+        guard let media = receiverMediaStatus,
+              let tracks = media.mediaInformation?.mediaTracks else { return nil }
+        let audioIDs = Set(tracks.filter { $0.type == .audio }.map(\.identifier))
+        return (media.activeTrackIDs ?? []).map(\.intValue).first { audioIDs.contains($0) }
+    }
+
+    func trackLabel(_ track: GCKMediaTrack) -> String {
+        let parts = [track.name, track.languageCode]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? "Spor \(track.identifier)" : parts.joined(separator: " · ")
+    }
+
+    /// Replaces only the active text track; active audio track IDs are preserved.
+    func selectTextTrack(id: Int?) {
+        guard let client = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient,
+              let media = client.mediaStatus,
+              let tracks = media.mediaInformation?.mediaTracks else {
+            status = "Denne stream indeholder ingen Cast-undertekster."
+            return
+        }
+        let textIDs = Set(tracks.filter { $0.type == .text }.map(\.identifier))
+        if let id, !textIDs.contains(id) {
+            status = "Undertekstsporet findes ikke længere."
+            return
+        }
+        var next = (media.activeTrackIDs ?? []).map(\.intValue).filter { !textIDs.contains($0) }
+        if let id { next.append(id) }
+        _ = client.setActiveTrackIDs(next.map { NSNumber(value: $0) })
+        status = id == nil ? "Undertekster slået fra." : "Undertekster valgt."
+    }
+
+    /// Replaces only the active audio track; active text track IDs are preserved.
+    func selectAudioTrack(id: Int) {
+        guard let client = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient,
+              let media = client.mediaStatus,
+              let tracks = media.mediaInformation?.mediaTracks else {
+            status = "Denne stream indeholder ingen Cast-lydspor."
+            return
+        }
+        let audioIDs = Set(tracks.filter { $0.type == .audio }.map(\.identifier))
+        guard audioIDs.contains(id) else {
+            status = "Lydsporet findes ikke længere."
+            return
+        }
+        var next = (media.activeTrackIDs ?? []).map(\.intValue).filter { !audioIDs.contains($0) }
+        next.append(id)
+        _ = client.setActiveTrackIDs(next.map { NSNumber(value: $0) })
+        status = "Lydspor valgt."
+    }
+
     var hasActiveMedia: Bool {
         guard hasSession else { return false }
         let state = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus?.playerState

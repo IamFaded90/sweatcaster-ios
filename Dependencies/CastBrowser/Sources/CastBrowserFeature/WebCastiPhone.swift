@@ -478,6 +478,27 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     func moveInQueue(from source: IndexSet, to destination: Int) { queue.move(fromOffsets: source, toOffset: destination) }
     func clearQueue() { queue.removeAll() }
 
+    /// Settings deletion: browser history and the recent-cast list only.
+    /// Bookmarks, queue and resume positions are untouched. `history`
+    /// persists itself via didSet; `recentCasts` is persisted explicitly,
+    /// mirroring `rememberSuccessfulCast`.
+    func clearHistoryAndRecentCasts() {
+        history.removeAll()
+        recentCasts.removeAll()
+        persist(recentCasts, key: "recentCasts")
+    }
+
+    /// Settings deletion: saved resume positions only. The in-memory
+    /// checkpoint is dropped too, so the position is not saved again
+    /// on the next progress update.
+    func clearResumePositions() {
+        resumePositions.removeAll()
+        persist(resumePositions, key: "resumePositions")
+        confirmedPlayback = nil
+        lastPersistedProgressKey = nil
+        lastPersistedProgressPosition = 0
+    }
+
     func castRecent(_ item: RecentCast) {
         cancelResumePrompt()
         prepareRoutes(for: item.video)
