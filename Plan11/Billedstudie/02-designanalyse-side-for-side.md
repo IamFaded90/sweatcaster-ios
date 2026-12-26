@@ -2,6 +2,8 @@
 
 **Udgangspunkt:** Den godkendte FadedAI Dark-stil (blå→lilla glas, cyan, store billedflader) er facit. Analysen vurderer hver flade mod den og mod hovedpine-hensynene fra research-notatet: få ord, store trykflader (min. 44 pt), én primær handling pr. skærm, rolig ventetid.
 
+**Maskot-regel (brugerrettelse):** Statusbadgen bruger altid brugerens egen valgte maskot fra det eksisterende maskotsystem — Young YN (varm brun hud, camo-bøllehat) eller en af de tre godkendte maskotter (twists-mand, hestehale-dame, space-buns-dame) — aldrig en ny eller tilfældig figur. Reglen gælder både den byggede app (badgen drives af det eksisterende maskotsystem) og alle designskitser; se 04 for de gældende skitser og de forkastede.
+
 | Side | Før: hvad brugeren mødte | Designproblem |
 |---|---|---|
 | Billeder-fanen / forside | Komponisten øverst; handlinger spredt i menuer og kort længere nede | Ingen visuel indgang: man skal læse sig frem til "hvad kan jeg her". Ingen store fliser, ingen Seneste-række |
