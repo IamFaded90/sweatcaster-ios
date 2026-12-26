@@ -47,7 +47,11 @@ struct VeoCloudJob: Codable, Identifiable {
 @MainActor final class VeoCloudLibrary: ObservableObject {
     static let shared = VeoCloudLibrary()
     @Published private(set) var jobs: [VeoCloudJob] = []
-    private let root = URL.applicationSupportDirectory.appendingPathComponent("FadedAI/Veo", isDirectory: true)
+    /// Veo-mappen deles med "Gemte videoer" (VideoJobViews), som læser
+    /// .mp4-filerne herfra direkte. nonisolated, så den også kan læses
+    /// uden for MainActor (fx SavedVideoLabel).
+    nonisolated static let folder = URL.applicationSupportDirectory.appendingPathComponent("FadedAI/Veo", isDirectory: true)
+    private let root = VeoCloudLibrary.folder
     private var file: URL { root.appendingPathComponent("jobs.json") }
     func video(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString.lowercased() + ".mp4") }
     func hasVideo(_ id: UUID) -> Bool { FileManager.default.fileExists(atPath: video(id).path) }
@@ -185,7 +189,8 @@ struct VeoCloudJob: Codable, Identifiable {
                             player = AVPlayer(url: library.video(job.id))
                             playing = true
                         }.frame(minHeight: 44)
-                        ShareLink(item: library.video(job.id)) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }
+                        ShareLink(item: library.video(job.id)) { Label("Del video", systemImage: "square.and.arrow.up") }
+                        SavedVideoPhotoSaveButton(file: library.video(job.id), showsLabel: true)
                     } else if let url = job.downloadURL {
                         Button("Hent video til iPhone", systemImage: "arrow.down.circle") {
                             Task { await fetchVideo(url, job: job) }

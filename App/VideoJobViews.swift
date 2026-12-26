@@ -5,6 +5,7 @@ import UIKit
 import AVFoundation
 import AVKit
 import Foundation
+import Photos
 
 enum SavedVideoLabel {
     static func title(_ file: URL) -> String {
@@ -13,12 +14,161 @@ enum SavedVideoLabel {
         let generatedOnPC = name.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z-[a-fA-F0-9]{6}$"#,
                                        options: .regularExpression) != nil
         guard generatedOnPhone || generatedOnPC else { return name }
-        let origin = generatedOnPhone ? "iPhone-video" : "PC-video"
+        // Veo-videoer gemmes med samme UUID-filnavn som iPhone-videoer, så
+        // oprindelsen afgøres af mappen: Veo-mappen giver "Veo-video".
+        let isVeo = file.deletingLastPathComponent().standardizedFileURL.path
+            == VeoCloudLibrary.folder.standardizedFileURL.path
+        let origin = isVeo && generatedOnPhone ? "Veo-video" : (generatedOnPhone ? "iPhone-video" : "PC-video")
         let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
         guard let date = values?.creationDate ?? values?.contentModificationDate else {
             return origin + " · " + String(name.suffix(6))
         }
         return origin + " · " + date.formatted(date: .abbreviated, time: .standard)
+    }
+}
+
+/// Favorit-markering for gemte videoer, gemt som et sæt af fulde stier i
+/// UserDefaults — samme enkle mønster som appens øvrige små tilstande.
+/// Ingen database og ingen sidecar-filer.
+enum SavedVideoFavorites {
+    static let defaultsKey = "video.saved.favorites"
+    static let filterDefaultsKey = "video.saved.favoritesOnly"
+
+    static func key(for file: URL) -> String { file.standardizedFileURL.path }
+
+    static func all() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? [])
+    }
+
+    static func contains(_ file: URL) -> Bool { all().contains(key(for: file)) }
+
+    static func set(_ file: URL, favorite: Bool) {
+        var favorites = all()
+        if favorite { favorites.insert(key(for: file)) } else { favorites.remove(key(for: file)) }
+        UserDefaults.standard.set(Array(favorites), forKey: defaultsKey)
+    }
+
+    static func remove(_ file: URL) { set(file, favorite: false) }
+
+    static func removeStaleEntries() {
+        let stale = all().filter { !FileManager.default.fileExists(atPath: $0) }
+        guard !stale.isEmpty else { return }
+        UserDefaults.standard.set(Array(all().subtracting(stale)), forKey: defaultsKey)
+    }
+
+    static var favoritesOnly: Bool {
+        get { UserDefaults.standard.bool(forKey: filterDefaultsKey) }
+        set { UserDefaults.standard.set(newValue, forKey: filterDefaultsKey) }
+    }
+}
+
+/// Reel eksport af en videofil til Fotos efter samme PHPhotoLibrary-mønster
+/// som OfflineStudioGallery bruger til billeder. Succes meldes først, når
+/// PHPhotoLibrary har gennemført ændringen; fejl giver en ærlig fejltekst.
+enum SavedVideoPhotoExport {
+    static func save(_ file: URL) async -> String {
+        let existing = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        let access: PHAuthorizationStatus
+        if existing == .notDetermined {
+            access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        } else {
+            access = existing
+        }
+        guard access == .authorized || access == .limited else {
+            return "Kunne ikke gemme i Fotos. Tjek FadedAI's adgang til Fotos i Indstillinger."
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .video, fileURL: file, options: nil)
+            }
+            return "Videoen er gemt i Fotos."
+        } catch {
+            AppDiagnostics.record(error)
+            return "Videoen kunne ikke gemmes i Fotos. Prøv igen."
+        }
+    }
+}
+
+/// "Gem i Fotos"-knap til en gemt video. Resultatet vises i en alert, så en
+/// fejl aldrig fremstår som succes.
+struct SavedVideoPhotoSaveButton: View {
+    let file: URL
+    var showsLabel = false
+    @State private var saving = false
+    @State private var notice: String?
+
+    var body: some View {
+        Button {
+            guard !saving else { return }
+            saving = true
+            Task {
+                notice = await SavedVideoPhotoExport.save(file)
+                saving = false
+            }
+        } label: {
+            if showsLabel {
+                Label(saving ? "Gemmer…" : "Gem i Fotos",
+                      systemImage: saving ? "hourglass" : "photo.on.rectangle.angled")
+                    .frame(minHeight: 44)
+            } else {
+                Image(systemName: saving ? "hourglass" : "photo.on.rectangle.angled")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.borderless)
+        .disabled(saving)
+        .accessibilityLabel("Gem video i Fotos")
+        .alert("Gem i Fotos", isPresented: Binding(
+            get: { notice != nil },
+            set: { if !$0 { notice = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(notice ?? "")
+        }
+    }
+}
+
+private struct SavedVideoFavoriteButton: View {
+    let file: URL
+    let title: String
+    var onChange: () -> Void = {}
+    @State private var isFavorite: Bool
+
+    init(file: URL, title: String, onChange: @escaping () -> Void = {}) {
+        self.file = file
+        self.title = title
+        self.onChange = onChange
+        _isFavorite = State(initialValue: SavedVideoFavorites.contains(file))
+    }
+
+    var body: some View {
+        Button {
+            isFavorite.toggle()
+            SavedVideoFavorites.set(file, favorite: isFavorite)
+            onChange()
+        } label: {
+            Image(systemName: isFavorite ? "star.fill" : "star")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(isFavorite ? "Fjern favorit for \(title)" : "Markér \(title) som favorit")
+    }
+}
+
+private struct SavedVideoFavoritesFilter: View {
+    var onChange: () -> Void = {}
+    @AppStorage(SavedVideoFavorites.filterDefaultsKey) private var favoritesOnly = false
+
+    var body: some View {
+        Toggle(isOn: $favoritesOnly) {
+            Label("Kun favoritter", systemImage: "star")
+        }
+        .frame(minHeight: 44)
+        .onChange(of: favoritesOnly) { _, _ in onChange() }
     }
 }
 
@@ -495,7 +645,7 @@ extension Home {
             }
         } else if job.status == .completed, outputAvailable {
             if !model.isDemo {
-                FadedSecondaryButton("Gem på telefonen", icon: "square.and.arrow.down") { Task { await saveVideo(job) } }
+                FadedSecondaryButton("Gem i appens bibliotek", icon: "square.and.arrow.down") { Task { await saveVideo(job) } }
                     .disabled(model.mediaLoading)
             }
             FadedSecondaryButton("Del job-resultat", icon: "square.and.arrow.up") {
@@ -511,19 +661,32 @@ extension Home {
         }
     }
     private var videoFolder: URL { URL.applicationSupportDirectory.appending(path: "SavedVideos", directoryHint: .isDirectory) }
-    private var savedVideoFolders: [URL] { [videoFolder, PhoneVideoStudio.publicOutput] }
+    // Veo-mappen (ApplicationSupport/FadedAI/Veo) indgår i den fælles liste, så
+    // Veo-videoer vises sammen med de øvrige gemte videoer. Kun .mp4-filer
+    // medtages nedenfor, så Veos jobs.json aldrig vises som en video.
+    // Lumi-scratch medtages bevidst ikke: det er midlertidige arbejdsfiler,
+    // ikke gemte resultater.
+    private var savedVideoFolders: [URL] { [videoFolder, PhoneVideoStudio.publicOutput, VeoCloudLibrary.folder] }
 
     private func savedVideoFolder(for file: URL) -> URL? {
         savedVideoFolders.first { $0.standardizedFileURL.path == file.deletingLastPathComponent().standardizedFileURL.path }
     }
 
+    private var visibleSavedVideos: [URL] {
+        guard SavedVideoFavorites.favoritesOnly else { return savedVideos }
+        return savedVideos.filter { SavedVideoFavorites.contains($0) }
+    }
+
     func reloadSavedVideos() {
         PhoneVideoStudio.shared.refresh()
-        let folders = PhoneVideoStudio.shared.busy ? [videoFolder] : savedVideoFolders
+        // Mens PhoneVideoStudio arbejder, udelades kun dens egen outputmappe
+        // (som hidtil); Veo-mappen er upåvirket og medtages altid.
+        let folders = PhoneVideoStudio.shared.busy ? [videoFolder, VeoCloudLibrary.folder] : savedVideoFolders
         let files = folders.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
         savedVideos = files.filter {
             $0.pathExtension == "mp4" && (try? LocalFileStore.checkedFileSize($0, maximumBytes: Int.max)) != nil
         }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+        SavedVideoFavorites.removeStaleEntries()
     }
 
     private func saveVideo(_ job: Job) async {
@@ -535,7 +698,7 @@ extension Home {
             let target = videoFolder.appendingPathComponent("\(filename)-\(UUID().uuidString.prefix(6)).mp4")
             try LocalFileStore.copyProtectedFile(from: downloaded, to: target, within: videoFolder,
                                                  maximumBytes: LocalFileStore.maximumVideoBytes)
-            saveVideoNotice = "Videoen er gemt på telefonen."
+            saveVideoNotice = "Videoen er gemt i appens bibliotek på telefonen."
         } catch { AppDiagnostics.record(error); saveVideoNotice = "Videoen kunne ikke gemmes. Tjek ledig plads." }
     }
 
@@ -597,12 +760,22 @@ extension Home {
             List {
                 if savedVideos.isEmpty {
                     FadedEmptyState(icon: "film.stack", title: "Ingen gemte videoer",
-                                    detail: "Åbn et færdigt job, og vælg Gem på telefonen.", actionTitle: "Åbn videokø") {
+                                    detail: "Åbn et færdigt job, og vælg Gem i appens bibliotek.", actionTitle: "Åbn videokø") {
                         showSavedVideos = false
                         showJobs += 1
                     }.listRowBackground(Color.clear)
+                } else {
+                    SavedVideoFavoritesFilter { reloadSavedVideos() }
+                        .museRowSurface()
+                    if visibleSavedVideos.isEmpty {
+                        FadedEmptyState(icon: "star", title: "Ingen favoritter",
+                                        detail: "Markér en video med stjernen for at se den her.", actionTitle: "Vis alle videoer") {
+                            SavedVideoFavorites.favoritesOnly = false
+                            reloadSavedVideos()
+                        }.listRowBackground(Color.clear)
+                    }
                 }
-                ForEach(savedVideos, id: \.self) { file in
+                ForEach(visibleSavedVideos, id: \.self) { file in
                     let title = SavedVideoLabel.title(file)
                     HStack(spacing: 8) {
                         NavigationLink(value: file) {
@@ -610,6 +783,8 @@ extension Home {
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
+                        SavedVideoFavoriteButton(file: file, title: title) { reloadSavedVideos() }
+                        SavedVideoPhotoSaveButton(file: file)
                         Button(role: .destructive) {
                             pendingLocalDeletion = file
                         } label: {
@@ -638,7 +813,9 @@ extension Home {
                     Button("Slet fra telefonen", role: .destructive) {
                         do {
                             guard let folder = savedVideoFolder(for: file) else { throw CocoaError(.fileWriteNoPermission) }
-                            try LocalFileStore(root: folder).delete(file); reloadSavedVideos()
+                            try LocalFileStore(root: folder).delete(file)
+                            SavedVideoFavorites.remove(file)
+                            reloadSavedVideos()
                         }
                         catch { AppDiagnostics.record(error); localDeletionError = true }
                         pendingLocalDeletion = nil
