@@ -16,6 +16,8 @@ struct HomeScreen: View {
     @FocusState private var filmSearchFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("castbrowser.filmSearchSite") private var searchSite = "https://cinejoy.pk/"
+    @StateObject private var cinejoyStore = LibraryProfileStore(site: .cinejoy)
+    @State private var profileSite: LibrarySite?
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 250 : 146), spacing: Style.space)]
     }
@@ -36,6 +38,7 @@ struct HomeScreen: View {
                         .filmSurface(radius: 11)
                     }.buttonStyle(.plain)
                     history
+                    LibraryProfileContent(store: cinejoyStore, model: model, site: .cinejoy)
                     if let openFilmLibrary {
                         VStack(alignment: .leading, spacing: 0) {
                             Button(action: openFilmLibrary) {
@@ -66,8 +69,16 @@ struct HomeScreen: View {
                     } else {
                         LazyVGrid(columns: columns, spacing: Style.space) {
                             ForEach(model.bookmarks) { link in
-                                FavoriteTile(link: link, open: { model.open(link) },
-                                             remove: { model.removeBookmark(link) })
+                                if let site = LibrarySite.matching(link.url) {
+                                    LibraryBrandCard(link: link, site: site,
+                                                     posters: site.id == LibrarySite.cinejoy.id ? cinejoyStore.posterPreview : [],
+                                                     openProfile: { profileSite = site },
+                                                     open: { model.open(link) },
+                                                     remove: { model.removeBookmark(link) })
+                                } else {
+                                    FavoriteTile(link: link, open: { model.open(link) },
+                                                 remove: { model.removeBookmark(link) })
+                                }
                             }
                         }
                     }
@@ -87,6 +98,9 @@ struct HomeScreen: View {
             .sheet(isPresented: $showVidora) {
                 VidoraOpenSheet { model.open(BrowserLink(title: "Afspiller", url: $0.absoluteString)) }
                     .filmPresentation()
+            }
+            .sheet(item: $profileSite) { site in
+                LibraryProfileView(site: site, model: model).filmPresentation()
             }
         }
     }
