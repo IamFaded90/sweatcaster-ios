@@ -1824,6 +1824,7 @@ extension OfflineStudio {
     }
 
     private var canEnqueueImage: Bool {
+        if chatImageTask != nil { return false }
         if generatingImages { return task?.isCancelled == false }
         return task == nil
     }
@@ -2005,6 +2006,10 @@ extension OfflineStudio {
     }
 
     func generateImageFromChat(_ chatImage: LumiChatImageRequest, first: Data? = nil, second: Data? = nil) {
+        if privateSession && generatingImages {
+            status = "Et billede er allerede i gang. Du kan stadig skrive til mig."
+            return
+        }
         let description = chatImage.prompt
         guard !description.isEmpty else {
             status = "Hvad skal der være på billedet? Skriv fx »Lav et billede af en solnedgang ved havet«."
@@ -2067,6 +2072,12 @@ extension OfflineStudio {
             return
         }
         imagePromptFocused = false
+        if request.isPrivate, let draft = request.chatDraft {
+            guard !generatingImages, task == nil, request.count == 1,
+                  request.route == .pc || request.route == .phone else { return }
+            startChatImage(request, draft: draft)
+            return
+        }
         pendingImages.append(request)
         guard !generatingImages else { return }
         currentImageResults.removeAll()

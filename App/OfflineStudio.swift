@@ -132,6 +132,9 @@ struct OfflineStudio: View {
     @State var negativeImagePrompt = ""
     @State var pendingImages: [StudioImageRequest] = []
     @State var generatingImages = false
+    @State var chatImageTask: Task<Void, Never>?
+    @State var chatImageTurn: UUID?
+    @State var speechTurnGeneration = UUID()
     @State var galleryFilter: StudioGalleryFilter = .all
     @State var galleryTag = ""
     @State var galleryQuery = StudioGalleryQuery()
@@ -640,9 +643,15 @@ struct OfflineStudio: View {
                 }
                 resetIdleTimer()
             }
+            .onChange(of: privateImagePC?.queueTargetID) { _, _ in
+                if chatImageTurn != nil, activeImageRequest?.route == .pc {
+                    cancelChatImage()
+                    status = "PC-forbindelsen skiftede. Billedet blev ikke hentet."
+                }
+            }
             .onChange(of: studioPage) { _, page in
                 if page != .chat {
-                    if lumiQuickSpeech { stopStudioSpeech(); lumiQuickSpeech = false }
+                    if privateSession || lumiQuickSpeech { stopStudioSpeech(); lumiQuickSpeech = false }
                     lumiReplyTiming = nil
                     promptFocused = false
                     dictation.stop()

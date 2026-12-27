@@ -1103,6 +1103,7 @@ extension OfflineStudio {
     }
 
     func removeTemporaryStudioImages() {
+        cancelChatImage()
         imageRevision = nil
         activeImageRequest = nil
         currentImageResults.removeAll()

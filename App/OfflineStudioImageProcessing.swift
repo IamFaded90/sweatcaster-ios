@@ -708,7 +708,68 @@ enum StudioImageFiles {
 }
 
 extension OfflineStudio {
+    func cancelChatImage() {
+        guard let id = chatImageTurn else { return }
+        chatImageTask?.cancel()
+        turns.removeAll { $0.id == id && $0.imageName == nil }
+        chatImageTurn = nil
+        chatImageTask = nil
+        activeImageRequest = nil
+        generatingImages = false
+        imageCooling = false
+        imagePhase = .stopped
+    }
+
+    func startChatImage(_ request: StudioImageRequest, draft: String) {
+        let session = temporaryImagesID
+        guard isCurrentPrivateSession(session), chatImageTask == nil else { return }
+        let pc = request.route == .pc
+        let target = privateImagePC?.queueTargetID
+        guard !pc || target != nil else { status = "PC’en er offline. Intet sendt."; return }
+        let turn = PrivateChatTurn(prompt: draft, reply: "", source: pc ? "PC" : "iPhone",
+                                   botID: request.botID, imageParentName: request.imageParentName)
+        turns.append(turn)
+        chatImageTurn = turn.id
+        activeImageRequest = request
+        generatingImages = true
+        imagePhase = .queued
+        imageActualRoute = ""
+        currentImageResults.removeAll()
+        prompt = ""
+        attachedChatPhoto = nil
+        secondChatPhoto = nil
+        imageRevision = nil
+        chatImageTask = Task { @MainActor in
+            defer {
+                if chatImageTurn == turn.id {
+                    chatImageTurn = nil
+                    chatImageTask = nil
+                    activeImageRequest = nil
+                    generatingImages = false
+                    imageCooling = false
+                    if isCurrentPrivateSession(session) { savePrivateConversation() }
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                guard isCurrentPrivateSession(session), chatImageTurn == turn.id,
+                      !pc || target == privateImagePC?.queueTargetID else { throw CancellationError() }
+                try await generateQueuedImages(request, chatID: turn.id, pcTarget: target)
+            } catch {
+                guard isCurrentPrivateSession(session), chatImageTurn == turn.id,
+                      let index = turns.firstIndex(where: { $0.id == turn.id && $0.imageName == nil }) else { return }
+                let message = pc ? "Intet billede modtaget. Tjek forbindelsen til din PC." :
+                    studioImageErrorMessage(error, model: request.model)
+                privateReplyIssues[turn.id] = message
+                turns[index].reply = message
+                imagePhase = .failed
+                if task == nil { status = message }
+            }
+        }
+    }
+
     func stopStudioImageQueue() {
+        if chatImageTask != nil { cancelChatImage(); return }
         pendingImages.removeAll()
         if generatingImages { imagePhase = .stopped }
         if generatingImages { task?.cancel() }
@@ -810,7 +871,7 @@ extension OfflineStudio {
         }
     }
 
-    func generateQueuedImages(_ request: StudioImageRequest) async throws {
+    func generateQueuedImages(_ request: StudioImageRequest, chatID: UUID? = nil, pcTarget: String? = nil) async throws {
         guard request.isPrivate == privateSession else { throw CancellationError() }
         let sessionID = temporaryImagesID
         let folder = request.isPrivate ? privateImageFolder : historyFolder
@@ -876,6 +937,7 @@ extension OfflineStudio {
                     source = "PC"
                 }
             }
+            if Task.isCancelled, chatID != nil { privateImages[destination] = nil }
             try Task.checkCancellation()
             // A private generation never has a backing file. Check the bytes
             // in memory and publish only after decoding the actual result.
@@ -898,12 +960,22 @@ extension OfflineStudio {
                     UserDefaults.standard.set(seconds, forKey: "studio.lastImageSeconds." + request.model)
                 }
             }
+            if let chatID {
+                guard !Task.isCancelled, isCurrentPrivateSession(sessionID), chatImageTurn == chatID,
+                      request.route != .pc || pcTarget == privateImagePC?.queueTargetID,
+                      let row = turns.firstIndex(where: { $0.id == chatID && $0.botID == request.botID && $0.imageName == nil })
+                else { privateImages[destination] = nil; throw CancellationError() }
+                turns[row].imageName = destination.lastPathComponent
+                turns[row].reply = "Billede klar."
+            }
             storeImageDetails(metadata, for: destination)
             imagePhase = .saving
             created.append(destination)
             if request.isPrivate { created.removeAll { privateImages[$0] == nil } }
             if index == 0 {
-                if !imageOnly {
+                if let chatID {
+                    batchTurnID = chatID
+                } else if !imageOnly {
                     let turn = PrivateChatTurn(prompt: request.chatDraft ?? request.prompt, reply: "Billede klar.",
                                                imageName: destination.lastPathComponent, source: source, botID: request.botID, imageParentName: request.imageParentName)
                     batchTurnID = turn.id
@@ -918,10 +990,15 @@ extension OfflineStudio {
             batchImageURLs = created
             currentImageResults = Set(created)
             if imageURL == nil, let first = created.first { selectBatchImage(first) }
-            savePrivateConversation()
+            if chatID == nil { savePrivateConversation() }
             if request.autoSave && !request.isPrivate && autoSaveStudioPhotos && !privateSession {
                 if !(await saveStudioPhoto(destination)) { photosDenied = true }
             }
+        }
+        if chatID != nil {
+            imagePhase = .completed
+            if task == nil { status = "Billede klar." }
+            return
         }
         if let original = request.chatDraft, !created.isEmpty, prompt == original { prompt = "" }
         if !created.isEmpty, let parent = request.imageParentName, imageRevision?.name == parent { imageRevision = nil }

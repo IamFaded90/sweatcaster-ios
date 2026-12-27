@@ -283,6 +283,13 @@ extension OfflineStudio {
 
     private var sessionComposer: some View {
         VStack(alignment: .leading, spacing: 3) {
+            if chatImageTurn != nil {
+                HStack {
+                    Label(activeImageRequest?.route == .pc ? "Billede på PC" : "Billede på iPhone", systemImage: "photo")
+                    Spacer()
+                    Button("Stop billede") { stopStudioImageQueue() }.frame(minHeight: 44)
+                }.font(.caption).padding(.horizontal)
+            }
             if !promptFocused {
                 HStack(spacing: 6) {
                     privateChatModelMenu.modifier(ChatModelPill())
@@ -319,7 +326,13 @@ extension OfflineStudio {
                         .disabled(task != nil)
                 }
                 Divider().frame(height: 22).accessibilityHidden(true)
-                TextField("Privat besked", text: $prompt, prompt: Text("Skriv privat…").foregroundStyle(palette.secondary), axis: .vertical)
+                TextField("Privat besked", text: Binding(get: { prompt }, set: { value in
+                    if value != prompt, !value.isEmpty,
+                       prompt.isEmpty || speech.playback != nil || studioPCSlot != nil || chatWorkID != nil {
+                        stopStudioSpeech()
+                    }
+                    prompt = value
+                }), prompt: Text("Skriv privat…").foregroundStyle(palette.secondary), axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...(promptFocused ? 3 : 5))
                     .foregroundStyle(palette.text).focused($promptFocused)
                     .padding(.horizontal, 9).frame(minHeight: 44)
@@ -596,6 +609,7 @@ extension OfflineStudio {
     private func sendPrivateMessage() {
         let message = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canShowStudio, canSendPrivateMessage else { return }
+        if privateSession { stopStudioSpeech() }
         dictation.stop()
         if let imageRevision {
             generateImageFromChat(.init(prompt: message, isSelfPortrait: false), first: imageRevision.bytes)
@@ -619,7 +633,6 @@ extension OfflineStudio {
         // Privat: aldrig PC, aldrig Grok, aldrig forbindelser.
         let model = effectiveTextModel
         let quickSpeech = privateSession && usesLumiReplyLanguage && lumiQuickSpeech
-        if quickSpeech { stopStudioSpeech() }
         let effort: ChatEffort = privateSession && !quickSpeech ? privateChatEffort : .automatic
         let instructions = companionInstructions + (effort == .automatic ? "" : "\n" + effort.instruction) + (quickSpeech
             ? "\nI talesamtale: Begynd med et direkte, mundtligt svar. Svar normalt med 1–2 korte sætninger, medmindre brugeren beder om mere. Brug ikke markdown."
@@ -748,6 +761,8 @@ extension OfflineStudio {
         let draft = prompt
         let turn = PrivateChatTurn(prompt: historyPrompt, reply: "", source: source,
                                    botID: selectedPrivateBot?.id, replyModelName: modelName)
+        let speechTicket = speechTurnGeneration
+        let imageWait = activeImageRequest?.route == .phone ? chatImageTask : nil
         let villageBotID = countsAsVillageChat && !privateSession ? turn.botID : nil
         chatWorkID = turn.id
         if quickSpeech { lumiReplyTiming = LumiReplyTiming(turnID: turn.id, submitted: ContinuousClock.now) }
@@ -764,6 +779,15 @@ extension OfflineStudio {
                 if let villageBotID {
                     SimulationEngine.shared.beginConversation(turn.id, bots: [villageBotID])
                 }
+                if let imageWait {
+                    status = "Venter på billedet på iPhone…"
+                    while chatImageTask != nil && !imageWait.isCancelled {
+                        try await Task.sleep(for: .milliseconds(150))
+                    }
+                    try Task.checkCancellation()
+                    guard chatWorkID == turn.id else { return }
+                    status = progress
+                }
                 try await work(turn.id)
                 try Task.checkCancellation()
                 if chatWorkID == turn.id {
@@ -772,7 +796,7 @@ extension OfflineStudio {
                     }
                     status = ""
                     offlineSuccessHaptic()
-                    if quickSpeech, lumiQuickSpeech, privateSession, usesLumiReplyLanguage,
+                    if quickSpeech, speechTicket == speechTurnGeneration, lumiQuickSpeech, privateSession, usesLumiReplyLanguage,
                        studioPhase == .active, studioPage == .chat, canShowStudio, !sessionExpired, !showStudioSettings,
                        let completed = turns.first(where: { $0.id == turn.id }),
                        !completed.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -951,6 +975,7 @@ extension OfflineStudio {
     }
 
     func deleteTurn(_ id: UUID) {
+        if chatImageTurn == id { cancelChatImage() }
         turns.removeAll { $0.id == id }
         privateReplyIssues[id] = nil
         sentChatPhotos[id] = nil

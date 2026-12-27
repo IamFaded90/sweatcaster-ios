@@ -52,7 +52,8 @@ extension OfflineStudio {
     func savePrivateContinuation(enabling: Bool = false) -> Bool {
         guard privateSession, !imageOnly, loaded, sessionUnlocked, enabling || keepsPrivateSession else { return true }
         guard !privateArchiveBlocked else { return false }
-        var snapshot = PrivateStudioArchive.Snapshot(turns: turns, issues: privateReplyIssues,
+        let completedTurns = turns.filter { $0.id != chatImageTurn }
+        var snapshot = PrivateStudioArchive.Snapshot(turns: completedTurns, issues: privateReplyIssues,
             draft: prompt, note: sessionNote, scene: sessionScene?.cleaned, imageDraft: imagePrompt,
             negative: negativeImagePrompt, model: sessionPreferences.textModel,
             imageModel: sessionPreferences.imageModel, idleMinutes: sessionPreferences.idleMinutes)
@@ -65,7 +66,7 @@ extension OfflineStudio {
             snapshot.details[name] = transientDetails[file]
             bytes[id] = data
         }
-        for turn in turns {
+        for turn in completedTurns {
             guard let data = sentChatPhotos[turn.id] else { continue }
             let id = privatePhotoIDs[turn.id] ?? UUID()
             snapshot.photos[turn.id] = id
@@ -127,6 +128,7 @@ extension OfflineStudio {
     }
 
     func stopPrivateChatReply() {
+        if privateSession { stopStudioSpeech() }
         guard chatWorkID != nil else { return }
         task?.cancel()
         status = "Stopper svaret…"
@@ -350,6 +352,7 @@ extension OfflineStudio {
     }
 
     func closeChatSession(save: Bool = true) {
+        cancelChatImage()
         if save && keepsPrivateSession { savePrivateContinuation() }
         lumiQuickSpeech = false
         lumiReplyTiming = nil

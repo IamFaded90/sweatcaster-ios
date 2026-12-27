@@ -147,6 +147,7 @@ extension OfflineStudio {
     }
 
     func stopStudioSpeech() {
+        speechTurnGeneration = UUID()
         speech.stop()
         studioPCSlot = nil
         studioPCSpeech.stop()
