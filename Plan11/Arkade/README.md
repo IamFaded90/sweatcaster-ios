@@ -38,7 +38,7 @@ DS-BIOS/firmware-spørgsmålet er fortsat **ubevist** (Codex, se `08`).
 
 - **Gren:** `muse/arkade`
 - **Base:** `07fbee5`
-- **Endelig commit:** <udfyldes ved push>
+- **Endelig commit (kode + dokumentation):** 774a1502b5a7ed88bf2540b909952da4cddf1074
 
 ## Filoversigt
 
