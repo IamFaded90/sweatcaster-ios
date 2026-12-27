@@ -28,6 +28,19 @@ struct ChatShelfMark: Codable, Equatable {
     var pinned = false
     var archived = false
     var bookmark: UUID?
+    /// Brugerens egen titel til samtalen. Feltet er tilføjet bagudkompatibelt:
+    /// gamle gemte marks uden nøglen afkodes som nil (automatisk titel), og
+    /// nil skrives ikke ud som en ny påkrævet nøgle. Selve samtalen og
+    /// SavedAgentSession-formatet røres ikke.
+    var customTitle: String? = nil
+
+    /// Tom eller kun mellemrum betyder: tilbage til den automatiske titel
+    /// (første besked). Titlen trimmes og afkortes, så listen ikke kan
+    /// sprænges af en indsat tekstblok.
+    mutating func setCustomTitle(_ raw: String?) {
+        let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        customTitle = cleaned.isEmpty ? nil : String(cleaned.prefix(120))
+    }
 
     mutating func togglePin() {
         guard !archived else { return }

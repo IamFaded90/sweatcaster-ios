@@ -29,7 +29,16 @@ extension Home {
 
     var spacesBar: some View {
         VStack(spacing: 6) {
-            if !privateStudioPresented && space != .notes {
+            // Hold C (Plan 11 Chat): rækken vises også i chat (.notes), så
+            // musikafspilleren ikke forsvinder, mens man chatter. Det er
+            // sikkert, fordi spacesBar ikke er et overlay: i
+            // HomeView.homeContent er den et VStack-led UNDER TabView'en og
+            // reserverer sin egen layouthøjde, så chatindhold/composer
+            // rykker op i stedet for at blive dækket. Ved åbent tastatur
+            // skjuler FadedDockKeyboardVisibility hele bjælken.
+            // FadedWorkDockEntry nedenfor er fortsat skjult i chat via sin
+            // egen betingelse — chatten har sine egne opgavekontroller.
+            if !privateStudioPresented {
                 HStack(spacing: 5) {
                     if space != .music { MusicMiniPlayer { selectSpace(.music) } }
                     SongActivityLink(api: studioAPI, compact: true).fixedSize(horizontal: true, vertical: false)

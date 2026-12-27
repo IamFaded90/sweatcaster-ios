@@ -407,8 +407,11 @@ extension AgentPhoneChat {
     let thread: UUID
     let api: LiveAPI?
     @ObservedObject private var jobs = AssistantJobs.shared
+    @ObservedObject private var songSession = SongStudioSession.shared
+    @ObservedObject private var phoneSongs = PhoneSongStudio.shared
     @Environment(\.scenePhase) private var phase
     @State private var player: AVPlayer?
+    @State private var showSongRevision = false
     @State private var removing = false
     @State private var remote = false
     @State private var pending = false
@@ -441,6 +444,7 @@ extension AgentPhoneChat {
         .onDisappear { pause() }
         .onChange(of: phase) { _, value in if value != .active { pause() } }
         .buttonStyle(.borderless)
+        .sheet(isPresented: $showSongRevision) { SongRevisionChat(api: api) }
     }
 
     @ViewBuilder private func result(_ job: AssistantJobRecord) -> some View {
@@ -459,6 +463,30 @@ extension AgentPhoneChat {
                     }.frame(minHeight: 44)
                 }
                 ShareLink(item: file) { Label("Hent en kopi", systemImage: "square.and.arrow.up").frame(minHeight: 44) }
+                if job.isVideo {
+                    // Samme overførselsknap som videostudierne bruger på
+                    // deres resultater. Den viser sig kun, når filen reelt
+                    // ligger i videostudiets outputmappe med et UUID-navn
+                    // (chatvideoer gemmes præcis sådan), importerer en kopi
+                    // til Klip og åbner klipredigeringen med netop den kopi.
+                    // Originalen i tråden ændres ikke.
+                    StudioClipTransferButton(url: file, title: job.title, onPause: { pause() })
+                }
+                if !job.isVideo, let song = songJob(for: job) {
+                    Button("Ret i chat", systemImage: "pencil") {
+                        pause()
+                        // Samme kald og samme mønster som SongResultView:
+                        // vælg netop denne sang som revisionskilde, og
+                        // præsentér revisionsarket herfra med opensSheet:
+                        // false, fordi showRevision-arket kun er monteret
+                        // på SongStudioView. chooseRevision afviser selv
+                        // ufærdige sange og travle motorer; så åbnes intet.
+                        if songSession.chooseRevision(song, prefersPhone: api == nil, opensSheet: false) {
+                            showSongRevision = true
+                        }
+                    }.frame(minHeight: 44)
+                    .disabled(songSession.busy || phoneSongs.busy)
+                }
                 Button("Slet fra iPhone", role: .destructive) { remote = false; removing = true }.frame(minHeight: 44)
             } else { Text(job.removed == true ? "Slettet fra iPhone." : "Filen findes ikke længere på iPhone.") }
             if !job.phone && job.pcRemoved != true {
@@ -489,6 +517,17 @@ extension AgentPhoneChat {
                 (job.isVideo ? "Fjerner også videoen fra studiet. Kopier andre steder bevares." :
                  "Fjerner også sangen fra biblioteket, favoritter og spillelister. Andre kopier bevares."))
         }
+    }
+
+    /// Samme sangopslag i samme rækkefølge som SongResultView.job og
+    /// AssistantMediaRevision.prepare bruger: telefonens sange, PC-kataloget
+    /// og til sidst den gemte jobbeskrivelse ved lydfilen. Finder opslaget
+    /// ingen sang til jobbet, vises der ingen Ret-knap — der gættes ikke.
+    private func songJob(for job: AssistantJobRecord) -> SongJob? {
+        guard !job.isVideo else { return nil }
+        if let song = phoneSongs.songs.first(where: { $0.id == job.id }) { return song }
+        if let song = songSession.catalog?.jobs.first(where: { $0.id == job.id }) { return song }
+        return SongLibrary().storedJob(SongLibrary.trackID(job.id))
     }
 
     private func pause() { player?.pause(); player = nil }

@@ -255,6 +255,18 @@ struct ChatView: View {
             } else if readyPulse != 0, readyPulse == completedReplies {
                 // Kun et bekræftet svar fra samme samtale giver en kort kvittering.
                 FadedStatusBubble(status: "Færdig", tone: .ready, bot: statusBubbleBot)
+            } else if routeChoice.location == .pc, api == nil || pcEngineOffline {
+                // Offline-tone (Plan 11, chat-runden): brugeren har valgt
+                // PC, og kilden er beviseligt utilgængelig — samme betingelse
+                // som stedvælgerens "PC · offline" i ChatControls
+                // (api == nil eller pcEngineOffline fra hub/transport).
+                // Der bruges bevidst IKKE !pcReadyForText alene: den er også
+                // falsk, mens modeller blot indlæses eller listen er tom,
+                // og det er ikke et offline-signal. Tonen vises kun som
+                // tekst i appen; maskottens sovende-tilstand på Dynamic
+                // Island kræver et tilstandsfelt i ContentState og er
+                // IKKE koblet (Codex-opgave, se Plan11/Chat/08).
+                FadedStatusBubble(status: "PC offline", tone: .offline, bot: statusBubbleBot)
             } else if palette.theme != .faded && !composerFocused && !showHistory {
                 FadedStatusBubble(status: "Klar", tone: .waiting, bot: statusBubbleBot)
             }
@@ -555,7 +567,7 @@ struct ChatView: View {
                     }
                 }
                 .background {
-                    if palette.theme == .faded && !agentMode && !demo { Rectangle().fill(.ultraThinMaterial) }
+                    if !agentMode && !demo { Rectangle().fill(.ultraThinMaterial) }
                 }.zIndex(2)
             } else if chatIsBusy {
                 // Kompakt liggende redigering fjerner hele overskriften
@@ -568,17 +580,15 @@ struct ChatView: View {
                     .padding(.horizontal, FadedSpacing.edge)
                     .padding(.top, FadedSpacing.xs)
             }
-            if !demo && !agentMode && palette.theme != .faded {
-                sourcePicker
-                    .padding(.horizontal, FadedSpacing.edge).padding(.bottom, FadedSpacing.xs)
-            }
             if agentMode {
                 chatAgentWorkspace
             } else {
                 transcriptScroll(userBubbleWidth: userBubbleWidth, proxy: proxy)
                     // Reserve space at rest, but let messages scroll behind the fixed glass.
+                    // Samme inset-adfærd i alle temaer; glasset bruger
+                    // temaets egen palet (thinMaterial + palette.cyan).
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        if !demo && palette.theme == .faded {
+                        if !demo {
                             sourcePicker
                                 .frame(maxWidth: 342)
                                 .padding(.horizontal, FadedSpacing.edge)

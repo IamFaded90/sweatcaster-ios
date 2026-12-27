@@ -331,6 +331,17 @@ import UniformTypeIdentifiers
                 // af skærmen viser. Boblen forsvinder, når status skifter.
                 FadedStatusBubble(status: "Kører på PC’en", tone: .pc, bot: bot)
             }
+            if showsPC, client == nil {
+                // Offline-tone (Plan 11, chat-runden): client == nil er
+                // skærmens eget, reelle offline-signal — samme signal som
+                // vælgeren nedenfor viser som "PC · offline", og som kortet
+                // "PC’en er ikke tilsluttet" bygger på. Tonen .offline vises
+                // her kun som tekst + zzz-ikon i appen. Maskottens
+                // sovende-tilstand på Dynamic Island er IKKE koblet:
+                // ContentState har intet maskot-tilstandsfelt, så ingen
+                // figur sover på Island endnu (Codex-opgave, se Plan11/Chat/08).
+                FadedStatusBubble(status: "PC offline", tone: .offline, bot: bot)
+            }
             if showsPC {
                 if let client {
                     pcPower(client)

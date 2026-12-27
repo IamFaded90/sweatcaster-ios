@@ -150,6 +150,9 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
                     PhoneAgentTurnStatus(id: id, owner: taskOwner, fallback: turn.reply,
                                          liveAnswer: liveTaskAnswer, separateTaskButton: liveTaskAnswer,
                                          showsToolActivity: showsToolActivity)
+                    if liveTaskAnswer {
+                        ChatAgentTaskCards(id: id, owner: taskOwner)
+                    }
                 } else {
                     ChatTranscriptView(reply: turn.reply, streaming: streaming)
                     if palette.isDark && streaming && !turn.reply.isEmpty {
@@ -193,22 +196,17 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
     }
 }
 
-/// Static portraits only. The live status pill owns animation, never old replies.
+/// Neutralt mærke ved svar. Maskotfiguren bor kun i Dynamic Island — aldrig ved svar i tråden.
 private struct ChatReplyPortrait: View {
     let bot: VillageBot?
     let main: Bool
-    @AppStorage("fadedai.mascot.status.v1") private var selected = "youngYN"
     @Environment(\.fadedPalette) private var palette
 
     var body: some View {
         ZStack {
             Circle().fill(palette.raised)
             if main {
-                if FadedMascotFigure.isFigure(selected) {
-                    FadedMascotFigureView(figure: selected, state: nil, size: 36)
-                } else {
-                    FadedYNStill.idle.image.resizable().scaledToFill()
-                }
+                FadedArtwork(.mark).frame(width: 22, height: 24)
             } else if let bot {
                 VillageBotAvatar(bot: bot, size: 36, radius: 18)
             } else {
@@ -437,6 +435,84 @@ private struct ChatReadAlong: View {
     }
 }
 
+/// Delt anmodning om ægte redigering af en tur. Handlingen bor i menuen på
+/// turen (ChatView-udvidelsen nedenfor), mens editoren præsenteres af
+/// ChatTurnEditPresenter ved samme række — sådan undgås ny @State i
+/// ChatView for denne runde. Kun turn-id'et deles; teksten bor i editoren.
+@MainActor final class ChatTurnEditCenter: ObservableObject {
+    static let shared = ChatTurnEditCenter()
+    @Published private(set) var requestedTurnID: UUID?
+
+    func request(_ id: UUID) { requestedTurnID = id }
+    func clear(_ id: UUID) { if requestedTurnID == id { requestedTurnID = nil } }
+}
+
+/// Editor til ægte redigering: brugeren retter teksten her, og først ved
+/// "Send rettet besked" afkortes historikken og den rettede prompt sendes
+/// via den almindelige sendevej (se performTurnEdit i ChatView-udvidelsen).
+/// Advarselsteksten er ærlig om omfanget, før noget fjernes.
+private struct ChatTurnEditPresenter: View {
+    let turn: ChatTurn
+    let laterTurns: Int
+    let attachmentWarning: Bool
+    let perform: (String) -> Bool
+    @ObservedObject private var center = ChatTurnEditCenter.shared
+    @State private var text = ""
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .sheet(isPresented: Binding(
+                get: { center.requestedTurnID == turn.id },
+                set: { if !$0 { center.clear(turn.id) } }
+            )) {
+                NavigationStack {
+                    VStack(alignment: .leading, spacing: 12) {
+                        TextField("Din besked", text: $text, axis: .vertical)
+                            .lineLimit(3...10)
+                            .textFieldStyle(.roundedBorder)
+                        Text("\(text.unicodeScalars.count) / 2.000 tegn")
+                            .font(.caption)
+                            .foregroundStyle(text.unicodeScalars.count > 2_000 ? .red : .secondary)
+                        Text(warningText)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(20)
+                    .navigationTitle("Redigér besked")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Annuller") { center.clear(turn.id) }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Send rettet besked") {
+                                // Arket lukkes først, når redigeringen er
+                                // gennemført — ved afvisning bliver arket
+                                // åbent, så den rettede tekst ikke tabes.
+                                if perform(text) { center.clear(turn.id) }
+                            }
+                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.unicodeScalars.count > 2_000)
+                        }
+                    }
+                    .onAppear { text = turn.prompt }
+                }
+            }
+    }
+
+    private var warningText: String {
+        var text = laterTurns == 0
+            ? "Når du sender, fjernes denne besked og dens svar fra samtalen, og den rettede besked sendes i stedet."
+            : "Når du sender, fjernes denne besked, dens svar og \(laterTurns) senere \(laterTurns == 1 ? "tur" : "ture") fra samtalen for altid. Det kan ikke fortrydes."
+        text += " Svaret laves med den model og kilde, der er valgt i chatten nu."
+        if attachmentWarning {
+            text += " Beskeden havde et bilag, et billede eller en opgave, som ikke kan gendannes — kun teksten sendes igen."
+        }
+        return text
+    }
+}
+
 /// Read-only, owner-checked projection. Copy, speech and draft actions use the
 /// same finished text as the current bubble, even after resuming from the journal.
 @MainActor struct ChatJournalRows<Content: View>: View {
@@ -544,6 +620,22 @@ extension ChatView {
                 },
                 replyActions: { replyActions(turn) }, noticeActions: { noticeActions(turn) }
             )
+            .background {
+                // Ægte redigering præsenteres ved rækken selv (se
+                // ChatTurnEditPresenter). Antal senere ture og bilagsflag
+                // beregnes her, hvor ChatView-tilstanden er tilgængelig,
+                // så dialogteksten siger det rigtige omfang.
+                let editIndex = turns.firstIndex(where: { $0.id == turn.id })
+                ChatTurnEditPresenter(
+                    turn: turn,
+                    laterTurns: editIndex.map { turns.count - $0 - 1 } ?? 0,
+                    attachmentWarning: turn.attachedFileName != nil || sentPhotos[turn.id] != nil ||
+                        turn.phoneTaskID != nil || turn.mediaJobID != nil || turn.imageName != nil ||
+                        turn.imageRequest == true
+                ) { newPrompt in
+                    performTurnEdit(turn, newPrompt: newPrompt)
+                }
+            }
             .contextMenu {
                 quickTurnActions(turn)
                 Button("Slet besked", systemImage: "trash", role: .destructive) { deleteTurn(turn.id) }
@@ -692,8 +784,15 @@ extension ChatView {
         if turn.notice == nil, turn.imageRequest != true, !turn.reply.isEmpty {
             Button("Ny gren herfra", systemImage: "arrow.triangle.branch") { branch(from: turn) }
                 .disabled(task != nil || isQueued(turn) || ownerNeedsSelection)
+            Button("Regenerér svar", systemImage: "arrow.clockwise") { regenerateReply(turn) }
+                .disabled(task != nil || isQueued(turn) || ownerNeedsSelection || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasComposerMaterial)
         }
-        Button("Redigér besked", systemImage: "square.and.pencil") { restoreDraft(turn) }
+        // Ægte redigering: åbner editoren ved rækken; historikken afkortes
+        // først, når brugeren sender den rettede besked derfra.
+        Button("Redigér besked", systemImage: "pencil.line") { ChatTurnEditCenter.shared.request(turn.id) }
+            .disabled(task != nil || isQueued(turn) || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasComposerMaterial || ownerNeedsSelection)
+        // Den gamle, ikke-destruktive vej beholder sit ærlige navn alle steder.
+        Button("Brug som kladde", systemImage: "square.and.pencil") { restoreDraft(turn) }
             .disabled(task != nil || isQueued(turn) || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         if !demo, turn.imageRequest != true {
             Menu("Prøv med en anden model", systemImage: "arrow.clockwise") {
@@ -747,12 +846,97 @@ extension ChatView {
         guard !hasComposerMaterial, turn.phoneTaskID == nil, turn.attachedFileName == nil,
               sentPhotos[turn.id] == nil, turn.permitsReplay(to: route.source.rawValue, local: ReplySource.phone.rawValue),
               agentScopedTurns.contains(where: { $0.id == turn.id }) else {
-            chatNotice = "Kontrollér besked, AI og vedhæftninger. Vælg Redigér besked for at sende på ny."
+            chatNotice = "Kontrollér besked, AI og vedhæftninger. Brug som kladde for at sende på ny."
             return
         }
         restoreDraft(turn)
         composerFocused = false
         send(via: route)
+    }
+
+    /// Ægte regenerér: samme prompt sendes igen med den model/kilde, der er
+    /// valgt i chatten lige nu (resolvedRoute — inkl. Auto-valg beregnet på
+    /// selve prompten, fordi kladden sættes først). Mekanismen er den samme
+    /// som retryWithModel (restoreDraft + send(via:)), blot uden modelskift:
+    /// brugeren vælger ikke en anden model her. Semantikken er som ved
+    /// retryWithModel: det nye svar tilføjes som en NY tur til sidst i
+    /// samtalen; det gamle svar bliver stående og erstattes ikke.
+    private func regenerateReply(_ turn: ChatTurn) {
+        guard task == nil, !ownerNeedsSelection, !isQueued(turn), draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !hasComposerMaterial, turn.phoneTaskID == nil, turn.attachedFileName == nil,
+              sentPhotos[turn.id] == nil, agentScopedTurns.contains(where: { $0.id == turn.id }) else {
+            chatNotice = "Svaret kan ikke regenereres for denne besked. Brug som kladde for at sende teksten igen."
+            return
+        }
+        restoreDraft(turn)
+        let route = resolvedRoute
+        guard turn.permitsReplay(to: route.source.rawValue, local: ReplySource.phone.rawValue) else {
+            chatNotice = "Denne besked kan kun sendes igen til dens oprindelige kilde. Prompten ligger som kladde i skrivefeltet."
+            return
+        }
+        guard canSend(to: route, explicit: true) else {
+            chatNotice = "Den valgte model er ikke klar. Prompten ligger som kladde i skrivefeltet."
+            return
+        }
+        composerFocused = false
+        send(via: route)
+    }
+
+    /// Ægte redigering, udført fra ChatTurnEditPresenter: historikken
+    /// afkortes fra den valgte tur (den og alt efter den fjernes reelt fra
+    /// `turns` og gemmes), og den rettede prompt sendes via den almindelige
+    /// sendevej med den aktuelt valgte model/kilde. Afviser send() (fx
+    /// modellen er ikke klar), bliver den rettede prompt stående som
+    /// kladde, mens afkortningen allerede er sket — præcis som dialogen
+    /// lovede. Der er ingen fortryd-bjælke her, fordi hele tur-rækker
+    /// fjernes; dialogen siger det på forhånd.
+    /// Returnerer true, når redigeringen er gennemført. Ved false har
+    /// editoren (ChatTurnEditPresenter) beholdt arket åbent, så den
+    /// rettede tekst ikke går tabt.
+    private func performTurnEdit(_ turn: ChatTurn, newPrompt: String) -> Bool {
+        let cleaned = newPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard task == nil, !isQueued(turn) else {
+            chatNotice = "Beskeden kan ikke redigeres, mens et svar kører eller en besked ligger i udbakken."
+            return false
+        }
+        guard !cleaned.isEmpty, cleaned.unicodeScalars.count <= 2_000 else {
+            chatNotice = "Den rettede besked skal have tekst og højst 2.000 tegn."
+            return false
+        }
+        guard !hasComposerMaterial, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            chatNotice = "Fjern først din nuværende kladde og eventuelle bilag, før du redigerer en besked."
+            return false
+        }
+        guard let index = turns.firstIndex(where: { $0.id == turn.id }),
+              agentScopedTurns.contains(where: { $0.id == turn.id }) else {
+            chatNotice = "Beskeden findes ikke længere i denne samtale."
+            return false
+        }
+        if let id = turn.phoneTaskID,
+           PhoneAgentCoordinator.shared.records.contains(where: {
+               $0.id == id && ($0.state == .queued || $0.state == .running || $0.state == .paused || $0.state == .awaitingApproval)
+           }) {
+            chatNotice = "Beskeden har en igangværende opgave. Vent, til den er færdig, før du redigerer."
+            return false
+        }
+        let removedIDs = Set(turns[index...].map(\.id))
+        // Samme oprydning som deleteTurn: et bogmærke på en fjernet tur
+        // skal ikke blive hængende i shelf-metadata.
+        if let bookmark = chatShelf[sessionID]?.bookmark, removedIDs.contains(bookmark) {
+            toggleReadingMarker(bookmark)
+        }
+        for id in removedIDs { sentPhotos.removeValue(forKey: id) }
+        // Hele fortrydsstakken ryddes: afkortningen ændrer alle indekser,
+        // så ingen gammel fortrydspost er gyldig bagefter — en enkeltslettet
+        // tur må ikke kunne fortrydes ind i den afkortede samtale.
+        removedTurns.removeAll()
+        turns.removeSubrange(index...)
+        draft = cleaned
+        savedDraft = cleaned
+        composerFocused = false
+        save()
+        send(via: resolvedRoute)
+        return true
     }
 
     private func restoreDraft(_ turn: ChatTurn) {

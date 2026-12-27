@@ -3,6 +3,7 @@
 import AVFoundation
 import Foundation
 import Observation
+import PhoneAgentCore
 import Speech
 import SwiftUI
 
@@ -366,6 +367,19 @@ enum ChatArchive {
         try MigratedAppData.shared.saveChatArchive(archive.filter { $0.id != sessionID })
     }
 
+    /// Fjerner gemte slots (UserDefaults-nøgler med chatSession-præfikset),
+    /// hvis afkodede session har det givne id. sessions() fletter slots ind
+    /// i historikken, så en reel sletning skal ramme dem også — ellers
+    /// genopstår samtalen fra et gammelt adressebaseret slot.
+    static func removeFromSlots(_ sessionID: UUID) {
+        let defaults = UserDefaults.standard
+        for (name, value) in defaults.dictionaryRepresentation() {
+            guard name.hasPrefix(AppStorageKeys.chatSessionPrefix), name != key,
+                  let data = value as? Data, decodeSession(data)?.id == sessionID else { continue }
+            defaults.removeObject(forKey: name)
+        }
+    }
+
     @MainActor static func appendOutboxTurn(_ turn: ChatTurn, to sessionID: UUID) -> Bool {
         let session = sessions().first { $0.id == sessionID }
         var turns = session?.turns ?? []
@@ -683,4 +697,376 @@ extension ChatView {
         }.map { String($0.prefix(240)) }
     }
 
+}
+
+// MARK: - Plan 11 · Chat Fase 2 · Hold F — opgavekort i chattråden
+//
+// Tre kort, der kun VISER data, som allerede findes på AgentRecord i dag:
+//   • plan/status:  task.workTimeline (pr. kald, IKKE task.stages),
+//     task.workPlan.completionCheck, task.deliverySteps
+//   • godkendelse:  task.state == .awaitingApproval + task.pending
+//     (AgentCall.tool/.input) + PhoneAgentTools.specs/.object
+//   • fejl/genoptag: task.retryableRead(using:) + den eksisterende
+//     PhoneAgentCoordinator.continueStep(_:action:) — samme vej som
+//     PhoneStepActions i opgavedetaljen.
+// Felter, der IKKE findes i dag, vises bevidst ikke: der er ingen
+// AgentCall.createdAt, ingen AgentReceipt.durationMs/route/fallbackUsed
+// og intet batchID på kvitteringerne (se RAPPORT.md, Codex-felter).
+// Forløbet tid vises derfor ikke; kun kvitteringens eget
+// receivedAtMilliseconds ("Registreret …") og task.updated bruges.
+
+/// Samlet indgang for de tre kort ved en phoneTask-tur i chattråden.
+/// Hvert kort gater selv på opgavens tilstand, så rækkefølgen her er kun
+/// visuel prioritet: godkendelse først (kræver handling), derefter plan,
+/// til sidst fejl. Plankortet respekterer brugerens indstilling
+/// "Vis værktøjsaktivitet" (aiShowTools, samme nøgle som ChatView);
+/// godkendelses- og fejlkortet kræver handling og vises altid.
+@MainActor struct ChatAgentTaskCards: View {
+    let id: UUID
+    let owner: UUID
+    @AppStorage(AppStorageKeys.aiShowTools) private var aiShowTools = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ChatAgentApprovalCard(id: id, owner: owner)
+            if aiShowTools {
+                ChatAgentPlanCard(id: id, owner: owner)
+            }
+            ChatAgentErrorCard(id: id, owner: owner)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Plan- og statuskort (opgave 1, 2 og 5): tjekliste over opgavens plan
+/// fra task.workTimeline, aktuel fase øverst og "Stop og gem" på samme
+/// eksisterende vej som opgavelisten (PhoneAgentCoordinator.stop).
+@MainActor struct ChatAgentPlanCard: View {
+    let id: UUID
+    let owner: UUID
+    @ObservedObject private var coordinator = PhoneAgentCoordinator.shared
+    @State private var expanded: Bool
+
+    init(id: UUID, owner: UUID) {
+        self.id = id
+        self.owner = owner
+        // Som PhoneRouteProgress i detaljen: åben, mens opgaven kører —
+        // foldet sammen, når den er færdig, så historikken forbliver rolig.
+        let task = PhoneAgentCoordinator.shared.records.first(where: { $0.id == id && $0.owner == owner })
+        _expanded = State(initialValue: task?.state != .completed)
+    }
+
+    private func stateText(_ task: AgentRecord) -> (String, String) {
+        switch task.state {
+        case .queued: return ("I kø", "list.bullet")
+        case .running: return ("Arbejder", "ellipsis.circle")
+        case .awaitingApproval: return ("Afventer dit ja", "hand.raised")
+        case .paused: return ("På pause", "pause.circle")
+        case .needsHelp: return ("Har brug for din hjælp", "exclamationmark.circle")
+        case .completed: return ("Færdig", "checkmark.circle.fill")
+        }
+    }
+
+    private func phaseText(_ phase: AgentRecord.Stage.Phase, task: AgentRecord) -> (String, String) {
+        switch phase {
+        case .suggested: return ("Foreslået", "circle.dotted")
+        case .waiting: return (task.state == .awaitingApproval ? "Afventer dit ja" : "Venter", "clock")
+        case .running: return ("I gang", "ellipsis.circle")
+        case .verified: return ("Udført", "checkmark.circle.fill")
+        case .paused: return ("På pause", "pause.circle")
+        case .unconfirmed: return ("Ikke bekræftet", "exclamationmark.circle")
+        }
+    }
+
+    var body: some View {
+        if let task = coordinator.records.first(where: { $0.id == id && $0.owner == owner }) {
+            let timeline = task.workTimeline
+            if !timeline.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Label(stateText(task).0, systemImage: stateText(task).1)
+                            .font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 0)
+                        if task.state == .running || task.state == .queued {
+                            Button("Stop og gem", systemImage: "pause") { coordinator.stop(task.id) }
+                                .font(.subheadline.weight(.semibold))
+                                .frame(minHeight: 44)
+                        }
+                    }
+                    DisclosureGroup("Arbejdsplan · \(timeline.filter { $0.phase == .verified }.count) af \(timeline.count) trin bekræftet",
+                                    isExpanded: $expanded) {
+                        planSteps(task, timeline: timeline)
+                    }
+                    Text("Senest registreret " + task.updated.formatted())
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else if task.state == .running || task.state == .queued || task.state == .awaitingApproval {
+                // Opgaven er startet, men der findes endnu ingen trin i
+                // tidslinjen. Vis kun den ægte status — ingen tom plan.
+                HStack(spacing: 8) {
+                    Label(stateText(task).0, systemImage: stateText(task).1)
+                        .font(.subheadline.weight(.semibold))
+                    Text(task.message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer(minLength: 0)
+                    if task.state == .running || task.state == .queued {
+                        Button("Stop og gem", systemImage: "pause") { coordinator.stop(task.id) }
+                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func planSteps(_ task: AgentRecord, timeline: [AgentRecord.WorkItem]) -> some View {
+        if let plan = task.workPlan {
+            Text(plan.planSource == "model" ? "Planlægning · modellens forslag" : "Trin fra opgavens krav")
+                .font(.caption).foregroundStyle(.secondary)
+            if let check = plan.completionCheck {
+                Text(verbatim: "Mål · " + check).font(.subheadline)
+            }
+        }
+        let delivered = Set(task.deliverySteps.map(\.id))
+        ForEach(timeline) { stage in
+            let status = phaseText(stage.phase, task: task)
+            let title = PhoneAgentTools.specs.first(where: { $0.name == stage.name })?.title ?? stage.name
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(stage.role).font(.caption.bold())
+                    stepDetails(task, stage: stage, delivered: delivered)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 6)
+            } label: {
+                HStack(spacing: 8) {
+                    if let index = timeline.firstIndex(where: { $0.id == stage.id }) {
+                        Text("\(index + 1)").font(.caption.bold().monospacedDigit())
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.subheadline)
+                        Text(status.0).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: status.1).accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+            }
+        }
+        if task.hasUncertainChange {
+            Label("Udfaldet er ukendt. Kontrollér handlingen, før den gentages.", systemImage: "exclamationmark.triangle")
+                .font(.footnote)
+        } else if task.state == .completed {
+            VStack(alignment: .leading, spacing: 6) {
+                if task.deletedResults.contains(where: { task.deliveryEvidence?.contains($0) == true }) {
+                    Label("En del af grundlaget er slettet", systemImage: "minus.circle")
+                } else if task.resultsChecked {
+                    Label("Udførte trin har kvitteringer", systemImage: "checkmark.shield")
+                }
+                if task.reviewedResult == true {
+                    Label("Modellen har også gennemgået indholdet", systemImage: "text.magnifyingglass")
+                }
+            }.font(.footnote)
+        }
+    }
+
+    /// Detaljer pr. trin (opgave 2). Alt kommer fra den kvittering, der
+    /// hører til netop dette kald (samme id), eller fra værktøjets spec.
+    /// Findes kvitteringen ikke (foreslået/ventende trin), vises kun
+    /// spec-oplysningerne — intet output og ingen kilder opfindes.
+    @ViewBuilder private func stepDetails(_ task: AgentRecord, stage: AgentRecord.WorkItem, delivered: Set<String>) -> some View {
+        let receipt = task.currentReceipts.last(where: { $0.id.uuidString == stage.id })
+        if let ms = receipt?.receivedAtMilliseconds {
+            let date = Date(timeIntervalSince1970: Double(ms) / 1_000)
+            Text("Registreret " + date.formatted(date: .abbreviated, time: .standard))
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
+        if let spec = PhoneAgentTools.specs.first(where: { $0.name == stage.name }) {
+            Text("Kilde · " + spec.summary)
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Tilladelse · " + (PhoneAgentToolAccess.allowed(stage.name, owner: task.owner) ? "Tilladt for denne AI" : "Ikke tilladt for denne AI")
+                 + (spec.approval ? " · kræver dit ja før kørsel" : ""))
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Konsekvens · " + (spec.changesData ? "Kan ændre data" : "Kun læsning · ændrer ikke data"))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if delivered.contains(stage.id) {
+            Label("Brugt i resultatet", systemImage: "link")
+                .font(.caption.weight(.medium))
+        }
+        if let file = task.deliveredDocumentID, delivered.contains(file.uuidString) {
+            Label("Dokumentet er gemt og læst tilbage", systemImage: "doc.badge.checkmark")
+                .font(.caption.weight(.medium))
+        }
+        if let receipt {
+            Text(receipt.verified ? "Resultat fra værktøjet · uddrag" : "Fejl fra værktøjet")
+                .font(.caption.bold())
+            Text(verbatim: String(receipt.output.prefix(400)))
+                .font(.caption).textSelection(.enabled)
+            let links = Array(Set(receipt.sourceURLs ?? [])).sorted().compactMap(AssistantWatchRequest.url)
+            if !links.isEmpty {
+                Text("Kilder").font(.caption.bold())
+                ForEach(links, id: \.self) { url in
+                    Link(destination: url) {
+                        Label(url.absoluteString, systemImage: "link").lineLimit(2)
+                    }.font(.caption)
+                }
+            }
+        }
+    }
+}
+
+/// Godkendelseskort (opgave 3): vises kun, mens task.state er
+/// .awaitingApproval og der ligger et ventende kald i task.pending.
+/// Flade felter parses med den eksisterende PhoneAgentTools.object —
+/// samme vej som approvalDetails i opgavedetaljen — og vises med danske
+/// feltnavne. Rå JSON vises aldrig her: kan felterne ikke parses (fx
+/// create_page/update_page med nestet indhold), får brugeren i stedet en
+/// "Se handling"-knap til opgavedetaljen, hvor PhonePageApproval viser
+/// forslaget samlet, og ingen Godkend-knap her i chatten.
+@MainActor struct ChatAgentApprovalCard: View {
+    let id: UUID
+    let owner: UUID
+    @ObservedObject private var coordinator = PhoneAgentCoordinator.shared
+    @State private var showTask = false
+
+    private static let fieldNames = ["title": "Titel", "text": "Tekst", "start": "Start", "end": "Slut",
+                                     "due": "Tidspunkt", "date": "Tidspunkt", "location": "Sted",
+                                     "calendarName": "Kalender/liste", "sourceName": "Konto",
+                                     "calendarID": "Destination-ID", "sourceID": "Konto-ID"]
+
+    var body: some View {
+        if let task = coordinator.records.first(where: { $0.id == id && $0.owner == owner }),
+           task.state == .awaitingApproval, let call = task.pending,
+           coordinator.queuedMessages[id]?.kind != .correction {
+            let spec = PhoneAgentTools.specs.first(where: { $0.name == call.tool })
+            let isPageProposal = ["create_page", "update_page"].contains(call.tool)
+            let fields = isPageProposal ? [:] : ((try? PhoneAgentTools.object(call.input)) ?? [:])
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Denne handling kræver dit ja", systemImage: "hand.raised")
+                    .font(.subheadline.weight(.semibold))
+                Text(spec?.title ?? call.tool).font(.headline)
+                if let spec {
+                    Text("Konsekvens · " + (spec.changesData ? "Kan ændre data" : "Kun læsning · ændrer ikke data"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if isPageProposal {
+                    Text("Siden har indhold, der vises samlet i opgaven — ikke som rådata her.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    taskButton("Se handling")
+                } else if !fields.isEmpty {
+                    ForEach(fields.keys.sorted(), id: \.self) { key in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(Self.fieldNames[key] ?? key).font(.caption).foregroundStyle(.secondary)
+                            Text(ISO8601DateFormatter().date(from: fields[key] ?? "")?.formatted(date: .abbreviated, time: .shortened) ?? fields[key] ?? "")
+                                .textSelection(.enabled)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Button("Godkend og fortsæt", systemImage: "checkmark") { coordinator.approve(task.id, call: call.id) }
+                            .frame(minHeight: 44)
+                        Button("Afvis handling", systemImage: "xmark", role: .destructive) { coordinator.reject(task.id, owner: owner) }
+                            .frame(minHeight: 44)
+                    }
+                    Text("Godkendelsen gælder kun de viste oplysninger.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Felterne kunne ikke vises her. Åbn opgaven for at se præcis, hvad der foreslås.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    taskButton("Se handling")
+                }
+            }
+            .sheet(isPresented: $showTask) {
+                NavigationStack {
+                    PhoneAgentTaskDetail(id: id, owner: owner)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { showTask = false } } }
+                }
+            }
+        }
+    }
+
+    private func taskButton(_ title: String) -> some View {
+        Button(title, systemImage: "arrow.right") { showTask = true }
+            .frame(minHeight: 44)
+    }
+}
+
+/// Fejlkort (opgave 4): vises ved .paused/.needsHelp.
+/// "Prøv igen" findes KUN, når task.retryableRead(using:) returnerer et
+/// kald — dvs. præcis de replay-sikre læsninger, som den eksisterende
+/// genoptagelsesvej (PhoneAgentCoordinator.continueStep med
+/// AgentTaskStore.Recovery.retry) i forvejen tillader: sidste kvittering
+/// er ubekræftet, værktøjet er replaySafe, ændrer ikke data og kræver
+/// ikke godkendelse, og der er ingen ubekræftet skrivning
+/// (!hasUncertainChange). I alle andre tilfælde viser kortet en ærlig
+/// tekst uden genoptagelsesknap. Et åbent afklaringsspørgsmål
+/// (task.openQuestion) besvares med de eksisterende valg via samme
+/// continueStep-vej (.choice) — det er et svar, ikke et genforsøg.
+@MainActor struct ChatAgentErrorCard: View {
+    let id: UUID
+    let owner: UUID
+    @ObservedObject private var coordinator = PhoneAgentCoordinator.shared
+    @State private var showTask = false
+    @State private var problem: String?
+    @State private var picked: Pick?
+
+    private struct Pick {
+        let seen: AgentRecord
+        let text: String
+    }
+
+    var body: some View {
+        if let task = coordinator.records.first(where: { $0.id == id && $0.owner == owner }),
+           task.state == .paused || task.state == .needsHelp,
+           coordinator.queuedMessages[id]?.kind != .correction {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(task.state == .paused ? "Opgaven er på pause" : "Opgaven har brug for din hjælp",
+                      systemImage: "exclamationmark.circle")
+                    .font(.subheadline.weight(.semibold))
+                Text(task.message).font(.subheadline)
+                if task.hasUncertainChange {
+                    Label("Udfaldet er ukendt. Kontrollér handlingen, før den gentages.", systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                    Text("Derfor er der ingen Prøv igen-knap her.").font(.caption).foregroundStyle(.secondary)
+                } else if let question = task.openQuestion {
+                    Text("Vælg et svar eller skriv selv i opgaven").font(.caption).foregroundStyle(.secondary)
+                    ForEach(question.options, id: \.self) { value in
+                        Button { picked = Pick(seen: task, text: value) } label: {
+                            Text(verbatim: value).multilineTextAlignment(.leading).frame(minHeight: 32)
+                        }.buttonStyle(.bordered)
+                    }
+                    if let cloud = task.cloudProvider { Text("Fortsætter via " + cloud).font(.caption) }
+                } else if let call = task.retryableRead(using: PhoneAgentToolAccess.catalog(owner: owner)) {
+                    Button("Prøv igen", systemImage: "arrow.clockwise") {
+                        submit(task, .retry(call.id))
+                    }
+                    .frame(minHeight: 44)
+                    Text("Kun det fejlede opslag prøves igen. Resten af opgaven gentages ikke.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Der er ikke et sikkert trin, der kan prøves igen herfra. Åbn opgaven for at fortsætte eller rette den.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Button("Se opgave", systemImage: "arrow.right") { showTask = true }
+                        .frame(minHeight: 44)
+                }
+                if let problem { Text(problem).font(.caption).foregroundStyle(.secondary) }
+            }
+            .confirmationDialog("Brug svaret i denne opgave?",
+                isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } }),
+                titleVisibility: .visible, presenting: picked) { snapshot in
+                Button("Brug svaret") { submit(snapshot.seen, .choice(snapshot.text)) }
+                Button("Annuller", role: .cancel) {}
+            } message: { snapshot in
+                Text(verbatim: snapshot.text + "\nSvaret giver ingen ny tilladelse.")
+            }
+            .sheet(isPresented: $showTask) {
+                NavigationStack {
+                    PhoneAgentTaskDetail(id: id, owner: owner)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { showTask = false } } }
+                }
+            }
+        }
+    }
+
+    private func submit(_ snapshot: AgentRecord, _ action: AgentTaskStore.Recovery) {
+        do { try coordinator.continueStep(snapshot, action: action); problem = nil }
+        catch { problem = error.localizedDescription }
+    }
 }

@@ -2883,9 +2883,9 @@ import UIKit
                     }
                     PhoneTaskPageResult(task: task, owner: owner)
                     PhoneWebEvidenceList(task: task, owner: owner)
-                    if !task.stages.isEmpty && (task.state != .completed || task.stages.count > 1 || showsToolActivity) {
-                        PhoneRouteProgress(task: task)
-                    }
+                    // Plan/status vises af ChatAgentPlanCard i chattråden
+                    // (ChatComponents.swift) på task.workTimeline.
+                    // PhoneRouteProgress bruges fortsat i opgavedetaljen.
                     if (task.state == .completed || task.state == .needsHelp),
                        (task.hasSharedFile == true || task.receipts.contains(where: { $0.tool == "workspace_read" && $0.verified })),
                        task.readOnlyTurn != true, task.deletedResults.isEmpty,
@@ -2910,9 +2910,6 @@ import UIKit
                         Label(task.message, systemImage: task.state == .awaitingApproval ? "hand.raised" : "checklist")
                             .frame(minHeight: 44)
                     }.buttonStyle(.plain)
-                }
-                if liveAnswer, agent.queuedMessages[id]?.kind != .correction {
-                    PhoneStepActions(task: task)
                 }
                 if liveAnswer && (!separateTaskButton || task.state != .completed) {
                     Text("Senest registreret " + task.updated.formatted()).font(.caption).foregroundStyle(.secondary)

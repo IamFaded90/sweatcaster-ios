@@ -654,6 +654,41 @@ extension AgentPhoneChat {
                 // bot.id som sessionsnøgle (ChatTranscriptFollow
                 // session: bot.id), så det er den id, der sendes her.
                 let memory = allowMemory && !isMethod && keepHistory && document == nil ? await OrdinaryAgentMemory.context(botID: bot.id, question: message, threadID: transcriptSessionID) : AgentMemory.Context(items: [])
+                // Plan 11 Chat (Hold D, H5): privat viden i den ALMINDELIGE
+                // chat. Sikkerhedsvurdering af localConversation-flaget:
+                // i Book.context er flaget KUN en port — det ændrer
+                // hverken matchning, ejer-tjek (Book.verified kræver
+                // owner == bot), lagring eller sletning, og bogen er en
+                // værditype læst fra bottens egen fil. Det er derfor
+                // sikkert at kalde med true HER, fordi alle disse
+                // betingelser holder samtidig:
+                // - source == .phone: teksten pakkes kun til den lokale
+                //   iPhone-model. På PC-/cloud-ruten kaldes der slet
+                //   ikke, så noter aldrig forlader iPhone — præcis det,
+                //   noterne lover brugeren ("deles ikke").
+                // - Samme porte som hukommelsen: memory_search-adgang,
+                //   ingen metode/dokument, tråden ikke på pause, og
+                //   hukommelsen ikke slået fra for botten.
+                // - Kun svarvejen, der reelt bruger `packed` nedenfor:
+                //   mail-/forbindelsesopslag og indledende netsøgning går
+                //   til PhoneAgentCoordinator med deres egen pakning og
+                //   får derfor ingen noter (og ingen registrering).
+                //   Vejrafklaring (.clarifyWeather) svarer statisk helt
+                //   uden `packed` og er udelukket af samme grund.
+                // matchedEntries og context bruger samme matchning, så
+                // de registrerede id'er er præcis de noter, hvis tekst
+                // blev pakket.
+                let privateKnowledge: (text: String, noteIDs: [UUID]) = {
+                    guard source == .phone, allowMemory, !isMethod, keepHistory, document == nil,
+                          intent != .clarifyWeather,
+                          !phoneMailbox, !connectedLookup, ChatRequestPolicy.initialSearch(goal) == nil,
+                          !AgentMemory.ThreadPause.isPaused(botID: bot.id, sessionID: transcriptSessionID),
+                          (try? AgentMemory.Store(botID: bot.id).load())?.enabled == true,
+                          let book = try? AgentPrivateKnowledgeStore(owner: bot.id).read() else { return ("", []) }
+                    let matched = book.matchedEntries(for: bot.id, message: message)
+                    guard !matched.isEmpty else { return ("", []) }
+                    return (book.context(for: bot.id, message: message, localConversation: true), matched.map(\.id))
+                }()
                 try Task.checkCancellation()
                 let route: AgentModelContract.Route = source == .pc ? .computer : source == .composio ? .cloud : .phone
                 let packed = try AgentModelContract.pack([
@@ -663,6 +698,7 @@ extension AgentPhoneChat {
                     .init(id: "agent-settings", text: AgentBehaviorSettings.load(bot.id).prompt, required: true),
                     .init(id: "contact", text: phoneContext), .init(id: "corrections", text: corrections),
                     .init(id: "memory", text: memory.instructions), .init(id: "wishes", text: wishes),
+                    .init(id: "private-knowledge", text: privateKnowledge.text),
                     .init(id: "companion", text: OfflineStudio.companionInstructions(for: bot, includeSettings: false)),
                     .init(id: "identity", text: identity), .init(id: "recall", text: recalled)
                 ], limit: route.instructionLimit - AgentModelContract.followUpReserve)
@@ -733,7 +769,16 @@ extension AgentPhoneChat {
                     turns[index].webSources = sources.isEmpty ? nil : sources
                     turns[index].documentSources = documentSources
                     let includedItems = packed.included.contains("memory") ? Array(memory.promptItems) : []
-                    turns[index].memorySources = includedItems.isEmpty ? nil : includedItems.map(\.id)
+                    // Plan 11 Chat (Hold D, H5): brugte private noter
+                    // registreres i samme memorySources som punkterne —
+                    // kun når "private-knowledge"-blokken reelt blev
+                    // pakket med. AnswerBasisView slår id'erne op i
+                    // notebogen og viser dem som deres egen gruppe.
+                    // Versionskortet gælder kun hukommelsespunkter;
+                    // noter har intet versionsfelt.
+                    let includedNotes = packed.included.contains("private-knowledge") ? privateKnowledge.noteIDs : []
+                    let allSources = includedItems.map(\.id) + includedNotes
+                    turns[index].memorySources = allSources.isEmpty ? nil : allSources
                     turns[index].memorySourceVersions = includedItems.isEmpty ? nil : includedItems.reduce(into: [String:Int]()) {
                         $0[$1.id.uuidString] = $1.version
                     }

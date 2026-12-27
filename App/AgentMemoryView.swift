@@ -79,6 +79,19 @@ import SwiftUI
         let version: Int
     }
     @State private var sourceFilter: SourceFilter = .all
+    // Plan 11 Chat (Hold D, H1/H8): den samlede flade viser alle tre
+    // lagre for den valgte bot — private noter (lag 3) læses fra det
+    // eksisterende AgentPrivateKnowledgeStore, og personlighed/
+    // svarindstillinger (ét tonevalg) læses fra deres eksisterende lagre.
+    @State private var knowledgeBook: AgentPrivateKnowledge.Book?
+    @State private var knowledgeUnreadable = false
+    @State private var personalitySettings = AgentPersonality.Settings()
+    @State private var behaviorSettings = AgentBehaviorSettings()
+    // Plan 11 Chat (Hold D, H8): ret/slet ét fast ønske ad gangen,
+    // samme mønster som rettelse af et hukommelsespunkt ovenfor.
+    @State private var editingWish: AgentChatPreferences.Entry?
+    @State private var editedWishText = ""
+    @State private var pendingForgetWish: AgentChatPreferences.Entry?
     @Environment(\.dismiss) private var dismiss
 
     /// Card 038 filtering is based only on the real `sourceTurnID` field:
@@ -204,6 +217,10 @@ import SwiftUI
                     DisclosureGroup("Hvad husker \(bot.name)?") {
                         Text("Gem noget, du vil slippe for at gentage. Du kan se og slette hvert punkt, og de følger agenten, når du skifter model. Faste ønsker, fx sprog, bevares i agentens profil.").font(.footnote).foregroundStyle(.secondary)
                     }
+                    // Plan 11 Chat (Hold D, H1): denne flade er nu det
+                    // ENE sted, hvor alt om botten er samlet.
+                    Text("Her er alt samlet for \(bot.name): gemte punkter, faste ønsker, private noter og ét fælles tonevalg. Punkter og noter gælder kun denne bot; fælles ønsker er markeret nedenfor.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     if busy { ProgressView("Søger lokalt…") }
                     if let notice { Text(notice).foregroundStyle(.secondary) }
                     // Plan 9 (F024/F083): fortryd en rettelse, mens
@@ -324,11 +341,87 @@ import SwiftUI
                         }
                     }
                 }.museRowSurface()
-                if !preferences.isEmpty {
-                    Section("Faste ønsker fra profilen") {
-                        ForEach(preferences, id: \.self) { entry in VStack(alignment: .leading, spacing: 4) { Text(entry.value); Text(entry.bot == nil ? "Fælles ønske" : "Ønske til \(bot.name)").font(.caption).foregroundStyle(.secondary) } }
-                    }.museRowSurface()
-                }
+                // Plan 11 Chat (Hold D, H8): faste ønsker (lag 2) kan nu
+                // rettes og slettes HER — før var de kun tekst.
+                // Ret/slet går gennem de eksisterende
+                // AgentChatPreferences.replace/remove, som rammer præcis
+                // det lager, ønsket kom fra (denne bot eller fælles).
+                Section("Faste ønsker · \(preferences.count)") {
+                    if preferences.isEmpty {
+                        Text("Ingen faste ønsker endnu. Skriv ‘husk at …’ i chatten, så gemmes ønsket her.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Text("Ønsker til \(bot.name) gælder kun her. Fælles ønsker gælder alle dine agenter — retter eller sletter du et fælles ønske, ændres det for dem alle.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    ForEach(preferences, id: \.self) { entry in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(entry.value).textSelection(.enabled)
+                            Text(entry.bot == nil ? "Fælles ønske" : "Ønske til \(bot.name)").font(.caption).foregroundStyle(.secondary)
+                            if editingWish == entry {
+                                TextField("Ret ønsket", text: $editedWishText, axis: .vertical).lineLimit(2...4)
+                                    .accessibilityLabel("Ret ønsket")
+                                HStack {
+                                    Button("Gem rettelse", systemImage: "checkmark") { saveWishCorrection() }.frame(minHeight: 44)
+                                        .disabled(editedWishText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editedWishText.count > 240)
+                                    Button("Annuller", role: .cancel) { editingWish = nil }.frame(minHeight: 44)
+                                }
+                            } else {
+                                HStack {
+                                    Button("Ret", systemImage: "pencil") { editingWish = entry; editedWishText = entry.value }.frame(minHeight: 44)
+                                    Button("Slet ønsket", systemImage: "trash", role: .destructive) { pendingForgetWish = entry }.frame(minHeight: 44)
+                                }
+                            }
+                        }
+                    }
+                }.museRowSurface()
+                // Plan 11 Chat (Hold D, H4/H6): PERSONLIGHED SOM ÉT.
+                // Denne tonevælger er det eneste tonevalg: det skrives
+                // igennem til både personlighedsstilen og
+                // svarindstillingernes tone (AgentPersonality.saveStyle),
+                // så de ikke kan modsige hinanden i prompten.
+                Section("Tone og stil for \(bot.name)") {
+                    Picker("Tone", selection: toneBinding) {
+                        ForEach(AgentPersonality.Style.allCases) { style in Text(style.rawValue).tag(style) }
+                    }
+                    if toneMismatch {
+                        Text("Tone og svarindstillinger sagde ikke det samme. Vælg tonen her, så gælder det samme begge steder.")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    Text("Dette er det eneste tonevalg. Det gemmes både som \(bot.name)s personlighedsstil og som tone i svarindstillingerne, så de ikke kan sige hver sin ting i samme svar.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    TextField("Dine ønsker til måden at tale på", text: $personalitySettings.detail, axis: .vertical).lineLimit(3...7)
+                        .onChange(of: personalitySettings.detail) { _, _ in savePersonalitySettings() }
+                    Text("Fx ‘Svar kort og sig din mening.’").font(.caption).foregroundStyle(.secondary)
+                    Toggle("Vis en genvej til sidste samtaleemne", isOn: followUpBinding)
+                    // H6, ærligt: followUp har ingen effekt på prompten.
+                    Text("Genvejen ændrer ikke, hvad \(bot.name) svarer. Den viser kun en knap over skrivefeltet i chatten, så du kan fortsætte sidste emne.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Svarlængde, initiativ og ‘kontrollér arbejdet’ styres stadig for sig under Tilpas agent. De handler om noget andet end tone og er ikke flyttet.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }.museRowSurface()
+                // Plan 11 Chat (Hold D, H1/H5): privat viden (lag 3) —
+                // kun titler og nøgleord her; redigering sker i den
+                // eksisterende AgentPrivateKnowledgeView (genbrug).
+                Section("Privat viden til \(bot.name)") {
+                    Text("Noter bruges i privat chat på iPhone og i almindelig chat på iPhone, når et nøgleord matcher. De sendes ikke til PC eller AI på nettet.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if knowledgeUnreadable {
+                        Text("Noterne kunne ikke læses her. Åbn dem via knappen nedenfor for at se dem.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if let knowledgeBook {
+                        if knowledgeBook.entries.isEmpty {
+                            Text("Ingen noter endnu.").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        ForEach(knowledgeBook.entries) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(entry.title)
+                                Text(entry.enabled ? entry.keywords : "Slået fra")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    MuseRoute("Åbn og ret noterne", icon: "books.vertical") { AgentPrivateKnowledgeView(bot: bot) }
+                }.museRowSurface()
                 if !snapshot.items.isEmpty {
                     Section {
                         // Plan 9 (F105): eksportér kun egne valgte
@@ -340,7 +433,7 @@ import SwiftUI
                         Button("Glem valgte punkter …", systemImage: "trash", role: .destructive) { showForgetSelection = true }.frame(minHeight: 44)
                     }.museRowSurface()
                 }
-            }.musePageSurface().navigationTitle("\(bot.name)s hukommelse").navigationBarTitleDisplayMode(.inline)
+            }.musePageSurface().navigationTitle("Hvad ved min bot om mig?").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Luk") { operation?.cancel(); dismiss() } }.onAppear(perform: load).onDisappear { operation?.cancel() }
                 .onChange(of: sourceFilter) { _, newValue in UserDefaults.standard.set(newValue.title, forKey: sourceFilterKey) }
                 .onChange(of: query) { _, newValue in UserDefaults.standard.set(newValue, forKey: queryKey) }
@@ -360,6 +453,24 @@ import SwiftUI
                     Button("Behold", role: .cancel) { pendingForgetItem = nil }
                 } message: { item in
                     Text("“\(String(item.quote.prefix(120)))” fjernes fra \(bot.name)s hukommelse. Handlingen kan ikke fortrydes.")
+                }
+                // Plan 11 Chat (Hold D, H8): slet ét fast ønske — kun
+                // det lager, ønsket tilhører (denne bot eller fælles).
+                .confirmationDialog("Slet dette ønske?", isPresented: Binding(
+                    get: { pendingForgetWish != nil }, set: { if !$0 { pendingForgetWish = nil } }
+                ), presenting: pendingForgetWish) { entry in
+                    Button("Slet ønsket", role: .destructive) {
+                        AgentChatPreferences.remove(entry)
+                        if editingWish == entry { editingWish = nil }
+                        pendingForgetWish = nil
+                        load()
+                        notice = entry.bot == nil ? "Det fælles ønske er slettet for alle dine agenter." : "Ønsket er slettet for \(bot.name)."
+                    }
+                    Button("Behold", role: .cancel) { pendingForgetWish = nil }
+                } message: { entry in
+                    Text(entry.bot == nil
+                        ? "“\(entry.value)” er et fælles ønske og fjernes for alle dine agenter."
+                        : "“\(entry.value)” fjernes fra \(bot.name)s faste ønsker.")
                 }
                 // Plan 9 (F034/F105): valgliste til glem — kun denne bots
                 // egne punkter; sletningen sker i forgetItems nedenfor.
@@ -386,9 +497,64 @@ import SwiftUI
     // UserDefaults, så visningen åbner, som brugeren forlod den.
     private var sourceFilterKey: String { "agentMemory.sourceFilter." + bot.id.uuidString.lowercased() }
     private var queryKey: String { "agentMemory.query." + bot.id.uuidString.lowercased() }
+    /// Plan 11 Chat (Hold D, H4): er de to systemers tonevalg uenige
+    /// lige nu? Vises ærligt i toneafsnittet, til brugeren vælger her.
+    private var toneMismatch: Bool {
+        AgentPersonality.behaviorTone(for: personalitySettings.style) != behaviorSettings.tone
+    }
+    /// Det ENE tonevalg: sætter personlighedsstilen og skriver den
+    /// igennem til svarindstillingernes tone i samme handling.
+    private var toneBinding: Binding<AgentPersonality.Style> {
+        Binding(get: { personalitySettings.style }, set: { style in
+            do {
+                try AgentPersonality.saveStyle(style, bot: bot.id)
+                personalitySettings = AgentPersonality.load(bot.id)
+                behaviorSettings = AgentBehaviorSettings.load(bot.id)
+                notice = nil
+            } catch { notice = "Tonevalget kunne ikke gemmes begge steder. Intet er ændret i listen her — prøv igen."; load() }
+        })
+    }
+    private var followUpBinding: Binding<Bool> {
+        Binding(get: { personalitySettings.followUp }, set: { enabled in
+            personalitySettings.followUp = enabled
+            savePersonalitySettings()
+        })
+    }
+    /// Gemmer personlighedsindstillingerne (fritekst + followUp) i
+    /// deres eksisterende lager, med den stil der allerede står i
+    /// dem. Selve tonevalget ændres kun gennem toneBinding/saveStyle,
+    /// som også skriver svarindstillingernes tone.
+    private func savePersonalitySettings() {
+        do { try AgentPersonality.save(personalitySettings, bot: bot.id); notice = nil }
+        catch { notice = "Dine ønsker til stilen kunne ikke gemmes." }
+    }
+    /// Plan 11 Chat (Hold D, H8): ret ét fast ønske via den
+    /// eksisterende AgentChatPreferences.replace. Den afviser selv
+    /// tomme/for lange/følsomme tekster og ønsker, der ikke længere
+    /// findes — så meldes der ærligt ud, og listen genindlæses.
+    private func saveWishCorrection() {
+        guard let entry = editingWish else { return }
+        let text = editedWishText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= 240 else { return }
+        if AgentChatPreferences.replace(entry, with: text) {
+            editingWish = nil
+            load()
+            notice = entry.bot == nil ? "Det fælles ønske er rettet for alle dine agenter." : "Ønsket er rettet for \(bot.name)."
+        } else {
+            load()
+            notice = "Ønsket kunne ikke rettes — det findes måske ikke længere, eller teksten er for lang. Listen er genindlæst."
+        }
+    }
     private func load() {
         do {
             snapshot = try store.load(); preferences = AgentChatPreferences.entries(for: bot.id)
+            // Plan 11 Chat (Hold D): de øvrige lagre i den samlede flade.
+            personalitySettings = AgentPersonality.load(bot.id)
+            behaviorSettings = AgentBehaviorSettings.load(bot.id)
+            do {
+                knowledgeBook = try AgentPrivateKnowledgeStore(owner: bot.id).read()
+                knowledgeUnreadable = false
+            } catch { knowledgeBook = nil; knowledgeUnreadable = true }
             if let sessionID { threadPaused = AgentMemory.ThreadPause.isPaused(botID: bot.id, sessionID: sessionID) }
             if let storedFilter = UserDefaults.standard.string(forKey: sourceFilterKey) {
                 sourceFilter = SourceFilter.allCases.first(where: { $0.title == storedFilter }) ?? .all
@@ -691,6 +857,10 @@ import SwiftUI
 /// - hukommelsespunkter, der faktisk blev sendt med i prompten
 ///   (turn.memorySources sættes kun, når hukommelsesblokken blev pakket
 ///   ind — se AgentChatSending), slået op i denne bots eget lager;
+/// - private noter til agenten, der faktisk blev sendt med i prompten
+///   på iPhone (samme registrering i turn.memorySources — se
+///   AgentChatSending, Hold D), slået op i denne bots egen notebog og
+///   vist som deres egen gruppe, aldrig som hukommelsespunkter;
 /// - web- og dokumentkilder, der er registreret på svaret, med samme
 ///   skelnen mellem læst indhold og søgeuddrag som i chatten;
 /// - brugerens egen besked, svaret svarer på.
@@ -705,15 +875,29 @@ import SwiftUI
     var onOpenSource: ((UUID) -> Void)? = nil
     var onOpenMemory: (([UUID]) -> Void)? = nil
     @State private var snapshot = AgentMemory.Snapshot()
+    @State private var knowledgeBook: AgentPrivateKnowledge.Book?
     @Environment(\.dismiss) private var dismiss
 
     private var usedItems: [AgentMemory.Item] {
         guard let ids = turn?.memorySources else { return [] }
         return ids.compactMap { id in snapshot.items.first(where: { $0.id == id }) }
     }
+    /// Plan 11 Chat (Hold D, H5): brugte private noter slås op i
+    /// bottens EGEN notebog — en note fra en anden bot kan aldrig
+    /// vises her, fordi bogen er nøglet på denne bots id og verificeret
+    /// af AgentPrivateKnowledgeStore.read().
+    private var usedNotes: [AgentPrivateKnowledge.Entry] {
+        guard let ids = turn?.memorySources, let knowledgeBook else { return [] }
+        return ids.compactMap { id in knowledgeBook.entries.first(where: { $0.id == id }) }
+    }
     private var deletedUsedCount: Int {
         guard let ids = turn?.memorySources else { return 0 }
-        return ids.filter { id in !snapshot.items.contains(where: { $0.id == id }) }.count
+        // Kilder, der hverken findes som punkt eller note længere:
+        // de tælles kun som slettede, aldrig vist med indhold.
+        return ids.filter { id in
+            !snapshot.items.contains(where: { $0.id == id })
+                && !(knowledgeBook?.entries.contains(where: { $0.id == id }) ?? false)
+        }.count
     }
     private var webSources: [AgentWebSources.Source] {
         (turn?.webSources ?? []).filter(\.isWeb)
@@ -764,7 +948,7 @@ import SwiftUI
                                 }
                             }
                             if deletedUsedCount > 0 {
-                                Label("\(deletedUsedCount) gemt\(deletedUsedCount == 1 ? " punkt er" : "e punkter er") slettet siden og kan ikke vises.", systemImage: "eye.slash")
+                                Label("\(deletedUsedCount) brugt\(deletedUsedCount == 1 ? " kilde er" : "e kilder er") slettet siden og kan ikke vises.", systemImage: "eye.slash")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             if let onOpenMemory, let ids = turn.memorySources, !ids.isEmpty {
@@ -772,6 +956,25 @@ import SwiftUI
                                     MuseControlLabel(title: "Åbn hukommelsen", icon: "books.vertical")
                                 }.buttonStyle(MusePress())
                             }
+                        }.museRowSurface()
+                    }
+                    // Plan 11 Chat (Hold D, H5): private noter, der var
+                    // med i prompten, vises som deres egen gruppe — med
+                    // den tekst, der faktisk blev sendt med (notens
+                    // detalje afkortet til 240 tegn, som i prompten).
+                    if !usedNotes.isEmpty {
+                        Section("Private noter til agenten") {
+                            ForEach(usedNotes) { entry in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(entry.title)
+                                    Text(String(entry.detail.prefix(240))).textSelection(.enabled)
+                                    if entry.detail.count > 240 { Text("Kun de første 240 tegn var med.").font(.caption) }
+                                    Text("Privat note · kun brugt på iPhone · nøgleord: \(entry.keywords)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Text("Noterne er baggrund, ikke ordrer. De blev kun brugt, fordi et nøgleord matchede din besked.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }.museRowSurface()
                     }
                     if !webSources.isEmpty {
@@ -817,6 +1020,7 @@ import SwiftUI
             .toolbar { Button("Luk") { dismiss() } }
             .onAppear {
                 snapshot = (try? AgentMemory.Store(botID: bot.id).load()) ?? AgentMemory.Snapshot()
+                knowledgeBook = try? AgentPrivateKnowledgeStore(owner: bot.id).read()
             }
         }
     }

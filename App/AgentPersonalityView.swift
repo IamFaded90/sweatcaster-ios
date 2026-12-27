@@ -21,6 +21,11 @@ import PhotosUI
                     TextField("Dine ønsker til måden at tale på", text: $settings.detail, axis: .vertical).lineLimit(3...7)
                     Text("Fx ‘Svar kort og sig din mening.’").font(.caption).foregroundStyle(.secondary)
                     Toggle("Vis en genvej til sidste samtaleemne", isOn: $settings.followUp)
+                    // Plan 11 Chat (Hold D, H6): ærlig tekst — followUp
+                    // har INGEN effekt på prompten eller svarene; den
+                    // styrer kun genvejsknappen over skrivefeltet.
+                    Text("Genvejen ændrer ikke, hvad \(bot.name) svarer. Den viser kun en knap over skrivefeltet i chatten, så du kan fortsætte sidste emne.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }.museRowSurface()
                 Section("Hukommelse") {
                     MuseRoute("Viden til denne agent", icon: "books.vertical") { AgentPrivateKnowledgeView(bot: bot) }
@@ -41,7 +46,24 @@ import PhotosUI
                 .onAppear { if !loaded { settings = AgentPersonality.load(bot.id); loaded = true } }
                 .onChange(of: settings) { _, value in
                     guard loaded else { return }
-                    do { try AgentPersonality.save(value, bot: bot.id); notice = nil } catch { notice = "Dine ønsker kunne ikke gemmes." }
+                    do {
+                        // Plan 11 Chat (Hold D, H4): stilen her er det
+                        // SAMME tonevalg som i svarindstillingerne —
+                        // skriv det igennem til AgentBehaviorSettings,
+                        // så de to systemer ikke kan modsige hinanden
+                        // i prompten. Kun tonefeltet røres dér. Begge
+                        // værdier kodes, før noget skrives (samme
+                        // kod-først-mønster som AgentPersonality.saveStyle),
+                        // så en fejl ikke efterlader lagrene uenige.
+                        var behavior = AgentBehaviorSettings.load(bot.id)
+                        let tone = AgentPersonality.behaviorTone(for: value.style)
+                        let behaviorChanged = behavior.tone != tone
+                        if behaviorChanged { behavior.tone = tone }
+                        _ = try JSONEncoder().encode(value)
+                        if behaviorChanged { _ = try JSONEncoder().encode(behavior) }
+                        try AgentPersonality.save(value, bot: bot.id); notice = nil
+                        if behaviorChanged { try behavior.save(bot.id) }
+                    } catch { notice = "Dine ønsker kunne ikke gemmes." }
                 }
         }
     }
@@ -63,7 +85,11 @@ extension AgentPhoneChat {
     }
 }
 
-private struct AgentPrivateKnowledgeStore {
+// Plan 11 Chat (Hold D): ikke længere private — den samlede
+// hukommelsesflade (AgentMemoryView) og den almindelige chats
+// prompt-pakning (AgentChatSending) genbruger PRÆCIS dette lager og
+// denne redigeringsvisning i stedet for at bygge parallelle veje.
+struct AgentPrivateKnowledgeStore {
     let owner: UUID
     private var root: URL {
         .applicationSupportDirectory.appending(path: "FadedAI", directoryHint: .isDirectory)
@@ -87,7 +113,7 @@ private struct AgentPrivateKnowledgeStore {
     }
 }
 
-@MainActor private struct AgentPrivateKnowledgeView: View {
+@MainActor struct AgentPrivateKnowledgeView: View {
     private struct Draft: Identifiable {
         let id = UUID()
         var entry: AgentPrivateKnowledge.Entry
@@ -103,7 +129,7 @@ private struct AgentPrivateKnowledgeStore {
     var body: some View {
         Form {
             Section {
-                Text("Noter bruges kun i privat chat på iPhone. De deles ikke.")
+                Text("Noter bruges i privat chat på iPhone og i almindelig chat på iPhone, når et nøgleord matcher. De sendes ikke til PC eller AI på nettet og deles ikke.")
                 Text("Adskil nøgleord med komma. Et match aktiverer noten.")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let error { FadedDetailText(error) }
