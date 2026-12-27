@@ -163,12 +163,19 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         return (media.playerState == .playing) == isPlaying
     }
 
-    func inspectTV(token: UUID? = nil) {
+    func inspectTV(token: UUID? = nil, useCurrent: Bool = false) {
         let prior = lastReceiver?.attempt == attemptID ? lastReceiver?.target : nil
-        let candidate = prior ?? receiverTarget
+        // An Island URL is a navigation hint, never a command. An old link
+        // cannot pin the current receiver to a previous movie.
+        let live = receiverTarget
+        let candidate = (useCurrent || token != nil) ? live : (prior ?? live)
         screenLockRead = UUID()
         returnAttempt = attemptID
-        returnToken = token ?? prior?.token ?? sentAttempt ?? candidate?.token
+        let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus
+        let tags = media?.mediaInformation?.customData as? [String: String]
+        let bufferingToken = media?.playerState == .buffering
+            ? tags?["fadedaiAttempt"].flatMap(UUID.init(uuidString:)) : nil
+        returnToken = candidate?.token ?? bufferingToken ?? sentAttempt ?? prior?.token
         expectedReturn = candidate
         returnTime = nil
         returnPosition = nil
@@ -210,9 +217,24 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         let initial = expectedReturn ?? receiverTarget
         let attempt = attemptID
         Task { @MainActor [weak self] in
-            let ok: Bool
-            do { try await FilmStatusCheck().verify(client); ok = true }
-            catch { ok = false }
+            var ok = false
+            var bufferedID = client.mediaStatus?.mediaSessionID
+            for delay in [0, 1, 2, 4] {
+                do {
+                    if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+                    guard self?.returnRequest == request, self?.castInBackground == false,
+                          self?.attemptID == attempt, manager.currentCastSession === session,
+                          session.remoteMediaClient === client else { break }
+                    try await FilmStatusCheck().verify(client)
+                } catch { break }
+                guard let owner = self, owner.returnRequest == request,
+                      owner.attemptID == attempt, !owner.castInBackground,
+                      manager.currentCastSession === session, session.remoteMediaClient === client,
+                      let status = client.mediaStatus else { break }
+                if let bufferedID, bufferedID > 0, status.mediaSessionID != bufferedID { break }
+                if status.mediaSessionID > 0 { bufferedID = status.mediaSessionID }
+                if status.playerState != .buffering { ok = true; break }
+            }
             guard let self, self.attemptID == attempt, self.observingReturn,
                   self.returnRequest == request, !self.castInBackground else { return }
             self.returnRequest = nil
@@ -240,6 +262,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
                   let position = CastResumePoint.confirmedTime(frame.position, duration: info.streamDuration)
             else { self.returnUnavailable(); return }
 
+            self.returnToken = target.token
             self.expectedReturn = target
             self.lastReceiver = (self.attemptID, target)
             self.returnTime = .now
@@ -324,7 +347,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         guard !castInBackground, pendingAutoCast == nil else { return }
         screenLockRead = UUID()
         if observingReturn {
-            inspectTV(token: returnToken)
+            inspectTV()
         } else if lastReceiver?.attempt == attemptID || sentAttempt == attemptID || receiverTarget != nil {
             inspectTV()
         } else if pendingAutoCast == nil && retryTarget == nil {
@@ -430,7 +453,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
 
     func retryCast() {
         if observingReturn {
-            inspectTV(token: returnToken)
+            inspectTV(useCurrent: true)
             return
         }
         resetReceiverProbes()

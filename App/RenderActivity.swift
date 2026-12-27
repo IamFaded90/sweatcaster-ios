@@ -1,4 +1,5 @@
 import ActivityKit
+import AVFAudio
 import CastBrowserFeature
 import CoreMLLLM
 import CryptoKit
@@ -69,6 +70,7 @@ private struct SurfaceWork: Equatable {
 
     private struct Revision: Equatable {
         let sampleRevision: Bool
+        let songUnavailable: Bool
         let figure: String
         let pc: String
         let enabled: Bool
@@ -79,7 +81,7 @@ private struct SurfaceWork: Equatable {
     var body: some View {
         let work = enabled ? currentWork : nil
         // Progress from an unrelated PC job must not renew a stale phone or Cast sample.
-        let revision = Revision(sampleRevision: sampleRevision, figure: work?.figure ?? selectedFigure,
+        let revision = Revision(sampleRevision: sampleRevision, songUnavailable: session.pcStatusUnavailable, figure: work?.figure ?? selectedFigure,
                                 pc: work == nil ? pcRevision : (work?.paired == true ? pairing ?? "" : ""),
                                 enabled: enabled, phase: phase, work: work)
         let expiry = enabled && phase == .active ? LiveObservation.nextExpiry(
@@ -328,6 +330,17 @@ private struct SurfaceWork: Equatable {
                 await activity.end(nil, dismissalPolicy: .immediate)
                 continue
             }
+            // Preserve only this paired song's last observation. Never start a
+            // replacement activity or advance its timestamp after a failed poll.
+            if key == nil, pairingKey != nil, activity.content.state.surface == .song,
+               let id = activity.content.state.songJobID,
+               SongStudioSession.shared.pcStatusUnavailable,
+               SongStudioSession.shared.catalog?.jobs.contains(where: { $0.id == id && !$0.finished }) == true {
+                if activity.activityState == .active {
+                    await activity.update(ActivityContent(state: activity.content.state, staleDate: .now))
+                }
+                continue
+            }
             if surface == nil, !snapshot.connected, pairingKey != nil,
                activity.attributes.kind != nil || activity.content.state.surface == .song {
                 if activity.activityState == .active {
@@ -433,9 +446,11 @@ private struct SurfaceWork: Equatable {
     }
 
     private func confirmedSong(_ id: UUID, source: String?, current: String?) -> Bool {
+        guard let file = SongLibrary().localURL(SongLibrary.trackID(id)),
+              FileManager.default.isReadableFile(atPath: file.path),
+              let audio = try? AVAudioFile(forReading: file), audio.length > 0 else { return false }
         guard let source else {
             return PhoneSongStudio.shared.songs.contains { $0.id == id && $0.state == "completed" }
-                && SongLibrary().localURL(SongLibrary.trackID(id)) != nil
         }
         let session = SongStudioSession.shared
         guard source == current, !session.pcStatusUnavailable, let stamp = session.lastPCUpdate,
