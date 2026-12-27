@@ -23,6 +23,27 @@ Commits i runden på grenen `muse/video` (oven på base `07fbee5ba455715f52304fc
 3. `644fb0846e3fa8a6da9306fd68e6825d05c5dcff` — V2: Veo i »Gemte videoer«, favoritter, Gem i Fotos, ærlige gem/del-tekster
 4. Selvkritik-rettelser (HEAD): kamera-preset match/fjern kun som selvstændig sætning, »Gem eller del video« → »Del video« på de sidste tre ShareLinks, endelig dokumentation. Commit-besked: »Plan 11 Runde 05: selvkritik-rettelser — kamera-sætningsform, ærlig ShareLink-tekst, endelig dokumentation«.
 
+## Runde 05B (oven på `b3a957f7907648ea722565aaafda51af683066e4`)
+
+Runde 05B bygger: projektbibliotek med kilde-typede poster, GamingClips
+som 4. kilde, duplikering pr. type og Fortsæt, hvor metadata findes;
+kø/status-sektion i `.jobs` over delte stores; Lumi-continue-kalder med
+»Forlæng videoen« (kun private jobs) og sessions-storyboardet »Denne
+session«; editor-versioner (`savedAt`/`restoreRevision(at:)`),
+chat-plan-autosave og ægte kladde-autosave via ny VideoEditorKit-callback;
+samt ægte montage-crossfade og `GamingMontage.shared`. Detaljer i 05
+(nyt afsnit »Runde 05B«), reduceret Codex-liste i 08, nye scores i 09 og
+selvkritik over 05B i 11.
+
+Commits i Runde 05B på grenen `muse/video`:
+
+5. `52923801a5bb3adda20e97cd67bc78acd292791c` — Runde 05B-kode: projektbibliotek + kø/status, Lumi-continue + sessions-storyboard, editor-versioner + autosave (inkl. VideoEditorKit-callback), montage-crossfade + delt instans. Alt implementeret + statisk kontrolleret; intet kompileret eller enhedstestet.
+6. Dokumentations-committen for Runde 05B — det efterfølgende commit oven på kode-committen ovenfor: opdaterede 05, 08, 09, 11 og denne README. (Dens eget sha kan af natur ikke stå her; den identificeres som committen umiddelbart efter `52923801a5bb3adda20e97cd67bc78acd292791c` på grenen.)
+
 Status-betegnelser brugt overalt: **Verificeret i kode** (læst i træet `~/workspace/fadedai-plan11/`),
 **Statisk kontrolleret** (implementeret, ikke enhedstestet), **Ikke testet** (kræver fysisk iPhone/PC).
 Intet i denne runde er enhedstestet.
+
+Runde 05B-status, ærligt: alt fra 05B er **implementeret + statisk
+kontrolleret**. Intet fra 05B er kompileret eller enhedstestet, og intet
+er testet på en fysisk iPhone.
