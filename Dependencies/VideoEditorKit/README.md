@@ -170,6 +170,21 @@ save contract. Hosts should rely on `onSavedVideo` for persisted edits.
 `onDismissed` is optional and should only be provided when the host needs to
 react to closure.
 
+### FadedAI local change — draft autosave (decision note, 2026-12-27)
+
+This vendored copy deliberately adds one callback that upstream does not
+have: `VideoEditorCallbacks.onEditingConfigurationChanged` (Plan 11,
+round 05B, added at the FadedAI user's request for autosave). The editor
+emits the current `VideoEditingConfiguration` whenever its internal
+editing-configuration revision changes, so the host can persist an
+*unrendered draft* and resume it when the editor is reopened.
+
+This is a conscious FadedAI decision, not an upstream contract change:
+the draft callback never renders or saves a video, and `onSavedVideo`
+remains the only *rendered* save. `onSaveStateChanged` remains absent;
+hosts must not treat the draft callback as a saved video. The callback is
+optional (`nil` by default), so existing hosts are unaffected.
+
 ## Sessions
 
 Use `VideoEditorSession` when reopening saved projects or resolving the source

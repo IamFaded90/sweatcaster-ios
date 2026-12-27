@@ -91,6 +91,7 @@ struct VeoCloudJob: Codable, Identifiable {
 @MainActor struct VeoCloudVideo: View {
     let api: LiveAPI?
     var initialPrompt = ""
+    var initialModel = ""
     @ObservedObject private var account = ComposioCloudAccount.shared
     @ObservedObject private var library = VeoCloudLibrary.shared
     @Environment(\.scenePhase) private var phase
@@ -264,7 +265,10 @@ struct VeoCloudJob: Codable, Identifiable {
                 models = try await Self.allModels(client, discovery: search)
             }
             catalogRead = true
-            if !models.contains(model) { model = models.first(where: { $0.contains("fast") }) ?? models.first ?? "" }
+            if !models.contains(model) {
+                model = models.contains(initialModel) ? initialModel
+                    : models.first(where: { $0.contains("fast") }) ?? models.first ?? ""
+            }
             notice = models.isEmpty ? "Denne forbindelse viser ingen Veo-modeller. Google lukkede Veo 3.1 Preview i Gemini API den 22. oktober 2026. Du kan bruge samme beskrivelse i dit PC-studie." : nil
         } catch {
             if !Task.isCancelled {

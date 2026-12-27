@@ -15,3 +15,14 @@ unlocked. No watermark is configured.
 
 The existing iOS-only package tests are preserved. Windows Swift syntax checks
 are not an Apple SDK compilation or a substitute for device export tests.
+
+Draft autosave (2026-12-27, Plan 11 round 05B, at the user's request for
+autosave): VideoEditorCallbacks gained an optional
+`onEditingConfigurationChanged` callback, emitted from VideoEditorView's
+existing editing-configuration change signal with the current
+VideoEditingConfiguration, and forwarded through VideoEditorView's
+convenience initializers (default nil). The host uses it to persist
+unrendered drafts and resume them on reopen; `onSavedVideo` remains the
+only rendered save and `onSaveStateChanged` remains absent. README's
+Save Behavior section and the AGENTS.md autosave line were updated in
+the same change.

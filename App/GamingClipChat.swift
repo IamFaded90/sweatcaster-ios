@@ -1,4 +1,5 @@
 import AVKit
+import Combine
 import SwiftUI
 
 struct GamingClipChat: View {
@@ -135,6 +136,11 @@ struct GamingClipChat: View {
                   range.duration.seconds >= 0.1, !Task.isCancelled else { return }
             clipFrameRate = (try? await track.load(.nominalFrameRate)) ?? 0
             sourceRange = range
+            // Plan 11 (05B): gendan den autosavede chat-plan som startplan
+            // i stedet for en tom plan, når chatten åbnes igen.
+            if editor.plan == nil, let savedPlan = clip.chatPlan {
+                editor.restoreChatPlan(savedPlan, duration: range.duration.seconds)
+            }
             if showSound && editor.plan == nil && !editor.busy {
                 editor.trim(from: 0, to: range.duration.seconds, duration: range.duration.seconds, mix: audio.mix)
             }
@@ -168,6 +174,13 @@ struct GamingClipChat: View {
             }
         }
         .onChange(of: audio.mix) { _, value in editor.updateAudio(value) }
+        // Plan 11 (05B): autosave af chat-planen på klippet, debounced
+        // ca. 1 sekund, så planen overlever lukning af chatten.
+        // GamingAudioMix-musikvalget er en separat type og autosaves
+        // bevidst ikke her (se BYGGELOG 05B).
+        .onReceive(editor.$plan.debounce(for: .seconds(1), scheduler: RunLoop.main)) { newPlan in
+            Task { await GamingClipLibrary.shared.setChatPlan(newPlan, for: clip) }
+        }
         .onChange(of: showSound) { _, _ in
             pauseClipPlayback()
             audio.stopPreview()

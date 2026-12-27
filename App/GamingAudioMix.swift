@@ -21,11 +21,28 @@ struct GamingAudioMix: Equatable {
 enum GamingAudioComposer {
     /// Distinct tracks keep game audio, music and extra voice independently adjustable.
     static func apply(_ mix: GamingAudioMix, to composition: AVMutableComposition,
-                      gameTracks: [AVCompositionTrack], duration: CMTime) async throws -> AVAudioMix {
+                      gameTracks: [AVCompositionTrack], duration: CMTime,
+                      transitions: [CMTimeRange] = []) async throws -> AVAudioMix {
         try mix.validate()
-        var parameters = gameTracks.map { track in
+        var parameters = gameTracks.enumerated().map { trackIndex, track in
             let p = AVMutableAudioMixInputParameters(track: track)
             p.setVolume(mix.gameVolume, at: .zero)
+            // Runde 05B: crossfade-ramps på spill-lyden. transitions har ét vindue pr.
+            // klipgrænse i rækkefølge (nul-varighed = hårdt klip), så grænse i ramper
+            // ned på spor i % 2 (udgående) og op på spor (i + 1) % 2 (indgående).
+            // Kun ved præcis to spill-spor; ellers (og ved tom transitions) uændret.
+            if gameTracks.count == 2 {
+                for (boundary, window) in transitions.enumerated() where window.duration.seconds > 0 {
+                    if boundary % 2 == trackIndex {
+                        p.setVolumeRamp(fromStartVolume: mix.gameVolume, toEndVolume: 0, timeRange: window)
+                        // Tilbage til fuld styrke ved vinduets slut, så næste klip på
+                        // samme spor ikke arver 0, hvis dets grænse er et hårdt klip.
+                        p.setVolume(mix.gameVolume, at: window.end)
+                    } else {
+                        p.setVolumeRamp(fromStartVolume: 0, toEndVolume: mix.gameVolume, timeRange: window)
+                    }
+                }
+            }
             return p
         }
         for (file, start, length, gain, fade) in [
