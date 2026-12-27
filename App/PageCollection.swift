@@ -1,3 +1,6 @@
+import CryptoKit
+import ImageIO
+import UIKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -128,7 +131,8 @@ actor PageCollectionFiles {
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         return try Data(contentsOf: file)
     }
-    func remove(_ id: UUID) throws {
+    func remove(_ id: UUID) async throws {
+        try? await CardCatalog.shared.clear(id)
         let url = try location(id)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
@@ -151,6 +155,7 @@ actor PageCollectionFiles {
     @State private var issue: String?
     @State private var query = ""
     @State private var selectedSet = ""
+    @State private var imageRevision = 0
     @State private var selected: PageCSV.Entry?
     @ScaledMetric private var width: CGFloat = 142
 
@@ -160,7 +165,7 @@ actor PageCollectionFiles {
             if busy { ProgressView() }
             if let items = preview ?? current {
                 if layout.style == .pixel {
-                    Text("Pixelmønstre · ikke kortfotos").font(.caption).foregroundStyle(palette.secondary)
+                    Text("Tryk på et kort for at vælge billede").font(.caption).foregroundStyle(palette.secondary)
                 }
                 if preview != nil {
                     Label("Forhåndsvisning · ikke gemt", systemImage: "eye").font(.headline)
@@ -242,6 +247,10 @@ actor PageCollectionFiles {
             NavigationStack {
                 List {
                     if let items = preview ?? current {
+                        if preview == nil {
+                            CardImagePicker(input: CardLookup(item, headers: items.headers, page: page.instanceID),
+                                            page: page.instanceID, revision: $imageRevision)
+                        }
                         ForEach(items.headers.indices, id: \.self) { i in
                             VStack(alignment: .leading) {
                                 Text(verbatim: items.headers[i]).font(.caption).foregroundStyle(palette.cyan)
@@ -289,31 +298,294 @@ actor PageCollectionFiles {
     private func tile(_ item: PageCSV.Entry) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .topTrailing) {
-                if layout.style == .pixel {
-                    // Decorative mosaic from the name, never a purported card scan.
-                    let seed = item.name.utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }
-                    Canvas { context, size in
-                        let step = floor(min(size.width / 11, size.height / 9))
-                        for y in 0..<7 {
-                            for x in 0..<4 where (seed >> (y * 4 + x)) & 1 == 1 || x == 3 && y == 3 {
-                                for col in Set([x, 6 - x]) {
-                                    let rect = CGRect(x: floor(size.width / 2) + (CGFloat(col) - 3.5) * step,
-                                                      y: step * CGFloat(y + 1), width: step, height: step)
-                                    context.fill(Path(rect), with: .color(y < 3 ? .cyan : .mint))
-                                }
-                            }
-                        }
-                    }.frame(height: 90).background(Color.indigo.opacity(0.35)).accessibilityHidden(true)
+                if preview == nil, let current {
+                    let lookup = CardLookup(item, headers: current.headers, page: page.instanceID)
+                    CatalogFace(key: lookup.key, page: page.instanceID, revision: imageRevision)
+                        .padding(.top, 22)
+                } else {
+                    Text("Forhåndsvisning").font(.caption).frame(maxWidth: .infinity, minHeight: 65)
                 }
                 Text("×\(item.quantity)").font(.caption.bold().monospaced()).padding(4)
                     .background(palette.raised, in: .capsule)
             }
-            Text(verbatim: item.name).font(.headline).lineLimit(2)
+            Text(verbatim: item.name).font(layout.style == .pixel ? .headline.monospaced() : .headline).lineLimit(2)
             Text(verbatim: [item.setName, item.number].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(palette.secondary).lineLimit(2)
             Text(verbatim: item.price.isEmpty ? "Pris ukendt" : item.price + (item.currency.isEmpty ? " · valuta ikke særskilt angivet" : " " + item.currency))
                 .font(.caption.bold()).foregroundStyle(palette.cyan)
         }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
             .background(palette.card, in: RoundedRectangle(cornerRadius: layout.style == .pixel ? 6 : 16))
+            .overlay {
+                if layout.style == .pixel {
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(palette.cyan.opacity(0.35), lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+private struct CardLookup: Sendable {
+    let key: String
+    let language: String
+    let setID: String
+    let setName: String
+    let number: String
+    let variant: String
+    init(_ item: PageCSV.Entry, headers: [String], page: UUID) {
+        func field(_ names: String...) -> String {
+            guard let index = headers.firstIndex(where: { names.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }) else { return "" }
+            return item.fields[index].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let raw = field("language", "card language").lowercased()
+        switch raw {
+        case "en","english","engelsk","eng": language = "en"
+        case "ja","jp","jpn","japanese","japansk","日本語": language = "ja"
+        default: language = raw.isEmpty ? "" : "unsupported"
+        }
+        setID = field("tcgdex set id","set id")
+        setName = item.setName
+        number = item.number
+        variant = field("variance","variant","finish")
+        // Identical imported rows can share a selection. The hash never leaves the device.
+        let bytes = (try? JSONEncoder().encode([page.uuidString] + headers + item.fields)) ?? Data(UUID().uuidString.utf8)
+        key = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+private struct CatalogChoice: Codable, Sendable {
+    let id: String
+    let name: String
+    let language: String
+    let source: String
+    let referenceOnly: Bool
+}
+
+private final class BlockCatalogRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URL,
+                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+
+private actor CardCatalog {
+    static let shared = CardCatalog()
+    private struct Series: Decodable { let id: String; let name: String }
+    private struct Card: Decodable {
+        let id: String
+        let localId: String
+        let name: String
+        let set: Series
+        let image: String?
+        let variants: [String: Bool]?
+    }
+    enum Failure: LocalizedError {
+        case identity, image, limit
+        var errorDescription: String? {
+            switch self {
+            case .identity: "Sprog, sæt og kortnummer giver ikke ét sikkert match."
+            case .image: "Intet verificeret billede i kataloget."
+            case .limit: "Svaret er for stort eller har et ukendt format."
+            }
+        }
+    }
+    private let network: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 7
+        config.timeoutIntervalForResource = 12
+        return URLSession(configuration: config, delegate: BlockCatalogRedirect(), delegateQueue: nil)
+    }()
+
+    private func fetch(_ address: String, image: Bool = false) async throws -> Data {
+        guard let url = URL(string: address), url.scheme == "https",
+              url.host == (image ? "assets.tcgdex.net" : "api.tcgdex.net"),
+              url.user == nil, url.password == nil, url.port == nil,
+              url.query == nil, url.fragment == nil else { throw Failure.identity }
+        let (bytes, response) = try await network.bytes(from: url)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.url == url, http.mimeType == (image ? "image/png" : "application/json") else {
+            throw image ? Failure.image : Failure.identity
+        }
+        let limit = image ? 1_000_000 : 600_000
+        guard response.expectedContentLength <= limit else { throw Failure.limit }
+        var result = Data()
+        for try await byte in bytes {
+            guard result.count < limit else { throw Failure.limit }
+            result.append(byte)
+        }
+        return result
+    }
+
+    func lookup(_ input: CardLookup, language: String) async throws -> (CatalogChoice, Data) {
+        guard ["en","ja"].contains(language), input.language.isEmpty || input.language == language,
+              input.number.range(of: #"^[A-Za-z0-9-]{1,14}$"#, options: .regularExpression) != nil,
+              !input.setID.isEmpty || !input.setName.isEmpty else { throw Failure.identity }
+        let api = "https://api.tcgdex.net/v2/" + language + "/sets"
+        // Resolve names on device, never place the CSV's set, name or notes in a URL.
+        let series = try JSONDecoder().decode([Series].self, from: try await fetch(api))
+        let matches = series.filter {
+            input.setID.isEmpty ? $0.name.caseInsensitiveCompare(input.setName) == .orderedSame :
+                $0.id.caseInsensitiveCompare(input.setID) == .orderedSame
+        }
+        guard matches.count == 1, let match = matches.first,
+              input.setName.isEmpty || match.name.caseInsensitiveCompare(input.setName) == .orderedSame,
+              match.id.range(of: #"^[A-Za-z0-9._-]{1,32}$"#, options: .regularExpression) != nil,
+              match.id != ".", match.id != ".." else { throw Failure.identity }
+        let path = api + "/" + match.id + "/" + input.number
+        let card = try JSONDecoder().decode(Card.self, from: try await fetch(path))
+        guard card.set.id == match.id, card.localId == input.number,
+              card.id == match.id + "-" + input.number else { throw Failure.identity }
+        guard let base = card.image, base.hasPrefix("https://assets.tcgdex.net/" + language + "/"),
+              base.hasSuffix("/" + match.id + "/" + input.number), !base.contains("..") else { throw Failure.image }
+        let source = base + "/low.png"
+        let data = try await fetch(source, image: true)
+        guard data.starts(with: [137,80,78,71,13,10,26,10]),
+              let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) == 1,
+              let info = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
+              let w = info[kCGImagePropertyPixelWidth as String] as? Int,
+              let h = info[kCGImagePropertyPixelHeight as String] as? Int,
+              (1...1024).contains(w), (1...1024).contains(h),
+              CGImageSourceCreateImageAtIndex(src, 0, nil) != nil else { throw Failure.image }
+        let normalOnly = card.variants?.filter { $0.value }.map { $0.key } == ["normal"]
+        let reference = !normalOnly || input.variant.lowercased() != "normal"
+        return (CatalogChoice(id: card.id, name: card.name, language: language, source: source,
+                              referenceOnly: reference), data)
+    }
+
+    private func folder(_ page: UUID) throws -> URL {
+        var url = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                              appropriateFor: nil, create: true)
+            .appendingPathComponent("PagesArt").appendingPathComponent(page.uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try url.setResourceValues(flags)
+        return url
+    }
+    func clear(_ page: UUID) throws {
+        let path = try folder(page)
+        if let cacheDir = try? cache() {
+            for key in try FileManager.default.contentsOfDirectory(atPath: path.path) where key.count == 64 {
+                try? FileManager.default.removeItem(at: cacheDir.appendingPathComponent(key))
+            }
+        }
+        try FileManager.default.removeItem(at: path)
+    }
+    private func cache() throws -> URL {
+        let dir = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("PagesArt")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    func saved(_ key: String, page: UUID) throws -> (CatalogChoice, Data?)? {
+        let file = try folder(page).appendingPathComponent(key)
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        let choice = try JSONDecoder().decode(CatalogChoice.self, from: Data(contentsOf: file))
+        return (choice, try? Data(contentsOf: cache().appendingPathComponent(key)))
+    }
+    func keep(_ choice: CatalogChoice, data: Data, key: String, page: UUID) throws {
+        let dir = try cache()
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])
+        // At most 32 images, each at most 1 MB. Keep the mapping when evicted.
+        if files.count >= 32 {
+            let dated = try files.map { ($0, try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) }
+            for file in dated.sorted(by: { $0.1 < $1.1 }).prefix(files.count - 31) {
+                try FileManager.default.removeItem(at: file.0)
+            }
+        }
+        try data.write(to: dir.appendingPathComponent(key), options: [.atomic, .completeFileProtection])
+        try JSONEncoder().encode(choice).write(to: folder(page).appendingPathComponent(key), options: [.atomic, .completeFileProtection])
+    }
+}
+
+@MainActor private struct CatalogFace: View {
+    let key: String
+    let page: UUID
+    let revision: Int
+    @State private var cached: (CatalogChoice, Data?)?
+    var body: some View {
+        VStack {
+            if let cached, let bytes = cached.1, let art = UIImage(data: bytes) {
+                Image(uiImage: art).resizable().scaledToFit().frame(height: 154)
+                    .accessibilityLabel(cached.0.name)
+                Text(cached.0.referenceOnly ? "Variant ubekræftet" : "TCGdex").font(.caption2)
+            } else {
+                Image(systemName: "photo").font(.title2).accessibilityHidden(true)
+                Text(cached == nil ? "Intet billede" : "Ikke gemt offline").font(.caption)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 90)
+        .task(id: String(revision) + key) {
+            cached = nil
+            let result = try? await CardCatalog.shared.saved(key, page: page)
+            if !Task.isCancelled { cached = result }
+        }
+        .id(key)
+    }
+}
+
+@MainActor private struct CardImagePicker: View {
+    let input: CardLookup
+    let page: UUID
+    @Binding var revision: Int
+    @State private var language = ""
+    @State private var candidate: (CatalogChoice, Data)?
+    @State private var previous: CatalogChoice?
+    @State private var note: String?
+    @State private var busy = false
+    var body: some View {
+        Section("Kortbillede") {
+            if let previous {
+                CatalogFace(key: input.key, page: page, revision: revision)
+                Text("TCGdex · \(previous.id) · \(previous.language)").font(.caption)
+                Text(verbatim: previous.source).font(.caption2).textSelection(.enabled)
+            }
+            if input.language.isEmpty {
+                Picker("Kortets sprog", selection: $language) {
+                    Text("Vælg").tag("")
+                    Text("Engelsk").tag("en")
+                    Text("Japansk").tag("ja")
+                }.disabled(busy).onChange(of: language) { _, _ in candidate = nil; note = nil }
+            }
+            if input.language == "unsupported" || input.number.isEmpty || (input.setName.isEmpty && input.setID.isEmpty) {
+                Text("Intet sikkert opslag. Kræver sæt, nummer og engelsk eller japansk sprog.")
+            } else {
+                Text("Kun sprog, katalogets sæt-ID og kortnummer bruges til opslag hos TCGdex.").font(.caption)
+                Button("Find billede hos TCGdex", systemImage: "photo.badge.magnifyingglass") {
+                    let chosen = input.language.isEmpty ? language : input.language
+                    busy = true; note = nil; candidate = nil
+                    Task {
+                        defer { busy = false }
+                        do { candidate = try await CardCatalog.shared.lookup(input, language: chosen) }
+                        catch { note = (error as? CardCatalog.Failure)?.errorDescription ?? "Opslag mislykkedes. Tjek forbindelsen og prøv igen." }
+                    }
+                }.disabled(busy || (input.language.isEmpty && language.isEmpty))
+            }
+            if busy { ProgressView() }
+            if let candidate, let image = UIImage(data: candidate.1) {
+                Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 300)
+                Text(verbatim: candidate.0.name + " · " + candidate.0.id)
+                if candidate.0.referenceOnly {
+                    Text("Katalogeksempel. Det præcise variantbillede er ikke bekræftet.").font(.footnote)
+                }
+                Button(candidate.0.referenceOnly ? "Gem som reference" : "Brug dette billede") {
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do {
+                            try await CardCatalog.shared.keep(candidate.0, data: candidate.1, key: input.key, page: page)
+                            previous = candidate.0; revision += 1; self.candidate = nil
+                        } catch { note = "Kunne ikke gemme billedet lokalt." }
+                    }
+                }.disabled(busy)
+            }
+            if let note { Text(note).font(.footnote) }
+        }
+        .task {
+            let saved = try? await CardCatalog.shared.saved(input.key, page: page)
+            previous = saved?.0
+        }
     }
 }
