@@ -2,6 +2,34 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
+/// Plan 11 Runde 06 (Fase 2): målt spilletid som kort dansk tekst.
+/// Genbruges af spilkort, detaljevisning og Arkadeindstillinger (samme fil).
+/// Eksempler: 45 -> "45 min", 3600 -> "1 t", 8100 -> "2 t 15 min".
+private func arcadePlayTimeText(_ seconds: Int) -> String {
+    let minutes = max(0, seconds) / 60
+    guard minutes >= 60 else { return "\(minutes) min" }
+    let hours = minutes / 60
+    let rest = minutes % 60
+    return rest == 0 ? "\(hours) t" : "\(hours) t \(rest) min"
+}
+
+/// Plan 11 Runde 06 (Fase 2): hver konsol sin egen accentfarve.
+/// Bruges kun som gradient-tint på ikke-valgte konsolkort; valgt-tilstand
+/// (iris-kant + flueben) og resten af paletten er uændrede.
+private extension ArcadeConsole {
+    var accent: Color {
+        switch self {
+        case .gameBoy: Color(red: 0.45, green: 0.65, blue: 0.35)
+        case .gameBoyColor: Color(red: 0.57, green: 0.46, blue: 0.83)
+        case .gameBoyAdvance: Color(red: 0.42, green: 0.36, blue: 0.78)
+        case .nes: Color(red: 0.82, green: 0.31, blue: 0.43)
+        case .snes: Color(red: 0.62, green: 0.55, blue: 0.85)
+        case .n64: Color(red: 0.30, green: 0.50, blue: 0.85)
+        case .ds: Color(red: 0.45, green: 0.70, blue: 0.80)
+        }
+    }
+}
+
 /// Runde D (06D): en import, der afventer svar om mulig dublet.
 private struct PendingImport: Identifiable {
     let url: URL
@@ -27,6 +55,8 @@ struct ArcadeView: View {
     @AppStorage("fadedai.arcade.favoritesOnly") private var favoritesOnly = false
     @State private var selectedConsole: ArcadeConsole?
     @State private var showCredits = false
+    @State private var showSettings = false
+    @State private var showAssistant = false
     @State private var loadingLibrary = true
     @State private var missingGame: ArcadeGame?
     @State private var deletingGame: ArcadeGame?
@@ -87,6 +117,7 @@ struct ArcadeView: View {
             .navigationBarBackButtonHidden(true).toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Tilbage", systemImage: "chevron.left", action: onBack) }
+                ToolbarItem(placement: .topBarTrailing) { Button("Arkadeindstillinger", systemImage: "gearshape") { showSettings = true } }
                 ToolbarItem(placement: .topBarTrailing) { Button("Om Arkade", systemImage: "info.circle") { showCredits = true } }
             }
         }
@@ -155,6 +186,18 @@ struct ArcadeView: View {
         }
         .sheet(isPresented: $showBrowser) { ArcadeBrowser() }
         .sheet(isPresented: $showCredits) { ArcadeCredits() }
+        .sheet(isPresented: $showSettings) { ArcadeSettingsView() }
+        .sheet(isPresented: $showAssistant) {
+            ArcadeAssistantView(games: library.games, onPlay: { game in
+                showAssistant = false
+                play(game)
+            }, onApplyFilter: { console, onlyFavorites, search in
+                selectedConsole = console
+                favoritesOnly = onlyFavorites
+                query = search
+                showAssistant = false
+            })
+        }
         .sheet(item: $details, onDismiss: {
             if let game = playAfterDetails {
                 playAfterDetails = nil
@@ -166,7 +209,9 @@ struct ArcadeView: View {
                 details = nil
             }
         }
-        .fullScreenCover(item: $playing) { game in ArcadePlaySession(game: game) { playing = nil } }
+        // Plan 11 Runde 06 (Fase 2): opdatér biblioteket, når et spil lukkes,
+        // så målt spilletid og nye gemte pladser er friske med det samme.
+        .fullScreenCover(item: $playing, onDismiss: { Task { await refreshLibrary() } }) { game in ArcadePlaySession(game: game) { playing = nil } }
     }
 
     @ViewBuilder private var arcadeHero: some View {
@@ -404,7 +449,10 @@ struct ArcadeView: View {
             .background {
                 outline.fill(palette.card)
                 outline.fill(RadialGradient(colors: [
-                    (selected || palette.isNormal ? palette.actionFill : palette.iris)
+                    // Plan 11 Runde 06 (Fase 2): ikke-valgte kort tintes med
+                    // konsollens egen accent i stedet for palette.iris.
+                    // Valgt-tilstand og Normal-tema er uændrede.
+                    (selected || palette.isNormal ? palette.actionFill : (console?.accent ?? palette.iris))
                         .opacity(selected ? 0.31 : 0.13), .clear
                 ], center: UnitPoint(x: 0.5, y: 0.25), startRadius: 4, endRadius: 85))
             }
@@ -465,6 +513,10 @@ struct ArcadeView: View {
                 .labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
                 .foregroundStyle(favoritesOnly ? palette.lime : palette.text)
                 .accessibilityAddTraits(favoritesOnly ? .isSelected : [])
+            Button { showAssistant = true } label: { Image(systemName: "sparkles") }
+                .labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
+                .foregroundStyle(palette.text)
+                .accessibilityLabel("Spørg Young YN")
         }
         .buttonStyle(.plain)
         .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 4)
@@ -480,6 +532,10 @@ struct ArcadeView: View {
                     Text(game.console.title).font(.caption).foregroundStyle(palette.secondary)
                     if let played = game.lastPlayed {
                         Text("Sidst spillet " + played.formatted(date: .abbreviated, time: .omitted))
+                            .font(.caption2).foregroundStyle(palette.secondary)
+                    }
+                    if game.playedSeconds >= 60 {
+                        Text("Spillet " + arcadePlayTimeText(game.playedSeconds))
                             .font(.caption2).foregroundStyle(palette.secondary)
                     }
                     if let identity = game.headerIdentity {
@@ -612,6 +668,274 @@ struct ArcadeView: View {
         loadingLibrary = library.games.isEmpty
         await library.refresh()
         loadingLibrary = false
+    }
+}
+
+/// Plan 11 Runde 06 (Fase 2): samlet indstillingsside til Arkaden.
+/// Samler — flytter ikke: det eksisterende konsol-profilkort på forsiden
+/// bliver, hvor det er. Her kan alle 7 konsollers profiler nås ét sted.
+@MainActor private struct ArcadeSettingsView: View {
+    @ObservedObject private var library = ArcadeLibrary.shared
+    @Environment(\.dismiss) private var dismiss
+    // Samme nøgle som favoritfilteret på forsiden — samme valg, to steder.
+    @AppStorage("fadedai.arcade.favoritesOnly") private var favoritesOnly = false
+    @State private var layouts: [ArcadeConsole: ArcadeControllerLayout] = [:]
+    @State private var storageText: String?
+    @State private var showLicenses = false
+
+    private var totalPlayedSeconds: Int { library.games.reduce(0) { $0 + $1.playedSeconds } }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Controllerprofiler") {
+                    ForEach(ArcadeConsole.allCases, id: \.self) { console in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(console.title).font(.subheadline.weight(.semibold))
+                            Picker("Controllerprofil til " + console.title, selection: Binding(
+                                get: { layouts[console] ?? ArcadeConsoleProfiles.layout(for: console) },
+                                set: { layout in
+                                    layouts[console] = layout
+                                    ArcadeConsoleProfiles.set(layout, for: console)
+                                }
+                            )) { ForEach(ArcadeControllerLayout.allCases) { Text($0.title).tag($0) } }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                            Button("Nulstil") {
+                                ArcadeConsoleProfiles.reset(console)
+                                layouts[console] = .standard
+                            }
+                            .frame(minHeight: 44)
+                        }
+                    }
+                    Text("Profilerne gælder eksterne controllere. Spillenes egne valg bevares.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }.museRowSurface()
+                Section("Bibliotek") {
+                    LabeledContent("Antal spil", value: "\(library.games.count)")
+                    LabeledContent("Samlet spilletid (målt)",
+                                   value: totalPlayedSeconds > 0 ? arcadePlayTimeText(totalPlayedSeconds) : "Måles fra næste spil")
+                    LabeledContent("Lagerforbrug (Arkade)", value: storageText ?? "Beregner …")
+                }.museRowSurface()
+                Section("Visning") {
+                    Toggle("Kun favoritter", isOn: $favoritesOnly)
+                }.museRowSurface()
+                Section("Om") {
+                    Button("Open source-licenser") { showLicenses = true }
+                }.museRowSurface()
+            }.musePageSurface()
+            .navigationTitle("Arkadeindstillinger")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+        }
+        .sheet(isPresented: $showLicenses) { ArcadeCredits() }
+        .task {
+            if layouts.isEmpty {
+                layouts = Dictionary(uniqueKeysWithValues: ArcadeConsole.allCases.map { ($0, ArcadeConsoleProfiles.layout(for: $0)) })
+            }
+            storageText = await Self.arcadeFolderUsageText()
+        }
+    }
+
+    /// Lagerforbrug for hele Arkade-mappen under ArcadeStorage-roden.
+    /// Fejl eller manglende mappe vises ærligt som "ukendt" — aldrig et gæt.
+    private static func arcadeFolderUsageText() async -> String {
+        let bytes: Int64? = await Task.detached(priority: .utility) {
+            let root = ArcadeStorage.shared.root
+            guard let enumerator = FileManager.default.enumerator(
+                at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else { return nil }
+            var total: Int64 = 0
+            var foundAny = false
+            for case let url as URL in enumerator {
+                guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                      values.isRegularFile == true, let size = values.fileSize else { continue }
+                total += Int64(size)
+                foundAny = true
+            }
+            return foundAny ? total : (FileManager.default.fileExists(atPath: root.path) ? 0 : nil)
+        }.value
+        guard let bytes else { return "ukendt" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+/// Plan 11 Runde 06 (Fase 2): assistentark i Arkaden efter FilmAdvisor-/
+/// GamingClipRevision-mønsteret. Den lokale model på iPhone svarer KUN ud
+/// fra brugerens eget bibliotek; alle id'er valideres mod biblioteket,
+/// før noget vises eller kan startes.
+@MainActor private struct ArcadeAssistantView: View {
+    let games: [ArcadeGame]
+    let onPlay: (ArcadeGame) -> Void
+    let onApplyFilter: (_ console: ArcadeConsole?, _ favoritesOnly: Bool, _ search: String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var question = ""
+    @State private var answer: String?
+    @State private var results: [ArcadeGame] = []
+    @State private var proposal: (console: ArcadeConsole?, favoritesOnly: Bool, search: String)?
+    @State private var busy = false
+    @State private var notice: String?
+
+    private static let instructions = """
+    Svar KUN med JSON: {"answer": "<kort dansk svar>", "gameIDs": ["<uuid>"], "console": "<gameBoy|gameBoyColor|gameBoyAdvance|nes|snes|n64|ds eller null>", "favoritesOnly": <bool>, "searchText": "<ord fra titler eller tom>"}. Opfind ALDRIG spil eller id'er — brug kun listen. Afslør ikke spilslutninger.
+    """
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("Young YN kender kun dit bibliotek og bruger den lokale model på iPhone.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }.museRowSurface()
+                Section("Spørg") {
+                    Button("Hvad kan jeg fortsætte?") {
+                        ask("Hvad kan jeg fortsætte?",
+                            prompt: "Hvilke af mine spil har jeg spillet før (sidst spillet er sat)? Foreslå det mest oplagte at fortsætte først, og nævn de øvrige kort.")
+                    }
+                    .disabled(busy)
+                    Button("Anbefal et spil") {
+                        ask("Anbefal et spil",
+                            prompt: "Rangér mine EGNE spil som anbefaling: tag hensyn til favoritter, spilletid og hvor længe siden jeg sidst spillede dem. Giv korte begrundelser for hvert foreslået spil i answer, og sæt gameIDs i samme rækkefølge.")
+                    }
+                    .disabled(busy)
+                    Button("Vis mine favoritter") { showFavorites() }
+                        .disabled(busy)
+                    TextField("Skriv fx: vis mine Game Boy-spil, jeg ikke har spillet længe",
+                              text: $question, axis: .vertical)
+                        .lineLimit(2...4)
+                        .disabled(busy)
+                    if busy {
+                        ProgressView("Young YN tænker …")
+                    } else {
+                        Button("Spørg", systemImage: "sparkles") {
+                            let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !text.isEmpty else { return }
+                            ask(text, prompt: text)
+                        }
+                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }.museRowSurface()
+                if let notice {
+                    Section { Text(notice).font(.footnote).foregroundStyle(.secondary) }.museRowSurface()
+                }
+                if let answer {
+                    Section("Svar") {
+                        Text(answer)
+                        if let proposal {
+                            Button("Vis i biblioteket", systemImage: "list.bullet") {
+                                onApplyFilter(proposal.console, proposal.favoritesOnly, proposal.search)
+                            }
+                        }
+                    }.museRowSurface()
+                }
+                if !results.isEmpty {
+                    Section("Spil") {
+                        ForEach(results) { game in
+                            HStack(spacing: 10) {
+                                ArcadeCover(game: game).frame(width: 44, height: 40)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(game.title).font(.subheadline.weight(.semibold))
+                                    Text(game.console.title).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                                Button("Spil") { onPlay(game) }
+                            }
+                        }
+                    }.museRowSurface()
+                }
+            }.musePageSurface()
+            .navigationTitle("Spørg Young YN")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+        }
+    }
+
+    /// Deterministisk favoritliste uden model — bruges altid til denne knap,
+    /// og er samtidig den ærlige fallback, når modellen ikke er klar.
+    private func showFavorites() {
+        let favorites = games.filter(\.favorite)
+        answer = favorites.isEmpty
+            ? "Du har ingen favoritter endnu. Markér et spil med stjernen på dets kort."
+            : "Her er dine favoritter:"
+        results = favorites
+        proposal = (nil, true, "")
+        let modelID = UserDefaults.standard.string(forKey: AppStorageKeys.phoneModel) ?? "apple"
+        notice = PhoneModels.isReady(modelID)
+            ? nil
+            : "Den lokale model er ikke klar, så favoritterne er fundet direkte i dit bibliotek."
+    }
+
+    private func ask(_ label: String, prompt: String) {
+        let modelID = UserDefaults.standard.string(forKey: AppStorageKeys.phoneModel) ?? "apple"
+        guard PhoneModels.isReady(modelID) else {
+            notice = "Den lokale model er ikke klar. Vælg en klar model under Lokale modeller, og prøv igen."
+            return
+        }
+        busy = true
+        notice = nil
+        Task {
+            defer { busy = false }
+            do {
+                let libraryList = games.map { game -> String in
+                    let played = game.lastPlayed.map { $0.formatted(date: .abbreviated, time: .omitted) } ?? "aldrig"
+                    return "\(game.id.uuidString) | \(game.title) | \(game.console.title) | favorit: \(game.favorite ? "ja" : "nej") | sidst spillet: \(played) | spilletid: \(game.playedSeconds / 60) min"
+                }.joined(separator: "\n")
+                let fullPrompt = "Mit spilbibliotek:\n\(libraryList)\n\nSpørgsmål (\(label)): \(prompt)"
+                var raw = ""
+                try await PhoneModels.reply(modelID: modelID, prompt: fullPrompt,
+                                            instructions: Self.instructions) { raw = $0 }
+                try Task.checkCancellation()
+                apply(raw)
+            } catch is CancellationError {
+                // Lukning af arket afbryder stille — intet at vise.
+            } catch {
+                notice = PhoneModels.replyFailureMessage(error, modelID: modelID)
+            }
+        }
+    }
+
+    /// Streng afkodning som i FilmAdvisor: først ModelJSON.payload, ellers
+    /// den første { … }-blok i teksten. Ugyldige id'er droppes lydløst.
+    private func apply(_ raw: String) {
+        guard let object = Self.decodeObject(raw) else {
+            notice = "Young YN svarede ikke i det ventede format. Prøv igen."
+            return
+        }
+        let text = (object["answer"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        answer = text.isEmpty ? "Young YN havde ikke et konkret svar." : text
+        var seen = Set<UUID>()
+        results = ((object["gameIDs"] as? [String]) ?? []).compactMap { rawID in
+            guard let id = UUID(uuidString: rawID.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  seen.insert(id).inserted else { return nil }
+            return games.first { $0.id == id }
+        }
+        let console = (object["console"] as? String).flatMap(Self.console(fromStableName:))
+        let onlyFavorites = object["favoritesOnly"] as? Bool ?? false
+        let search = (object["searchText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        proposal = (console != nil || onlyFavorites || !search.isEmpty)
+            ? (console, onlyFavorites, search) : nil
+    }
+
+    private static func decodeObject(_ raw: String) -> [String: Any]? {
+        if let object = try? JSONSerialization.jsonObject(with: ModelJSON.payload(raw)) as? [String: Any] {
+            return object
+        }
+        guard let start = raw.firstIndex(of: "{"), let end = raw.lastIndex(of: "}"), start < end else { return nil }
+        let block = String(raw[start...end])
+        return try? JSONSerialization.jsonObject(with: Data(block.utf8)) as? [String: Any]
+    }
+
+    /// Samme stabile navne som ArcadeConsoleProfiles.stableName(for:).
+    private static func console(fromStableName name: String) -> ArcadeConsole? {
+        switch name {
+        case "gameBoy": .gameBoy
+        case "gameBoyColor": .gameBoyColor
+        case "gameBoyAdvance": .gameBoyAdvance
+        case "nes": .nes
+        case "snes": .snes
+        case "n64": .n64
+        case "ds": .ds
+        default: nil
+        }
     }
 }
 
@@ -862,6 +1186,19 @@ private struct ArcadeCover: View {
     @State private var error: String?
     @State private var saving = false
     @State private var dropCover = false
+    // Plan 11 Runde 06 (Fase 2): navngivne pladser, sikkerhedskopier, koder.
+    @State private var namedSaves: [ArcadeStorage.NamedSaveInfo] = []
+    @State private var namedSaveBackups: [UUID: [ArcadeStorage.BackupInfo]] = [:]
+    @State private var checkpointBackups: [ArcadeStorage.BackupInfo] = []
+    @State private var cheats: [ArcadeCheat] = []
+    @State private var renamingSave: ArcadeNamedSave?
+    @State private var renameText = ""
+    @State private var deletingSave: ArcadeNamedSave?
+    @State private var restoringNamedBackup: (save: ArcadeNamedSave, backup: ArcadeStorage.BackupInfo)?
+    @State private var restoringCheckpointBackup: ArcadeStorage.BackupInfo?
+    @State private var newCheatName = ""
+    @State private var newCheatCode = ""
+    @State private var newCheatTypeRaw = ""
     private var game: ArcadeGame? { library.games.first { $0.id == id } }
 
     var body: some View {
@@ -871,6 +1208,12 @@ private struct ArcadeCover: View {
                     Section("Spilbibliotek") {
                         ArcadeCover(game: game).frame(maxWidth: .infinity, minHeight: 92, maxHeight: 156)
                         LabeledContent("Konsol", value: game.console.title)
+                        LabeledContent("Spilletid (målt)", value: game.playedSeconds > 0
+                            ? arcadePlayTimeText(game.playedSeconds) : "Måles fra næste spil, du spiller")
+                        LabeledContent("Importeret", value: game.imported.formatted(date: .abbreviated, time: .omitted))
+                        if let lastPlayed = game.lastPlayed {
+                            LabeledContent("Sidst spillet", value: lastPlayed.formatted(date: .abbreviated, time: .shortened))
+                        }
                         if let title = game.headerIdentity?.title { LabeledContent("Titel i spilfilen", value: title) }
                         if let code = game.headerIdentity?.productCode { LabeledContent("Kode i spilfilen", value: code) }
                         PhotosPicker("Vælg omslag fra Fotos", selection: $photo, matching: .images).disabled(saving)
@@ -911,10 +1254,13 @@ private struct ArcadeCover: View {
                             play(game)
                         }.disabled(saving)
                         if saves.contains(where: { $0.slot == .checkpoint }) {
-                            Text("Fortsæt åbner sidste position. Vælg andre gemte steder i spilmenuen.")
+                            Text("Fortsæt åbner fortsæt-positionen. Andre pladser kan indlæses i spilmenuen eller gøres til fortsæt-position herfra under Mine pladser.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }.museRowSurface()
+                    namedSavesSection(game)
+                    checkpointBackupsSection(game)
+                    cheatsSection(game)
                 }
                 if let error { Text(error).font(.footnote).foregroundStyle(.secondary).museRowSurface() }
             }.musePageSurface()
@@ -922,9 +1268,65 @@ private struct ArcadeCover: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
         }
-        .task {
-            do { saves = try await ArcadeStorage.shared.saves(id) }
-            catch { self.error = "Gemte positioner kunne ikke læses." }
+        .task { await loadDetails() }
+        .alert("Omdøb plads", isPresented: Binding(
+            get: { renamingSave != nil }, set: { if !$0 { renamingSave = nil } })) {
+            TextField("Navn", text: $renameText)
+            Button("Gem navn") {
+                guard let save = renamingSave else { return }
+                let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                renamingSave = nil
+                guard !name.isEmpty else { return }
+                runMutation("Pladsen kunne ikke omdøbes.") {
+                    namedSaves = try await ArcadeStorage.shared.renameNamedSave(id, saveID: save.id, name: name)
+                    await reloadBackups()
+                }
+            }
+            Button("Annullér", role: .cancel) { renamingSave = nil }
+        } message: {
+            Text("Kun pladsens navn ændres. Den gemte position røres ikke.")
+        }
+        .confirmationDialog("Slet plads?", isPresented: Binding(
+            get: { deletingSave != nil }, set: { if !$0 { deletingSave = nil } }),
+            titleVisibility: .visible) {
+            Button("Slet plads", role: .destructive) {
+                guard let save = deletingSave else { return }
+                deletingSave = nil
+                runMutation("Pladsen kunne ikke slettes.") {
+                    namedSaves = try await ArcadeStorage.shared.deleteNamedSave(id, saveID: save.id)
+                    await reloadBackups()
+                }
+            }
+        } message: {
+            Text("Pladsens gemte position, miniature og sikkerhedskopier slettes fra FadedAI. Selve spillet og dets andre positioner bevares.")
+        }
+        .confirmationDialog("Gendan sikkerhedskopi?", isPresented: Binding(
+            get: { restoringNamedBackup != nil }, set: { if !$0 { restoringNamedBackup = nil } }),
+            titleVisibility: .visible) {
+            Button("Gendan") {
+                guard let request = restoringNamedBackup else { return }
+                restoringNamedBackup = nil
+                runMutation("Sikkerhedskopien kunne ikke gendannes.") {
+                    _ = try await ArcadeStorage.shared.restoreNamedSaveBackup(id, saveID: request.save.id, backupFile: request.backup.fileName)
+                    await loadDetails()
+                }
+            }
+        } message: {
+            Text("Den nuværende position flyttes først til sikkerhedskopierne.")
+        }
+        .confirmationDialog("Gendan sikkerhedskopi?", isPresented: Binding(
+            get: { restoringCheckpointBackup != nil }, set: { if !$0 { restoringCheckpointBackup = nil } }),
+            titleVisibility: .visible) {
+            Button("Gendan") {
+                guard let backup = restoringCheckpointBackup else { return }
+                restoringCheckpointBackup = nil
+                runMutation("Sikkerhedskopien kunne ikke gendannes.") {
+                    _ = try await ArcadeStorage.shared.restoreCheckpointBackup(id, backupFile: backup.fileName)
+                    await loadDetails()
+                }
+            }
+        } message: {
+            Text("Den nuværende position flyttes først til sikkerhedskopierne.")
         }
         .task(id: photo) {
             guard let item = photo, let game else { return }
@@ -953,5 +1355,201 @@ private struct ArcadeCover: View {
                 }
             }
         } message: { Text("Originalbilledet i Fotos beholdes.") }
+    }
+
+    // MARK: - Plan 11 Runde 06 (Fase 2): pladser, backups og snydekoder
+
+    private func loadDetails() async {
+        do { saves = try await ArcadeStorage.shared.saves(id) }
+        catch { self.error = "Gemte positioner kunne ikke læses." }
+        do {
+            namedSaves = try await ArcadeStorage.shared.namedSaves(id)
+            await reloadBackups()
+        } catch { self.error = "Dine pladser kunne ikke læses." }
+        do { cheats = try await ArcadeStorage.shared.cheats(id) }
+        catch { self.error = "Snydekoder kunne ikke læses." }
+        if let game, newCheatTypeRaw.isEmpty {
+            newCheatTypeRaw = ArcadeCheatSupport.types(for: game.system).first?.raw ?? ""
+        }
+    }
+
+    private func reloadBackups() async {
+        checkpointBackups = (try? await ArcadeStorage.shared.checkpointBackups(id)) ?? []
+        var loaded: [UUID: [ArcadeStorage.BackupInfo]] = [:]
+        for info in namedSaves {
+            loaded[info.save.id] = (try? await ArcadeStorage.shared.namedSaveBackups(id, saveID: info.save.id)) ?? []
+        }
+        namedSaveBackups = loaded
+    }
+
+    /// Alle mutationer går herigennem: berørte data genindlæses af kaldet
+    /// selv, og en fejl vises ærligt i arkets eksisterende fejltilstand.
+    private func runMutation(_ failureText: String, _ work: @escaping () async throws -> Void) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do { try await work(); error = nil }
+            catch { self.error = failureText }
+        }
+    }
+
+    @ViewBuilder private func namedSavesSection(_ game: ArcadeGame) -> some View {
+        Section("Mine pladser") {
+            if namedSaves.isEmpty {
+                Text("Ingen navngivne pladser endnu.")
+            }
+            ForEach(namedSaves) { info in
+                let save = info.save
+                VStack(alignment: .leading, spacing: 6) {
+                    if let bytes = info.image, let image = UIImage(data: bytes) {
+                        Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 140)
+                            .accessibilityLabel("Spilbillede ved pladsen \(save.name)")
+                    }
+                    HStack(spacing: 6) {
+                        Text(save.name).font(.headline)
+                        if save.locked {
+                            Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary)
+                                .accessibilityLabel("Låst")
+                        }
+                    }
+                    if let date = info.date {
+                        Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption)
+                    } else {
+                        Text("Ingen position gemt endnu").font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 12) {
+                        Menu {
+                            if info.date != nil {
+                                Button("Brug som fortsæt-position", systemImage: "play.circle") {
+                                    runMutation("Pladsen kunne ikke gøres til fortsæt-position.") {
+                                        _ = try await ArcadeStorage.shared.promoteNamedSaveToResume(id, saveID: save.id)
+                                        await loadDetails()
+                                    }
+                                }
+                            }
+                            Button(save.locked ? "Lås op" : "Lås", systemImage: save.locked ? "lock.open" : "lock") {
+                                runMutation("Pladsens lås kunne ikke ændres.") {
+                                    namedSaves = try await ArcadeStorage.shared.setNamedSaveLocked(id, saveID: save.id, locked: !save.locked)
+                                    await reloadBackups()
+                                }
+                            }
+                            Button("Omdøb", systemImage: "pencil") {
+                                renameText = save.name
+                                renamingSave = save
+                            }
+                            Button("Slet plads", systemImage: "trash", role: .destructive) { deletingSave = save }
+                        } label: {
+                            Label("Handlinger", systemImage: "ellipsis.circle")
+                        }
+                        .disabled(saving)
+                    }
+                    if let backups = namedSaveBackups[save.id], !backups.isEmpty {
+                        Text("Sikkerhedskopier").font(.subheadline.weight(.semibold))
+                        ForEach(backups, id: \.fileName) { backup in
+                            HStack {
+                                Text(backup.date.formatted(date: .abbreviated, time: .shortened)).font(.caption)
+                                Spacer(minLength: 0)
+                                Button("Gendan") { restoringNamedBackup = (save, backup) }
+                                    .disabled(saving)
+                            }
+                        }
+                    }
+                }
+            }
+            Text("Fortsæt-positionen er den, 'Fortsæt spil' åbner.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }.museRowSurface()
+    }
+
+    @ViewBuilder private func checkpointBackupsSection(_ game: ArcadeGame) -> some View {
+        Section("Sikkerhedskopier af checkpoint") {
+            if checkpointBackups.isEmpty {
+                Text("Ingen sikkerhedskopier af checkpoint endnu.")
+            }
+            ForEach(checkpointBackups, id: \.fileName) { backup in
+                HStack {
+                    Text(backup.date.formatted(date: .abbreviated, time: .shortened)).font(.caption)
+                    Spacer(minLength: 0)
+                    Button("Gendan") { restoringCheckpointBackup = backup }
+                        .disabled(saving)
+                }
+            }
+        }.museRowSurface()
+    }
+
+    @ViewBuilder private func cheatsSection(_ game: ArcadeGame) -> some View {
+        let types = ArcadeCheatSupport.types(for: game.system)
+        Section("Snydekoder") {
+            if cheats.isEmpty {
+                Text("Ingen snydekoder endnu.")
+            }
+            ForEach(cheats) { cheat in
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(cheat.name).font(.subheadline.weight(.semibold))
+                        Text(cheat.code).font(.caption.monospaced())
+                        Text(types.first { $0.raw == cheat.typeRaw }?.title ?? cheat.typeRaw)
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Toggle("Slået til", isOn: Binding(
+                        get: { cheats.first { $0.id == cheat.id }?.isEnabled ?? cheat.isEnabled },
+                        set: { enabled in
+                            guard var updated = cheats.first(where: { $0.id == cheat.id }) else { return }
+                            updated.isEnabled = enabled
+                            persistCheats(replacing: updated, failure: "Snydekodens tilstand kunne ikke gemmes.")
+                        }
+                    ))
+                    .labelsHidden()
+                    .disabled(saving)
+                    Button("Slet snydekode", systemImage: "trash", role: .destructive) {
+                        persistCheats(removing: cheat, failure: "Snydekoden kunne ikke slettes.")
+                    }
+                    .labelStyle(.iconOnly)
+                    .disabled(saving)
+                    .accessibilityLabel("Slet snydekoden \(cheat.name)")
+                }
+            }
+            if types.isEmpty {
+                Text("Der er ingen verificerede snydekodetyper til denne konsol, så der kan ikke tilføjes koder her.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                TextField("Navn på snydekode", text: $newCheatName)
+                TextField("Kode", text: $newCheatCode)
+                    .font(.body.monospaced())
+                    .autocorrectionDisabled()
+                Picker("Type", selection: Binding(
+                    get: { types.contains { $0.raw == newCheatTypeRaw } ? newCheatTypeRaw : (types.first?.raw ?? "") },
+                    set: { newCheatTypeRaw = $0 }
+                )) { ForEach(types, id: \.raw) { Text($0.title).tag($0.raw) } }
+                Button("Tilføj snydekode", systemImage: "plus") {
+                    let code = newCheatCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !code.isEmpty else { error = "Skriv selve koden, før du tilføjer den."; return }
+                    let name = newCheatName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let typeRaw = types.contains { $0.raw == newCheatTypeRaw } ? newCheatTypeRaw : (types.first?.raw ?? "")
+                    let cheat = ArcadeCheat(id: UUID(),
+                                            name: name.isEmpty ? "Snydekode" : name,
+                                            code: code, typeRaw: typeRaw, isEnabled: true)
+                    newCheatName = ""
+                    newCheatCode = ""
+                    persistCheats(appending: cheat, failure: "Snydekoden kunne ikke tilføjes.")
+                }
+                .disabled(saving || newCheatCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            Text("Koder slået til aktiveres, når spillet starter. Kernen afviser ugyldige koder — så får du besked i spillet.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }.museRowSurface()
+    }
+
+    private func persistCheats(appending cheat: ArcadeCheat? = nil, replacing updated: ArcadeCheat? = nil,
+                               removing removed: ArcadeCheat? = nil, failure: String) {
+        var next = cheats
+        if let cheat { next.append(cheat) }
+        if let updated, let index = next.firstIndex(where: { $0.id == updated.id }) { next[index] = updated }
+        if let removed { next.removeAll { $0.id == removed.id } }
+        runMutation(failure) {
+            cheats = try await ArcadeStorage.shared.setCheats(id, next)
+        }
     }
 }

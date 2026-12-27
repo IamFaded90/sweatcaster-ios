@@ -40,6 +40,19 @@ actor ArcadeStorage {
         try persist(games)
         return games
     }
+
+    // Plan 11 (Runde 06): læg spilletid oven i spillets samlede total.
+    // Kun positive bidrag tæller, og kun de persisteres.
+    func addPlayTime(_ id: UUID, seconds: Int) throws -> [ArcadeGame] {
+        var games = try load()
+        guard let i = games.firstIndex(where: { $0.id == id }) else { throw ArcadeError.missingFile }
+        if seconds > 0 {
+            games[i].playedSeconds += seconds
+            try persist(games)
+        }
+        return games
+    }
+
     func importGame(_ source: URL, named name: String? = nil) throws -> [ArcadeGame] {
         try Task.checkCancellation()
         #if canImport(Darwin)
@@ -168,6 +181,22 @@ actor ArcadeStorage {
         var id: ArcadeSaveSlot { slot }
     }
 
+    // Plan 11 (Runde 06): en navngiven plads læst fra disk. date/image er
+    // nil, indtil pladsen faktisk har en state-fil med matchende miniature.
+    struct NamedSaveInfo: Identifiable, Sendable {
+        let save: ArcadeNamedSave
+        let date: Date?
+        let image: Data?
+        var id: UUID { save.id }
+    }
+
+    // Plan 11 (Runde 06): én eksisterende sikkerhedskopi af en state-fil.
+    struct BackupInfo: Identifiable, Sendable {
+        let fileName: String
+        let date: Date
+        var id: String { fileName }
+    }
+
     func saves(_ id: UUID) throws -> [SaveInfo] {
         guard let game = try load().first(where: { $0.id == id }) else { throw ArcadeError.missingFile }
         let folder = directory(game)
@@ -182,11 +211,235 @@ actor ArcadeStorage {
         }
     }
 
+    // MARK: - Plan 11 (Runde 06): navngivne pladser, sikkerhedskopier, snydekoder
+
+    /// Spillets mappe med samme sikkerhedstjek som resten af lageret.
+    private func gameFolder(_ id: UUID) throws -> URL {
+        guard let game = try load().first(where: { $0.id == id }) else { throw ArcadeError.missingFile }
+        let folder = directory(game)
+        guard Self.regularDirectory(folder) else { throw ArcadeError.invalidFile }
+        return folder
+    }
+
+    /// Metadata for navngivne pladser bor i slots.json i spillets mappe.
+    /// Manglende fil betyder blot, at spillet ingen navngivne pladser har.
+    private func namedSaveMetadata(in folder: URL) throws -> [ArcadeNamedSave] {
+        let url = folder.appendingPathComponent("slots.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        return try JSONDecoder().decode([ArcadeNamedSave].self, from: Data(contentsOf: url))
+    }
+
+    private func persistNamedSaveMetadata(_ saves: [ArcadeNamedSave], in folder: URL) throws {
+        try Self.writeAsset(JSONEncoder().encode(saves), to: folder.appendingPathComponent("slots.json"))
+    }
+
+    private func namedSave(_ saveID: UUID, in folder: URL) throws -> ArcadeNamedSave {
+        guard let save = try namedSaveMetadata(in: folder).first(where: { $0.id == saveID })
+        else { throw ArcadeError.missingFile }
+        return save
+    }
+
+    /// Miniaturebillede for en vilkårlig state-fil, kun hvis kvitteringen
+    /// matcher state's aktuelle dato+størrelse — samme regel som saves().
+    private func validThumbnail(in folder: URL, stateFile: String, thumbnailFile: String) -> Data? {
+        guard let stamp = Self.stateStamp(in: folder, fileName: stateFile) else { return nil }
+        let url = folder.appendingPathComponent(thumbnailFile)
+        let data = try? Self.readAsset(url, limit: ArcadeStateThumbnail.maximumFileBytes)
+        let receipt = data.flatMap { try? JSONDecoder().decode(ArcadeStateThumbnail.self, from: $0) }
+        return receipt.flatMap { $0.matches(savedAt: stamp.date, stateBytes: stamp.size) ? $0.jpeg : nil }
+    }
+
+    func namedSaves(_ id: UUID) throws -> [NamedSaveInfo] {
+        let folder = try gameFolder(id)
+        return try namedSaveMetadata(in: folder)
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .map { save in
+                NamedSaveInfo(save: save,
+                              date: Self.stateStamp(in: folder, fileName: save.stateFileName)?.date,
+                              image: validThumbnail(in: folder, stateFile: save.stateFileName, thumbnailFile: save.thumbnailFileName))
+            }
+    }
+
+    /// Opretter KUN metadata — state-filen skrives først, når spilleren
+    /// gemmer på pladsen. Pladsen kan slettes igen med deleteNamedSave,
+    /// som fjerner metadata, state, miniature og sikkerhedskopier.
+    func createNamedSave(_ id: UUID, name: String) throws -> [NamedSaveInfo] {
+        let folder = try gameFolder(id)
+        var saves = try namedSaveMetadata(in: folder)
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = Date()
+        saves.append(ArcadeNamedSave(id: UUID(), name: trimmed.isEmpty ? "Navnløs position" : trimmed,
+                                     createdAt: now, updatedAt: now, locked: false))
+        try persistNamedSaveMetadata(saves, in: folder)
+        return try namedSaves(id)
+    }
+
+    func renameNamedSave(_ id: UUID, saveID: UUID, name: String) throws -> [NamedSaveInfo] {
+        let folder = try gameFolder(id)
+        var saves = try namedSaveMetadata(in: folder)
+        guard let index = saves.firstIndex(where: { $0.id == saveID }) else { throw ArcadeError.missingFile }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        saves[index].name = trimmed.isEmpty ? "Navnløs position" : trimmed
+        try persistNamedSaveMetadata(saves, in: folder)
+        return try namedSaves(id)
+    }
+
+    func setNamedSaveLocked(_ id: UUID, saveID: UUID, locked: Bool) throws -> [NamedSaveInfo] {
+        let folder = try gameFolder(id)
+        var saves = try namedSaveMetadata(in: folder)
+        guard let index = saves.firstIndex(where: { $0.id == saveID }) else { throw ArcadeError.missingFile }
+        saves[index].locked = locked
+        try persistNamedSaveMetadata(saves, in: folder)
+        return try namedSaves(id)
+    }
+
+    /// Sletter netop denne plads: metadata i slots.json, dens state-fil,
+    /// dens miniaturefil og alle dens sikkerhedskopier (også ud over de
+    /// sædvanlige 3 — præfikset scannes). Andre pladser, resume/checkpoint
+    /// og spillet selv røres ikke.
+    func deleteNamedSave(_ id: UUID, saveID: UUID) throws -> [NamedSaveInfo] {
+        let folder = try gameFolder(id)
+        var saves = try namedSaveMetadata(in: folder)
+        guard let index = saves.firstIndex(where: { $0.id == saveID }) else { throw ArcadeError.missingFile }
+        let save = saves.remove(at: index)
+        try persistNamedSaveMetadata(saves, in: folder)
+        let manager = FileManager.default
+        try? manager.removeItem(at: folder.appendingPathComponent(save.stateFileName))
+        try? manager.removeItem(at: folder.appendingPathComponent(save.thumbnailFileName))
+        let backupPrefix = "slot-" + saveID.uuidString.lowercased() + "-backup-"
+        if let entries = try? manager.contentsOfDirectory(atPath: folder.path) {
+            for entry in entries where entry.hasPrefix(backupPrefix) {
+                try? manager.removeItem(at: folder.appendingPathComponent(entry))
+            }
+        }
+        return try namedSaves(id)
+    }
+
+    /// Kaldes af spilleren efter en vellykket skrivning til pladsens
+    /// state-fil, så listen kan sorteres efter senest opdaterede plads.
+    func markNamedSaveUpdated(_ id: UUID, saveID: UUID) throws {
+        let folder = try gameFolder(id)
+        var saves = try namedSaveMetadata(in: folder)
+        guard let index = saves.firstIndex(where: { $0.id == saveID }) else { throw ArcadeError.missingFile }
+        saves[index].updatedAt = Date()
+        try persistNamedSaveMetadata(saves, in: folder)
+    }
+
+    private func backupList(in folder: URL, backupFile: (Int) -> String) -> [BackupInfo] {
+        (1...3).compactMap { index in
+            let name = backupFile(index)
+            guard let stamp = Self.stateStamp(in: folder, fileName: name) else { return nil }
+            return BackupInfo(fileName: name, date: stamp.date)
+        }.sorted { $0.date > $1.date }
+    }
+
+    func namedSaveBackups(_ id: UUID, saveID: UUID) throws -> [BackupInfo] {
+        let folder = try gameFolder(id)
+        let save = try namedSave(saveID, in: folder)
+        return backupList(in: folder) { save.backupFileName($0) }
+    }
+
+    func checkpointBackups(_ id: UUID) throws -> [BackupInfo] {
+        let folder = try gameFolder(id)
+        return backupList(in: folder) { ArcadeSaveSlot.checkpoint.backupFileName($0) }
+    }
+
+    /// Erstat en fil via en staging-kopi i samme mappe, så destinationen
+    /// aldrig står halvt skrevet (samme mønster som spillerens saveState).
+    private func replaceViaStaging(from source: URL, to destination: URL) throws {
+        let staging = destination.deletingLastPathComponent()
+            .appendingPathComponent(UUID().uuidString + ".state")
+        try FileManager.default.copyItem(at: source, to: staging)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: staging)
+        } else {
+            try FileManager.default.moveItem(at: staging, to: destination)
+        }
+    }
+
+    /// Fælles gendannelse: den valgte kopi lægges først i staging (rotation
+    /// flytter nemlig indeksene og sletter den ældste kopi, så kilden skal
+    /// sikres først), derefter roteres den nuværende state til backups —
+    /// så gendannelsen selv kan fortrydes — og til sidst skrives kopien
+    /// over state-filen. Miniaturekvitteringen slettes, fordi den hører
+    /// til den tidligere state.
+    private func restoreBackup(in folder: URL, backupFile: String, stateFile: String, thumbnailFile: String,
+                               backupName: (Int) -> String) throws {
+        let backup = folder.appendingPathComponent(backupFile)
+        guard Self.stateStamp(in: folder, fileName: backupFile) != nil else { throw ArcadeError.missingFile }
+        let staged = folder.appendingPathComponent(UUID().uuidString + ".state")
+        try FileManager.default.copyItem(at: backup, to: staged)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        Self.rotateBackups(in: folder, stateFile: stateFile, backupFile: backupName)
+        try replaceViaStaging(from: staged, to: folder.appendingPathComponent(stateFile))
+        let thumbnail = folder.appendingPathComponent(thumbnailFile)
+        if FileManager.default.fileExists(atPath: thumbnail.path) {
+            try? FileManager.default.removeItem(at: thumbnail)
+        }
+    }
+
+    func restoreNamedSaveBackup(_ id: UUID, saveID: UUID, backupFile: String) throws {
+        let folder = try gameFolder(id)
+        let save = try namedSave(saveID, in: folder)
+        guard (1...3).map({ save.backupFileName($0) }).contains(backupFile) else { throw ArcadeError.invalidFile }
+        try restoreBackup(in: folder, backupFile: backupFile, stateFile: save.stateFileName,
+                          thumbnailFile: save.thumbnailFileName) { save.backupFileName($0) }
+    }
+
+    func restoreCheckpointBackup(_ id: UUID, backupFile: String) throws {
+        let folder = try gameFolder(id)
+        let slot = ArcadeSaveSlot.checkpoint
+        guard (1...3).map({ slot.backupFileName($0) }).contains(backupFile) else { throw ArcadeError.invalidFile }
+        try restoreBackup(in: folder, backupFile: backupFile, stateFile: slot.stateFile,
+                          thumbnailFile: slot.thumbnailFile) { slot.backupFileName($0) }
+    }
+
+    /// Kopiér en navngiven plads' state til resume.state, så spillet
+    /// fortsætter derfra. Pladsens eget indhold bevares uændret; resume-
+    /// miniaturekvitteringen skrives ud fra pladsens gyldige billede —
+    /// eller fjernes, hvis pladsen intet gyldigt billede har.
+    func promoteNamedSaveToResume(_ id: UUID, saveID: UUID) throws {
+        let folder = try gameFolder(id)
+        let save = try namedSave(saveID, in: folder)
+        let source = folder.appendingPathComponent(save.stateFileName)
+        guard Self.stateStamp(in: folder, fileName: save.stateFileName) != nil else { throw ArcadeError.missingFile }
+        let image = validThumbnail(in: folder, stateFile: save.stateFileName, thumbnailFile: save.thumbnailFileName)
+        try replaceViaStaging(from: source, to: folder.appendingPathComponent(ArcadeSaveSlot.resume.stateFile))
+        try Self.recordThumbnail(image, in: folder, stateFile: ArcadeSaveSlot.resume.stateFile,
+                                 thumbnailFile: ArcadeSaveSlot.resume.thumbnailFile)
+    }
+
+    /// Snydekoder bor i cheats.json i spillets mappe. Manglende fil giver
+    /// en tom liste. Hele listen kan slettes igen ved at gemme [] samme vej.
+    func cheats(_ id: UUID) throws -> [ArcadeCheat] {
+        let folder = try gameFolder(id)
+        let url = folder.appendingPathComponent("cheats.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        return try JSONDecoder().decode([ArcadeCheat].self, from: Data(contentsOf: url))
+    }
+
+    func setCheats(_ id: UUID, _ cheats: [ArcadeCheat]) throws -> [ArcadeCheat] {
+        let folder = try gameFolder(id)
+        let kept = Array(cheats.prefix(50))
+        try Self.writeAsset(JSONEncoder().encode(kept), to: folder.appendingPathComponent("cheats.json"))
+        return kept
+    }
+
     nonisolated static func recordThumbnail(_ jpeg: Data?, in folder: URL, slot: ArcadeSaveSlot) throws {
+        try recordThumbnail(jpeg, in: folder, stateFile: slot.stateFile, thumbnailFile: slot.thumbnailFile)
+    }
+
+    // Plan 11 (Runde 06): filbaseret variant af miniaturekvitteringen, så
+    // navngivne pladser (vilkårlige state-/miniaturefilnavne) bruger præcis
+    // samme binding mellem billede og state's dato+størrelse som de faste
+    // pladser. Uden gyldigt billede fjernes kvitteringen, så et forældet
+    // billede aldrig vises for en nyere state.
+    nonisolated static func recordThumbnail(_ jpeg: Data?, in folder: URL, stateFile: String, thumbnailFile: String) throws {
         guard regularDirectory(folder) else { throw ArcadeError.invalidFile }
-        let url = folder.appendingPathComponent(slot.thumbnailFile)
+        let url = folder.appendingPathComponent(thumbnailFile)
         guard let jpeg, !jpeg.isEmpty, jpeg.count <= ArcadeStateThumbnail.maximumImageBytes,
-              let stamp = stateStamp(in: folder, slot: slot) else {
+              let stamp = stateStamp(in: folder, fileName: stateFile) else {
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
             return
         }
@@ -195,11 +448,38 @@ actor ArcadeStorage {
     }
 
     private nonisolated static func stateStamp(in folder: URL, slot: ArcadeSaveSlot) -> (date: Date, size: Int)? {
-        let location = folder.appendingPathComponent(slot.stateFile)
+        stateStamp(in: folder, fileName: slot.stateFile)
+    }
+
+    // Plan 11 (Runde 06): filbaseret variant, som den slot-baserede delegerer
+    // til. Kun almindelige filer (ingen symlinks) med indhold tæller.
+    nonisolated static func stateStamp(in folder: URL, fileName: String) -> (date: Date, size: Int)? {
+        let location = folder.appendingPathComponent(fileName)
         guard let info = try? location.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]),
               info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize, size > 0,
               let date = info.contentModificationDate else { return nil }
         return (date, size)
+    }
+
+    // Plan 11 (Runde 06): roter sikkerhedskopierne af en state-fil, så den
+    // nuværende state bliver backup 1, den gamle 1'er bliver 2'er osv.
+    // Der beholdes højst `keep` kopier. Alle fejl ignoreres lydløst: en
+    // backup-fejl må aldrig blokere eller ødelægge selve gemningen.
+    nonisolated static func rotateBackups(in folder: URL, stateFile: String, backupFile: (Int) -> String, keep: Int = 3) {
+        guard keep >= 1 else { return }
+        let manager = FileManager.default
+        let state = folder.appendingPathComponent(stateFile)
+        guard manager.fileExists(atPath: state.path) else { return }
+        try? manager.removeItem(at: folder.appendingPathComponent(backupFile(keep)))
+        if keep > 1 {
+            for index in stride(from: keep - 1, through: 1, by: -1) {
+                let source = folder.appendingPathComponent(backupFile(index))
+                if manager.fileExists(atPath: source.path) {
+                    try? manager.moveItem(at: source, to: folder.appendingPathComponent(backupFile(index + 1)))
+                }
+            }
+        }
+        try? manager.copyItem(at: state, to: folder.appendingPathComponent(backupFile(1)))
     }
 
     private nonisolated static func regularDirectory(_ folder: URL) -> Bool {

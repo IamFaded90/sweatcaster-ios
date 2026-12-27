@@ -67,9 +67,19 @@ struct ArcadeGame: Codable, Identifiable, Equatable, Sendable {
     var imported: Date
     var lastPlayed: Date?
     var favorite = false
+    // Plan 11 (Runde 06): samlet spilletid i sekunder. Feltet er nyt i
+    // library.json, så dekodningen nedenfor giver gamle spil værdien 0.
+    var playedSeconds = 0
     var coverFileName: String?
     var headerIdentity: ArcadeHeaderIdentity?
     var controllerLayout: ArcadeControllerLayout?
+
+    // Eksplicitte nøgler, så den syntetiserede kodning og den bagudkompatible
+    // dekodning i extensionen nedenfor altid bruger de samme navne.
+    enum CodingKeys: String, CodingKey {
+        case id, title, system, fileName, imported, lastPlayed, favorite, playedSeconds
+        case coverFileName, headerIdentity, controllerLayout
+    }
 
     // Plan 5 (06C/S02): spil uden eget layout bruger konsollens profil, så
     // det valg, brugeren laver i konsolkortet, faktisk når afspilleren
@@ -113,6 +123,30 @@ struct ArcadeGame: Codable, Identifiable, Equatable, Sendable {
 
     var hasSafeFileName: Bool {
         ArcadeFilePolicy.isLeaf(fileName) && system.extensions.contains(URL(fileURLWithPath: fileName).pathExtension.lowercased())
+    }
+}
+
+extension ArcadeGame {
+    // Plan 11 (Runde 06): bagudkompatibel dekodning i en extension, så den
+    // syntetiserede memberwise-init bevares (ArcadeView m.fl. bruger den),
+    // og den syntetiserede encode(to:) fortsat gælder. Gamle library.json-
+    // filer uden fx favorite/playedSeconds læses med fornuftige standarder
+    // i stedet for at hele biblioteket afvises. Felter, der slet ikke kan
+    // erstattes meningsfuldt, får en tom/ældste værdi, som load()s
+    // eksisterende sikkerhedstjek (hasSafeFileName) derefter afviser.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        system = try container.decodeIfPresent(ArcadeSystem.self, forKey: .system) ?? .gameBoy
+        fileName = try container.decodeIfPresent(String.self, forKey: .fileName) ?? ""
+        imported = try container.decodeIfPresent(Date.self, forKey: .imported) ?? .distantPast
+        lastPlayed = try container.decodeIfPresent(Date.self, forKey: .lastPlayed)
+        favorite = try container.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        playedSeconds = max(0, try container.decodeIfPresent(Int.self, forKey: .playedSeconds) ?? 0)
+        coverFileName = try container.decodeIfPresent(String.self, forKey: .coverFileName)
+        headerIdentity = try container.decodeIfPresent(ArcadeHeaderIdentity.self, forKey: .headerIdentity)
+        controllerLayout = try container.decodeIfPresent(ArcadeControllerLayout.self, forKey: .controllerLayout)
     }
 }
 
@@ -266,6 +300,55 @@ enum ArcadeSaveSlot: String, CaseIterable, Identifiable, Sendable {
     var title: String { self == .resume ? "Seneste position" : "Checkpoint" }
     var stateFile: String { rawValue + ".state" }
     var thumbnailFile: String { rawValue + "-thumbnail.json" }
+    // Plan 11 (Runde 06): roterende sikkerhedskopier ved siden af pladsen,
+    // fx "checkpoint-backup-1.state". Samme navnemønster som navngivne pladser.
+    func backupFileName(_ index: Int) -> String { rawValue + "-backup-\(index).state" }
+}
+
+/// Plan 11 (Runde 06): en navngiven gemmeplads ud over resume/checkpoint.
+/// Selve metadata bor i slots.json i spillets mappe (se ArcadeStorage);
+/// state-filen og miniaturekvitteringen bor ved siden af under de navne,
+/// der udledes her, så de følger samme bevaringsregler som de faste pladser.
+/// Sletning sker via ArcadeStorage.deleteNamedSave, som fjerner metadata,
+/// state, miniature og alle sikkerhedskopier for netop denne plads.
+struct ArcadeNamedSave: Codable, Identifiable, Equatable, Sendable {
+    var id: UUID
+    var name: String
+    var createdAt: Date
+    var updatedAt: Date
+    var locked: Bool = false
+
+    var stateFileName: String { "slot-" + id.uuidString.lowercased() + ".state" }
+    var thumbnailFileName: String { "slot-" + id.uuidString.lowercased() + "-thumbnail.json" }
+    func backupFileName(_ index: Int) -> String { "slot-" + id.uuidString.lowercased() + "-backup-\(index).state" }
+}
+
+/// Plan 11 (Runde 06): én snydekode til et spil. Koderne bor i cheats.json
+/// i spillets mappe (se ArcadeStorage.cheats/setCheats) og kan slettes igen
+/// ved at gemme en tom eller rettet liste samme sted. typeRaw er kernens
+/// egen typebetegnelse (se ArcadeCheatSupport), ikke en FadedAI-opfindelse.
+struct ArcadeCheat: Codable, Identifiable, Equatable, Sendable {
+    var id: UUID
+    var name: String
+    var code: String
+    var typeRaw: String
+    var isEnabled: Bool
+}
+
+/// Plan 11 (Runde 06): hvilke snydekodetyper den enkelte Delta-kerne
+/// understøtter. Værdierne er verificeret mod kernenes egne Types-filer
+/// 2026-12-27; systemer/typer, der ikke står her, tilbydes ikke i UI.
+enum ArcadeCheatSupport {
+    static func types(for system: ArcadeSystem) -> [(raw: String, title: String)] {
+        switch system {
+        case .gameBoy: [("GameGenie", "Game Genie"), ("GameShark", "GameShark")]
+        case .gameBoyAdvance: [("ActionReplay", "Action Replay"), ("GameShark", "GameShark"), ("CodeBreaker", "Code Breaker")]
+        case .nes: [("GameGenie6", "Game Genie (6 tegn)"), ("GameGenie8", "Game Genie (8 tegn)")]
+        case .snes: [("ActionReplay", "Action Replay"), ("GameGenie", "Game Genie")]
+        case .n64: [("GameShark", "GameShark")]
+        case .ds: [("ActionReplay", "Action Replay")]
+        }
+    }
 }
 
 struct ArcadeStateThumbnail: Codable, Sendable {
