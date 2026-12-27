@@ -95,6 +95,8 @@ import UIKit
     @State var scratchID = UUID()
     @State var studioRevision = UUID()
     @State var busy = false
+    @State private var choosingLumiPC = false
+    @AppStorage(PhoneModels.agentPCModelKey(VillageBot.lumiID)) private var lumiPCChoice = ""
     @State var notice: String?
     @State private var chatReadState = ChatFollowState()
     @State private var showConversationDetails = false
@@ -122,6 +124,13 @@ import UIKit
 
     var body: some View {
         NavigationStack { lifecycleContent }
+            .sheet(isPresented: $choosingLumiPC) {
+                if let api {
+                    LumiPCChoices(api: api, selected: lumiPCChoice, isPrivate: false) { entry in
+                        lumiPCChoice = entry?.id ?? ""
+                    }
+                }
+            }
             .tint(palette.cyan)
     }
 
@@ -212,6 +221,10 @@ import UIKit
                     Button("Luk") { dismiss() }
                 }
                 if mode == 0 {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Lumis PC-model", systemImage: "cpu") { choosingLumiPC = true }
+                            .disabled(api == nil || busy || dictation.active)
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Hverdagsværktøjer", systemImage: "wrench.and.screwdriver") {
                             composerFocused = false

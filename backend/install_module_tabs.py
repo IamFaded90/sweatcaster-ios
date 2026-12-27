@@ -6,7 +6,7 @@ from pathlib import Path
 
 def collect_modules(source: Path) -> dict[str, str]:
     modules = {}
-    for name in (source.name, "document_routes.py", "document_reader.py", "lumi_companion.py", "lumi_flux.py", "code_batch.py", "crew_proposals.py", "repository_library.py", "agent_workflows.py",
+    for name in (source.name, "document_routes.py", "document_reader.py", "ollama_choices.py", "lumi_companion.py", "lumi_flux.py", "code_batch.py", "crew_proposals.py", "repository_library.py", "agent_workflows.py",
                  "aio_runtime.py", "bot_computers.py", "bot_computer_routes.py", "bot_task_models.py", "local_chat_models.py", "repository_routine.py",
                  "emby_library.py", "emby_settings.py", "composio_library.py", "composio_settings.py", "composio_gmail.py",
                  "composio_routes.py", "instagram_publishing.py", "instagram_photo.py", "instagram_scheduling.py",

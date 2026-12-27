@@ -56,7 +56,7 @@ extension OfflineStudio {
                             .fadedGlassSurface(radius: 24)
                         }
                     }
-                    if privateSession && (!textReady || privateModelDownload != nil) {
+                    if privateSession && privateTextPC == nil && (!textReady || privateModelDownload != nil) {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Gør chatten klar").font(.headline).accessibilityAddTraits(.isHeader)
                             privateTextModelSetup
@@ -178,7 +178,14 @@ extension OfflineStudio {
 
     var privateChatModelMenu: some View {
         Menu {
-            Picker("Model på iPhone", selection: $sessionPreferences.textModel) {
+            if privateSession && usesLumiReplyLanguage {
+                Button("Vælg PC-model", systemImage: "desktopcomputer") { choosingPrivatePC = true }
+                    .disabled(privateImagePC == nil)
+                if privateTextPC != nil { Button("Brug iPhone") { privateTextPC = nil } }
+            }
+            Picker("Model på iPhone", selection: Binding(get: { privateTextPC == nil ? sessionPreferences.textModel : "" },
+                set: { privateTextPC = nil; sessionPreferences.textModel = $0 })) {
+                if privateTextPC != nil { Text("PC valgt").tag("").disabled(true) }
                 Text(DolphinPhoneRuntime.modelName).tag(DolphinPhoneRuntime.modelID)
                 ForEach(PhoneModels.textOptions.filter {
                     $0.id != "apple" && $0.id != DolphinPhoneRuntime.modelID && PhoneModels.isReady($0.id)
@@ -192,19 +199,19 @@ extension OfflineStudio {
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "iphone")
-                Text(textReady ? studioTextModelName(effectiveTextModel) : privateChatReadinessTitle)
+                Image(systemName: privateTextPC == nil ? "iphone" : "desktopcomputer")
+                Text(privateTextPC.map { "PC · " + $0.label } ?? (textReady ? studioTextModelName(effectiveTextModel) : privateChatReadinessTitle))
                     .lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }
             .font(.caption.weight(.semibold))
-            .foregroundStyle(textReady ? palette.text : palette.secondary)
+            .foregroundStyle((textReady || privateTextPC != nil) ? palette.text : palette.secondary)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .disabled(task != nil || privateModelDownload != nil)
-        .accessibilityValue(privateChatReadinessTitle)
-        .accessibilityHint("Vælg en lokal model til den private session.")
+        .accessibilityValue(privateTextPC?.label ?? privateChatReadinessTitle)
+        .accessibilityHint("Vælg iPhone eller en model på din parrede PC.")
     }
 
     private var privateHeader: some View {
@@ -290,7 +297,7 @@ extension OfflineStudio {
                     Button("Stop billede") { stopStudioImageQueue() }.frame(minHeight: 44)
                 }.font(.caption).padding(.horizontal)
             }
-            if !promptFocused {
+            if !promptFocused || privateTextPC != nil {
                 HStack(spacing: 6) {
                     privateChatModelMenu.modifier(ChatModelPill())
                     Spacer(minLength: 0)
@@ -454,6 +461,8 @@ extension OfflineStudio {
             privateComposerNotice("Åbner foto…", icon: "photo")
         } else if let problem = privatePhotoIssue {
             privateComposerNotice(problem, icon: "exclamationmark.circle")
+        } else if let pc = privateTextPC, usesLumiReplyLanguage {
+            privateComposerNotice(prompt.count > 2000 ? "PC · Højst 2.000 tegn" : "Tekst til PC · " + pc.label, icon: "desktopcomputer")
         } else if hasPrompt && !messageFitsContext && attachedChatPhoto == nil && imageRevision == nil {
             privateComposerNotice("Beskeden er for lang til den valgte model.", icon: "exclamationmark.circle")
         } else if !promptFocused && hasPrompt && attachedChatPhoto == nil && imageRevision == nil, let detail = privateChatReadinessDetail {
@@ -603,6 +612,9 @@ extension OfflineStudio {
             return task == nil && privatePhotoIssue == nil
         }
         let image = usesLumiReplyLanguage && LumiChatImageRequest.parse(message) != nil
+        if privateSession && usesLumiReplyLanguage && privateTextPC != nil && !image {
+            return hasPrompt && task == nil && message.count <= 2000 && privateImagePC != nil
+        }
         return hasPrompt && task == nil && (image || (textReady && messageFitsContext))
     }
 
@@ -630,7 +642,20 @@ extension OfflineStudio {
             generateImageFromChat(request)
             return
         }
-        // Privat: aldrig PC, aldrig Grok, aldrig forbindelser.
+        // Private PC opt-in is session-only. No earlier turns or local profile leave the phone.
+        if privateSession, usesLumiReplyLanguage, let entry = privateTextPC {
+            guard let pc = privateImagePC else { status = "PC er offline."; return }
+            runPrivateReply(historyPrompt: message, source: "PC · " + entry.label, modelName: entry.label,
+                            progress: "Lumi skriver på PC…", failureText: "PC kunne ikke svare. Tjek forbindelsen og modelvalget.",
+                            quickSpeech: lumiQuickSpeech) { id in
+                let reply = try await pc.agentChat(model: entry.id, prompt: message,
+                    instructions: "Du er Lumi. Svar på brugerens sprog. " + lumiReplyLanguageCue)
+                try Task.checkCancellation()
+                updateChatReply(id, with: reply)
+            }
+            return
+        }
+        // Default private route stays on iPhone.
         let model = effectiveTextModel
         let quickSpeech = privateSession && usesLumiReplyLanguage && lumiQuickSpeech
         let effort: ChatEffort = privateSession && !quickSpeech ? privateChatEffort : .automatic

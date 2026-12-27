@@ -378,6 +378,8 @@ struct ChatModelSelectionButton: View {
     let options: [ChatModelOption]
     let blocked: Bool
     let automatic: Bool
+    let pcEntries: [V2Models.Entry]
+    let pcScope: String
     let pcHint: String?
     let pcSetupTitle: String
     let onOpen: () -> Void
@@ -465,7 +467,16 @@ struct ChatModelSelectionButton: View {
                     let rows = results.filter { $0.source == provider }
                     if let first = rows.first {
                         Section(location == .cloud ? first.providerTitle : "Klar på " + location.rawValue) {
-                            ForEach(rows) { row in optionRow(row) }
+                            if provider == .pc {
+                                OllamaRows(entries: pcEntries.filter { entry in rows.contains { $0.modelID == entry.id } },
+                                           scope: pcScope, selected: automatic ? nil : selectedModelID) { entry in
+                                    guard let row = rows.first(where: { $0.modelID == entry.id }) else { return }
+                                    onChoose(row)
+                                    showing = false
+                                }.disabled(blocked)
+                            } else {
+                                ForEach(rows) { row in optionRow(row) }
+                            }
                         }
                     }
                 }
@@ -570,5 +581,113 @@ struct ChatModelSelectionButton: View {
         case .pc: onPCSetup?()
         case .cloud: onCloudSetup()
         }
+    }
+}
+
+extension LiveAPI {
+    func pairedChatCatalog() async throws -> V2Models {
+        do { return try await moduleJSON("ollama-models", timeout: 35) }
+        catch APIError.http(404, _) { return try await v2Models() }
+    }
+}
+
+struct OllamaRows: View {
+    let entries: [V2Models.Entry]
+    let scope: String
+    let selected: String?
+    var rememberRecent = true
+    let choose: (V2Models.Entry) -> Void
+    @Environment(\.fadedPalette) private var palette
+    @State private var favorites = [String]()
+    @State private var recent = [String]()
+    private var key: String { "ollama.choices." + scope }
+    private func rank(_ id: String) -> Int {
+        (favorites.contains(id) ? 0 : 10) + (recent.firstIndex(of: id) ?? 6)
+    }
+    var body: some View {
+        ForEach(entries.sorted { rank($0.id) < rank($1.id) }) { entry in
+            HStack {
+                Button {
+                    if rememberRecent {
+                        recent = Array(([entry.id] + recent.filter { $0 != entry.id }).prefix(5))
+                        UserDefaults.standard.set(recent, forKey: key + ".recent")
+                    }
+                    choose(entry)
+                } label: {
+                    HStack {
+                        Image(systemName: selected == entry.id ? "checkmark.circle.fill" : "cpu")
+                            .foregroundStyle(palette.cyan)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(entry.label).font(.headline).foregroundStyle(palette.text)
+                            Text(details(entry)).font(.caption).foregroundStyle(palette.secondary)
+                        }
+                        Spacer()
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                Button {
+                    if favorites.contains(entry.id) { favorites.removeAll { $0 == entry.id } }
+                    else { favorites.append(entry.id) }
+                    UserDefaults.standard.set(favorites, forKey: key + ".favorites")
+                } label: {
+                    Image(systemName: favorites.contains(entry.id) ? "star.fill" : "star")
+                        .foregroundStyle(palette.cyan).frame(width: 44, height: 44)
+                }.buttonStyle(.borderless)
+                    .accessibilityLabel(favorites.contains(entry.id) ? "Fjern fra favoritter" : "Tilføj til favoritter")
+            }.listRowBackground(palette.card)
+        }.onAppear {
+            favorites = UserDefaults.standard.stringArray(forKey: key + ".favorites") ?? []
+            recent = UserDefaults.standard.stringArray(forKey: key + ".recent") ?? []
+        }
+    }
+    private func details(_ entry: V2Models.Entry) -> String {
+        var labels = ["Tekst"]
+        if let size = entry.size_bytes, size > 0 { labels.append(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
+        if entry.capabilities.contains("vision") { labels.append("Billedsyn") }
+        if entry.capabilities.contains("tools") { labels.append("Værktøjer") }
+        if PCModelSelection.isAdultRoleplayModel(entry.id) { labels.append(PCModelSelection.adultRoleplayLabel) }
+        if entry.loaded { labels.append("Indlæst") }
+        if recent.contains(entry.id) { labels.append("Senest valgt") }
+        return labels.joined(separator: " · ")
+    }
+}
+
+struct LumiPCChoices: View {
+    let api: LiveAPI
+    let selected: String?
+    let isPrivate: Bool
+    let choose: (V2Models.Entry?) -> Void
+    @State private var entries = [V2Models.Entry]()
+    @State private var error = false
+    @State private var loading = true
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            List {
+                Button(isPrivate ? "Brug iPhone" : "Brug PC’ens standardmodel") { choose(nil); dismiss() }
+                if loading { ProgressView("Henter modeller…") }
+                else if error { Button("PC svarer ikke · Prøv igen") { Task { await refresh() } } }
+                else if entries.isEmpty { Text("Ingen lokale chatmodeller fundet.") }
+                else {
+                    Section {
+                        OllamaRows(entries: entries, scope: api.queueTargetID, selected: selected, rememberRecent: !isPrivate) { entry in
+                            choose(entry)
+                            dismiss()
+                        }
+                    } header: { Text("Lumi · PC") }
+                    footer: { Text(isPrivate ? "Vælger du PC, sendes nye tekstbeskeder til din parrede PC. Tidligere beskeder bliver på iPhone." : "Valget gælder kun Lumi.") }
+                }
+            }.navigationTitle("Vælg model").task(id: api.queueTargetID) { await refresh() }
+             .refreshable { await refresh() }
+        }
+    }
+    @MainActor private func refresh() async {
+        loading = true
+        error = false
+        defer { loading = false }
+        do {
+            let catalog = try await api.pairedChatCatalog()
+            try Task.checkCancellation()
+            entries = PCModelSelection.installed(in: catalog).filter(PCModelSelection.usable)
+        } catch { self.error = true }
     }
 }

@@ -15,7 +15,7 @@ def install(checkpoint: Path, *, apply: bool = False) -> list[Path]:
         raise ValueError("Choose the existing FadedAI PC checkpoint.")
     source = Path(__file__).resolve().parent / "sweatcaster"
     modules = ("studio_video_workflows.py", "lumi_flux.py", "lumi_video_files.py", "lumi_media_inputs.py",
-               "lumi_continuation.py", "lumi_dialogue.py", "lumi_units.py", "lumi_recall.py", "lumi_companion.py")
+               "lumi_continuation.py", "lumi_dialogue.py", "lumi_units.py", "lumi_recall.py", "ollama_choices.py", "lumi_companion.py")
     hook = package / "module_tabs.py"
     hook_bytes = read_source(hook, package)
     if hook_bytes is None:

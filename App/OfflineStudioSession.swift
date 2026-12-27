@@ -314,6 +314,7 @@ extension OfflineStudio {
     func newPrivateConversation() {
         guard task == nil, !privateArchiveBlocked else { return }
         if privateSession && !discardPrivateContinuation() { return }
+        privateTextPC = nil
         lumiReplyTiming = nil
         conversationSearch.close()
         privateScrollState = ChatFollowState(); privateSearchJump = nil
@@ -352,9 +353,12 @@ extension OfflineStudio {
     }
 
     func closeChatSession(save: Bool = true) {
+        privateTextPC = nil
+        choosingPrivatePC = false
         cancelChatImage()
         if save && keepsPrivateSession { savePrivateContinuation() }
         lumiQuickSpeech = false
+        privateTextPC = nil
         lumiReplyTiming = nil
         conversationSearch.close()
         showStudioSettings = false; confirmNewConversation = false

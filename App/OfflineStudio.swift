@@ -133,6 +133,8 @@ struct OfflineStudio: View {
     @State var pendingImages: [StudioImageRequest] = []
     @State var generatingImages = false
     @State var chatImageTask: Task<Void, Never>?
+    @State var choosingPrivatePC = false
+    @State var privateTextPC: V2Models.Entry?
     @State var chatImageTurn: UUID?
     @State var speechTurnGeneration = UUID()
     @State var galleryFilter: StudioGalleryFilter = .all
@@ -643,7 +645,16 @@ struct OfflineStudio: View {
                 }
                 resetIdleTimer()
             }
+            .sheet(isPresented: $choosingPrivatePC) {
+                if let pc = privateImagePC {
+                    LumiPCChoices(api: pc, selected: privateTextPC?.id, isPrivate: true) { entry in
+                        privateTextPC = entry
+                    }
+                }
+            }
             .onChange(of: privateImagePC?.queueTargetID) { _, _ in
+                choosingPrivatePC = false
+                if privateTextPC != nil { stopPrivateChatReply(); privateTextPC = nil }
                 if chatImageTurn != nil, activeImageRequest?.route == .pc {
                     cancelChatImage()
                     status = "PC-forbindelsen skiftede. Billedet blev ikke hentet."

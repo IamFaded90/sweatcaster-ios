@@ -753,20 +753,22 @@ extension ChatView {
             if !demo { modelsError = "Forbind til din PC i Indstillinger." }
             return
         }
+        let target = live.queueTargetID
         do {
-            let catalog = try await live.v2Models()
+            let catalog = try await live.pairedChatCatalog()
+            guard (api as? LiveAPI)?.queueTargetID == target else { return }
             guard !Task.isCancelled else { return }
             let available = PCModelSelection.installed(in: catalog).filter(PCModelSelection.usable)
             if !available.isEmpty {
                 let hub = try? await live.v2Hub()
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, (api as? LiveAPI)?.queueTargetID == target else { return }
                 pcEngineOffline = hub?.agents.first(where: { $0.id == "manager" })?.status == .offline
             }
             models = available
             pcDefaultModelID = catalog.default_model_id
             if available.isEmpty { modelsError = "PC’en har ingen tilgængelige chatmodeller." }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, (api as? LiveAPI)?.queueTargetID == target else { return }
             models = []
             pcDefaultModelID = ""
             if let failure = error as? V2Failure, case .http(status: 404, code: _, message: _) = failure {

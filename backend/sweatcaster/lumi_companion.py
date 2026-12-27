@@ -156,7 +156,12 @@ def chat(message: str, history: list[dict] | None = None, *, language: str = "da
     problem = ("Lumi couldn't answer your last message. Try sending it again."
                if language == "en-US" else "Lumi fik ikke svaret på din sidste besked. Prøv at sende den igen.")
     try:
-        if model_id is not None:
+        if isinstance(model_id, str) and model_id.startswith("ollama-"):
+            from sweatcaster.ollama_choices import resolve
+            selected_model, entry = resolve(OLLAMA, model_id)
+            if "thinking" in entry["capabilities"]:
+                thinking = False
+        elif model_id is not None:
             from sweatcaster.model_ids import MODEL_TAGS, TEXT_MODEL_TAGS
             from sweatcaster.local_chat_models import MODELS as LOCAL_MODELS
             tag = MODEL_TAGS.get(model_id) if isinstance(model_id, str) else None
