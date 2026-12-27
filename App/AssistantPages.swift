@@ -81,13 +81,20 @@ struct AssistantPage: Identifiable, Codable, Equatable, Sendable {
             }.map(\.index)
         }
     }
+    struct CollectionLayout: Codable, Equatable, Sendable {
+        enum Style: String, Codable, Sendable { case pixel, simple }
+        enum Scope: String, Codable, Sendable { case pokemon, all }
+        let style: Style
+        let scope: Scope
+    }
     struct Content: Codable, Equatable, Sendable {
+        var collection: CollectionLayout? = nil
         var summary: String
         var kpis: [KPI] = []
         var charts: [Chart] = []
         var tables: [Table] = []
 
-        private enum CodingKeys: String, CodingKey { case summary, kpis, charts, tables }
+        private enum CodingKeys: String, CodingKey { case summary, kpis, charts, tables, collection }
 
         init(summary: String, kpis: [KPI] = [], charts: [Chart] = [], tables: [Table] = []) {
             self.summary = summary; self.kpis = kpis; self.charts = charts; self.tables = tables
@@ -95,6 +102,7 @@ struct AssistantPage: Identifiable, Codable, Equatable, Sendable {
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
+            collection = try fields.decodeIfPresent(CollectionLayout.self, forKey: .collection)
             summary = try fields.decode(String.self, forKey: .summary)
             kpis = try fields.decodeIfPresent([KPI].self, forKey: .kpis) ?? []
             charts = try fields.decodeIfPresent([Chart].self, forKey: .charts) ?? []
@@ -496,6 +504,9 @@ actor AssistantPageStore {
         if let page = try replay(operationID, owner: owner, pageId: id, kind: .update, in: journal) { return page }
         let position = try editableIndex(id: id, owner: owner, version: expectedVersion, instance: expectedInstanceID, in: journal)
         try Self.validate(content)
+        let previous = journal.pages[position]
+        if previous.content.collection != nil && content.collection == nil { throw Failure.invalid }
+        if content.collection != nil && (previous.schedule?.enabled == true || previous.refreshPrompt != nil) { throw Failure.invalid }
         Self.replaceContent(&journal.pages[position], with: content, now: now)
         let page = journal.pages[position]
         record(operationID, page: page, kind: .update, in: &journal)
@@ -527,6 +538,7 @@ actor AssistantPageStore {
         journal.pages.remove(at: position)
         // A call receipt holds only IDs. Keeping it prevents a recovered create call from restoring a deleted page.
         try save(journal)
+        Task { try? await PageCollectionFiles.shared.remove(page.instanceID) }
     }
 
     @discardableResult

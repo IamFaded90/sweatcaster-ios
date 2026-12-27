@@ -2975,6 +2975,11 @@ import UIKit
                 Text(verbatim: proposal.id).font(.caption).foregroundStyle(.secondary)
             }
             Text(verbatim: proposal.content.summary)
+            if let layout = proposal.content.collection {
+                LabeledContent("Kortgitter", value: layout.style == .pixel ? "4-bit" : "Enkelt")
+                LabeledContent("Vis", value: layout.scope == .pokemon ? "Pokémon" : "Alle kategorier")
+                Text("CSV-filen vælges og gemmes separat på telefonen.").font(.caption)
+            }
             ForEach(proposal.content.kpis.indices, id: \.self) { i in
                 let field = proposal.content.kpis[i]
                 LabeledContent { Text(verbatim: field.value) } label: { Text(verbatim: field.label) }

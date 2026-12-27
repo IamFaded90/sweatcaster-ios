@@ -350,6 +350,9 @@ import SwiftUI
         if !page.content.summary.isEmpty && !(page.lastRefreshProblem != nil && page.content.summary == "Afventer første opdatering.") {
             summary(page.content.summary)
         }
+        if let layout = page.content.collection {
+            PageCollectionView(page: page, layout: layout).id(page.instanceID.uuidString + String(page.version))
+        }
         if let changes = page.comparison { comparisonCard(changes, page: page) }
         if !page.content.kpis.isEmpty { kpis(page.content.kpis) }
         ForEach(page.content.charts, id: \.id) { data in

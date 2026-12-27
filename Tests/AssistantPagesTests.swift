@@ -293,6 +293,71 @@ final class AssistantPagesTests: XCTestCase {
         } catch AssistantPageStore.Failure.stale {}
     }
 
+    func testCollectrPageViaLocalApprovalAndReopen() async throws {
+        let file = testFile()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let pages = AssistantPageStore(file: file)
+        let goal = "Lav et 4-bit bibliotek af min Collectr-fil"
+        XCTAssertTrue(AgentIntent.requestsPage(goal))
+        var task = AgentRecord(owner: UUID(), goal: goal, model: "fixture", context: "")
+        task.requiresArtifact = AgentIntent.needsSavedArtifact(goal)
+        let path = file.deletingLastPathComponent().appendingPathComponent("journal.sqlite").path
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let store = try AgentTaskStore(path: path)
+        try store.save(task)
+        let tools = AssistantPageTools.specs.filter { $0.name != "set_page_schedule" }
+        let taskID = task.id
+        var calls: [String] = []
+        let execute: PhoneAgentLoop.Execute = { request, record in
+            try await PhoneAgentMCP.call(request, task: record, specs: tools) { call, current in
+                calls.append(call.tool)
+                return try await AssistantPageTools.execute(call, task: current, pageStore: pages)
+            }
+        }
+        let model: PhoneAgentLoop.Model = { _, _ in
+            switch calls.count {
+            case 0: return #"{"tool":"list_pages","input":""}"#
+            case 1: return #"{"tool":"create_page","input":{"id":"samling","title":"Kortbibliotek","content":{"summary":"Vælg din CSV","collection":{"style":"pixel","scope":"all"}}}}"#
+            default:
+                let receipt = try XCTUnwrap(store.load(taskID).receipts.last)
+                return "{\"finish\":\"Åbn Kortbibliotek\",\"evidence\":[\"\(receipt.id)\"]}"
+            }
+        }
+        let waiting = try await PhoneAgentLoop(store: store).run(task.id, tools: tools, model: model,
+            execute: execute, validate: AssistantPageTools.validate, useMemory: false)
+        XCTAssertEqual(waiting.state, .awaitingApproval)
+        XCTAssertEqual(calls, ["list_pages"])
+        let before = try await pages.list(owner: task.owner)
+        XCTAssertTrue(before.isEmpty)
+        let reopened = try AgentTaskStore(path: path)
+        let next = PhoneAgentLoop(store: reopened)
+        try next.approve(task.id, callID: XCTUnwrap(waiting.pending).id)
+        let result = try await next.run(task.id, tools: tools, model: model, execute: execute,
+            validate: AssistantPageTools.validate, useMemory: false)
+        XCTAssertEqual(result.state, .completed)
+        XCTAssertEqual(calls, ["list_pages", "create_page"])
+        let link = try XCTUnwrap(AssistantPageTools.result(in: result, owner: task.owner))
+        let page = try await pages.get(id: link.id, owner: task.owner)
+        XCTAssertTrue(link.matches(page))
+        XCTAssertEqual(page.content.collection?.style, .pixel)
+        XCTAssertTrue(result.receipts.contains { $0.tool == "create_page" && $0.verified })
+        let sample = Data(#"""
+        Category,Product Name,Set,Quantity,Watchlist,Market Price,Extra
+        Pokémon,"Test, A",Nord,2,false,,ukendt
+        Pokémon,Test B,Syd,1,false,10,anden
+        Pokémon,Ønske,Nord,1,true,44,anden
+        """#.utf8)
+        let parsed = try PageCSV(sample, pokemon: true)
+        XCTAssertEqual(parsed.total, 3)
+        XCTAssertEqual(parsed.skipped, 1)
+        XCTAssertEqual(parsed.entries.first?.price, "")
+        XCTAssertEqual(parsed.entries.first?.fields.last, "ukendt")
+        let reopenedPage = try await AssistantPageStore(file: file).get(id: link.id, owner: task.owner)
+        XCTAssertEqual(page.instanceID, reopenedPage.instanceID)
+        XCTAssertNil(page.schedule)
+        XCTAssertTrue(try reopened.events(taskID).contains { $0.type == "STATE_SNAPSHOT" && $0.snapshot?.state == .completed })
+    }
+
     func testMethodUsesMCPAndLedgerAcrossApprovalReopen() async throws {
         let file = testFile()
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }

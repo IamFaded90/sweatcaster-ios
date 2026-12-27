@@ -9,6 +9,7 @@ enum AssistantPageTools {
     static let instructions = """
         Hvis brugeren beder om en Page, et dashboard eller Mine bilfund, brug list_pages efterfulgt af get_page for det eksisterende emne. Brug create_page kun for en ny side. Opdatér den eksisterende side med dens id og expected_version, og citér den gemte kvittering. Rettelser bevarer det øvrige sideindhold.
         content skal have summary samt kpis [{label,value,target?,delta?,trend}], charts [{id,title,type,labels,datasets:[{label,values}]}] og tables [{title,columns,rows}]. Brug up/down/neutral og line/bar/pie/progress. Tomme lister er tilladt. Manglende grafværdier er null. Angiv kilder i tabellen og markér estimater eller manglende data udtrykkeligt. Tal skal komme fra læste kilder, brugerens besked, eller en beregningskvittering. En overskrift i søgeresultatet er ikke bekræftet pris eller bytteaftale.
+        Ved et kortbibliotek eller en Collectr-fil skal du foreslå en lokal samlingsside med content.collection = {"style":"pixel","scope":"pokemon"}. Brug pixel ved 4-bit, ellers simple. Vælg kun pokemon ved udtrykkeligt Pokémon-ønske, ellers all. Brug en kort vejledning som summary, fx "Vælg din CSV på siden". Lad kpis, charts og tables være tomme. Brug ikke web eller filværktøjer. Brugeren vælger selv filen på den gemte side. Find eksisterende bibliotek før oprettelse og bevar collection ved redigering.
         For Mine bilfund bruges tabellen med kolonnerne Bil, Pris, Sted, Indbytning, Kilde. Hver række har det eksakte HTTPS-link og den pris i DKK, der står på den læste salgsside. Indbytning er "Forhandleren omtaler indbytning · Polo ubekræftet" eller "Ikke bekræftet". Udelad annoncer uden bekræftet pris. Kontakt ingen sælgere.
         set_page_schedule er en særskilt handling. Sæt kun en plan, hvis brugeren beder om det. Brug et interval i minutter og en kort instruktion baseret på offentlige oplysninger. Planen indhenter forfaldne opdateringer, mens appen er aktiv.
         """
@@ -75,6 +76,16 @@ enum AssistantPageTools {
         switch call.tool {
         case "create_page", "update_page":
             let update = try decode(Update.self, call.input)
+            if (AgentIntent.requestsCollectionPage(task.userRequest) || AgentIntent.requestsCollectionPage(task.goal)), update.content.collection == nil {
+                throw PhoneAgentError.invalid("Medtag collection med style og scope i samlingssiden.")
+            }
+            if update.content.collection != nil {
+                guard task.cloudProvider == nil, update.refreshPrompt == nil,
+                      update.content.kpis.isEmpty, update.content.tables.isEmpty, update.content.charts.isEmpty,
+                      update.id != AssistantPage.mineBilfundID else {
+                    throw PhoneAgentError.invalid("Samlingen bruger kun lokale CSV-data og har ingen automatisk opdatering.")
+                }
+            }
             if let recipe = AgentSkillLibrary.Recipe.selected(in: task.goal) {
                 guard recipe.writesPage, update.refreshPrompt == nil else {
                     throw PhoneAgentError.invalid("Metoden tillader kun den viste Page uden ny opdateringsinstruktion.")

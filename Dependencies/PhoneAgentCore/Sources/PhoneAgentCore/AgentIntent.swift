@@ -315,7 +315,14 @@ public enum AgentIntent {
         }
         return false
     }
+    public static func requestsCollectionPage(_ text: String) -> Bool {
+        guard !AgentChatIntent.quotedWriting(text), !AgentChatIntent.selfServiceGuide(text) else { return false }
+        let frame = text.lowercased()
+        return frame.range(of: #"\b(?:lav|opret|redig[eé]r|ret|ændr|opdat[eé]r|vis|åbn)\b[^.!?]{0,150}\b(?:collectr|kortbibliotek\w*|samlingsside\w*|kortgitter\w*)\b"#, options: .regularExpression) != nil
+    }
+
     public static func requestsPage(_ text: String) -> Bool {
+        if requestsCollectionPage(text) { return true }
         // Expose local Page descriptions only for the user's own request.
         // A web link, "for en uge siden" or a quoted instruction is not a Page.
         guard !AgentChatIntent.quotedWriting(text), !AgentChatIntent.selfServiceGuide(text) else { return false }
@@ -334,6 +341,7 @@ public enum AgentIntent {
     }
     /// A completion requirement, never a command route or a choice of tools.
     public static func needsSavedArtifact(_ text: String) -> Bool {
+        if requestsCollectionPage(text), text.lowercased().range(of: #"^\s*(lav|opret)\b"#, options: .regularExpression) != nil { return true }
         if let last = AgentTaskList.steps(text).last, !forbidsSavedArtifact(text),
            AgentTaskList.isDelivery(last), needsSavedArtifact(last) { return true }
         // Imperatives inside the single passage being translated or paraphrased

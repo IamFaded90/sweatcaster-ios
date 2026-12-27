@@ -505,6 +505,12 @@ import UserNotifications
         }
     }
     static func taskCatalog(_ task: AgentRecord, recipe: AgentSkillLibrary.Recipe?) -> [AgentToolSpec] {
+        if AgentIntent.requestsCollectionPage(task.userRequest) || AgentIntent.requestsCollectionPage(task.goal) {
+            guard task.cloudProvider == nil, recipe == nil else { return [] }
+            return catalog(owner: task.owner).filter {
+                ["list_pages", "get_page", "create_page", "update_page"].contains($0.name) && task.permitsMemoryRoute($0.name)
+            }
+        }
         let pageTask = AgentIntent.requestsPage(task.goal) || AgentIntent.requestsPage(task.userRequest)
             || task.calls.contains { AssistantPageTools.names.contains($0.tool) }
         let selected = catalog(owner: task.owner).filter { spec in

@@ -379,6 +379,11 @@ extension ChatView {
         // Check the exact first line that will be sent, even after leading
         // blank lines from paste or dictation are removed.
         let message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localCollection = AgentIntent.requestsCollectionPage(message)
+        if localCollection && (route.source != .phone || attachedDocument != nil) {
+            chatNotice = "Vælg iPhone og send beskeden uden bilag. Du vælger CSV-filen lokalt på siden."
+            return
+        }
         if !demo, task == nil, attachedDocument == nil, stagedPhoto == nil, imageRevision == nil,
            attachedNote == nil, attachedQuote == nil, preferenceOwnerID != VillageBot.lumiID,
            let command = AssistantToolCatalog.arcadeCommand(message) {
@@ -491,7 +496,7 @@ extension ChatView {
         let mailbox = route.source == .phone && !hasSharedMaterial && preferenceOwnerID != VillageBot.lumiID &&
             AgentMailEvidence.requestsLookup(goal)
         let preferenceOnly = !hasSharedMaterial && ChatRequestPolicy.personalPreference(message)
-        let conversationOnly = !isMethod && (intent == .conversation || preferenceOnly) && continuation == nil && !mailFollowUp && !connectedLookup && !mailbox
+        let conversationOnly = !localCollection && !isMethod && (intent == .conversation || preferenceOnly) && continuation == nil && !mailFollowUp && !connectedLookup && !mailbox
         let taskToContinue = continuation ?? previousPhoneTask
         var outgoing = transportMessage(for: route.source)
         if goal != message && !hasSharedMaterial { outgoing = goal }
@@ -501,7 +506,7 @@ extension ChatView {
             CastLibraryBridge.play(request)
             return
         }
-        if !isMethod, route.source != .pc, route.automatic != nil, PhoneModels.shouldUseLiteModel,
+        if !localCollection, !isMethod, route.source != .pc, route.automatic != nil, PhoneModels.shouldUseLiteModel,
            ModelRouter.intent(for: message) == .cardCollection {
             chatNotice = "Kortsamlingen ligger på PC’en. Vælg PC manuelt for at spørge den."
             return
@@ -510,6 +515,10 @@ extension ChatView {
                                            agent: !conversationOnly, lookup: intent == .publicLookup,
                                            personalLookup: mailbox || mailFollowUp || (connectedLookup && !hasSharedMaterial)) else { return }
         let selected = dispatch.route
+        if localCollection && selected.source != .phone {
+            chatNotice = "Samlingen kræver en lokal iPhone-model."
+            return
+        }
         if !demo, selected.source == .phone, !PhoneModels.isReady(selected.modelID ?? phoneModel) {
             chatNotice = "Telefonmodellen er ikke klar. Din kladde bliver gemt."
             return
@@ -614,7 +623,7 @@ extension ChatView {
                             let reply = try await PhoneAgentCoordinator.shared.respond(owner: owner, goal: goal,
                                 prompt: agentPrompt, model: phoneReplyModel, history: history, previousTaskID: optionalRead ? nil : taskToContinue,
                                 localReviewerID: dispatch.localReviewerID, localPartnerID: dispatch.localPartnerID,
-                                responseEffort: effort.instruction, localEffort: effort, allowInitialSearch: !hasSharedMaterial && !isMethod,
+                                responseEffort: effort.instruction, localEffort: effort, allowInitialSearch: !localCollection && !hasSharedMaterial && !isMethod,
                                 messagePassages: messagePassages, sharedFile: document != nil, filePassages: document?.agentSharedPassages ?? [], registered: { id in
                                     registerPhoneTask(id, in: turnID)
                                 })
