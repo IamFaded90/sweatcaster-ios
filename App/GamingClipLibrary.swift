@@ -10,6 +10,10 @@ struct GamingClip: Codable, Identifiable, Sendable {
         var thumbnail: String?
         var duration: Double
         var settings: VideoEditingConfiguration?
+        /// Plan 11 (05B): hvornår denne version blev den aktuelle (gemt).
+        /// Valgfrit med nil-standard, så gamle library.json stadig afkodes;
+        /// ældre versioner uden feltet vises ærligt uden tidspunkt.
+        var savedAt: Date? = nil
         var safe: Bool {
             duration.isFinite && duration > 0 && [edited, voice, thumbnail].compactMap { $0 }.allSatisfy(ArcadeFilePolicy.isLeaf)
         }
@@ -33,6 +37,15 @@ struct GamingClip: Codable, Identifiable, Sendable {
         var name: String
     }
     var chapters: [Chapter]? = nil
+    /// Plan 11 (05B): seneste chat-plan fra GamingClipChat, autosavet på
+    /// klippet, så den gendannes ved genåbning. Valgfri, nil-standard.
+    var chatPlan: GamingEditPlan? = nil
+    /// Plan 11 (05B): ugemt editor-kladde (autosave fra VideoEditorKit via
+    /// onEditingConfigurationChanged) + dens gemmetidspunkt. Ingen af dem
+    /// er en renderet version; onSavedVideo/save(...) er fortsat den
+    /// eneste rigtige gemning. Valgfrie, nil-standard.
+    var draftSettings: VideoEditingConfiguration? = nil
+    var draftUpdated: Date? = nil
     var revision: Revision { .init(edited: edited, voice: voice, thumbnail: thumbnail, duration: duration, settings: settings) }
     var safe: Bool {
         duration.isFinite && duration > 0 && [original, edited, voice, thumbnail, subtitles].compactMap { $0 }.allSatisfy(ArcadeFilePolicy.isLeaf)
@@ -70,8 +83,22 @@ actor GamingClipStorage {
         guard let name = clip.subtitles, ArcadeFilePolicy.isLeaf(name) else { return nil }
         return folder(clip).appendingPathComponent(name)
     }
+    /// Plan 11 (05B): fast filnavn til kladdens stemmefil i klippets mappe.
+    /// Fast navn, så kladden ikke behøver et ekstra felt til filnavnet.
+    static let draftVoiceName = "voice-draft.m4a"
     nonisolated func configuration(_ clip: GamingClip) -> VideoEditingConfiguration? {
-        guard var settings = clip.settings else { return nil }
+        guard var settings = clip.draftSettings ?? clip.settings else { return nil }
+        if clip.draftSettings != nil {
+            // Plan 11 (05B): genåbning genoptager kladden. Kladdens stemme
+            // blev kopieret ind i klippets mappe af saveDraft; peg på den,
+            // eller ryd stemmen, hvis filen ikke længere findes.
+            if settings.audio.recordedClip != nil {
+                let draftVoice = folder(clip).appendingPathComponent(Self.draftVoiceName)
+                if FileManager.default.fileExists(atPath: draftVoice.path) { settings.audio.recordedClip?.url = draftVoice }
+                else { settings.audio.recordedClip = nil }
+            }
+            return settings
+        }
         if let voice = clip.voice, ArcadeFilePolicy.isLeaf(voice) { settings.audio.recordedClip?.url = folder(clip).appendingPathComponent(voice) }
         else { settings.audio.recordedClip = nil }
         return settings
@@ -194,8 +221,14 @@ actor GamingClipStorage {
                 try data.write(to: target, options: .atomic); added.append(target); clip.thumbnail = name
             }
             let old = clips[i]
-            clip.revisions = Array(([old.revision] + (old.revisions ?? [])).prefix(3))
+            // Plan 11 (05B): den afgående version får sit reelle
+            // gemmetidspunkt (old.updated) med som revision.
+            var departing = old.revision
+            departing.savedAt = old.updated
+            clip.revisions = Array(([departing] + (old.revisions ?? [])).prefix(3))
             clip.edited = edited; clip.settings = settings; clip.duration = result.metadata.duration; clip.updated = Date()
+            // Plan 11 (05B): kladden er nu den gemte version — ryd den.
+            clip.draftSettings = nil; clip.draftUpdated = nil
             guard clip.safe else { throw GamingClipError.exportFailed }
             clips[i] = clip; try persist(clips)
             // Retain original and three actual prior versions; clean only evicted resources after commit.
@@ -205,6 +238,9 @@ actor GamingClipStorage {
             for name in Set(prior.flatMap({ [$0.edited, $0.voice, $0.thumbnail].compactMap { $0 } })) where !retained.contains(name) {
                 try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
             }
+            // Plan 11 (05B): kladdens stemmefil er kopieret til den nye
+            // versions egen stemmefil ovenfor og kan nu fjernes.
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(Self.draftVoiceName))
             return clips
         } catch { for file in added { try? FileManager.default.removeItem(at: file) }; throw error }
     }
@@ -221,20 +257,90 @@ actor GamingClipStorage {
         try persist(clips)
         return clips
     }
-    func restorePrevious(_ id: UUID) throws -> GamingClip {
+    /// Plan 11 (05B): autosave af chat-planen på klippet (samme mønster som
+    /// setChapters: validér før persist). Planen valideres med segments mod
+    /// klippets varighed; planens egen trimEnd bruges som mindste horisont,
+    /// fordi videosporets varighed kan afvige få millisekunder fra den
+    /// gemte metadata-varighed. Sætter bevidst ikke clip.updated, så
+    /// autosave ikke omordner biblioteket, mens man redigerer.
+    func setChatPlan(_ plan: GamingEditPlan?, for id: UUID) throws -> [GamingClip] {
         var clips = try load()
         guard let i = clips.firstIndex(where: { $0.id == id }) else { throw GamingClipError.invalidLibrary }
-        if clips[i].revisions?.isEmpty != false, let parent = clips[i].parentID,
+        var clip = clips[i]
+        if let plan {
+            guard (try? plan.segments(duration: max(clip.duration, plan.trimEnd))) != nil else { throw GamingClipError.invalidLibrary }
+        }
+        clip.chatPlan = plan
+        guard clip.safe else { throw GamingClipError.invalidLibrary }
+        clips[i] = clip
+        try persist(clips)
+        return clips
+    }
+    /// Plan 11 (05B): autosave af en ugemt editor-kladde. Skriver kun, når
+    /// continuousSaveFingerprint reelt har ændret sig i forhold til den
+    /// gemte kladde/det gemte settings; stemmefilens URL normaliseres væk
+    /// før sammenligning, fordi kladden remapper den til klippets mappe.
+    /// Stemmen kopieres ind i klippets mappe under det faste kladdenavn,
+    /// ellers peger kladden på pakkens temp-fil, og stemmen forsvinder.
+    /// Sætter bevidst ikke clip.updated (autosave må ikke omordne listen).
+    func saveDraft(_ configuration: VideoEditingConfiguration, for id: UUID) throws -> [GamingClip] {
+        var clips = try load()
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { throw GamingClipError.invalidLibrary }
+        var clip = clips[i]
+        let directory = folder(clip)
+        let draftVoice = directory.appendingPathComponent(Self.draftVoiceName)
+        func fingerprint(_ value: VideoEditingConfiguration) -> VideoEditingConfiguration {
+            var copy = value
+            if copy.audio.recordedClip != nil { copy.audio.recordedClip?.url = draftVoice }
+            return copy.continuousSaveFingerprint
+        }
+        if let current = clip.draftSettings ?? clip.settings,
+           fingerprint(current) == fingerprint(configuration) { return clips }
+        var draft = configuration
+        if let audio = draft.audio.recordedClip {
+            if audio.url.standardizedFileURL != draftVoice.standardizedFileURL {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                if FileManager.default.fileExists(atPath: draftVoice.path) { try FileManager.default.removeItem(at: draftVoice) }
+                try FileManager.default.copyItem(at: audio.url, to: draftVoice)
+            }
+            draft.audio.recordedClip?.url = draftVoice
+        } else if FileManager.default.fileExists(atPath: draftVoice.path) {
+            try FileManager.default.removeItem(at: draftVoice)
+        }
+        clip.draftSettings = draft
+        clip.draftUpdated = Date()
+        guard clip.safe else { throw GamingClipError.invalidLibrary }
+        clips[i] = clip
+        try persist(clips)
+        return clips
+    }
+    /// Plan 11 (05B): restorePrevious bevaret som tynd wrapper (index 0),
+    /// så eksisterende kaldere (bl.a. AssistantArtifactEditor) ikke brydes.
+    func restorePrevious(_ id: UUID) throws -> GamingClip {
+        try restoreRevision(at: 0, for: id)
+    }
+    /// Plan 11 (05B): gendan en vilkårlig gemt version. Den aktuelle version
+    /// bytter plads med den gendannede i revisionslisten, så gendannelsen
+    /// selv er reversibel, og loftet på 3 revisioner bevares uændret.
+    func restoreRevision(at index: Int, for id: UUID) throws -> GamingClip {
+        var clips = try load()
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { throw GamingClipError.invalidLibrary }
+        if index == 0, clips[i].revisions?.isEmpty != false, let parent = clips[i].parentID,
            let original = clips.first(where: { $0.id == parent }) {
             guard (try playback(original).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 else { throw GamingClipError.invalidVideo }
             return original
         }
-        guard let previous = clips[i].revisions?.first else { throw GamingClipError.invalidLibrary }
+        guard let revisions = clips[i].revisions, revisions.indices.contains(index) else { throw GamingClipError.invalidLibrary }
+        let previous = revisions[index]
         var clip = clips[i]
         let target = folder(clip).appendingPathComponent(previous.edited ?? clip.original)
         guard (try target.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 else { throw GamingClipError.invalidVideo }
         // Keep the version being left, making a mistaken undo reversible too.
-        clip.revisions = [clip.revision] + Array((clip.revisions ?? []).dropFirst())
+        var abandoned = clip.revision
+        abandoned.savedAt = clip.updated
+        var swapped = revisions
+        swapped[index] = abandoned
+        clip.revisions = swapped
         clip.edited = previous.edited; clip.voice = previous.voice; clip.thumbnail = previous.thumbnail
         clip.duration = previous.duration; clip.settings = previous.settings; clip.updated = Date()
         guard clip.safe else { throw GamingClipError.invalidLibrary }
@@ -287,6 +393,30 @@ actor GamingClipStorage {
             clips = try await GamingClipStorage.shared.load()
             notice = "Den forrige version er gendannet. Originalen er uændret."
         } catch { notice = "Der var ingen tidligere version at gendanne: " + error.localizedDescription }
+    }
+    /// Plan 11 (05B): gendan en vilkårlig version fra versionslisten.
+    func restoreRevision(at index: Int, for clip: GamingClip) async {
+        guard !working else { return }
+        working = true
+        defer { working = false }
+        do {
+            _ = try await GamingClipStorage.shared.restoreRevision(at: index, for: clip.id)
+            clips = try await GamingClipStorage.shared.load()
+            notice = "Versionen er gendannet. Originalen er uændret."
+        } catch { notice = "Versionen kunne ikke gendannes: " + error.localizedDescription }
+    }
+    /// Plan 11 (05B): autosave af chat-planen. Sætter bevidst ikke working
+    /// og melder kun fejl, så autosave ikke forstyrrer chatten.
+    func setChatPlan(_ plan: GamingEditPlan?, for clip: GamingClip) async {
+        do { clips = try await GamingClipStorage.shared.setChatPlan(plan, for: clip.id) }
+        catch { notice = "Chat-planen kunne ikke autosaves: " + error.localizedDescription }
+    }
+    /// Plan 11 (05B): autosave af editor-kladden. Fejl meldes ikke som
+    /// notice: editoren er åben ovenpå, og næste ændring prøver igen.
+    /// Den manuelle gemning (save) er upåvirket af kladdefejl.
+    func saveDraft(_ configuration: VideoEditingConfiguration, for clip: GamingClip) async {
+        do { clips = try await GamingClipStorage.shared.saveDraft(configuration, for: clip.id) }
+        catch { /* kladde-autosave prøver igen ved næste ændring */ }
     }
     /// Plan 5 (07B): kapitelredigering fra GamingClipChat.
     func setChapters(_ chapters: [GamingClip.Chapter], for clip: GamingClip) async {

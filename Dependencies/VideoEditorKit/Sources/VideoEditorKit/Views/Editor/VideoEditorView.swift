@@ -233,7 +233,8 @@ public struct VideoEditorView: View {
         onSavedVideo: @escaping (SavedVideo) -> Void = { _ in },
         onSourceVideoResolved: @escaping (URL) -> Void = { _ in },
         onDismissed: (() -> Void)? = nil,
-        onExportedVideoURL: @escaping (URL) -> Void = { _ in }
+        onExportedVideoURL: @escaping (URL) -> Void = { _ in },
+        onEditingConfigurationChanged: ((VideoEditingConfiguration) -> Void)? = nil
     ) {
         self.init(
             title,
@@ -246,7 +247,8 @@ public struct VideoEditorView: View {
                 onSavedVideo: onSavedVideo,
                 onSourceVideoResolved: onSourceVideoResolved,
                 onDismissed: onDismissed,
-                onExportedVideoURL: onExportedVideoURL
+                onExportedVideoURL: onExportedVideoURL,
+                onEditingConfigurationChanged: onEditingConfigurationChanged
             )
         )
     }
@@ -260,7 +262,8 @@ public struct VideoEditorView: View {
         onSavedVideo: @escaping (SavedVideo) -> Void = { _ in },
         onSourceVideoResolved: @escaping (URL) -> Void = { _ in },
         onDismissed: (() -> Void)? = nil,
-        onExportedVideoURL: @escaping (URL) -> Void = { _ in }
+        onExportedVideoURL: @escaping (URL) -> Void = { _ in },
+        onEditingConfigurationChanged: ((VideoEditingConfiguration) -> Void)? = nil
     ) {
         self.init(
             title,
@@ -270,7 +273,8 @@ public struct VideoEditorView: View {
             onSavedVideo: onSavedVideo,
             onSourceVideoResolved: onSourceVideoResolved,
             onDismissed: onDismissed,
-            onExportedVideoURL: onExportedVideoURL
+            onExportedVideoURL: onExportedVideoURL,
+            onEditingConfigurationChanged: onEditingConfigurationChanged
         )
     }
 
@@ -404,6 +408,13 @@ public struct VideoEditorView: View {
             editorViewModel: editorViewModel,
             manualSaveCoordinator: manualSaveCoordinator
         )
+
+        // FadedAI local addition (2026-12-27, Plan 11 round 05B): forward
+        // the same internal change signal to the host's optional draft
+        // autosave callback with the current editing configuration.
+        if let currentEditingConfiguration = editorViewModel.currentEditingConfiguration() {
+            callbacks.onEditingConfigurationChanged?(currentEditingConfiguration)
+        }
     }
 
     private func saveChangesAndDismiss() {

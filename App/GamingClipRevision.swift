@@ -410,6 +410,14 @@ enum GamingClipComposition {
         preview = nil; saved = nil; visualReview = ""; reviewPending = false
     }
     func useMusic(_ enabled: Bool) { guard !busy else { return }; plan?.useMusic = enabled; discardPreview() }
+    /// Plan 11 (05B): gendan den autosavede chat-plan (clip.chatPlan) ved
+    /// åbning. Kun når der ikke allerede er en plan, og kun hvis planen
+    /// stadig validerer mod klippets aktuelle varighed.
+    func restoreChatPlan(_ restored: GamingEditPlan, duration: Double) {
+        guard !busy, plan == nil, (try? restored.segments(duration: duration)) != nil else { return }
+        plan = restored
+        history.append("Gendannet plan: " + restored.summary)
+    }
     func updateAudio(_ mix: GamingAudioMix) {
         guard !busy else { return }
         plan?.gameVolume = Double(mix.gameVolume); plan?.musicVolume = Double(mix.musicVolume)

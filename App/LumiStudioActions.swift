@@ -40,6 +40,15 @@ struct LumiChatImageRequest {
     }
 }
 
+/// One finished video in this studio session's chain, in creation order.
+/// The file lives in the session scratch directory and is deleted with it;
+/// nothing here is persisted across sessions.
+struct LumiVideoClip: Identifiable {
+    let id: UUID
+    let prompt: String
+    let file: URL
+}
+
 extension LumiStudio {
     var sceneControls: some View {
         FadedCard {
@@ -380,7 +389,7 @@ extension LumiStudio {
                         return
                     }
                     pendingVideoJobID = id.uuidString
-                    try await finishVideo(id: id, api: api, revision: selectedStudioRevision)
+                    try await finishVideo(id: id, api: api, revision: selectedStudioRevision, prompt: input)
                 }
             } catch {
                 guard !Task.isCancelled, studioRevision == selectedStudioRevision else { return }
@@ -459,7 +468,7 @@ extension LumiStudio {
         }
     }
 
-    func finishVideo(id: UUID, api: LiveAPI, revision: UUID) async throws {
+    func finishVideo(id: UUID, api: LiveAPI, revision: UUID, prompt: String = "") async throws {
         guard studioRevision == revision else { return }
         var status = try await api.lumiVideoStatus(id: id)
         while status.status == "working" {
@@ -477,11 +486,58 @@ extension LumiStudio {
         let data = try await api.lumiVideoFile(id: id)
         try Task.checkCancellation()
         guard studioRevision == revision else { return }
-        let file = try writeStudioMedia(data, filename: "Lumi.mp4")
+        // Unique name per job: the session chain keeps one file per clip, so a
+        // later (merged) result must not overwrite an earlier clip's file.
+        let file = try writeStudioMedia(data, filename: "Lumi-\(id.uuidString.lowercased()).mp4")
         videoFile = file
         videoPlayer = AVPlayer(url: file)
         videoResultID = status.removable == true ? id : nil
         pendingVideoJobID = ""
+        videoChain.removeAll { $0.id == id }
+        videoChain.append(LumiVideoClip(id: id, prompt: prompt, file: file))
+    }
+
+    /// Continues the current private video on the PC. Only private jobs can be
+    /// continued, and only briefly after they finish; the PC answers 404 once
+    /// the previous clip is gone and 409 while another video is running.
+    func continueVideo() {
+        guard let api, !busy, videoOnly, let previous = videoResultID else { return }
+        let input = continueDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidPrompt(input, for: 2) else { return }
+        composerFocused = false
+        let selectedStudioRevision = studioRevision
+        continueDraft = ""
+        notice = nil
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let receipt: LumiVideoJob
+                do {
+                    receipt = try await api.lumiContinueVideo(previous: previous, prompt: input)
+                } catch let failure as APIError {
+                    if case .http(404, _) = failure {
+                        throw LumiJobFailure(message: "Opdatér FadedAI på PC’en for at bruge denne videofunktion.")
+                    }
+                    if case .http(409, _) = failure {
+                        throw LumiJobFailure(message: "Der kører allerede en video på PC’en. Vent, til den er færdig.")
+                    }
+                    throw failure
+                }
+                guard let id = UUID(uuidString: receipt.id) else { throw APIError.malformed }
+                if studioRevision != selectedStudioRevision {
+                    try await api.lumiRemoveVideo(id: id)
+                    return
+                }
+                pendingVideoJobID = id.uuidString
+                try await finishVideo(id: id, api: api, revision: selectedStudioRevision, prompt: input)
+            } catch {
+                guard !Task.isCancelled, studioRevision == selectedStudioRevision else { return }
+                AppDiagnostics.record(error)
+                if continueDraft.isEmpty && pendingVideoJobID.isEmpty { continueDraft = input }
+                show(error)
+            }
+        }
     }
 
     var scratchDirectory: URL {
@@ -504,6 +560,7 @@ extension LumiStudio {
             if isVideo {
                 videoPlayer = nil
                 videoFile = nil
+                videoChain.removeAll { $0.file == file }
             } else {
                 picture = nil
                 pictureFile = nil
@@ -571,6 +628,7 @@ extension LumiStudio {
                 try await api.lumiRemoveVideo(id: id)
                 guard studioRevision == revision else { return }
                 videoResultID = nil
+                videoChain.removeAll { $0.id == id }
                 if let videoFile {
                     videoPlayer?.pause()
                     try LocalFileStore(root: scratchDirectory).delete(videoFile)
@@ -607,6 +665,8 @@ extension LumiStudio {
         videoPlayer = nil
         videoFile = nil
         videoResultID = nil
+        videoChain = []
+        continueDraft = ""
         picture = nil
         pictureFile = nil
         pictureReference = nil

@@ -65,8 +65,8 @@ extension Home {
                     clipSelectionSummary
                     videoFolderScreen(folder)
                 } else {
-                    if !model.isDemo, !savedVideos.isEmpty {
-                        SavedVideoStage(files: savedVideos, active: space == .gallery && !showSavedVideos && media == nil,
+                    if !model.isDemo, !savedVideoEntries.isEmpty {
+                        SavedVideoStage(files: savedVideoEntries.map(\.file), active: space == .gallery && !showSavedVideos && media == nil,
                                         openLibrary: { reloadSavedVideos(); showSavedVideos = true }) {
                             videoQueueSpotlight
                         }

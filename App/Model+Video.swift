@@ -88,6 +88,115 @@ enum PCVideoPromptDraft {
     }
 }
 
+/// Camera choices for the video studio. A preset is only positive prompt
+/// wording (the Runway pattern: one move, stated positively). It never
+/// becomes an engine parameter, and the picker must say so. Selecting a
+/// preset rewrites the prompt text itself, so what the user sees in the
+/// field is exactly what is sent to the model.
+enum StudioCameraPreset: String, CaseIterable, Identifiable, Sendable {
+    case still, slowZoomIn, pan, followSubject, handheld
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .still: "Stille kamera"
+        case .slowZoomIn: "Langsom zoom ind"
+        case .pan: "Panorér"
+        case .followSubject: "Følg motivet"
+        case .handheld: "Håndholdt"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .still: "video"
+        case .slowZoomIn: "plus.magnifyingglass"
+        case .pan: "arrow.left.and.right"
+        case .followSubject: "figure.walk"
+        case .handheld: "hand.raised"
+        }
+    }
+
+    /// The only thing a preset sends: one positive camera phrase.
+    var promptPhrase: String {
+        switch self {
+        case .still: "static locked-off camera, no camera movement"
+        case .slowZoomIn: "slow smooth zoom in"
+        case .pan: "slow smooth camera pan from left to right"
+        case .followSubject: "camera smoothly follows the subject"
+        case .handheld: "natural handheld camera movement"
+        }
+    }
+
+    /// The preset in the only form `applying(to:)` ever writes into a
+    /// prompt: a standalone sentence (capitalised phrase + full stop).
+    /// Detection and removal deliberately match ONLY this sentence form.
+    /// Free prose that merely uses the same words mid-sentence is the
+    /// user's own text: an earlier version matched the bare phrase
+    /// anywhere, so tapping a camera chip could delete words out of a
+    /// sentence the user wrote by hand (self-review, Runde 05).
+    var sentence: String {
+        promptPhrase.prefix(1).uppercased() + promptPhrase.dropFirst() + "."
+    }
+
+    /// The range of this preset's standalone sentence in `text`, if any:
+    /// bounded by the start/end of the prompt or by spaces on both sides.
+    func sentenceRange(in text: String) -> Range<String.Index>? {
+        var searchRange = text.startIndex..<text.endIndex
+        while let range = text.range(of: sentence, options: .caseInsensitive, range: searchRange) {
+            let beforeOK = range.lowerBound == text.startIndex
+                || text[text.index(before: range.lowerBound)] == " "
+            let afterOK = range.upperBound == text.endIndex || text[range.upperBound] == " "
+            if beforeOK && afterOK { return range }
+            searchRange = range.upperBound..<text.endIndex
+        }
+        return nil
+    }
+
+    static func detected(in prompt: String) -> StudioCameraPreset? {
+        allCases.first { $0.sentenceRange(in: prompt) != nil }
+    }
+
+    /// Removes every preset sentence, whichever preset added it, so
+    /// switching presets never stacks two camera moves in one prompt.
+    /// Only standalone preset sentences are removed; the user's own
+    /// sentences are never rewritten.
+    static func removingCameraPhrases(from prompt: String) -> String {
+        var text = prompt
+        for preset in allCases {
+            while let range = preset.sentenceRange(in: text) {
+                var removal = range
+                if removal.lowerBound != text.startIndex,
+                   text[text.index(before: removal.lowerBound)] == " " {
+                    removal = text.index(before: removal.lowerBound)..<removal.upperBound
+                } else if removal.upperBound != text.endIndex, text[removal.upperBound] == " " {
+                    removal = removal.lowerBound..<text.index(after: removal.upperBound)
+                }
+                text.removeSubrange(removal)
+            }
+        }
+        var cleaned = text
+        while cleaned.contains("  ") { cleaned = cleaned.replacingOccurrences(of: "  ", with: " ") }
+        cleaned = cleaned.replacingOccurrences(of: " .", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasSuffix(",") { cleaned.removeLast() }
+        if cleaned == "." { cleaned = "" }
+        if cleaned.hasPrefix(". ") { cleaned = String(cleaned.dropFirst(2)) }
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The prompt with this preset as its single camera sentence. Any
+    /// preset sentence already present is removed first.
+    func applying(to prompt: String) -> String {
+        let base = Self.removingCameraPhrases(from: prompt)
+        guard !base.isEmpty else { return sentence }
+        let core = base.hasSuffix(".") || base.hasSuffix("!") || base.hasSuffix("?")
+            ? base : base + "."
+        return core + " " + sentence
+    }
+}
+
 struct PCStudioVideoReceipt: Codable, Equatable {
     let id: UUID
     let prompt: String

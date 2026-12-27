@@ -106,6 +106,14 @@ public struct VideoEditorCallbacks {
     public let onDismissed: (() -> Void)?
     /// Called after a successful export with the exported file URL.
     public let onExportedVideoURL: (URL) -> Void
+    /// Optionally called whenever the editing configuration changes while
+    /// editing, carrying the current (unrendered) configuration.
+    ///
+    /// FadedAI local addition (2026-12-27, Plan 11 round 05B): draft
+    /// autosave. The host may persist the payload as an unrendered draft;
+    /// it is never a saved video. `onSavedVideo` remains the only rendered
+    /// save. Optional and `nil` by default, so existing hosts are unaffected.
+    public let onEditingConfigurationChanged: ((VideoEditingConfiguration) -> Void)?
 
     // MARK: - Initializer
 
@@ -113,12 +121,14 @@ public struct VideoEditorCallbacks {
         onSavedVideo: @escaping (SavedVideo) -> Void = { _ in },
         onSourceVideoResolved: @escaping (URL) -> Void = { _ in },
         onDismissed: (() -> Void)? = nil,
-        onExportedVideoURL: @escaping (URL) -> Void = { _ in }
+        onExportedVideoURL: @escaping (URL) -> Void = { _ in },
+        onEditingConfigurationChanged: ((VideoEditingConfiguration) -> Void)? = nil
     ) {
         self.onSavedVideo = onSavedVideo
         self.onSourceVideoResolved = onSourceVideoResolved
         self.onDismissed = onDismissed
         self.onExportedVideoURL = onExportedVideoURL
+        self.onEditingConfigurationChanged = onEditingConfigurationChanged
     }
 
 }

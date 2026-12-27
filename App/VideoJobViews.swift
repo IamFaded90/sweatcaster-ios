@@ -5,6 +5,7 @@ import UIKit
 import AVFoundation
 import AVKit
 import Foundation
+import Photos
 
 enum SavedVideoLabel {
     static func title(_ file: URL) -> String {
@@ -13,12 +14,372 @@ enum SavedVideoLabel {
         let generatedOnPC = name.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z-[a-fA-F0-9]{6}$"#,
                                        options: .regularExpression) != nil
         guard generatedOnPhone || generatedOnPC else { return name }
-        let origin = generatedOnPhone ? "iPhone-video" : "PC-video"
+        // Veo-videoer gemmes med samme UUID-filnavn som iPhone-videoer, så
+        // oprindelsen afgøres af mappen: Veo-mappen giver "Veo-video".
+        let isVeo = file.deletingLastPathComponent().standardizedFileURL.path
+            == VeoCloudLibrary.folder.standardizedFileURL.path
+        let origin = isVeo && generatedOnPhone ? "Veo-video" : (generatedOnPhone ? "iPhone-video" : "PC-video")
         let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
         guard let date = values?.creationDate ?? values?.contentModificationDate else {
             return origin + " · " + String(name.suffix(6))
         }
         return origin + " · " + date.formatted(date: .abbreviated, time: .standard)
+    }
+}
+
+
+/// Kilde-typen for en post i det fælles videobibliotek. De tre flade mapper
+/// scannes som hidtil; GamingClips-poster bærer deres GamingClip, så
+/// afspilning, duplikering og fortsættelse kan bruge klippets egne data.
+enum SavedVideoSource {
+    case saved, phone, veo, gamingClip
+
+    var title: String {
+        switch self {
+        case .saved: "Gemt i appen"
+        case .phone: "iPhone-video"
+        case .veo: "Veo-video"
+        case .gamingClip: "Spilklip"
+        }
+    }
+}
+
+struct SavedVideoEntry: Identifiable {
+    let file: URL
+    let source: SavedVideoSource
+    let clip: GamingClip?
+
+    var id: String { source.title + ":" + (clip?.id.uuidString ?? file.standardizedFileURL.path) }
+}
+
+/// En reel fortsættelse af en bibliotekspost. Findes kun, hvor posten bærer
+/// metadata (prompt/model, kvittering eller klipindstillinger); gamle filer
+/// uden metadata får ingen fortsæt-knap.
+struct SavedVideoContinue: Identifiable {
+    enum Kind {
+        case veo(prompt: String, model: String)
+        case pc(prompt: String)
+        case phone(prompt: String)
+        case gamingClip(GamingClip)
+    }
+
+    let id = UUID()
+    let kind: Kind
+}
+
+/// Præsenterer en fortsættelse med de samme studier, som appen allerede
+/// bruger: Veo, PC-studiet, iPhone-panelet og klipeditoren.
+private struct SavedVideoContinueSheet: View {
+    let api: LiveAPI?
+    let continuation: SavedVideoContinue
+    @Environment(\.dismiss) private var dismiss
+    @State private var phonePrompt: String
+
+    init(api: LiveAPI?, continuation: SavedVideoContinue) {
+        self.api = api
+        self.continuation = continuation
+        if case .phone(let prompt) = continuation.kind {
+            _phonePrompt = State(initialValue: prompt)
+        } else {
+            _phonePrompt = State(initialValue: "")
+        }
+    }
+
+    var body: some View {
+        switch continuation.kind {
+        case .veo(let prompt, let model):
+            NavigationStack {
+                VeoCloudVideo(api: api, initialPrompt: prompt, initialModel: model)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
+                    }
+            }
+        case .pc(let prompt):
+            NavigationStack {
+                PCVideoGenerationView(api: api, initialPrompt: prompt, showsVeoLink: false)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
+                    }
+            }
+        case .phone:
+            NavigationStack {
+                ScrollView { PhoneVideoPanel(prompt: $phonePrompt).padding(FadedSpacing.edge) }
+                    .background { FadedBackground() }
+                    .navigationTitle("Video på iPhone")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
+                    }
+            }
+        case .gamingClip(let clip):
+            GamingClipEditor(clip: clip)
+        }
+    }
+}
+
+/// Status fra de delte videostores, læst uden at starte noget arbejde.
+/// Kun ægte tilstande vises: procent bruges kun, hvor storen selv bærer en
+/// fraction (iPhone-studiet og montagen); Lumi viser kun sin statusstreng.
+private struct SharedVideoQueueStatusView: View {
+    let api: LiveAPI?
+    let queueTarget: String?
+    @Environment(\.fadedPalette) private var palette
+    @ObservedObject private var phone = PhoneVideoStudio.shared
+    @ObservedObject private var veoLibrary = VeoCloudLibrary.shared
+    @ObservedObject private var assistantJobs = AssistantJobs.shared
+    @ObservedObject private var montage = GamingMontage.shared
+    @AppStorage(AppStorageKeys.lumiPendingVideoJob) private var lumiJobID = ""
+    @State private var pcJob: PCStudioVideoJob?
+    @State private var pcPrompt: String?
+    @State private var lumiJob: LumiVideoJob?
+
+    private var veoActive: [VeoCloudJob] {
+        veoLibrary.jobs.filter { $0.state == .submitting || $0.state == .working }
+    }
+
+    private var chatVideoActive: [AssistantJobRecord] {
+        assistantJobs.records.filter { $0.isVideo && ($0.state == .queued || $0.state == .running || $0.state == .waiting) }
+    }
+
+    private var hasContent: Bool {
+        phone.busy || phone.result != nil || !veoActive.isEmpty || !chatVideoActive.isEmpty ||
+            pcPrompt != nil || !lumiJobID.isEmpty || montage.working || montage.result != nil
+    }
+
+    private var lumiTitle: String {
+        switch lumiJob?.status {
+        case "working": "I gang"
+        case "ready": "Færdig"
+        case "failed": "Fejlet"
+        case nil: api == nil ? "Status ukendt" : "Venter"
+        default: "Venter"
+        }
+    }
+
+    var body: some View {
+        Group {
+            if hasContent {
+                FadedCard(accent: palette.cyan) {
+                    VStack(alignment: .leading, spacing: 10) {
+                    FadedSectionLabel("Status fra andre studier")
+                    if phone.busy {
+                        Label("iPhone-video · I gang", systemImage: "iphone")
+                            .font(.subheadline.weight(.semibold))
+                        if !phone.status.isEmpty { FadedDetailText(phone.status) }
+                        if let fraction = phone.fraction { ProgressView(value: fraction) }
+                    } else if let result = phone.result {
+                        Label("iPhone-video · Færdig", systemImage: "iphone")
+                            .font(.subheadline.weight(.semibold))
+                        FadedDetailText(SavedVideoLabel.title(result))
+                    }
+                    ForEach(veoActive) { job in
+                        Label("Veo · \(job.state == .working ? "I gang" : "Venter")", systemImage: "video.badge.plus")
+                            .font(.subheadline.weight(.semibold))
+                        FadedDetailText(job.prompt)
+                    }
+                    ForEach(chatVideoActive) { record in
+                        Label("Chat-video · \(record.state == .running ? "I gang" : "Venter")", systemImage: "bubble.left")
+                            .font(.subheadline.weight(.semibold))
+                        FadedDetailText(record.message)
+                    }
+                    if let pcPrompt {
+                        Label("PC-studio · \(pcJob?.statusTitle ?? "Status ukendt")", systemImage: "desktopcomputer")
+                            .font(.subheadline.weight(.semibold))
+                        FadedDetailText(pcPrompt)
+                    }
+                    if !lumiJobID.isEmpty {
+                        Label("Lumi-video · \(lumiTitle)", systemImage: "sparkles")
+                            .font(.subheadline.weight(.semibold))
+                        if let message = lumiJob?.message { FadedDetailText(message) }
+                    }
+                    if montage.working {
+                        Label("Montage · I gang", systemImage: "film.stack")
+                            .font(.subheadline.weight(.semibold))
+                        ProgressView(value: montage.fraction)
+                        if !montage.status.isEmpty { FadedDetailText(montage.status) }
+                    } else if montage.result != nil {
+                        Label("Montage · Færdig", systemImage: "film.stack")
+                            .font(.subheadline.weight(.semibold))
+                        if !montage.status.isEmpty { FadedDetailText(montage.status) }
+                    }
+                    }
+                }
+            }
+        }
+        .task(id: queueTarget) { await pollPCStudio() }
+        .task(id: lumiJobID + ":" + (queueTarget ?? "")) { await pollLumi() }
+    }
+
+    private func pollPCStudio() async {
+        pcJob = nil
+        pcPrompt = nil
+        guard let api, let queueTarget,
+              let receipt = (try? PCStudioVideoReceipt.Store().read(for: queueTarget)) ?? nil else { return }
+        pcPrompt = receipt.prompt
+        while !Task.isCancelled {
+            if let job = try? await api.studioVideo(receipt.wireID) {
+                pcJob = job
+                if job.state != .working { return }
+            }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+        }
+    }
+
+    private func pollLumi() async {
+        lumiJob = nil
+        guard let api, let id = UUID(uuidString: lumiJobID) else { return }
+        while !Task.isCancelled {
+            if let job = try? await api.lumiVideoStatus(id: id) {
+                lumiJob = job
+                if job.status != "working" { return }
+            }
+            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+        }
+    }
+}
+
+/// Favorit-markering for gemte videoer, gemt som et sæt af fulde stier i
+/// UserDefaults — samme enkle mønster som appens øvrige små tilstande.
+/// Ingen database og ingen sidecar-filer.
+enum SavedVideoFavorites {
+    static let defaultsKey = "video.saved.favorites"
+    static let filterDefaultsKey = "video.saved.favoritesOnly"
+
+    static func key(for file: URL) -> String { file.standardizedFileURL.path }
+
+    static func all() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? [])
+    }
+
+    static func contains(_ file: URL) -> Bool { all().contains(key(for: file)) }
+
+    static func set(_ file: URL, favorite: Bool) {
+        var favorites = all()
+        if favorite { favorites.insert(key(for: file)) } else { favorites.remove(key(for: file)) }
+        UserDefaults.standard.set(Array(favorites), forKey: defaultsKey)
+    }
+
+    static func remove(_ file: URL) { set(file, favorite: false) }
+
+    static func removeStaleEntries() {
+        let stale = all().filter { !FileManager.default.fileExists(atPath: $0) }
+        guard !stale.isEmpty else { return }
+        UserDefaults.standard.set(Array(all().subtracting(stale)), forKey: defaultsKey)
+    }
+
+    static var favoritesOnly: Bool {
+        get { UserDefaults.standard.bool(forKey: filterDefaultsKey) }
+        set { UserDefaults.standard.set(newValue, forKey: filterDefaultsKey) }
+    }
+}
+
+/// Reel eksport af en videofil til Fotos efter samme PHPhotoLibrary-mønster
+/// som OfflineStudioGallery bruger til billeder. Succes meldes først, når
+/// PHPhotoLibrary har gennemført ændringen; fejl giver en ærlig fejltekst.
+enum SavedVideoPhotoExport {
+    static func save(_ file: URL) async -> String {
+        let existing = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        let access: PHAuthorizationStatus
+        if existing == .notDetermined {
+            access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        } else {
+            access = existing
+        }
+        guard access == .authorized || access == .limited else {
+            return "Kunne ikke gemme i Fotos. Tjek FadedAI's adgang til Fotos i Indstillinger."
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .video, fileURL: file, options: nil)
+            }
+            return "Videoen er gemt i Fotos."
+        } catch {
+            AppDiagnostics.record(error)
+            return "Videoen kunne ikke gemmes i Fotos. Prøv igen."
+        }
+    }
+}
+
+/// "Gem i Fotos"-knap til en gemt video. Resultatet vises i en alert, så en
+/// fejl aldrig fremstår som succes.
+struct SavedVideoPhotoSaveButton: View {
+    let file: URL
+    var showsLabel = false
+    @State private var saving = false
+    @State private var notice: String?
+
+    var body: some View {
+        Button {
+            guard !saving else { return }
+            saving = true
+            Task {
+                notice = await SavedVideoPhotoExport.save(file)
+                saving = false
+            }
+        } label: {
+            if showsLabel {
+                Label(saving ? "Gemmer…" : "Gem i Fotos",
+                      systemImage: saving ? "hourglass" : "photo.on.rectangle.angled")
+                    .frame(minHeight: 44)
+            } else {
+                Image(systemName: saving ? "hourglass" : "photo.on.rectangle.angled")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.borderless)
+        .disabled(saving)
+        .accessibilityLabel("Gem video i Fotos")
+        .alert("Gem i Fotos", isPresented: Binding(
+            get: { notice != nil },
+            set: { if !$0 { notice = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(notice ?? "")
+        }
+    }
+}
+
+private struct SavedVideoFavoriteButton: View {
+    let file: URL
+    let title: String
+    var onChange: () -> Void = {}
+    @State private var isFavorite: Bool
+
+    init(file: URL, title: String, onChange: @escaping () -> Void = {}) {
+        self.file = file
+        self.title = title
+        self.onChange = onChange
+        _isFavorite = State(initialValue: SavedVideoFavorites.contains(file))
+    }
+
+    var body: some View {
+        Button {
+            isFavorite.toggle()
+            SavedVideoFavorites.set(file, favorite: isFavorite)
+            onChange()
+        } label: {
+            Image(systemName: isFavorite ? "star.fill" : "star")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(isFavorite ? "Fjern favorit for \(title)" : "Markér \(title) som favorit")
+    }
+}
+
+private struct SavedVideoFavoritesFilter: View {
+    var onChange: () -> Void = {}
+    @AppStorage(SavedVideoFavorites.filterDefaultsKey) private var favoritesOnly = false
+
+    var body: some View {
+        Toggle(isOn: $favoritesOnly) {
+            Label("Kun favoritter", systemImage: "star")
+        }
+        .frame(minHeight: 44)
+        .onChange(of: favoritesOnly) { _, _ in onChange() }
     }
 }
 
@@ -283,6 +644,8 @@ extension Home {
 
     var jobSection: some View {
         LazyVStack(alignment: .leading, spacing: 12) {
+            SharedVideoQueueStatusView(api: model.api as? LiveAPI,
+                                       queueTarget: (model.api as? LiveAPI)?.queueTargetID)
             FadedSectionLabel("Dine videojobs").accessibilityFocused($jobsFocus)
             if let videoQualityNotice, model.jobs.contains(where: { $0.status == .completed || $0.status == .failed }) {
                 FadedDetailText(videoQualityNotice)
@@ -495,7 +858,7 @@ extension Home {
             }
         } else if job.status == .completed, outputAvailable {
             if !model.isDemo {
-                FadedSecondaryButton("Gem på telefonen", icon: "square.and.arrow.down") { Task { await saveVideo(job) } }
+                FadedSecondaryButton("Gem i appens bibliotek", icon: "square.and.arrow.down") { Task { await saveVideo(job) } }
                     .disabled(model.mediaLoading)
             }
             FadedSecondaryButton("Del job-resultat", icon: "square.and.arrow.up") {
@@ -511,19 +874,167 @@ extension Home {
         }
     }
     private var videoFolder: URL { URL.applicationSupportDirectory.appending(path: "SavedVideos", directoryHint: .isDirectory) }
-    private var savedVideoFolders: [URL] { [videoFolder, PhoneVideoStudio.publicOutput] }
+    // Veo-mappen (ApplicationSupport/FadedAI/Veo) indgår i den fælles liste, så
+    // Veo-videoer vises sammen med de øvrige gemte videoer. Kun .mp4-filer
+    // medtages nedenfor, så Veos jobs.json aldrig vises som en video.
+    // Lumi-scratch medtages bevidst ikke: det er midlertidige arbejdsfiler,
+    // ikke gemte resultater.
+    private var savedVideoFolders: [URL] { [videoFolder, PhoneVideoStudio.publicOutput, VeoCloudLibrary.folder] }
 
     private func savedVideoFolder(for file: URL) -> URL? {
         savedVideoFolders.first { $0.standardizedFileURL.path == file.deletingLastPathComponent().standardizedFileURL.path }
     }
 
+    private var visibleSavedVideos: [URL] {
+        guard SavedVideoFavorites.favoritesOnly else { return savedVideos }
+        return savedVideos.filter { SavedVideoFavorites.contains($0) }
+    }
+
+    private var visibleSavedVideoEntries: [SavedVideoEntry] {
+        guard SavedVideoFavorites.favoritesOnly else { return savedVideoEntries }
+        return savedVideoEntries.filter { SavedVideoFavorites.contains($0.file) }
+    }
+
+    private func savedVideoSource(for file: URL) -> SavedVideoSource {
+        if file.deletingLastPathComponent().standardizedFileURL.path == VeoCloudLibrary.folder.standardizedFileURL.path {
+            return .veo
+        }
+        if file.deletingLastPathComponent().standardizedFileURL.path == PhoneVideoStudio.publicOutput.standardizedFileURL.path {
+            return .phone
+        }
+        return .saved
+    }
+
+    private func savedVideoEntry(for file: URL) -> SavedVideoEntry? {
+        savedVideoEntries.first { $0.file.standardizedFileURL.path == file.standardizedFileURL.path }
+    }
+
     func reloadSavedVideos() {
         PhoneVideoStudio.shared.refresh()
-        let folders = PhoneVideoStudio.shared.busy ? [videoFolder] : savedVideoFolders
+        // Mens PhoneVideoStudio arbejder, udelades kun dens egen outputmappe
+        // (som hidtil); Veo-mappen er upåvirket og medtages altid.
+        let folders = PhoneVideoStudio.shared.busy ? [videoFolder, VeoCloudLibrary.folder] : savedVideoFolders
         let files = folders.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
-        savedVideos = files.filter {
+        let entries = files.filter {
             $0.pathExtension == "mp4" && (try? LocalFileStore.checkedFileSize($0, maximumBytes: Int.max)) != nil
         }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+            .map { SavedVideoEntry(file: $0, source: savedVideoSource(for: $0), clip: nil) }
+        savedVideoEntries = entries
+        savedVideos = entries.map(\.file)
+        SavedVideoFavorites.removeStaleEntries()
+        loadGamingVideoEntries()
+    }
+
+    /// GamingClips er den fjerde kilde: library.json læses via det delte
+    /// lager, og hver post peger på klippets playback-fil. Indlæsningen er
+    /// asynkron, fordi GamingClipStorage er en actor; de flade mapper ovenfor
+    /// vises med det samme og spilklippene flettes ind, når de er læst.
+    private func loadGamingVideoEntries() {
+        Task {
+            let clips = (try? await GamingClipStorage.shared.load()) ?? []
+            let gaming = clips.compactMap { clip -> SavedVideoEntry? in
+                let file = GamingClipStorage.shared.playback(clip)
+                guard (try? LocalFileStore.checkedFileSize(file, maximumBytes: Int.max)) != nil else { return nil }
+                return SavedVideoEntry(file: file, source: .gamingClip, clip: clip)
+            }
+            savedVideoEntries = savedVideoEntries.filter { $0.source != .gamingClip } + gaming
+            savedVideos = savedVideoEntries.map(\.file)
+        }
+    }
+
+    private func veoJob(for file: URL) -> VeoCloudJob? {
+        VeoCloudLibrary.shared.jobs.first {
+            VeoCloudLibrary.shared.video($0.id).standardizedFileURL.path == file.standardizedFileURL.path
+        }
+    }
+
+    private func pcStudioReceipt() -> PCStudioVideoReceipt? {
+        guard let target = (model.api as? LiveAPI)?.queueTargetID else { return nil }
+        return (try? PCStudioVideoReceipt.Store().read(for: target)) ?? nil
+    }
+
+    private func isPCStudioFile(_ file: URL) -> Bool {
+        let name = file.deletingPathExtension().lastPathComponent
+        return name.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z-[a-fA-F0-9]{6}$"#,
+                          options: .regularExpression) != nil
+    }
+
+    /// Fortsæt findes kun, hvor posten selv bærer den nødvendige metadata.
+    private func savedVideoContinuation(for entry: SavedVideoEntry) -> SavedVideoContinue? {
+        switch entry.source {
+        case .veo:
+            guard let job = veoJob(for: entry.file) else { return nil }
+            return SavedVideoContinue(kind: .veo(prompt: job.prompt, model: job.model))
+        case .gamingClip:
+            guard let clip = entry.clip else { return nil }
+            return SavedVideoContinue(kind: .gamingClip(clip))
+        case .phone:
+            let studio = PhoneVideoStudio.shared
+            guard let result = studio.result,
+                  result.standardizedFileURL.path == entry.file.standardizedFileURL.path,
+                  let prompt = studio.resultPrompt else { return nil }
+            return SavedVideoContinue(kind: .phone(prompt: prompt))
+        case .saved:
+            guard isPCStudioFile(entry.file), let receipt = pcStudioReceipt() else { return nil }
+            return SavedVideoContinue(kind: .pc(prompt: receipt.prompt))
+        }
+    }
+
+    /// Reel duplikering pr. kildetype. Flade mapper kopieres med det
+    /// eksisterende navnemønster for mappen, så SavedVideoLabel stadig kan
+    /// se oprindelsen; Veo får et nyt job i Veo-biblioteket, og spilklip
+    /// importeres som et nyt klip med det gamle som forælder. Kopien vises
+    /// som sin egen post i biblioteket og kan slettes derfra som alle andre.
+    private func duplicateSavedVideo(_ entry: SavedVideoEntry) {
+        libraryNotice = nil
+        switch entry.source {
+        case .gamingClip:
+            guard let clip = entry.clip else { libraryNotice = "Kopien kunne ikke laves."; return }
+            Task {
+                do {
+                    _ = try await GamingClipStorage.shared.importClip(entry.file, title: clip.title, parentID: clip.id)
+                    libraryNotice = "Kopien er gemt i Klip."
+                    reloadSavedVideos()
+                } catch { AppDiagnostics.record(error); libraryNotice = "Kopien kunne ikke laves." }
+            }
+        case .veo:
+            guard let folder = savedVideoFolder(for: entry.file) else { libraryNotice = "Kopien kunne ikke laves."; return }
+            if let job = veoJob(for: entry.file) {
+                let newID = UUID()
+                let target = VeoCloudLibrary.shared.video(newID)
+                do {
+                    try LocalFileStore.copyProtectedFile(from: entry.file, to: target, within: folder,
+                                                         maximumBytes: LocalFileStore.maximumVideoBytes)
+                    try VeoCloudLibrary.shared.save(VeoCloudJob(id: newID, prompt: job.prompt, model: job.model,
+                                                                state: .ready, createdAt: .now))
+                    libraryNotice = "Kopien er gemt i biblioteket."
+                    reloadSavedVideos()
+                } catch {
+                    try? FileManager.default.removeItem(at: target)
+                    AppDiagnostics.record(error)
+                    libraryNotice = "Kopien kunne ikke laves."
+                }
+            } else {
+                duplicateFlatVideo(entry, within: folder, name: UUID().uuidString + ".mp4")
+            }
+        case .phone:
+            guard let folder = savedVideoFolder(for: entry.file) else { libraryNotice = "Kopien kunne ikke laves."; return }
+            duplicateFlatVideo(entry, within: folder, name: UUID().uuidString + ".mp4")
+        case .saved:
+            guard let folder = savedVideoFolder(for: entry.file) else { libraryNotice = "Kopien kunne ikke laves."; return }
+            let name = Date.now.formatted(.iso8601).replacingOccurrences(of: ":", with: "-")
+                + "-" + String(UUID().uuidString.prefix(6)) + ".mp4"
+            duplicateFlatVideo(entry, within: folder, name: name)
+        }
+    }
+
+    private func duplicateFlatVideo(_ entry: SavedVideoEntry, within folder: URL, name: String) {
+        do {
+            try LocalFileStore.copyProtectedFile(from: entry.file, to: folder.appendingPathComponent(name),
+                                                 within: folder, maximumBytes: LocalFileStore.maximumVideoBytes)
+            libraryNotice = "Kopien er gemt i biblioteket."
+            reloadSavedVideos()
+        } catch { AppDiagnostics.record(error); libraryNotice = "Kopien kunne ikke laves." }
     }
 
     private func saveVideo(_ job: Job) async {
@@ -535,7 +1046,7 @@ extension Home {
             let target = videoFolder.appendingPathComponent("\(filename)-\(UUID().uuidString.prefix(6)).mp4")
             try LocalFileStore.copyProtectedFile(from: downloaded, to: target, within: videoFolder,
                                                  maximumBytes: LocalFileStore.maximumVideoBytes)
-            saveVideoNotice = "Videoen er gemt på telefonen."
+            saveVideoNotice = "Videoen er gemt i appens bibliotek på telefonen."
         } catch { AppDiagnostics.record(error); saveVideoNotice = "Videoen kunne ikke gemmes. Tjek ledig plads." }
     }
 
@@ -595,21 +1106,53 @@ extension Home {
     var savedVideoLibrary: some View {
         NavigationStack {
             List {
-                if savedVideos.isEmpty {
+                if let libraryNotice {
+                    Text(libraryNotice).font(.subheadline).foregroundStyle(palette.secondary)
+                        .listRowBackground(Color.clear)
+                }
+                if savedVideoEntries.isEmpty {
                     FadedEmptyState(icon: "film.stack", title: "Ingen gemte videoer",
-                                    detail: "Åbn et færdigt job, og vælg Gem på telefonen.", actionTitle: "Åbn videokø") {
+                                    detail: "Åbn et færdigt job, og vælg Gem i appens bibliotek.", actionTitle: "Åbn videokø") {
                         showSavedVideos = false
                         showJobs += 1
                     }.listRowBackground(Color.clear)
+                } else {
+                    SavedVideoFavoritesFilter { reloadSavedVideos() }
+                        .museRowSurface()
+                    if visibleSavedVideoEntries.isEmpty {
+                        FadedEmptyState(icon: "star", title: "Ingen favoritter",
+                                        detail: "Markér en video med stjernen for at se den her.", actionTitle: "Vis alle videoer") {
+                            SavedVideoFavorites.favoritesOnly = false
+                            reloadSavedVideos()
+                        }.listRowBackground(Color.clear)
+                    }
                 }
-                ForEach(savedVideos, id: \.self) { file in
-                    let title = SavedVideoLabel.title(file)
+                ForEach(visibleSavedVideoEntries) { entry in
+                    let file = entry.file
+                    let title = entry.source == .gamingClip
+                        ? (entry.clip?.title ?? SavedVideoLabel.title(file)) : SavedVideoLabel.title(file)
                     HStack(spacing: 8) {
                         NavigationLink(value: file) {
-                            DashboardVideoCard(file: file)
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                            VStack(alignment: .leading, spacing: 4) {
+                                DashboardVideoCard(file: file)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
+                                Text(entry.source.title).font(.caption).foregroundStyle(palette.secondary)
+                            }
+                        }
+                        SavedVideoFavoriteButton(file: file, title: title) { reloadSavedVideos() }
+                        SavedVideoPhotoSaveButton(file: file)
+                        Menu {
+                            Button("Duplikér", systemImage: "square.on.square") { duplicateSavedVideo(entry) }
+                            if let continuation = savedVideoContinuation(for: entry) {
+                                Button("Fortsæt…", systemImage: "arrow.right.circle") { savedVideoContinue = continuation }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Flere handlinger for \(title)")
                         Button(role: .destructive) {
                             pendingLocalDeletion = file
                         } label: {
@@ -628,7 +1171,12 @@ extension Home {
                 .navigationDestination(for: URL.self) { file in
                     if let folder = savedVideoFolder(for: file) {
                         Preview(media: Media(url: file, demo: false), savedFolder: folder, onDelete: reloadSavedVideos)
+                    } else {
+                        Preview(media: Media(url: file, demo: false))
                     }
+                }
+                .sheet(item: $savedVideoContinue) { continuation in
+                    SavedVideoContinueSheet(api: model.api as? LiveAPI, continuation: continuation)
                 }
                 .toolbar { Button("Luk") { showSavedVideos = false } }
                 .confirmationDialog("Slet den gemte video fra telefonen?", isPresented: Binding(
@@ -636,11 +1184,23 @@ extension Home {
                     set: { if !$0 { pendingLocalDeletion = nil } }
                 ), presenting: pendingLocalDeletion) { file in
                     Button("Slet fra telefonen", role: .destructive) {
-                        do {
-                            guard let folder = savedVideoFolder(for: file) else { throw CocoaError(.fileWriteNoPermission) }
-                            try LocalFileStore(root: folder).delete(file); reloadSavedVideos()
+                        if let entry = savedVideoEntry(for: file), entry.source == .gamingClip, let clip = entry.clip {
+                            Task {
+                                do {
+                                    _ = try await GamingClipStorage.shared.remove(clip.id)
+                                    SavedVideoFavorites.remove(file)
+                                    reloadSavedVideos()
+                                } catch { AppDiagnostics.record(error); localDeletionError = true }
+                            }
+                        } else {
+                            do {
+                                guard let folder = savedVideoFolder(for: file) else { throw CocoaError(.fileWriteNoPermission) }
+                                try LocalFileStore(root: folder).delete(file)
+                                SavedVideoFavorites.remove(file)
+                                reloadSavedVideos()
+                            }
+                            catch { AppDiagnostics.record(error); localDeletionError = true }
                         }
-                        catch { AppDiagnostics.record(error); localDeletionError = true }
                         pendingLocalDeletion = nil
                     }
                 }

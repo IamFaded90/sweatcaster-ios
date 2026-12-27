@@ -71,7 +71,7 @@ struct V0CreativeStudioView: View {
             sections.append("## Materiale\n" + draft.material.map { "- \($0)" }.joined(separator: "\n"))
         }
         var expression = "## Udtryk\n- Format · \(draft.format.rawValue)\n- Stil · \(draft.style.rawValue)"
-        if page == .video { expression += "\n- Undertekster · \(subtitles ? "Ja" : "Nej")" }
+        if page == .video { expression += "\n- Ønske om undertekster (kun prompttekst) · \(subtitles ? "Ja" : "Nej")" }
         sections.append(expression)
         return sections.joined(separator: "\n\n") + "\n"
     }
@@ -257,7 +257,7 @@ struct V0CreativeStudioView: View {
                 FadedDetailText("Dine valg følger med, når du eksporterer briefen.")
                 Picker("Format", selection: draftBinding.format) { ForEach(Format.allCases) { Text($0.rawValue).tag($0) } }
                 Picker("Stil", selection: draftBinding.style) { ForEach(Style.allCases) { Text($0.rawValue).tag($0) } }
-                if page == .video { Toggle("Undertekster", isOn: $subtitles) }
+                if page == .video { Toggle("Ønske: undertekster (kun prompttekst)", isOn: $subtitles) }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }

@@ -13,7 +13,9 @@ import UniformTypeIdentifiers
 
 /// A real temporal diffusion model. This does not animate a single still or call a PC.
 @MainActor final class PhoneVideoStudio: ObservableObject {
-    private struct ResultContext: Codable { let filename, prompt: String }
+    /// Persisted context for the latest kept result. `seed` is the value the
+    /// engine actually ran with; older files without the key decode as nil.
+    private struct ResultContext: Codable { let filename, prompt: String; let seed: Int64? }
 
     typealias Engine = PhoneVideoModelStorage.Model
     private enum Interruption { case manual, background, memoryPressure, thermalPressure }
@@ -27,6 +29,7 @@ import UniformTypeIdentifiers
     @Published private(set) var fraction: Double?
     @Published private(set) var result: URL?
     @Published private(set) var resultPrompt: String?
+    @Published private(set) var resultSeed: Int64?
     @Published private(set) var notice: String?
     @Published private(set) var started: Date?
     @Published private(set) var engine: Engine
@@ -69,6 +72,7 @@ import UniformTypeIdentifiers
                 if let saved = try? Self.contextStore.read(ResultContext.self, from: Self.resultContext),
                    saved.filename == name {
                     resultPrompt = try? PhoneVideoPrompt.validate(saved.prompt).get()
+                    resultSeed = saved.seed
                 }
             } else {
                 UserDefaults.standard.removeObject(forKey: Self.lastResultKey)
@@ -225,6 +229,12 @@ import UniformTypeIdentifiers
         guard !busy, Self.isInstalled(selectedEngine), case .success(let text) = PhoneVideoPrompt.validate(prompt)
         else { completion?(nil); return }
         let id = begin("Venter på ledig RAM til video…")
+        // One seed per attempt, chosen here so the exact value the engine
+        // runs with can be saved with the result and shown afterwards.
+        // There is deliberately no seed picker: the UI only displays the
+        // seed that was actually used, it cannot set one for a rerun.
+        let usedSeed: Int64 = selectedEngine == .fastWan
+            ? Int64.random(in: 1...Int64.max) : Int64(UInt32.random(in: 1...UInt32.max))
         let minimumMiB: UInt64 = selectedEngine == .fastWan ? 6_000 : length.baseWanMinimumMiB
         let label = "Video · \(selectedEngine.title) på iPhone"
         let output = outputDirectory
@@ -249,7 +259,7 @@ import UniformTypeIdentifiers
                         self.status = "Indlæser FastWan og forstår din beskrivelse…"
                         LocalCompute.beginModelLoad()
                         let clip = try await OfflineVideoRuntime.generate(prompt: text, frames: length.rawValue, models: Self.fastWanRoot,
-                            seed: Int64.random(in: 1...Int64.max)) { step, count in
+                            seed: usedSeed) { step, count in
                             Task { @MainActor in
                                 guard self.acceptsUpdate(id), self.memory.phase != .exporting,
                                       self.memory.phase != .decoding else { return }
@@ -278,7 +288,7 @@ import UniformTypeIdentifiers
                     try await withTaskCancellationHandler { try await verification.value } onCancel: { verification.cancel() }
                     // This call owns the entire pipeline lifetime. Only CPU frame
                     // tensors escape it; model/preloader/cache ownership ends here.
-                    let images = try await self.renderFrames(prompt: text, frames: length.rawValue, root: root, operation: id)
+                    let images = try await self.renderFrames(prompt: text, frames: length.rawValue, root: root, operation: id, seed: UInt32(usedSeed))
                     try Task.checkCancellation()
                     self.sampleMemory(.exporting)
                     self.status = "Gemmer video på iPhone…"; self.fraction = nil
@@ -292,13 +302,20 @@ import UniformTypeIdentifiers
                 try Task.checkCancellation()
                 if !persistResult, let previous = result { try? FileManager.default.removeItem(at: previous) }
                 resultPrompt = text
+                resultSeed = usedSeed
                 result = url
                 committed = true
                 if persistResult {
                     UserDefaults.standard.set(url.lastPathComponent, forKey: Self.lastResultKey)
                     do {
-                        try Self.contextStore.write(ResultContext(filename: url.lastPathComponent, prompt: text), to: Self.resultContext)
+                        try Self.contextStore.write(ResultContext(filename: url.lastPathComponent, prompt: text, seed: usedSeed), to: Self.resultContext)
                     } catch { AppDiagnostics.record(error) }
+                    // Same completion notification as the clip track (kind
+                    // "video"), with a fixed title and no prompt or result
+                    // content. Private sessions never persist a result
+                    // (persistResult == false), so they never reach this.
+                    Task { await JobNotifications.shared.completed(kind: "video", server: "phone",
+                                                                   id: url.lastPathComponent, title: "Din video er klar") }
                 }
                 let dimensions = selectedEngine == .fastWan ? "\(OfflineVideoRuntime.width) × \(OfflineVideoRuntime.height)" : "512 × 320"
                 status = "Klar · \(length.title) · \(PhoneVideoLength.framesPerSecond) fps · \(dimensions) · uden PC"
@@ -415,7 +432,7 @@ import UniformTypeIdentifiers
     /// Fresh environment + zero retained weights cache, inside LocalCompute's
     /// exclusive slot. SDK globals are restored on success, error and cancellation.
     /// Do not keep this pipeline alive during MP4 export.
-    private func renderFrames(prompt: String, frames: Int, root: URL, operation id: UUID) async throws -> [MediaGenerationPipeline.Result] {
+    private func renderFrames(prompt: String, frames: Int, root: URL, operation id: UUID, seed: UInt32) async throws -> [MediaGenerationPipeline.Result] {
         let priorCache = MediaGenerationEnvironment.default.maxTotalWeightsCacheSize
         MediaGenerationEnvironment.default.maxTotalWeightsCacheSize = 0
         defer { MediaGenerationEnvironment.default.maxTotalWeightsCacheSize = priorCache }
@@ -440,7 +457,7 @@ import UniformTypeIdentifiers
         pipeline.configuration.refinerModel = nil
         pipeline.configuration.upscaler = nil
         pipeline.configuration.faceRestoration = nil
-        pipeline.configuration.seed = UInt32.random(in: 1...UInt32.max)
+        pipeline.configuration.seed = seed
         pipeline.configuration.tiledDecoding = true
         pipeline.configuration.decodingTileWidth = 256
         pipeline.configuration.decodingTileHeight = 256
@@ -510,7 +527,7 @@ import UniformTypeIdentifiers
     }
 
     private func clearResult() {
-        result = nil; resultPrompt = nil
+        result = nil; resultPrompt = nil; resultSeed = nil
         if persistResult {
             UserDefaults.standard.removeObject(forKey: Self.lastResultKey)
             do { try Self.contextStore.delete(Self.resultContext) }
@@ -888,7 +905,10 @@ private enum PhoneVideoExport {
             StudioFrameTimeline(file: result, player: player).id(result)
         } else if let previewIssue { FadedDetailText(previewIssue) }
         else { ProgressView("Åbner videoen…") }
-        ShareLink(item: result) { Label("Gem eller del video", systemImage: "square.and.arrow.up") }
+        if let seed = studio.resultSeed {
+            Text("Seed: \(seed)").font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+        }
+        ShareLink(item: result) { Label("Del video", systemImage: "square.and.arrow.up") }
             .frame(minHeight: 44)
     }
 
@@ -941,6 +961,7 @@ private enum PhoneVideoExport {
                         StudioVideoPromptCoach(prompt: $prompt, photoCount: 0, rendering: studio.busy)
                     }
                 }
+                StudioCameraPresetPicker(prompt: $prompt, disabled: studio.busy)
                 Picker("Kliplængde", selection: $studio.length) {
                     ForEach(PhoneVideoLength.allCases) { Text($0.title).tag($0) }
                 }

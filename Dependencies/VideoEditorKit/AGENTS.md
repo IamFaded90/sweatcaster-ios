@@ -24,7 +24,10 @@ Read this before changing code. Keep it short, current, and practical.
 - Original, saved edited, and exported videos are separate files.
 - `onSavedVideo` is the manual-save result.
 - `onExportedVideoURL` is the export/share result.
-- `onSaveStateChanged` is not per-edit autosave.
+- `onSaveStateChanged` is not per-edit autosave. FadedAI local exception
+  (2026-12-27, Plan 11 round 05B): `onEditingConfigurationChanged` emits
+  the current configuration per edit so the host can autosave an
+  unrendered draft; `onSavedVideo` remains the only rendered save.
 - `.original` export remains available.
 - Pinch on the canvas only zooms and pans; rotation is explicit.
 - Preview and export are not guaranteed by one shared engine.

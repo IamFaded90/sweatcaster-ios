@@ -293,6 +293,32 @@ struct GamingClipsView: View {
                     Task { await library.restorePrevious(clip) }
                 }.font(.caption.weight(.semibold)).frame(minHeight: 44).padding(.horizontal, 12)
             }
+            // Plan 11 (05B): versionsliste — kladden øverst (den er ikke en
+            // gemt version), derefter hver gemt version med tidspunkt, når
+            // det kendes; ældre versioner uden savedAt vises uden tid.
+            if clip.draftSettings != nil || clip.revisions?.isEmpty == false {
+                VStack(alignment: .leading, spacing: 2) {
+                    if clip.draftSettings != nil {
+                        Label(clip.draftUpdated.map { "Ugemt kladde · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "Ugemt kladde",
+                              systemImage: "pencil.circle")
+                            .font(.caption.weight(.semibold)).frame(minHeight: 32)
+                    }
+                    ForEach(Array((clip.revisions ?? []).enumerated()), id: \.offset) { index, revision in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(revision.savedAt.map { "Version fra " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "Tidligere version")
+                                    .font(.caption.weight(.semibold))
+                                Text(String(format: "Varighed %.1f sek.", revision.duration))
+                                    .font(.caption).foregroundStyle(palette.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Button("Gendan denne version") {
+                                Task { await library.restoreRevision(at: index, for: clip) }
+                            }.font(.caption.weight(.semibold)).frame(minHeight: 44)
+                        }
+                    }
+                }.padding(.horizontal, 12).padding(.bottom, 6)
+            }
             Divider().padding(.horizontal, 12)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) { clipActions(clip) }
@@ -560,7 +586,12 @@ struct GamingClipEditor: View {
                 await library.save(result, for: clip.id)
                 if library.notice?.hasPrefix("Redigeringen kunne ikke") == true { saveFailure = library.notice }
             }
-        }, onDismissed: { dismiss() }, onExportedVideoURL: { url in share = ClipShareFile(url: url) })
+        }, onDismissed: { dismiss() }, onExportedVideoURL: { url in share = ClipShareFile(url: url) },
+        onEditingConfigurationChanged: { configuration in
+            // Plan 11 (05B): ægte kladde-autosave fra editoren. Gemmer kun
+            // en ugemt kladde; den renderede gemning er fortsat onSavedVideo.
+            Task { await library.saveDraft(configuration, for: clip) }
+        })
             .tint(palette.cyan)
             .overlay { if library.working { ProgressView("Gemmer projekt …").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)) } }
             .disabled(library.working).interactiveDismissDisabled(library.working)
@@ -622,11 +653,14 @@ private struct GamingMontageView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var library = GamingClipLibrary.shared
-    @StateObject private var montage = GamingMontage()
+    @ObservedObject private var montage = GamingMontage.shared
     @StateObject private var soundtrack = GamingSoundtrack()
     @State private var selected: [UUID] = []
     @State private var format = GamingMontageFormat.landscape
     @State private var matchMusic = false
+    @State private var useCrossfade = false
+    @State private var crossfadeSeconds = 0.5
+    private var montageTransition: GamingMontageTransition { useCrossfade ? .crossfade(seconds: crossfadeSeconds) : .none }
     private var ordered: [GamingClip] { selected.compactMap { id in library.clips.first { $0.id == id } } }
     var body: some View {
         NavigationStack {
@@ -671,6 +705,19 @@ private struct GamingMontageView: View {
                 Section("2. Vælg format") {
                     Picker("Format", selection: $format) { ForEach(GamingMontageFormat.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                         .disabled(montage.working)
+                    Picker("Overgang", selection: $useCrossfade) {
+                        Text("Ingen").tag(false)
+                        Text("Crossfade").tag(true)
+                    }.pickerStyle(.segmented)
+                        .disabled(montage.working)
+                    if useCrossfade {
+                        Picker("Varighed", selection: $crossfadeSeconds) {
+                            Text("0,3 sek.").tag(0.3)
+                            Text("0,5 sek.").tag(0.5)
+                            Text("1,0 sek.").tag(1.0)
+                        }.pickerStyle(.segmented)
+                            .disabled(montage.working)
+                    }
                     // Runde D (07D): se rammens form på det første valgte klip,
                     // før montagen eksporteres. Hele billedet bevares med kanter.
                     if let first = ordered.first {
@@ -705,7 +752,8 @@ private struct GamingMontageView: View {
                         MusicPictureButton(title: "Saml \(selected.count) klip", art: .camera, symbol: "film.stack", height: 104) {
                             soundtrack.stopPreview()
                             montage.start(clips: ordered, format: format, mix: soundtrack.mix,
-                                          matchMusic: matchMusic && soundtrack.mix.music != nil && soundtrack.mix.voice == nil)
+                                          matchMusic: matchMusic && soundtrack.mix.music != nil && soundtrack.mix.voice == nil,
+                                          transition: montageTransition)
                         }.disabled(!(2...12).contains(selected.count) || soundtrack.busy || soundtrack.recording)
                     }
                     if !montage.status.isEmpty { Text(montage.status).font(.callout) }

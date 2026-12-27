@@ -218,6 +218,9 @@ struct Home: View {
     @State var nsfwSessionUnlocked = false
     @State var showSavedVideos = false
     @State var savedVideos: [URL] = []
+    @State var savedVideoEntries: [SavedVideoEntry] = []
+    @State var savedVideoContinue: SavedVideoContinue?
+    @State var libraryNotice: String?
     @State var pendingLocalDeletion: URL?
     @State var localDeletionError = false
     @State var pcDeletion: (id: String, api: LiveAPI)?

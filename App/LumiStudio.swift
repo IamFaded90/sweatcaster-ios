@@ -84,6 +84,8 @@ import UIKit
     @State var videoPlayer: AVPlayer?
     @State var videoFile: URL?
     @State var videoResultID: UUID?
+    @State var videoChain: [LumiVideoClip] = []
+    @State var continueDraft = ""
     @State var confirmVideoRemoval = false
     @State var scratchID = UUID()
     @State var studioRevision = UUID()
@@ -387,12 +389,15 @@ import UIKit
                         .clipShape(.rect(cornerRadius: FadedRadius.media))
                     StudioFrameTimeline(file: videoFile, player: videoPlayer).id(videoFile)
                     ShareLink(item: videoFile) {
-                        Label("Gem eller del video", systemImage: "square.and.arrow.up")
+                        Label("Del video", systemImage: "square.and.arrow.up")
                             .frame(minHeight: 44)
                     }
                     Button("Slet kopi på iPhone", systemImage: "trash", role: .destructive) { deletePreview(isVideo: true) }
                         .frame(minHeight: 44)
                         .disabled(busy)
+                }
+                if videoChain.count >= 2 {
+                    videoChainStrip
                 }
                 if videoResultID != nil {
                     Button("Slet video fra PC og iPhone", systemImage: "trash", role: .destructive) {
@@ -405,6 +410,9 @@ import UIKit
                     } message: {
                         Text("Det genererede resultat slettes. Kopier, du selv har eksporteret, bliver liggende.")
                     }
+                }
+                if videoOnly, videoResultID != nil {
+                    videoContinueSection
                 }
             }
         }
@@ -427,6 +435,60 @@ import UIKit
                                    subtitle: "Wan 2.2 5B", selected: videoEngine == "quality")
                 }.accessibilityHint("Tager længere tid")
             }.buttonStyle(MusePress()).disabled(busy)
+        }
+    }
+
+    /// The session's clip chain in order. Thumbnails are generated live from
+    /// the local files; the chain is not saved anywhere and disappears when
+    /// the studio closes.
+    private var videoChainStrip: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Denne session", systemImage: "film.stack")
+                .font(.headline).accessibilityAddTraits(.isHeader)
+            FadedDetailText("Sessionens klip i rækkefølge. Listen gemmes ikke og forsvinder, når du lukker.")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(Array(videoChain.enumerated()), id: \.element.id) { index, clip in
+                        let isLatest = index == videoChain.count - 1
+                        VStack(alignment: .leading, spacing: 4) {
+                            LumiVideoClipThumbnail(file: clip.file)
+                                .frame(width: 112, height: 84)
+                                .clipShape(.rect(cornerRadius: 10))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .strokeBorder(isLatest ? palette.cyan : palette.border,
+                                                      lineWidth: isLatest ? 2 : 1)
+                                }
+                            Text(clip.prompt.isEmpty ? "Video" : clip.prompt)
+                                .font(.caption).lineLimit(2)
+                                .frame(width: 112, alignment: .leading)
+                            if isLatest {
+                                Text("Nyeste").font(.caption2.weight(.semibold)).foregroundStyle(palette.cyan)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("Klip \(index + 1)\(isLatest ? ", nyeste" : ""): \(clip.prompt.isEmpty ? "Video" : clip.prompt)")
+                    }
+                }
+            }
+        }
+    }
+
+    private var videoContinueSection: some View {
+        FadedCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Forlæng videoen", systemImage: "arrow.right.circle")
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                FadedDetailText("Forlængelse er kun mulig i kort tid efter færdiggørelsen – PC’en beholder klippet i få minutter.")
+                TextField("Beskriv fortsættelsen", text: $continueDraft, axis: .vertical)
+                    .lineLimit(1...4)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minHeight: 44)
+                Button("Forlæng videoen", systemImage: "film") { continueVideo() }
+                    .frame(minHeight: 44)
+                    .disabled(busy || api == nil
+                              || !isValidPrompt(continueDraft.trimmingCharacters(in: .whitespacesAndNewlines), for: 2))
+            }
         }
     }
 
@@ -652,4 +714,39 @@ import UIKit
         }
     }
 
+}
+
+/// Live thumbnail for one clip in the session chain, generated from the
+/// local file with AVAssetImageGenerator (same pattern as StudioFrameTimeline).
+/// Nothing is cached or persisted.
+struct LumiVideoClipThumbnail: View {
+    let file: URL
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            Color.clear
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            }
+        }
+        .task(id: file) { await loadThumbnail() }
+        .accessibilityHidden(true)
+    }
+
+    private func loadThumbnail() async {
+        guard file.isFileURL else { return }
+        let asset = AVURLAsset(url: file)
+        guard let length = try? await asset.load(.duration),
+              length.seconds.isFinite, length.seconds > 0, !Task.isCancelled else { return }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 224, height: 168)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.1, preferredTimescale: 600)
+        let time = CMTime(seconds: length.seconds * 0.1, preferredTimescale: 600)
+        if let shot = try? await generator.image(at: time), !Task.isCancelled {
+            image = UIImage(cgImage: shot.image)
+        }
+    }
 }
