@@ -40,6 +40,11 @@ import UniformTypeIdentifiers
     @State private var pendingShortcut: AgentWorkspace.Shortcut?
     @State private var started = false
 
+    private struct PollKey: Equatable {
+        let phase: ScenePhase
+        let target: String?
+    }
+
     private enum Page: String, CaseIterable {
         case work = "Opgaver", files = "Filer", tools = "Værktøjer"
     }
@@ -60,7 +65,10 @@ import UniformTypeIdentifiers
                 .confirmationDialog("Slet filen og dens tidligere versioner fra denne AI? Originaler, opgaver og andre kopier bevares.", isPresented: Binding(get: { removingFile != nil }, set: { if !$0 { removingFile = nil } }), titleVisibility: .visible, presenting: removingFile) { file in
                     Button("Slet " + file.name, role: .destructive) { deleteFile(file) }
                 }
-                .task(id: phase) { if phase == .active { await runner.poll(bot: bot, api: api, model: selectedModel) } }
+                .task(id: PollKey(phase: phase, target: api?.queueTargetID)) {
+                    guard phase == .active else { return }
+                    await runner.poll(bot: bot, api: api, model: selectedModel)
+                }
                 .onReceive(NotificationCenter.default.publisher(for: AgentShortcutBridge.changed)) { _ in runner.refresh() }
                 .onReceive(NotificationCenter.default.publisher(for: AgentWorkspaceRunner.changed)) { event in
                     if event.object as? UUID == bot.id { runner.refresh() }
@@ -519,16 +527,23 @@ import UniformTypeIdentifiers
                             NavigationLink("Gennemgå kilder, status og resultat") {
                                 AgentWorkReviewView(bot: bot, model: selectedModel, storage: runner.storage, jobID: job.id, resume: { id in runner.run(id, bot: bot, api: api, model: selectedModel) }, useFile: fileAction)
                             }
-                            Text(job.result.isEmpty ? "Opgaven er gemt." : job.result).textSelection(.enabled)
+                            let disconnected = job.kind == .computer && job.submitted &&
+                                [.checking, .waitingForPC].contains(job.state) &&
+                                (api == nil || job.pcID != api?.queueTargetID)
+                            if disconnected {
+                                Text("Forbind den samme PC for at tjekke status. Opgaven kan stadig køre.")
+                            } else {
+                                Text(job.result.isEmpty ? "Opgaven er gemt." : job.result).textSelection(.enabled)
+                            }
                             if runner.active != job.id, job.kind != .shortcut, job.kind != .localCode, job.kind != .browser, job.state != .completed, job.state != .cancelled {
                                 Button(job.submitted ? "Kontrollér på PC" : job.kind == .computer ? "Send til tilsluttet PC" : "Fortsæt", systemImage: "arrow.clockwise") {
                                     runner.run(job.id, bot: bot, api: api, model: selectedModel)
-                                }.disabled(runner.active != nil || (job.kind == .computer && api == nil))
+                                }.disabled(runner.active != nil || disconnected || (job.kind == .computer && api == nil))
                                 if job.kind == .computer, [.checking, .waitingForPC].contains(job.state) {
                                     Button(job.submitted ? "Stop på PC" : "Sæt opgaven på pause", systemImage: "stop.circle") {
                                         if job.submitted { stoppingComputer = job }
                                         else { runner.stopComputer(job, api: api) }
-                                    }.disabled(runner.active != nil)
+                                    }.disabled(runner.active != nil || disconnected)
                                 }
                             }
                             if job.kind == .shortcut && job.state == .checking {

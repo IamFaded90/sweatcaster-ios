@@ -14,6 +14,7 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     let turn: ChatTurn
+    var waitingPCNotice: String? = nil
     var replyBot: VillageBot? = nil
     var mainAssistant = false
     var mediaSession: UUID? = nil
@@ -104,7 +105,7 @@ struct ChatMessageRow<ReplyActions: View, NoticeActions: View>: View {
             if let notice = turn.notice {
                 FadedCard(accent: turn.source == "PC" && notice == "Venter på PC" ? accent : palette.coral) {
                     VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                        Text(notice)
+                        Text(waitingPCNotice ?? notice)
                         noticeActions()
                     }
                 }
@@ -601,7 +602,7 @@ extension ChatView {
             let reading = activeChatPlayback == .reply(turn.id)
             let source = answerSource(turn, owner: owner, record: record)
             ChatMessageRow(
-                turn: turn, replyBot: chatOwners.first(where: { $0.id == owner }),
+                turn: turn, waitingPCNotice: waitingPCNotice(for: turn), replyBot: chatOwners.first(where: { $0.id == owner }),
                 mainAssistant: owner == Self.mainPreferenceOwnerID,
                 mediaSession: sessionID, mediaAPI: api as? LiveAPI, photo: sentPhotos[turn.id], taskOwner: owner,
                 liveTaskAnswer: live, showsToolActivity: aiShowTools,
@@ -652,6 +653,21 @@ extension ChatView {
                 Button("Ny gren") { branch(from: turn) }.disabled(task != nil || isQueued(turn))
             }
             styleSuggestion(for: turn)
+    }
+
+    // Keep connection-dependent instructions out of the saved transcript.
+    private func waitingPCNotice(for turn: ChatTurn) -> String? {
+        guard turn.source == "PC", turn.notice == "Venter på PC",
+              let entry = outboxEntries.first(where: { $0.id == turn.id }) else { return nil }
+        if activeOutboxIDs.contains(entry.id) { return "PC-beskeden behandles…" }
+        guard let target = pcQueueTargetID, entry.targetID == target else {
+            return "PC-forbindelsen er ændret. Beskeden sendes ikke."
+        }
+        guard entry.state == .waiting, entry.taskOrigin == nil,
+              (entry.agentOwnerID ?? Self.mainPreferenceOwnerID) == outboxOwnerID,
+              (api as? LiveAPI)?.queueTargetID == target else { return nil }
+        if task != nil || !activeOutboxIDs.isEmpty { return "Afventer, at den aktuelle besked bliver færdig." }
+        return "Vælg Send ventende i Udbakke til PC."
     }
 
     @ViewBuilder private func noticeActions(_ turn: ChatTurn) -> some View {

@@ -331,10 +331,11 @@ private struct SurfaceWork: Equatable {
                 continue
             }
             // Preserve only this paired song's last observation. Never start a
-            // replacement activity or advance its timestamp after a failed poll.
+            // replacement activity or advance its timestamp while a poll is delayed or fails.
             if key == nil, pairingKey != nil, activity.content.state.surface == .song,
                let id = activity.content.state.songJobID,
-               SongStudioSession.shared.pcStatusUnavailable,
+               (SongStudioSession.shared.pcStatusUnavailable ||
+                !LiveObservation.fresh(SongStudioSession.shared.lastPCUpdate, at: now)),
                SongStudioSession.shared.catalog?.jobs.contains(where: { $0.id == id && !$0.finished }) == true {
                 if activity.activityState == .active {
                     await activity.update(ActivityContent(state: activity.content.state, staleDate: .now))
