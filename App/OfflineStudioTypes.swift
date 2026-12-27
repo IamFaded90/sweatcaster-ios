@@ -864,7 +864,9 @@ enum StudioGalleryFilter: String, CaseIterable, Identifiable {
 }
 
 struct StudioImageSheet: Identifiable {
+    enum Origin: Hashable { case gallery(URL), recent(URL), result(URL) }
     let url: URL
+    var origin: Origin? = nil
     var id: URL { url }
 }
 

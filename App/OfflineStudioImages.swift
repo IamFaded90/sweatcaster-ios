@@ -368,11 +368,12 @@ extension OfflineStudio {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 10) {
                         ForEach(history.prefix(8), id: \.self) { file in
-                            Button { imageViewer = StudioImageSheet(url: file) } label: {
+                            Button { imageViewer = StudioImageSheet(url: file, origin: .recent(file)) } label: {
                                 Color.clear.frame(width: 86, height: 74)
                                     .overlay {
                                         StudioGalleryThumbnail(file: file, modified: galleryIndex.modified[file], fallback: palette.secondary)
                                     }.clipShape(.rect(cornerRadius: 12))
+                                    .matchedTransitionSource(id: StudioImageSheet.Origin.recent(file), in: imageZoom)
                             }.accessibilityLabel("Åbn billede \(file.lastPathComponent)")
                         }
                     }
@@ -1884,7 +1885,7 @@ extension OfflineStudio {
                     imageViewer = StudioImageSheet(url: imageURL)
                 }.frame(minHeight: 44)
             } else {
-                Button { imageViewer = StudioImageSheet(url: imageURL) } label: {
+                Button { imageViewer = StudioImageSheet(url: imageURL, origin: .result(imageURL)) } label: {
                     Image(uiImage: thumbnail).resizable().scaledToFit()
                         .frame(maxWidth: .infinity)
                         .overlay(alignment: .topTrailing) {
@@ -1894,6 +1895,7 @@ extension OfflineStudio {
                             }
                         }
                         .clipShape(.rect(cornerRadius: 20)).accessibilityLabel("Valgt billede")
+                        .matchedTransitionSource(id: StudioImageSheet.Origin.result(imageURL), in: imageZoom)
                 }.buttonStyle(.plain)
             }
             if !privateSession, sessionUnlocked, imageURL.deletingLastPathComponent() == historyFolder {

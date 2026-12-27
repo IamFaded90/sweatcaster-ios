@@ -9,6 +9,10 @@ let castWebsiteProfile = UUID(uuidString: "81462E40-5CCA-41CF-A5CE-AE1CD75E6A48"
 
 public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybackRequest) -> Void) -> AnyView
 
+public extension EnvironmentValues {
+    @Entry var filmPosterVisible: Bool = false
+}
+
 @MainActor public struct CastBrowserScreen: View {
     @StateObject private var model: CastAppModel
     @State private var showLibrary = false
@@ -109,7 +113,9 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
             }
             .sheet(isPresented: $showSettings) { SettingsSheet(model: model).filmPresentation() }
             .sheet(isPresented: $showLibrary, onDismiss: { filmLibraryDismissed?() }) {
-                if let filmLibrary { filmLibrary().filmPresentation() }
+                if let filmLibrary {
+                    filmLibrary().filmPresentation().environment(\.filmPosterVisible, isVisible)
+                }
             }
             .sheet(isPresented: $showAdvisor, onDismiss: takeAdvisedPlayback) {
                 if let filmAdvisor {
@@ -180,6 +186,8 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                                    openFilmAdvisor: filmAdvisor == nil ? nil : { showAdvisor = true },
                                    openFilmLibrary: filmLibrary == nil ? nil : { showLibrary = true },
                                    filmShelf: filmShelf)
+                            .environment(\.filmPosterVisible, isVisible && !model.hasActiveMedia &&
+                                         !showSettings && !showLibrary && !showAdvisor)
                     case .browser: Color.clear
                     case .videos: VideosScreen(model: model)
                     case .remote: RemoteScreen(model: model)

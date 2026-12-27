@@ -40,7 +40,12 @@ struct HomeScreen: View {
                                 .frame(minHeight: 44).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain).accessibilityLabel("Min se-liste")
-                            if let filmShelf { filmShelf() }
+                            if let filmShelf {
+                                filmShelf().transformEnvironment(\.filmPosterVisible) { visible in
+                                    visible = visible && !showAddFavorite && !showVidora &&
+                                        profileSite == nil && !showFMHYRegister
+                                }
+                            }
                         }
                     }
                     history

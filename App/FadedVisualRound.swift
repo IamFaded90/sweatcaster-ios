@@ -480,6 +480,59 @@ struct FadedStatusBubble: View {
     }
 }
 
+// MARK: - Opt-in media cards
+extension EnvironmentValues {
+    @Entry var mediaCardLoadingVisible: Bool = false
+}
+
+struct MediaCardZoom<ID: Hashable>: ViewModifier {
+    let source: ID?
+    let namespace: Namespace.ID
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let source, !reduced, !calm {
+            content.navigationTransition(.zoom(sourceID: source, in: namespace))
+        } else {
+            content
+        }
+    }
+}
+
+/// Only mounted by a real decoder or partial artwork download, never by a permanent fallback.
+struct MediaCardGlint: View {
+    @Environment(\.mediaCardLoadingVisible) private var enabled
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    @State private var visible = false
+    @State private var swept = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            // Horizontal shelves can remain visible to their own scroller below the fold.
+            let viewport = proxy.bounds(of: .scrollView(axis: .vertical))
+            if enabled, phase == .active, visible, !reduced, !calm,
+               viewport?.intersects(CGRect(origin: .zero, size: proxy.size)) != false {
+                LinearGradient(colors: [.clear, .white.opacity(0.10), .clear],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: proxy.size.width * 0.6)
+                    .offset(x: proxy.size.width * (swept ? 1 : -0.6))
+                    .transition(.identity)
+                    .task {
+                        do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                        guard !Task.isCancelled, !swept else { return }
+                        withAnimation(.easeInOut(duration: 0.85)) { swept = true }
+                    }
+            }
+        }
+        .clipped().allowsHitTesting(false).accessibilityHidden(true)
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        .transition(.identity)
+    }
+}
+
 // MARK: - Bevægelse
 enum FadedMotion {
     static let pressDuration = 0.15

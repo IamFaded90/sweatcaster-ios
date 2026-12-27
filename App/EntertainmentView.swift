@@ -320,6 +320,60 @@ private struct FilmShelfTheme: ViewModifier {
     }
 }
 
+// The cells observe the horizontal scroll, the row observes the vertical shelf.
+private struct FilmPosterRow<Content: View>: View {
+    @Environment(\.filmPosterVisible) private var hostVisible
+    @State private var rowVisible = false
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) { content() }
+            .environment(\.filmPosterVisible, hostVisible && rowVisible)
+            .onScrollVisibilityChange(threshold: 0.01) { rowVisible = $0 }
+    }
+}
+
+private struct FilmPosterTransition: ViewModifier {
+    let id: UUID
+    let namespace: Namespace.ID
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if reducedMotion || calmMotion {
+            content
+        } else {
+            content.navigationTransition(.zoom(sourceID: id, in: namespace))
+        }
+    }
+}
+
+// One soft pass. Removing the placeholder removes the animation and cancels the delay.
+private struct FilmPosterGlint: View {
+    @State private var visible = false
+    @State private var swept = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            if visible {
+                LinearGradient(colors: [.clear, .white.opacity(0.10), .clear],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: proxy.size.width * 0.6)
+                    .offset(x: proxy.size.width * (swept ? 1 : -0.6))
+                    .transition(.identity)
+                    .task {
+                        do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                        guard !Task.isCancelled, !swept else { return }
+                        withAnimation(.easeInOut(duration: 0.85)) { swept = true }
+                    }
+            }
+        }
+        .clipped()
+        .allowsHitTesting(false)
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+    }
+}
+
 /// The same artwork is used on the shelf, in history and in the queue.
 /// A user-picked cover belongs to its shelf entry only.
 @MainActor struct FilmShelfPoster: View {
@@ -332,6 +386,9 @@ private struct FilmShelfTheme: ViewModifier {
     private let cinematic: Bool
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    @Environment(\.filmPosterVisible) private var filmPosterVisible
+    @Environment(\.scenePhase) private var scene
+    @State private var decoding: (key: String, id: UUID)?
     @State private var cached: (key: String, image: UIImage)?
     @Environment(\.fadedPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -381,6 +438,10 @@ private struct FilmShelfTheme: ViewModifier {
                 let accent = series ? palette.purple : palette.cyan
                 LinearGradient(colors: [accent.opacity(0.25), palette.raised, accent.opacity(0.13)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
+                if let decoding, decoding.key == page?.pageKey, photo == nil,
+                   !showWholeImage, filmPosterVisible, scene == .active, !reducedMotion, !calmMotion {
+                    FilmPosterGlint().id(decoding.id).transition(.identity)
+                }
                 VStack(spacing: 6) {
                     Image(systemName: series ? "tv" : "film").foregroundStyle(accent)
                     Text(title.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased())
@@ -409,10 +470,15 @@ private struct FilmShelfTheme: ViewModifier {
         }
         .accessibilityHidden(true)
         .task(id: photo == nil ? page?.pageKey : nil) {
+            decoding = nil
             cached = nil
             guard photo == nil, let page, let bytes = page.cachedPosterData else { return }
+            guard !Task.isCancelled else { return }
+            let request = UUID()
+            decoding = (page.pageKey, request)
+            defer { if decoding?.id == request { decoding = nil } }
             let thumbnail = await Task.detached(priority: .utility) { try? FilmShelfPoster.jpeg(bytes) }.value
-            if !Task.isCancelled, let thumbnail, let image = UIImage(data: thumbnail) {
+            if !Task.isCancelled, decoding?.id == request, let thumbnail, let image = UIImage(data: thumbnail) {
                 cached = (page.pageKey, image)
             }
         }
@@ -450,6 +516,8 @@ private struct FilmShelfProgress: View {
 
 @MainActor private struct FilmViewingStrip: View {
     @ObservedObject var store: FilmViewingShelfStore
+    @Namespace private var posters
+    @Environment(\.filmPosterVisible) private var posterHostVisible
     @State private var detail: PhoneFilmLibrary.Entry?
     @State private var showLibrary = false
     @State private var showGames = false
@@ -469,6 +537,7 @@ private struct FilmShelfProgress: View {
                         Button { store.perform(.open(target)) } label: {
                             FilmShelfPoster(entry: first, page: page, cinematic: true)
                                 .frame(height: typeSize.isAccessibilitySize ? 188 : 248)
+                                .matchedTransitionSource(id: first.id, in: posters)
                                 .padding(.horizontal, -12)
                                 .overlay(alignment: .bottomLeading) {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -526,6 +595,7 @@ private struct FilmShelfProgress: View {
                 FilmGamingClipRow()
             }
         }
+        .environment(\.filmPosterVisible, posterHostVisible && detail == nil && !showLibrary && !showGames && !showClips)
         .task { if !store.ready { loadShelf() } else { store.refreshPages() } }
         .sheet(item: $detail, onDismiss: {
             guard let request = pendingPlayback else { return }
@@ -536,6 +606,7 @@ private struct FilmShelfProgress: View {
                 pendingPlayback = action
                 detail = nil
             })
+            .modifier(FilmPosterTransition(id: item.id, namespace: posters))
         }
         .sheet(isPresented: $showLibrary, onDismiss: { store.finishLibraryDismissal() }) {
             FilmViewingShelfView(store: store)
@@ -563,7 +634,7 @@ private struct FilmShelfProgress: View {
     }
 
     private func posterRow(_ entries: [PhoneFilmLibrary.Entry]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        FilmPosterRow {
             LazyHStack(alignment: .top, spacing: 8) {
                 ForEach(entries) { entry in
                     card(entry)
@@ -583,6 +654,7 @@ private struct FilmShelfProgress: View {
                 VStack(alignment: .leading, spacing: 7) {
                     FilmShelfPoster(entry: entry, page: page)
                         .aspectRatio(0.76, contentMode: .fit)
+                        .matchedTransitionSource(id: entry.id, in: posters)
                         .overlay(alignment: .bottomLeading) {
                             if target != nil {
                                 Image(systemName: "arrow.up.right.square.fill")
@@ -656,6 +728,8 @@ private struct FilmShelfProgress: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: FilmViewingShelfStore
     @State private var draft: NewTitle?
+    @Namespace private var posters
+    @Environment(\.filmPosterVisible) private var posterHostVisible
     @State private var detail: PhoneFilmLibrary.Entry?
     @State private var pending: FilmViewingShelfStore.Action?
     @State private var favorites = false
@@ -699,6 +773,7 @@ private struct FilmShelfProgress: View {
                     Button("Indlæs igen", action: load).museRowSurface()
                 }
             }.musePageSurface()
+            .environment(\.filmPosterVisible, posterHostVisible && detail == nil && draft == nil && removing == nil)
             .navigationTitle("Min se-liste")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
@@ -724,6 +799,7 @@ private struct FilmShelfProgress: View {
                     pending = action
                     detail = nil
                 }
+                .modifier(FilmPosterTransition(id: item.id, namespace: posters))
             }
             .confirmationDialog("Fjern fra se-listen?", isPresented: Binding(
                 get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -753,6 +829,7 @@ private struct FilmShelfProgress: View {
                 HStack(spacing: 12) {
                     FilmShelfPoster(entry: entry, page: store.page(for: target ?? entry.titleTarget))
                         .frame(width: 72, height: 92)
+                        .matchedTransitionSource(id: entry.id, in: posters)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(entry.title + (entry.year.map { " (\($0))" } ?? "")).font(.headline)
                         Text(summary(entry)).font(.caption).foregroundStyle(.secondary)

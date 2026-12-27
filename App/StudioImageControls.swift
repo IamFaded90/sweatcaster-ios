@@ -27,6 +27,11 @@ import UIKit
 
     func image(for file: URL, in folder: URL, size: Size = .thumbnail,
                decode: (@Sendable (URL) -> CGImage?)? = nil) async -> CGImage? {
+        await galleryImage(for: file, in: folder, size: size, decode: decode, onDecode: {})
+    }
+
+    func galleryImage(for file: URL, in folder: URL, size: Size = .thumbnail,
+                      decode: (@Sendable (URL) -> CGImage?)? = nil, onDecode: @MainActor () -> Void) async -> CGImage? {
         guard !Task.isCancelled, file.isFileURL, file.pathExtension.lowercased() == "png",
               file.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path,
               let source = try? LocalFileStore.safeWriteURL(file, within: folder),
@@ -34,6 +39,7 @@ import UIKit
         let key = size.key(source)
         if let cached = storage.value(forKey: key), cached.version == version { return cached.image }
         let ticket = generation
+        onDecode()
         let reader = Task.detached(priority: .utility) { () -> CGImage? in
             guard !Task.isCancelled else { return nil }
             if let decode { return decode(source) }

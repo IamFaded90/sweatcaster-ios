@@ -362,6 +362,8 @@ struct DashboardVideoCard: View {
     let file: URL
     @Environment(\.fadedPalette) private var palette
     @State private var preview: UIImage?
+    @Environment(\.mediaCardLoadingVisible) private var previewVisible
+    @State private var previewRequest: UUID?
     @State private var duration: String?
 
     var body: some View {
@@ -373,6 +375,7 @@ struct DashboardVideoCard: View {
                         Image(uiImage: preview).resizable().scaledToFill()
                     } else {
                         Image(systemName: "film").font(.title2).foregroundStyle(palette.secondary)
+                        if previewVisible, let previewRequest { MediaCardGlint().id(previewRequest) }
                     }
                 }
                 .aspectRatio(16.0 / 9.0, contentMode: .fit).clipped()
@@ -391,7 +394,12 @@ struct DashboardVideoCard: View {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 420, height: 320)
-        if let result = try? await generator.image(at: .zero), !Task.isCancelled {
+        let request = UUID()
+        previewRequest = request
+        let result = try? await generator.image(at: .zero)
+        guard previewRequest == request else { return }
+        previewRequest = nil
+        if let result, !Task.isCancelled {
             preview = UIImage(cgImage: result.image)
         }
         if let value = try? await asset.load(.duration), value.seconds.isFinite, !Task.isCancelled,
@@ -1282,6 +1290,7 @@ extension Home {
             refresh: refreshDashboard,
             api: studioAPI
         )
+        .environment(\.mediaCardLoadingVisible, showDashboardActivity && media == nil && !showSavedVideos)
     }
 
     func refreshDashboard() {

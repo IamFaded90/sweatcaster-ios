@@ -45,6 +45,9 @@ import CastBrowserFeature
     @State private var shelfViewport: CGFloat = 390
     @State private var overviewControlsVisible = true
     @State private var showAllRecent = false
+    @Namespace private var albumZoom
+    @Namespace private var playerZoom
+    @State private var playerSource: URL?
     @State private var showPlayer = false
     @State private var showMix = false
     @State private var showSongs = false
@@ -68,6 +71,7 @@ import CastBrowserFeature
                 }
                 .navigationDestination(item: $albumRoute) { route in
                     MusicAlbumPage(route: route)
+                        .modifier(MediaCardZoom(source: route.tileID, namespace: albumZoom))
                 }
                 .foregroundStyle(palette.text)
                 .background { MusicBackdrop() }
@@ -132,7 +136,10 @@ import CastBrowserFeature
                          ? "»\(track.title)« slettes med lydfil, omslag, lokal remixreference og eventuelt lokalt sangforsøg. Sangen fjernes fra kø, seneste, favoritter og playlister. Andre versioner, PC-filer og eksporter bevares."
                          : "Offlinekopien af »\(track.title)« slettes, og sangen fjernes fra kø, seneste, favoritter og playlister. Den kan hentes igen, hvis kilden stadig findes.")
                 }
-                .sheet(isPresented: $showPlayer) { MusicPlayingView() }
+                .sheet(isPresented: $showPlayer, onDismiss: { playerSource = nil }) {
+                    MusicPlayingView()
+                        .modifier(MediaCardZoom(source: playerSource, namespace: playerZoom))
+                }
                 .sheet(isPresented: $showMix) { MusicMixView() }
                 .sheet(isPresented: $showSongs) { SongStudioView(api: api) }
                 .sheet(isPresented: $showStems) { MusicWorkbenchView(onPhone: SongStudioSession.shared.onPhone) }
@@ -177,6 +184,8 @@ import CastBrowserFeature
                 .frame(maxWidth: .infinity)
             }
             .id(section)
+            .environment(\.mediaCardLoadingVisible, !showPlayer && !showMix && !showSongs && !showStems &&
+                         albumRoute == nil && artistRoute == nil && !importMusic && playlistExport == nil)
             .scrollDismissesKeyboard(.interactively)
         }
     }
@@ -184,7 +193,8 @@ import CastBrowserFeature
     private var overview: some View {
         VStack(alignment: .leading, spacing: palette.theme == .faded ? 10 : 18) {
             MusicOverviewPlayer(width: shelfViewport - 2 * FadedSpacing.edge,
-                                controlsVisible: $overviewControlsVisible, search: { openSection(.search) }) { showPlayer = true }
+                                controlsVisible: $overviewControlsVisible, playerZoom: playerZoom,
+                                playerSource: $playerSource, search: { openSection(.search) }) { showPlayer = true }
             musicShortcuts
             if !library.recent.isEmpty { recentTracks }
             if palette.theme == .faded { stemsShortcut }
@@ -620,6 +630,10 @@ struct MusicVinylArt: View {
 @MainActor private struct MusicOverviewPlayer: View {
     let width: CGFloat
     @Binding var controlsVisible: Bool
+    let playerZoom: Namespace.ID
+    @Binding var playerSource: URL?
+    @State private var readyCover: URL?
+    @State private var partialCover: URL?
     let search: () -> Void
     let open: () -> Void
     @State private var missingCover: URL?
@@ -638,12 +652,36 @@ struct MusicVinylArt: View {
             let side = dark && !stacked ? min(width * 0.39, max(82, width - 252), 184) : max(80, min(220, width * (stacked ? 0.55 : 0.36)))
             layout {
                 if let artwork = track.artwork, artwork != missingCover {
-                    Button(action: open) {
+                    Button {
+                        playerSource = readyCover == artwork ? artwork : nil
+                        open()
+                    } label: {
                         KFImage(artwork)
-                            .placeholder { MusicVinylArt() }
+                            .placeholder {
+                                MusicVinylArt().overlay {
+                                    if partialCover == artwork && readyCover != artwork { MediaCardGlint() }
+                                }
+                            }
+                            .onProgress { received, total in
+                                Task { @MainActor in
+                                    guard player.current?.artwork == artwork, readyCover != artwork else { return }
+                                    partialCover = received > 0 && received < total ? artwork : nil
+                                }
+                            }
+                            .onSuccess { _ in
+                                Task { @MainActor in
+                                    guard player.current?.artwork == artwork else { return }
+                                    partialCover = nil
+                                    readyCover = artwork
+                                }
+                            }
                             .onFailure { _ in
                                 Task { @MainActor in
-                                    if player.current?.artwork == artwork { missingCover = artwork }
+                                    if player.current?.artwork == artwork {
+                                        partialCover = nil
+                                        readyCover = nil
+                                        missingCover = artwork
+                                    }
                                 }
                             }
                             .resizable().scaledToFill()
@@ -652,6 +690,7 @@ struct MusicVinylArt: View {
                             .clipShape(RoundedRectangle(cornerRadius: dark ? 15 : 8, style: .continuous))
                             .overlay { RoundedRectangle(cornerRadius: dark ? 15 : 8, style: .continuous).strokeBorder(palette.border) }
                             .shadow(color: MusicEdition.coverShadow(palette), radius: 12, y: 7)
+                            .matchedTransitionSource(id: artwork, in: playerZoom)
                     }
                     .accessibilityLabel("Åbn afspiller og kø for " + track.title)
                     .contextMenu { MusicDismissAction() }
@@ -715,7 +754,12 @@ struct MusicVinylArt: View {
             .background(palette.isNormal ? palette.text : palette.card)
             .clipShape(RoundedRectangle(cornerRadius: FadedRadius.hero, style: .continuous))
             .overlay { RoundedRectangle(cornerRadius: FadedRadius.hero, style: .continuous).strokeBorder(palette.border) }
-            .onChange(of: track.artwork) { _, _ in missingCover = nil }
+            .onDisappear { partialCover = nil }
+            .onChange(of: track.artwork) { _, _ in
+                missingCover = nil
+                partialCover = nil
+                readyCover = nil
+            }
         } else {
             Button(action: search) {
                 HStack(spacing: 12) {
@@ -1103,12 +1147,13 @@ extension MusicView {
                                              count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 12) {
                         ForEach(albums, id: \.id) { album in
                             Button {
-                                albumRoute = MusicAlbumRoute(title: album.title, artist: album.artist, seed: album.tracks[0])
+                                albumRoute = MusicAlbumRoute(tileID: album.id, title: album.title, artist: album.artist, seed: album.tracks[0])
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     MusicCover(url: album.tracks.first(where: { $0.artwork != nil })?.artwork, vinylPlaceholder: true)
                                         .aspectRatio(1, contentMode: .fit)
                                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .matchedTransitionSource(id: album.id, in: albumZoom)
                                     Text(album.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                                         .foregroundStyle(palette.text)
                                     Text(album.artist).font(.caption).foregroundStyle(palette.secondary).lineLimit(1)
@@ -1269,15 +1314,35 @@ struct MusicCover: View {
     let url: URL?
     var symbol = "music.note"
     var vinylPlaceholder = false
+    @Environment(\.mediaCardLoadingVisible) private var cardsVisible
+    @State private var partial: URL?
+    @State private var finished: URL?
 
     var body: some View {
         GeometryReader { geometry in
             KFImage(url)
-                .placeholder { placeholder }
+                .placeholder {
+                    ZStack {
+                        placeholder
+                        if cardsVisible, let url, partial == url, finished != url {
+                            MediaCardGlint().id(url)
+                        }
+                    }
+                }
+                .onProgress { received, total in
+                    Task { @MainActor in
+                        guard let url, finished != url else { return }
+                        partial = received > 0 && received < total ? url : nil
+                    }
+                }
+                .onSuccess { _ in Task { @MainActor in finished = url; partial = nil } }
+                .onFailure { _ in Task { @MainActor in finished = url; partial = nil } }
                 .resizable().scaledToFill()
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .background { placeholder }
                 .clipped()
+                .onDisappear { partial = nil }
+                .onChange(of: url) { _, _ in partial = nil; finished = nil }
         }
         .accessibilityHidden(true)
     }
@@ -1345,6 +1410,7 @@ struct MusicArtistRoute: Hashable {
 
 /// Navigationsmål til albumsiden, se MusicArtistRoute.
 struct MusicAlbumRoute: Hashable {
+    var tileID: String? = nil
     let title: String
     let artist: String
     let seed: MusicTrack

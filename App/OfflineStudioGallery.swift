@@ -302,17 +302,26 @@ struct StudioGalleryThumbnail: View {
     let modified: Date?
     let fallback: Color
     @State private var image: UIImage?
+    @State private var decoding: UUID?
+    private struct Request: Equatable { let file: URL; let modified: Date? }
 
     var body: some View {
         Group {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                Image(systemName: "photo").foregroundStyle(fallback)
+                ZStack {
+                    Image(systemName: "photo").foregroundStyle(fallback)
+                    if let decoding { MediaCardGlint().id(decoding) }
+                }
             }
         }
-        .task(id: modified) {
-            let thumbnail = await StudioGalleryThumbnailCache.shared.image(for: file, in: StudioImageFiles.library)
+        .task(id: Request(file: file, modified: modified)) {
+            let request = UUID()
+            decoding = nil
+            defer { if decoding == request { decoding = nil } }
+            let thumbnail = await StudioGalleryThumbnailCache.shared.galleryImage(
+                for: file, in: StudioImageFiles.library, onDecode: { decoding = request })
             guard !Task.isCancelled else { return }
             image = thumbnail.map { UIImage(cgImage: $0) }
         }
@@ -862,7 +871,7 @@ extension OfflineStudio {
                 if selectingGalleryImages {
                     if selectedGalleryImages.remove(file) == nil { selectedGalleryImages.insert(file) }
                 } else {
-                    imageViewer = StudioImageSheet(url: file)
+                    imageViewer = StudioImageSheet(url: file, origin: .gallery(file))
                 }
             } label: {
                 Rectangle().fill(palette.raised).aspectRatio(1, contentMode: .fit)
@@ -878,6 +887,7 @@ extension OfflineStudio {
                         }
                     }
                     .clipShape(shape)
+                    .matchedTransitionSource(id: StudioImageSheet.Origin.gallery(file), in: imageZoom)
                     .overlay(alignment: .topLeading) {
                         if palette.theme == .faded && details.favorite {
                             Image(systemName: "star.fill").font(.caption.bold())

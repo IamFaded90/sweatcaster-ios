@@ -156,6 +156,7 @@ struct OfflineStudio: View {
     @State var confirmStudioPanic = false
     @State var panicDeletesDownloads = false
     @State var imageDetailsSheet: StudioImageSheet?
+    @Namespace var imageZoom
     @State var imageViewer: StudioImageSheet?
     @State var studioShareSheet: StudioMultiShare?
     @State var tagsDraft = ""
@@ -466,6 +467,10 @@ struct OfflineStudio: View {
 
     private var studioPresentations: some View {
         AnyView(studioChrome)
+            .environment(\.mediaCardLoadingVisible, canShowStudio && !privateSession &&
+                         imageViewer == nil && imageDetailsSheet == nil && studioShareSheet == nil &&
+                         !showPrivateVideo && !showPromptEditor && !showModels && !showImageDownloads &&
+                         !showReferenceMaskEditor && !showStudioSettings && !showBotBuilder)
             .sheet(isPresented: $showModels, onDismiss: {
                 if privateSession, !textReady {
                     sessionPreferences.textModel = privateDefaultTextModel
@@ -530,6 +535,7 @@ struct OfflineStudio: View {
                                       privateImages: privateSession ? privateImages : [:],
                                       library: history,
                                       metadata: privateSession ? transientDetails : galleryIndex.details)
+                        .modifier(MediaCardZoom(source: privateSession ? nil : item.origin, namespace: imageZoom))
                 }
             }
             .confirmationDialog("Slet de valgte billeder?", isPresented: $confirmGalleryDelete) {
